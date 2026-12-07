@@ -1149,3 +1149,49 @@ session:
 So a GNOME desktop added two new one-line fixes and one name, on top of what the
 server work had found. Not yet done: the same system **enforcing** (next), Flatpak,
 a browser, printing from an app, Bluetooth, KDE.
+
+### 24. Real machines (Hetzner Cloud), enforcing desktop, and three bugs VMs could not show
+
+Machines: a 16-core builder (`cpx62`) that runs builds, VM tests and nixos-anywhere, and
+a small target (`cx23`, BIOS boot, 38 GB disk) installed and reinstalled from it.
+Configurations: `prototype/nixos/hetzner.nix` (keys only, no passwords; public IP).
+
+**Enabling SELinux on an existing installation** [verified]: plain NixOS installed,
+used (a user's file, a store path added), switched to `hetzner-selinux` (the running
+kernel has no SELinux: the switch installs the policy and nothing else), rebooted: back
+in 42 s, enforcing, no failed units, first-boot labelling 21 s for 676 store paths /
+148,432 files, daemons in their upstream domains, nix-daemon in `nix_daemon_t`; only
+denials `dhcpc_hook_t` (permissive upstream). Results `19-*`.
+
+**Bug 1, `/var/empty`**: NixOS' tmpfiles marks it immutable; on an installation that ran
+before, the first relabel cannot label it ("Operation not permitted"). Fixed: the one-off
+pass lifts the flag around `setfiles`. First attempt used `grep`, which the initrd does
+not have; second found that `lsattr`/`chattr` are only in the system closure when the
+root is ext* (the module now adds e2fsprogs).
+
+**Bug 2, separate file systems**: btrfs with `/` and `/nix` as subvolumes, installed with
+SELinux from the start, did not come back. Rescue system: labels in the store correct,
+no persistent journal. Booted once with `enforcing=0` (edited GRUB from rescue): 23
+denials, all `<daemon> unlabeled_t:dir search` on `/nix` (results `20-*`). `setfiles /`
+does not descend into another file system, so the root of the `/nix` subvolume and
+`/nix/var` were never labelled. Fixed as fixfiles does it: the one-off pass names every
+mounted file system that stores labels. Then: enforcing, running, 0 denials after
+boot other than `dhcpc_hook_t`, label audit clean. A separate `/nix` partition is the
+same case.
+
+**Autorelabel mark** (roadmap A5) [verified]: `selinux-autorelabel-mark.service`, in
+every system with the module, SELinux on or off: with SELinux off and the
+`.relabelled` marker present it touches `/.autorelabel`. Test on the btrfs machine:
+booted a generation without SELinux (mark set), created a file in `/root`, a directory in
+`/var/lib`, a store path; booted back: relabel ran (1 s), `admin_home_t`, `var_lib_t`,
+`bin_t`, label audit clean.
+
+**GNOME enforcing** [verified] (`labs.fedora-desktop-enforcing`, on the builder): two
+boots, autologin, five apps, PipeWire, udisks, power-profiles, upower, GeoClue
+(`geoclue_t`), the portal, reboot: **0 denials** (results `21-*`). Xwayland in
+`xserver_t` as on Fedora.
+
+**Automated tests** with the firewall change: both pass on the builder (two tiers 534 s,
+one tier 496 s after a fix to the test: the console-login subtest must wait until the
+user's manager has stopped, or the following switch fails "user activation for alice",
+a race the faster machine exposed; 0 denials in that run).

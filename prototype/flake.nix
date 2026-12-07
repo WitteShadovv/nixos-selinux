@@ -246,6 +246,7 @@
       nixosConfigurations.hetzner-plain = mkHetzner "ext4" false;
       nixosConfigurations.hetzner-selinux = mkHetzner "ext4" true;
       nixosConfigurations.hetzner-btrfs-selinux = mkHetzner "btrfs" true;
+      nixosConfigurations.hetzner-btrfs-plain = mkHetzner "btrfs" false;
 
       # A plain NixOS system without SELinux. Used as realistic input for the
       # label-computation experiments (what would the closure be labelled as?).

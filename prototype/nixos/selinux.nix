@@ -817,7 +817,32 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = lib.mkMerge [
+  {
+    # In every system that has the module, SELinux on or off (in nixpkgs: in
+    # every system). A machine that once ran with SELinux and is now booted
+    # without it creates files without labels; mark it so that the next boot
+    # with SELinux relabels everything. Fedora: selinux-autorelabel-mark.service.
+    systemd.services.selinux-autorelabel-mark = {
+      description = "Mark the need to relabel after a boot without SELinux";
+      wantedBy = [ "sysinit.target" ];
+      after = [ "local-fs.target" ];
+      before = [ "sysinit.target" ];
+      unitConfig = {
+        DefaultDependencies = false;
+        ConditionSecurity = "!selinux";
+        ConditionPathExists = [
+          "/var/lib/selinux/.relabelled"
+          "!/.autorelabel"
+        ];
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.coreutils}/bin/touch /.autorelabel";
+      };
+    };
+  }
+  (lib.mkIf cfg.enable {
     assertions = [
       {
         assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";
@@ -976,6 +1001,10 @@ in
       pkgs.checkpolicy
       pkgs.semodule-utils
       pkgs.setools
+      # lsattr/chattr: the one-off relabel lifts the immutable flag of
+      # /var/empty with them, from the system closure (they are not there by
+      # default unless the root file system is ext*)
+      pkgs.e2fsprogs
     ];
 
     environment.etc = {
@@ -1114,9 +1143,28 @@ in
               *i*) chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr -i "$p" && immutable+=("$p") ;;
             esac
           done
+          # setfiles does not descend into other file systems, so name every
+          # mounted one that stores labels (a separate /nix, /home or /var,
+          # a btrfs subvolume), as fixfiles does elsewhere. The store itself
+          # belongs to the labeller.
+          mounts=()
+          while read -r -a f; do
+            mp=''${f[4]}
+            fs=
+            for ((i = 6; i < ''${#f[@]} - 1; i++)); do
+              if [ "''${f[i]}" = "-" ]; then fs=''${f[i+1]}; break; fi
+            done
+            case "$mp" in /sysroot | /sysroot/*) ;; *) continue ;; esac
+            case "$fs" in ext2 | ext3 | ext4 | xfs | btrfs | f2fs | bcachefs | zfs | jfs) ;; *) continue ;; esac
+            rel=''${mp#/sysroot}
+            rel=''${rel:-/}
+            case "$rel" in /nix/store | /nix/store/*) continue ;; esac
+            case " ''${mounts[*]} " in *" $rel "*) ;; *) mounts+=("$rel") ;; esac
+          done < /proc/self/mountinfo
+          echo "file systems: ''${mounts[*]:-/}"
           chroot /sysroot ${setfiles} -F -q \
             -e /nix/store -e /proc -e /sys -e /dev -e /run \
-            "$fc" / || true
+            "$fc" "''${mounts[@]:-/}" || true
           for p in "''${immutable[@]}"; do
             chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr +i "$p" || true
           done
@@ -1175,5 +1223,6 @@ in
         fi
       '';
     };
-  };
+  })
+  ];
 }
