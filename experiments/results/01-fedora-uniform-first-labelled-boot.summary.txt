@@ -1,0 +1,58 @@
+# Boot of the test system (sshd, nginx, chrony, cron, auditd, dhcpcd, dbus-broker) with
+# UNMODIFIED Fedora targeted policy 45.28, uniform store labelling (default bin_t), permissive.
+# Labels applied by hand in the VM (initrd unit had a bug at this point), then rebooted.
+# Only denials of that second boot. Produced by lab/avc-summary.py.
+
+42 denials, 24 distinct (source,target,class) rules
+     4  systemd_sysctl_t                 bin_t                            file             { execute map }
+          comm="systemd-sysctl" path="/nix/store/04w6wjlpfcrvfqr8w3w3dig1l4mgdiss-systemd-262.2/lib/systemd/libsystemd-shared-262.so" dev="vda"
+     4  dhcpc_hook_t                     var_run_t                        file             { getattr ioctl open read }
+          comm=".resolvconf-wra" path="/run/resolvconf/keys/static" dev="tmpfs"
+          comm=".resolvconf-wra" name="static" dev="tmpfs"
+     3  init_t                           var_lib_t                        sock_file        { create unlink write }
+          comm="systemd" name="socket" dev="vda"
+          comm="systemd" name="socket"
+     3  dhcpc_hook_t                     dhcp_etc_t                       file             { getattr open read }
+          comm="dhcpcd-run-hook" path="/nix/store/qyybmczpcw486024x7gcnhninfyykfy3-etc-dhcpcd.exit-hook" dev="vda"
+          comm="dhcpcd-run-hook" name="qyybmczpcw486024x7gcnhninfyykfy3-etc-dhcpcd.exit-hook" dev="vda"
+     2  auditctl_t                       bin_t                            file             { execute map }
+          comm="auditctl" path="/nix/store/b253wy7sgbblarhmxi37ndcv7vplharn-audit-4.2.1-lib/lib/libaudit.so.1.0.0" dev="vda"
+     2  systemd_oomd_t                   bin_t                            file             { execute map }
+          comm="systemd-oomd" path="/nix/store/04w6wjlpfcrvfqr8w3w3dig1l4mgdiss-systemd-262.2/lib/systemd/libsystemd-shared-262.so" dev="vda"
+     2  systemd_tmpfiles_t               bin_t                            file             { execute map }
+          comm="systemd-tmpfile" path="/nix/store/04w6wjlpfcrvfqr8w3w3dig1l4mgdiss-systemd-262.2/lib/systemd/libsystemd-shared-262.so" dev="vda"
+     2  systemd_logind_t                 bin_t                            file             { execute map }
+          comm="systemd-logind" path="/nix/store/04w6wjlpfcrvfqr8w3w3dig1l4mgdiss-systemd-262.2/lib/systemd/libsystemd-shared-262.so" dev="vda"
+     2  init_t                           unconfined_service_t             unix_stream_socket { connectto }
+          comm="(i8494x4xjsrxd)" path="/run/nscd/socket"
+          comm="(nginx)" path="/run/nscd/socket"
+     2  chronyd_t                        unconfined_service_t             unix_stream_socket { connectto }
+          comm="chronyd" path="/run/nscd/socket"
+     2  dhcpc_hook_t                     unconfined_service_t             unix_stream_socket { connectto }
+          comm="dhcpcd-run-hook" path="/run/nscd/socket"
+     2  dhcpc_hook_t                     tmpfs_t                          filesystem       { getattr }
+          comm="rm" name="/" dev="tmpfs"
+     1  systemd_fstab_generator_t        selinux_config_t                 lnk_file         { read }
+          comm="systemd-fstab-g" name="config" dev="vda"
+     1  syslogd_t                        selinux_config_t                 lnk_file         { read }
+          comm="systemd-journal" name="config" dev="vda"
+     1  auditd_t                         auditd_etc_t                     lnk_file         { read }
+          comm="auditd" name="auditd.conf" dev="vda"
+     1  system_dbusd_t                   bin_t                            dir              { watch }
+          comm="dbus-broker-lau" path="/nix/store/673jpmxvly15pxm0wnp6iwx5lny9lvrr-dbus-1.16.4/share/dbus-1/system.d" dev="vda"
+     1  system_dbusd_t                   unconfined_service_t             unix_stream_socket { connectto }
+          comm="dbus-broker-lau" path="/run/nscd/socket"
+     1  init_t                           dhcpc_t                          process2         { nnp_transition }
+          comm="(dhcpcd)"
+     1  init_t                           chronyd_t                        process2         { nnp_transition }
+          comm="(chronyd)"
+     1  sshd_t                           unconfined_service_t             unix_stream_socket { connectto }
+          comm="sshd" path="/run/nscd/socket"
+     1  dhcpc_t                          dhcpc_hook_t                     process2         { nnp_transition }
+          comm="dhcpcd"
+     1  dhcpc_hook_t                     dhcp_etc_t                       lnk_file         { read }
+          comm="dhcpcd-run-hook" name="dhcpcd.exit-hook" dev="vda"
+     1  getty_t                          unconfined_service_t             unix_stream_socket { connectto }
+          comm="agetty" path="/run/nscd/socket"
+     1  dhcpc_hook_t                     nscd_unit_file_t                 service          { start }
+          path="/etc/systemd/system/nscd.service"

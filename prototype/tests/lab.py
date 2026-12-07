@@ -1,0 +1,480 @@
+# NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME and NEW_PATH_TYPE (the type a
+# store path is born with) are prepended by flake.nix.
+#
+# Two ways to use it:
+#  * as an automated check (default): boot and assert the claims made in the
+#    notes (see `checks` below);
+#  * as a lab (SELINUX_LAB=<dir> in the environment): boot, then serve shell
+#    commands dropped into <dir>/cmd/ until <dir>/quit appears. This keeps one
+#    VM alive across many experiments, which matters without KVM.
+import os
+import re
+import subprocess
+import time
+
+LAB = os.environ.get("SELINUX_LAB")
+# security.selinux.store.trust = "system": new store paths are not installed
+# software until a system generation containing them has been activated.
+TWO_TIER = NEW_PATH_TYPE == "nix_store_t"
+BORN = f"system_u:object_r:{NEW_PATH_TYPE}:s0"
+BOOT_TIMEOUT = int(os.environ.get("SELINUX_BOOT_TIMEOUT", "3600"))
+# -n: the commands below run in the test driver's shell, whose stdin is the
+# channel the driver sends its commands on. An ssh client left reading it (one
+# is kept running in the background further down) swallows them now and then.
+SSH = "ssh -n -o StrictHostKeyChecking=no -o BatchMode=yes"
+
+
+def prepare_disk():
+    os.makedirs(machine.state_dir, exist_ok=True)
+    disk = os.path.join(machine.state_dir, os.path.basename(DISK_NAME))
+    if not os.path.exists(disk):
+        subprocess.run(
+            [QEMU_IMG, "create", "-f", "qcow2", "-b", ROOT_IMAGE, "-F", "raw", disk, "10G"],
+            check=True,
+        )
+
+
+def boot():
+    machine.start()
+    machine.wait_for_unit("multi-user.target", timeout=BOOT_TIMEOUT)
+
+
+def serve(lab):
+    os.makedirs(lab + "/cmd", exist_ok=True)
+    os.makedirs(lab + "/out", exist_ok=True)
+    with open(lab + "/ready", "w") as f:
+        f.write("ready\n")
+    while not os.path.exists(lab + "/quit"):
+        for name in sorted(os.listdir(lab + "/cmd")):
+            if name.endswith(".tmp"):
+                continue
+            path = lab + "/cmd/" + name
+            with open(path) as f:
+                cmd = f.read()
+            os.unlink(path)
+            try:
+                if cmd.strip() == "!reboot":
+                    machine.shutdown()
+                    boot()
+                    status, out = 0, "rebooted\n"
+                elif cmd.strip() == "!crash-reboot":
+                    machine.crash()
+                    boot()
+                    status, out = 0, "rebooted after crash\n"
+                elif cmd.startswith("!type "):
+                    # type on the VM's keyboard (virtual console); "\n" is Enter
+                    machine.send_chars(cmd[len("!type "):].rstrip("\n").replace("\\n", "\n"))
+                    status, out = 0, "typed\n"
+                elif cmd.strip() == "!screen":
+                    status, out = 0, machine.get_tty_text("1")
+                else:
+                    status, out = machine.execute(cmd, timeout=3000)
+            except Exception as e:  # keep the lab alive whatever happens
+                status, out = 255, f"lab: exception: {e!r}\n"
+            with open(lab + "/out/" + name + ".out", "w") as f:
+                f.write(out)
+            with open(lab + "/out/" + name + ".status.tmp", "w") as f:
+                f.write(str(status))
+            os.rename(lab + "/out/" + name + ".status.tmp", lab + "/out/" + name + ".status")
+        time.sleep(0.2)
+    os.unlink(lab + "/ready")
+
+
+def context_of(pid):
+    return machine.succeed(f"tr -d '\\0' < /proc/{pid}/attr/current").strip()
+
+
+def unit_context(unit):
+    pid = machine.succeed(f"systemctl show -p MainPID --value {unit}").strip()
+    assert pid not in ("", "0"), f"{unit} has no main process"
+    return context_of(pid)
+
+
+def wait_unit_context(unit, domain):
+    """Right after a (re)start the main PID can still be the forked child that
+    has not executed the daemon yet."""
+    for _ in range(60):
+        ctx = unit_context(unit)
+        if f":{domain}:" in ctx:
+            return ctx
+        time.sleep(1)
+    raise AssertionError(f"{unit} runs as {ctx}, expected {domain}")
+
+
+def label(path):
+    return machine.succeed(
+        f"getfattr -h --only-values -n security.selinux {path} 2>/dev/null | tr -d '\\0'"
+    ).strip()
+
+
+def label_audit(paths):
+    """restorecon in dry-run mode lists everything whose label differs from
+    what the file contexts say. Nothing should."""
+    out = machine.succeed(f"restorecon -R -n -v {paths} 2>/dev/null || true")
+    # a socket PID 1 creates for systemd-oomd before that runs
+    known = ("/run/systemd/io.systemd.ManagedOOM",)
+    differing = [
+        line for line in out.split("\n")
+        if line.startswith("Would relabel") and not any(k in line for k in known)
+    ]
+    assert not differing, "\n".join(differing[:20])
+
+
+def denials(exclude, exclude_pairs=()):
+    """AVC denials in the audit log whose source type is not in `exclude` and
+    whose (source type, target type) is not in `exclude_pairs`."""
+    out = machine.succeed("grep 'avc:  denied' /var/log/audit/audit.log || true")
+    found = []
+    # split on newlines only: auditd appends its enriched fields after a 0x1d
+    # byte, which str.splitlines() would treat as a line break
+    for line in out.split("\n"):
+        if "avc:  denied" not in line:
+            continue
+        m = re.search(r"scontext=([^ ']+)", line)
+        parts = m.group(1).split(":") if m else []
+        source = parts[2] if len(parts) > 2 else "?"
+        m = re.search(r"tcontext=([^ ']+)", line)
+        parts = m.group(1).split(":") if m else []
+        target = parts[2] if len(parts) > 2 else "?"
+        if source not in exclude and (source, target) not in exclude_pairs:
+            found.append(line)
+    return found
+
+
+# dhcpc_hook_t: permissive in Fedora's own policy. user_t: bob trying things a
+# confined user may not do is the point of that subtest. postgresql_t on
+# nix_store_t: the test has PostgreSQL, and systemd, try to run what a user built.
+KNOWN = dict(
+    exclude=["dhcpc_hook_t", "user_t"],
+    exclude_pairs=[("postgresql_t", "nix_store_t"), ("init_t", "nix_store_t")],
+)
+
+
+def psql_run_program(program):
+    """Shell command that has the PostgreSQL server run `program` (as the
+    database superuser) and prints what the program wrote."""
+    machine.succeed(
+        "cat > /tmp/stmt.sql <<'EOSQL'\n"
+        "CREATE TEMP TABLE t (line text);\n"
+        f"COPY t FROM PROGRAM '{program}';\n"
+        "SELECT line FROM t;\n"
+        "EOSQL\n"
+        "chmod 644 /tmp/stmt.sql"
+    )
+    return "su - postgres -s /bin/sh -c 'psql -q -v ON_ERROR_STOP=1 -At -f /tmp/stmt.sql'"
+
+
+def checks():
+    with subtest("enforcing, and PID 1 left kernel_t"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
+        machine.wait_until_succeeds("test \"$(systemctl is-system-running)\" = running", timeout=600)
+
+    with subtest("daemons run in the domains the upstream policy has for them"):
+        expected = {
+            "sshd": "sshd_t",
+            "nginx": "httpd_t",
+            "chronyd": "chronyd_t",
+            "cron": "crond_t",
+            "dbus-broker": "system_dbusd_t",
+            "systemd-journald": "syslogd_t",
+            "systemd-logind": "systemd_logind_t",
+            "systemd-udevd": "udev_t",
+            "nscd": "nscd_t",
+            "auditd": "auditd_t",
+        }
+        for unit, domain in expected.items():
+            ctx = unit_context(unit)
+            assert f":{domain}:" in ctx, f"{unit} runs as {ctx}, expected {domain}"
+        assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
+
+    with subtest("outside the store, everything carries the label the upstream contexts give it"):
+        label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
+
+    with subtest("labels: exact paths special, everything else the store default"):
+        sshd = machine.succeed("readlink -f /run/current-system/sw/bin/sshd").strip()
+        assert label(sshd) == "system_u:object_r:sshd_exec_t:s0", label(sshd)
+        assert label("/etc/shadow") == "system_u:object_r:shadow_t:s0"
+        assert label("$(readlink -f /run/wrappers/bin/sudo)") == "system_u:object_r:bin_t:s0"
+        # a path added to the store at run time is born with the store's label
+        assert label("/nix/store") == BORN, label("/nix/store")
+        new = machine.succeed("echo data > /tmp/f && nix-store --add /tmp/f").strip()
+        assert label(new) == BORN, label(new)
+        # ... and a path that merely looks like a privileged program gets nothing
+        fake = machine.succeed(
+            "mkdir -p /tmp/fake/bin && cp $(readlink -f /run/current-system/sw/bin/true) /tmp/fake/bin/sshd"
+            " && nix-store --add /tmp/fake"
+        ).strip()
+        assert label(fake + "/bin/sshd") == BORN, label(fake + "/bin/sshd")
+        machine.succeed("nix-store --verify --check-contents")
+        # the system's own closure is installed software
+        coreutils = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
+        assert label(coreutils) == "system_u:object_r:bin_t:s0", label(coreutils)
+
+    with subtest("logins get the context the policy maps the user to"):
+        machine.succeed(
+            "mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519"
+            " && cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys"
+            " && for u in alice bob; do mkdir -p /home/$u/.ssh"
+            " && cp /root/.ssh/id_ed25519.pub /home/$u/.ssh/authorized_keys"
+            " && chown -R $u:users /home/$u/.ssh && chmod 700 /home/$u/.ssh; done"
+        )
+        alice = machine.succeed(f"{SSH} alice@localhost \"tr -d '\\0' < /proc/self/attr/current\"").strip()
+        assert alice == "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023", alice
+        manager = machine.succeed("pgrep -u alice -x systemd").split()[0]
+        assert ":unconfined_t:" in context_of(manager), context_of(manager)
+        assert machine.succeed(f"{SSH} alice@localhost \"echo alice | sudo -S -p '' id -u\"").strip() == "0"
+        # the test's own shell is a service, not a login; what it creates below
+        # /root does not get the type a root login's shell would give it
+        print("authorized_keys as created by the test shell:", label("/root/.ssh/authorized_keys"))
+        machine.succeed("restorecon -R /root/.ssh")
+        assert label("/root/.ssh/authorized_keys") == "system_u:object_r:ssh_home_t:s0"
+        root = machine.succeed(f"{SSH} root@localhost \"tr -d '\\0' < /proc/self/attr/current\"").strip()
+        assert root == "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023", root
+        # handing one's own stdio to a transient unit, as nixos-rebuild did
+        # before systemd 261 (PID 1 receives and uses the session's descriptors)
+        out = machine.succeed(
+            f"{SSH} root@localhost 'systemd-run --wait --pipe --quiet /run/current-system/sw/bin/echo piped'"
+        )
+        assert out.strip() == "piped", out
+
+    with subtest("a setuid wrapper reaches the confined program across the nosuid store"):
+        assert "nosuid" in machine.succeed("findmnt -no OPTIONS /nix/store")
+        # Keep a session open in which passwd waits for input, and look at it from
+        # outside (the process goes away with its session).
+        machine.succeed(f"({SSH} alice@localhost 'sleep 60 | passwd' >/dev/null 2>&1 &) ; sleep 10")
+        pids = machine.succeed("pgrep -x passwd || true").split()
+        contexts = [context_of(p) for p in pids]
+        assert any(":passwd_t:" in c for c in contexts), contexts
+        machine.succeed("pkill -x passwd || true")
+        machine.succeed(
+            f"{SSH} alice@localhost \"printf 'alice\\nN3w-Passw0rd-xyz\\nN3w-Passw0rd-xyz\\n' | passwd\""
+        )
+        assert label("/etc/shadow") == "system_u:object_r:shadow_t:s0"
+
+    with subtest("a confined user is confined, and can still use the store"):
+        bob = machine.succeed(f"{SSH} bob@localhost \"tr -d '\\0' < /proc/self/attr/current\"").strip()
+        assert bob == "user_u:user_r:user_t:s0", bob
+        machine.succeed(f"{SSH} bob@localhost 'ls /nix/store >/dev/null && bash -c true'")
+        # ... including the Nix daemon, which has a domain of its own so that
+        # the policy can say who may talk to it
+        added = machine.succeed(f"{SSH} bob@localhost 'echo bobs-data > f && nix-store --add f'").strip()
+        assert label(added) == BORN, label(added)
+        wait_unit_context("nix-daemon", "nix_daemon_t")
+        machine.fail(f"{SSH} bob@localhost 'cat /etc/shadow'")
+        machine.fail(f"{SSH} bob@localhost 'sudo -n true'")
+        # His own service manager and session bus. These need the per-user file
+        # contexts that belong to a login mapping (file_contexts.homedirs names
+        # user_u for /home/bob and /run/user/1001); with the generic unconfined_u
+        # entries the policy refuses to let user_t create the bus socket.
+        assert label("/home/bob") == "user_u:object_r:user_home_dir_t:s0", label("/home/bob")
+        machine.succeed("loginctl enable-linger bob")
+        machine.wait_until_succeeds("test -S /run/user/1001/bus", timeout=300)
+        bus = label("/run/user/1001/bus")
+        assert bus == "user_u:object_r:session_dbusd_tmp_t:s0", bus
+        manager = machine.succeed("pgrep -u bob -x systemd").split()[0]
+        assert context_of(manager) == "user_u:user_r:user_t:s0", context_of(manager)
+        machine.succeed(f"{SSH} bob@localhost 'systemctl --user show-environment >/dev/null'")
+        status, out = machine.execute(f"{SSH} bob@localhost 'busctl --user list 2>&1 | tail -3'")
+        print(f"bob: busctl --user list -> {status}: {out}")
+
+    with subtest("what a user builds: who may run it"):
+        # a program that prints the context it runs in
+        machine.succeed(
+            "mkdir -p /tmp/u/bin && cat > /tmp/u/bin/whoami-selinux <<'EOS'\n"
+            "#!/bin/sh\n"
+            "/run/current-system/sw/bin/tr -d '\\000' < /proc/self/attr/current\n"
+            "echo\n"
+            "EOS\n"
+            "chmod -R a+rX /tmp/u && chmod a+x /tmp/u/bin/whoami-selinux"
+        )
+        tool = machine.succeed(f"{SSH} alice@localhost 'nix-store --add /tmp/u'").strip() + "/bin/whoami-selinux"
+        assert label(tool) == BORN, label(tool)
+        # whoever built it, a confined login user too (user_exec_content) ...
+        assert ":unconfined_t:" in machine.succeed(f"{SSH} alice@localhost {tool}")
+        assert ":user_t:" in machine.succeed(f"{SSH} bob@localhost {tool}")
+        # ... and the service manager when an administrator tells it to
+        run = "systemd-run --wait --quiet -p StandardOutput=file:/run/whoami.out"
+        if TWO_TIER:
+            # As on other distributions with a program in a home directory:
+            # PID 1 does not execute it itself, only installed software, which
+            # may then run it. (So a system program that lost its label fails
+            # to start instead of starting unconfined.)
+            machine.fail(f"{run} {tool}")
+        else:
+            machine.succeed(f"{run} {tool}")
+            out = machine.succeed("cat /run/whoami.out")
+            assert ":unconfined_service_t:" in out, out
+        machine.succeed(f"{run} /run/current-system/sw/bin/env {tool}")
+        out = machine.succeed("cat /run/whoami.out")
+        assert ":unconfined_service_t:" in out, out
+
+    with subtest("a planted copy and the store optimiser cannot strip a label"):
+        # `nix-store --optimise` replaces identical files by hard links to the one
+        # it meets first, and any user can add a byte-identical copy of a
+        # daemon's program under a name it reaches before the original. Then
+        # the program would be a link to the copy and carry the copy's label.
+        nginx = machine.succeed("systemctl cat nginx | grep -o '/nix/store/[^ ;\"]*bin/nginx' | head -1").strip()
+        nginx = machine.succeed(f"readlink -f {nginx}").strip()
+        assert label(nginx) == "system_u:object_r:httpd_exec_t:s0", label(nginx)
+        inode = machine.succeed(f"stat -c %i {nginx}").strip()
+        machine.succeed(
+            "cat > /tmp/plant <<'EOS'\n"
+            "#!/usr/bin/env bash\n"
+            "victim=$1; base=$(echo $victim | cut -d/ -f4)\n"
+            "for i in $(seq 1 80); do\n"
+            "  d=$(mktemp -d)/copy$i; mkdir $d; cp $victim $d/x\n"
+            "  p=$(nix-store --add $d)\n"
+            "  if [[ \"$(basename $p)\" < \"$base\" ]]; then echo $p/x; exit 0; fi\n"
+            "done\n"
+            "exit 1\n"
+            "EOS\n"
+            "chmod 755 /tmp/plant"
+        )
+        twin = machine.succeed(f"{SSH} alice@localhost /tmp/plant {nginx}").strip()
+        assert machine.succeed(f"stat -c %i {twin}").strip() != inode
+        machine.succeed("nix-store --optimise")
+        # the copy has become a link to the program, not the other way round
+        assert machine.succeed(f"stat -c %i {nginx}").strip() == inode
+        assert machine.succeed(f"stat -c %i {twin}").strip() == inode
+        assert label(nginx) == "system_u:object_r:httpd_exec_t:s0", label(nginx)
+        machine.succeed("systemctl restart nginx")
+        wait_unit_context("nginx", "httpd_t")
+        machine.succeed("nix-store --verify --check-contents")
+
+    with subtest("a console login goes through login(1) into the user's context"):
+        # a fresh prompt: boot messages may have scrolled the first one away
+        machine.succeed("systemctl restart getty@tty1")
+        machine.wait_until_tty_matches("1", "login: ")
+        machine.send_chars("alice\n")
+        machine.wait_until_tty_matches("1", "Password: ")
+        machine.send_chars("N3w-Passw0rd-xyz\n")
+        machine.wait_until_succeeds("pgrep -t tty1 -u alice -x bash", timeout=300)
+        shell = machine.succeed("pgrep -t tty1 -u alice -x bash").split()[0]
+        ctx = context_of(shell)
+        assert ctx == "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023", ctx
+        login = machine.succeed("pgrep -t tty1 -x login").split()[0]
+        assert ":local_login_t:" in context_of(login), context_of(login)
+        tty = label("/dev/tty1")
+        assert tty == "unconfined_u:object_r:user_tty_device_t:s0", tty
+        machine.send_chars("exit\n")
+        machine.wait_until_fails("pgrep -t tty1 -u alice -x bash", timeout=120)
+        # Let her user manager finish stopping: a switch started while it is
+        # half gone fails to reload her user units ("user activation failed").
+        machine.wait_until_fails("systemctl is-active --quiet user@1000.service", timeout=120)
+        machine.wait_until_fails("test -e /run/user/1000/bus", timeout=120)
+
+    with subtest("switching generations switches policy, booleans and labels"):
+        postgres = machine.succeed("ls -d /nix/store/*-postgresql-1*[0-9] | head -1").strip() + "/bin/postgres"
+        # only the other generation contains PostgreSQL, and that one has never
+        # been activated: nothing special, and with two tiers not even trusted
+        assert label(postgres) == BORN, label(postgres)
+        assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
+        # the way nixos-rebuild starts it: as a transient unit, by PID 1
+        rebuild = (
+            "systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER -E NIXOS_NO_CHECK --collect"
+            " --no-ask-password --quiet --service-type=exec --unit=nixos-rebuild-switch-to-configuration"
+            " --wait --verbose --output=cat"
+        )
+        stc = "/run/current-system/specialisation/gen2/bin/switch-to-configuration test"
+        if TWO_TIER:
+            # ... which, with two tiers, does not execute a program of a system
+            # that has never been activated (bin/switch-to-configuration is a
+            # file of the new system itself). nixos-rebuild has to start it
+            # through a launcher that is installed software.
+            machine.fail(f"{rebuild} {stc}")
+            machine.succeed(f"{rebuild} /run/current-system/sw/bin/env {stc}")
+        else:
+            machine.succeed(f"{rebuild} {stc}")
+        assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
+        assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("on")
+        machine.wait_for_unit("postgresql.service")
+        wait_unit_context("postgresql", "postgresql_t")
+        assert machine.succeed("su - postgres -s /bin/sh -c \"psql -Atc 'select 1+1'\"").strip() == "2"
+        psql_client = postgres.replace("/bin/postgres", "/bin/psql")
+        assert label(psql_client) == "system_u:object_r:bin_t:s0", label(psql_client)
+        # A confined daemon made to run a program (COPY ... TO PROGRAM is what an
+        # attacker with SQL access reaches for). Installed software: yes.
+        out = machine.succeed(psql_run_program("/run/current-system/sw/bin/echo installed"))
+        assert out.strip() == "installed", out
+        if TWO_TIER:
+            # What a user built: no.
+            machine.fail(psql_run_program(tool))
+        else:
+            # With one tier every store path is installed software, so this
+            # works, in the daemon's domain (the cost described in the notes).
+            out = machine.succeed(psql_run_program(tool))
+            assert ":postgresql_t:" in out, out
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
+        assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
+        assert label(sshd) == "system_u:object_r:sshd_exec_t:s0"
+
+    with subtest("no denials other than the known ones"):
+        unexpected = denials(**KNOWN)
+        assert not unexpected, "\n".join(unexpected[:20])
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        # for the record: what bob was denied
+        bobs = set()
+        for line in denials(exclude=[]):
+            if ":user_t:" in line.split("tcontext=")[0]:
+                perms = re.search(r"\{ ([^}]*)\}", line)
+                tctx = re.search(r"tcontext=([^ ']+)", line)
+                tcls = re.search(r"tclass=([a-z0-9_]+)", line)
+                bobs.add(
+                    f"{tctx.group(1).split(':')[2] if tctx else '?'}:{tcls.group(1) if tcls else '?'}"
+                    f" {{ {perms.group(1).strip() if perms else '?'} }}"
+                )
+        print("user_t was denied:", sorted(bobs))
+
+    with subtest("booting an older generation resets what the newer one labelled"):
+        # Leave the newer generation (gen2, with PostgreSQL) active, then boot. The
+        # VM's kernel command line still names the original system, exactly like
+        # the boot-loader entry of an older generation would.
+        machine.succeed("/run/current-system/specialisation/gen2/bin/switch-to-configuration test")
+        assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
+        machine.shutdown()
+        boot()
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert context_of(1) == "system_u:system_r:init_t:s0"
+        log = machine.succeed("journalctl -b -o cat -u selinux-label | grep selinux-apply-labels")
+        print(log)
+        stale = re.search(r"stale_reset=(\d+)", log)
+        assert stale and int(stale.group(1)) > 0, log
+        assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
+        assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
+        machine.fail("systemctl is-active postgresql.service")
+        machine.wait_until_succeeds("test \"$(systemctl is-system-running)\" = running", timeout=600)
+        for unit, domain in expected.items():
+            ctx = unit_context(unit)
+            assert f":{domain}:" in ctx, f"{unit} runs as {ctx}, expected {domain}"
+        unexpected = denials(**KNOWN)
+        assert not unexpected, "\n".join(unexpected[:20])
+
+    with subtest("a second boot has nothing to relabel"):
+        machine.shutdown()
+        boot()
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert context_of(1) == "system_u:system_r:init_t:s0"
+        log = machine.succeed("journalctl -b -o cat -u selinux-label | grep selinux-apply-labels")
+        assert "bulk_paths=0 " in log and "special_set=0 " in log and "links_checked=0 " in log, log
+        machine.wait_until_succeeds("test \"$(systemctl is-system-running)\" = running", timeout=600)
+        # Activation re-creates /bin/sh, /usr/bin/env and /etc on every boot,
+        # before any policy is loaded; they must have been labelled again.
+        # (Not /home, /root, /var: the test itself has been creating files there.)
+        label_audit("/bin /usr /etc /nix/var /boot")
+        # the audit log survives reboots: this covers both shutdowns as well
+        unexpected = denials(**KNOWN)
+        assert not unexpected, "\n".join(unexpected[:20])
+        print(log)
+
+
+prepare_disk()
+boot()
+
+if LAB:
+    serve(LAB)
+else:
+    checks()
+
+machine.shutdown()

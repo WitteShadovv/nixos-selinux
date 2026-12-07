@@ -1,0 +1,26 @@
+# v1 prototype, fully automatic first boot (system labels itself from the initrd).
+# Fedora targeted 45.28 unmodified + NixOS add-on module, uniform labelling, permissive.
+# Boot only:
+9 denials, 6 distinct (source,target,class) rules
+     4  dhcpc_hook_t                     var_run_t                        file             { getattr ioctl open read }
+          comm=".resolvconf-wra" path="/run/resolvconf/keys/static" dev="tmpfs"
+          comm=".resolvconf-wra" name="static" dev="tmpfs"
+     1  systemd_tmpfiles_t               systemd_tmpfiles_t               capability       { linux_immutable }
+          comm="systemd-tmpfile"
+     1  init_t                           auditd_log_t                     dir              { create }
+          comm="(auditd)" name="audit"
+     1  dhcpc_t                          dhcpc_hook_t                     process2         { nnp_transition }
+          comm="dhcpcd"
+     1  dhcpc_hook_t                     tmpfs_t                          filesystem       { getattr }
+          comm="rm" name="/" dev="tmpfs"
+     1  dhcpc_hook_t                     nscd_unit_file_t                 service          { start }
+          path="/etc/systemd/system/nscd.service"
+
+# Additional denials from: ssh logins (root, alice), systemd --user, su, sudo, ping,
+# nginx request, nix-build by alice via the daemon, user crontab + cron run,
+# restart of nginx/sshd/chronyd/cron, reload nginx:
+2 denials, 2 distinct (source,target,class) rules
+     1  dhcpc_t                          dhcpc_hook_t                     process2         { nnp_transition }
+          comm="dhcpcd"
+     1  dhcpc_hook_t                     tmpfs_t                          filesystem       { getattr }
+          comm="rm" name="/" dev="tmpfs"

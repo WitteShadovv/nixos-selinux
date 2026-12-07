@@ -1,0 +1,31 @@
+# Broad server-like system, Fedora targeted, uniform labelling, permissive, first boot.
+# Services added on top of the base set: NetworkManager, firewall, avahi, unbound, postfix,
+# CUPS, fail2ban, PostgreSQL, redis, memcached, rsyslog, atd, smartd.
+51 denials, 8 distinct (source,target,class) rules
+    26  postfix_master_t                 var_lib_t                        dir              { add_name write }
+          comm="master" name="pid" dev="vda"
+          comm="master" name="master.pid"
+          comm="master" name="data" dev="vda"
+     8  cupsd_t                          var_lib_t                        dir              { add_name create remove_name setattr write }
+          comm="cupsd" name="cups" dev="vda"
+          comm="cupsd" name="ppd"
+          comm="cupsd" name="ppd" dev="vda"
+     4  NetworkManager_t                 var_run_t                        file             { getattr ioctl open read }
+          comm=".resolvconf-wra" path="/run/resolvconf/keys/static" dev="tmpfs"
+          comm=".resolvconf-wra" name="static" dev="tmpfs"
+     4  postfix_master_t                 var_lib_t                        file             { create lock open read setattr write }
+          comm="master" name="master.pid"
+          comm="master" path="/var/lib/postfix/queue/pid/master.pid" dev="vda"
+          comm="master" name="master.pid" dev="vda"
+     4  cupsd_t                          var_lib_t                        file             { create rename setattr write }
+          comm="cupsd" name="subscriptions.conf.N"
+          comm="cupsd" path="/var/lib/cups/subscriptions.conf.N" dev="vda"
+          comm="cupsd" name="subscriptions.conf.N" dev="vda"
+     3  postfix_master_t                 var_lib_t                        sock_file        { create setattr write }
+          comm="master" name="anvil"
+          comm="master" name="anvil" dev="vda"
+          comm="master" name="pickup" dev="vda"
+     1  init_t                           avahi_conf_t                     dir              { add_name }
+          comm="(avahi-daemon)" name="services"
+     1  cupsd_t                          var_spool_t                      dir              { setattr }
+          comm="cupsd" name="cups" dev="vda"

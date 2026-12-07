@@ -1,0 +1,10 @@
+machine # [   32.217815] selinux-label-start[201]: selinux-apply-labels: store_paths=548 bulk_paths=548 bulk_files=39160 specials=8100 special_set=8098 special_missing=0 stale_reset=0 hardlink_conflicts=0 seconds=16.9
+machine # [   38.311149] audit: type=1404 audit(1796601083.976:91): enforcing=1 old_enforcing=0 auid=4294967295 ses=4294967295 enabled=1 old-enabled=1 lsm=selinux res=1
+machine # [   39.349969] systemd[1]: Successfully loaded SELinux policy in 1.041239s.
+machine # [   39.909364] systemd[1]: Relabeled /dev/, /dev/shm/, /run/, and additional files in 122.450ms.
+machine # [   70.672470] systemd[1]: Startup finished in 4.207s (kernel) + 34.030s (initrd) + 32.433s (userspace) = 1min 10.671s.
+machine # [   18.440539] selinux-label-start[197]: selinux-apply-labels: store_paths=550 bulk_paths=0 bulk_files=0 specials=8100 special_set=0 special_missing=0 stale_reset=0 hardlink_conflicts=0 seconds=2.2
+machine # [   22.987551] audit: type=1404 audit(1796601416.657:91): enforcing=1 old_enforcing=0 auid=4294967295 ses=4294967295 enabled=1 old-enabled=1 lsm=selinux res=1
+machine # [   24.276446] systemd[1]: Successfully loaded SELinux policy in 1.292325s.
+machine # [   24.710792] systemd[1]: Relabeled /dev/, /dev/shm/, /run/, and additional files in 129.889ms.
+machine # [   51.339951] systemd[1]: Startup finished in 4.245s (kernel) + 18.653s (initrd) + 28.363s (userspace) = 51.261s.

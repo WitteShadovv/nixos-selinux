@@ -1,0 +1,1151 @@
+# Research log: SELinux on NixOS
+
+Chronological record of what was looked at, tried, and learned. Newest entries at the bottom.
+Entries are marked **[verified]** when I observed the thing myself in this session (command
+output, source read, test run) and **[unverified]** when it is recall, inference, or something
+a third party claims.
+
+## Goal (from the user)
+
+- Find out how SELinux could be done properly on NixOS.
+- Look at existing attempts (e.g. https://github.com/Naxdy/SENix); a lot is probably missing.
+- Ideal: `enable = true` like on other distros, **reuse the policies/profiles that already
+  exist** (refpolicy, Fedora), and if they need changes for NixOS, make those changes
+  **automatically**.
+- Write down what was tried and the ideas, so nothing is lost.
+
+## Environment this research runs in
+
+**[verified]** 2026-12-06:
+
+- Host: NixOS 26.11 (Zokor), nixpkgs rev `dd3cfcafd3168dacca0c76edcb40f60247041ade`,
+  kernel 6.18.66, Nix 2.35.6.
+- 2 cores, 3.7 GiB RAM, 69 GiB free disk.
+- No `/dev/kvm` (no vmx/svm flags) -> any VM test runs under QEMU TCG, i.e. slow.
+- I am an unprivileged user (`uid=1000`), not in `trusted-users`. Flakes enabled.
+  Substituter: cache.nixos.org only.
+- Running kernel config: `CONFIG_SECURITY_SELINUX=y`, `..._BOOTPARAM=y`, `..._DEVELOP=y`,
+  `CONFIG_AUDIT=y`, `CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,ipe,bpf"`.
+  Booted with `lsm=landlock,yama,bpf`, so SELinux is compiled in but not active.
+  => The stock NixOS kernel needs **no rebuild** for SELinux, only a kernel parameter.
+- Network access to github.com and cache.nixos.org works.
+
+## Log
+
+### 1. First read of SENix (Naxdy/SENix @ 1f046a4, 2026-12-01)
+
+**[verified]** by reading `README.md`, `AGENTS.md`, `nixos/default.nix`, `nixos/build.nix`,
+`nixos/modules/{custom,targeted}/**`. Cloned to `prior-art/SENix`.
+
+What it does:
+
+- `security.selinux.enable`, policy built at Nix build time from refpolicy, exposed via
+  `environment.etc."selinux/targeted"`. Default mode is **permissive**; README says the user
+  is expected to go through `audit2allow` themselves before switching to enforcing.
+- Labels are **not** stored on disk. A bespoke FUSE filesystem (`metafs`, Rust, "98% LLM code,
+  performance not benchmarked" per its README) is mounted over `/nix/store` from the initrd and
+  keeps `security.selinux` xattrs in an in-memory map, with synthetic per-path inode numbers so
+  that hard-linked store files can carry different labels.
+  - Consequence 1: the whole store is relabelled **on every boot**.
+  - Consequence 2: needs FUSE passthrough plus a kernel patch (`fuse-passthrough-fadvise`,
+    upstream in 7.4) -> kernel rebuild on current NixOS.
+  - Consequence 3: inotify does not work on FUSE, so `restorecond` cannot watch the store; a
+    Nix `post-build-hook` relabels built paths instead (does not fire for substituted paths).
+- refpolicy is **transcribed into NixOS module options** by a tool (`sepol2nix`), 444 generated
+  files under `nixos/modules/base`. NixOS adaptations are **hand-written** per module under
+  `nixos/modules/targeted` (~1.9k lines). File contexts are written per concrete store path
+  (`@systemd@/lib/systemd/systemd-logind` -> expanded to the escaped store path), so the policy
+  derivation depends on the system closure, which creates eval cycles they break with an
+  `exclusions` option and a placeholder-hash hack for the policy's own path.
+- Policy is loaded in the initrd by a custom `selinux-init` unit; PID1 only becomes `init_t`
+  after switch-root.
+- Rebuilds systemd/pam/openssh/... with SELinux via an overlay.
+
+What its hand-written modules reveal about NixOS-vs-FHS friction (each is a thing a generic
+solution has to handle *systematically*):
+
+| Friction | Where SENix handles it by hand |
+|---|---|
+| File contexts assume `/usr/bin/x`; NixOS has `/nix/store/<hash>-pkg/bin/x` | every `fileContext.rules` block, one per module |
+| `/nix/store` is mounted `nosuid` -> exec transitions need `process2 nosuid_transition` | `corecommands.nix`, `authlogin.nix`, `init.nix`, `systemd.nix` |
+| `/etc/*` are symlinks into the store -> domains need `lnk_file read` on types upstream never expected to be symlinks | `selinuxutil.nix`, `init.nix` |
+| NixOS-only paths: `/run/current-system`, `/run/booted-system`, `/run/wrappers`, `/nix/var`, `/lib64` | `kernel/files.nix` |
+| Files created by activation before the policy is loaded end up mislabelled | `kernel/files.nix` comments, `logging.nix` |
+| Single-file store paths (`/nix/store/<hash>-foo.conf`) match no FHS rule | `kernel/files.nix` (`/nix/store/[^/]+` -> `usr_t`) |
+| tmpfiles manages far more of the tree on NixOS | `systemd_tmpfiles_manage_all` boolean |
+
+Gap versus the stated goal: nothing is automatic. The path translation, the nosuid grants and
+the symlink grants are all per-module manual work, and the result is still permissive-only.
+
+### 2. What nixpkgs already has (rev dd3cfca)
+
+**[verified]** by reading the nixpkgs source in the store and `nix build --dry-run`:
+
+- Userspace at 3.11: `libselinux`, `libsepol`, `libsemanage`, `policycoreutils`, `checkpolicy`,
+  `semodule-utils`, `selinux-python`, `selinux-sandbox`, `setools` 4.7.1, and
+  `selinux-refpolicy` 2.20250923 (built with `DISTRO=nixos SYSTEMD=y UBAC=y`). Grouped as
+  `selinuxPackages`.
+- `security.lsm` NixOS option exists (builds the `lsm=` kernel parameter).
+- **No** `security.selinux` NixOS module, no NixOS test mentioning SELinux.
+- Optional SELinux build flags, all default off: `systemd` (`withSelinux`), `linux-pam`
+  (`withSelinux`), `openssh` (`withSelinux`), `coreutils` (`selinuxSupport`).
+  `dbus` hardcodes `-Dselinux=disabled`. `util-linux`, `shadow`, `sudo`, `procps`,
+  `dbus-broker`, `cronie`, `polkit` have no flag at all.
+- Binary cache: `systemd.override { withSelinux = true; }`
+  (`/nix/store/04w6wjlp...-systemd-262.2`, references `libselinux-3.11`) **is in
+  cache.nixos.org**, signed. So is SELinux-enabled openssh and all the userspace tools.
+  `linux-pam.override { withSelinux = true; }` needs one local build.
+  `coreutils.override { selinuxSupport = true; }` fails to evaluate
+  (`called with unexpected argument 'nativeBuildInputs'`, a bootstrap `fetchurlBoot` issue).
+
+### 3. Primary-source checks (systemd, libselinux, Nix, NixOS boot)
+
+All **[verified]** by reading the exact sources nixpkgs dd3cfca builds from
+(`nix build nixpkgs#<pkg>.src`), unless marked otherwise.
+
+**NixOS 26.11 boot order** (`nixos/modules/system/boot/stage-2-init.sh`, `systemd/initrd.nix`):
+
+- The scripted initrd is gone ("Scripted initrd has been removed"); stage 1 is always systemd.
+- `initrd-nixos-activation.service` runs `chroot /sysroot $closure/prepare-root`, which
+  (a) bind-mounts `/nix/store` with `boot.nixStoreMountOpts` (default
+  `x-initrd.mount ro nodev nosuid`), (b) runs the activation script, (c) creates
+  `/run/booted-system`. Only then `systemctl switch-root`.
+- => Everything activation creates (`/etc` links, `/etc/passwd`, `/run/current-system`,
+  `/run/wrappers`) exists **before** any policy is loaded, i.e. is born unlabelled.
+- There is also an opt-in bashless `system.nixos-init` (requires `system.etc.overlay` and
+  userborn/sysusers). Not the default; noted as a second integration target.
+
+**systemd 262.2** (`src/core/selinux-setup.c`, `src/shared/mount-setup.c`):
+
+- In the initrd, policy load is skipped unless `/etc/selinux` exists there.
+- On the real root PID1 calls `selinux_init_load_policy()`, then computes its own context via
+  `mac_selinux_get_create_label_from_exe(SYSTEMD_BINARY_PATH)` and `setcon_raw()`s into it.
+  `SYSTEMD_BINARY_PATH` is a store path on NixOS, so **the label on the systemd binary in
+  the store decides whether PID1 becomes `init_t`**. Labels must be on disk before stage 2.
+- After a policy load it relabels `/dev`, `/dev/shm`, `/run` and every path listed in
+  `/run/systemd/relabel-extra.d/*.relabel`. That is the hook for fixing up what
+  activation created pre-policy (e.g. `/etc`).
+
+**libselinux 3.11** (`src/label_file.c`):
+
+- Lookup: specs live in a tree keyed by leading path components (depth 3). In the deepest
+  node a *literal* spec wins outright; otherwise regex specs are tried last-in-file-first,
+  walking up to parents, and the regex that is **latest in file order** wins.
+- `file_contexts.subs` / `.subs_dist`: literal prefix aliasing, linear scan, later lines
+  win; local subs are applied first, then dist subs to the result (max. one of each).
+- Consequence: rewriting upstream regexes to `/nix/store/[^/]+/...` would put thousands of
+  regexes into a single tree node (slow bulk relabel) and turns upstream literal specs
+  (absolute precedence) into ordinary regexes. **Translating the path and looking it up in
+  the unmodified upstream `file_contexts` keeps upstream precedence exactly.**
+
+**Upstream is growing the exact primitive we need.** Fedora's current
+`config/file_contexts.subs_dist` uses wildcard sources such as `/etc/extensions/* /`, and
+SELinuxProject/selinux commit `3340da2` ("libselinux: allow a '*' wildcard in
+file_contexts.subs_dist/.subs", Stephen Smalley, 2026-09-03) implements them: a `*` matches
+exactly one path component; a trailing `*` only applies when something follows it.
+Not in 3.11 (checked the source); patch saved, 254 lines. With it,
+
+    /nix/store/*      /usr
+    /nix/store/*/etc  /etc
+
+in `file_contexts.subs` would make `restorecon`, `setfiles`, `matchpathcon`, systemd etc. all
+treat `/nix/store/<hash>-openssh/bin/sshd` as `/usr/bin/sshd`. (Must be the *local* subs
+file so that Fedora's dist subs such as `/usr/sbin -> /usr/bin` still apply afterwards.)
+
+**Nix 2.35.6** (`src/libstore/posix-fs-canonicalise.cc`, `local-settings.hh`,
+`linux-derivation-builder.cc`, `optimise-store.cc`):
+
+- Registration strips all xattrs from store paths *except* `ignored-acls`, default
+  `security.selinux system.nfs4_acl security.csm`. On-disk SELinux labels survive Nix.
+- Builders are seccomp-denied every `*xattr` syscall (ENOTSUP): a build cannot label its
+  own output.
+- The optimiser hard-links identical regular files with no regard to labels. One inode =
+  one label, so hard links are the real hazard for any path-dependent labelling.
+
+**Policy sources** (refpolicy 2.20250923; fedora-selinux/selinux-policy 2f55041 = 45.28):
+
+- Neither mentions Nix/NixOS. `DISTRO=nixos` in the nixpkgs refpolicy package is a no-op.
+- Generic services: Fedora `init_t` --exec `bin_t`--> `unconfined_service_t`
+  (`unconfined_server_domtrans(init_t)`); refpolicy --> `initrc_t`
+  (`corecmd_bin_domtrans(init_t, initrc_t)`). Either way **the executable must be `bin_t`**.
+- Fedora grants *every* domain read access to `base_ro_file_type`
+  (`etc_t usr_t bin_t shell_exec_t lib_t textrel_shlib_t src_t boot_t ...`) plus search and
+  symlink-read on `base_file_type` (`var_run_t root_t var_t ...`). refpolicy's `domain`
+  only gets shared-library access. Fedora's base rules already match "the store is public,
+  read-only content"; refpolicy would need equivalent rules added.
+- Fedora >= 42 merged `/usr/sbin` into `/usr/bin` (all fc entries say `/usr/bin/x`, with
+  `/usr/sbin /usr/bin` in subs_dist). Nix packages are also effectively sbin-merged.
+  refpolicy still has many `/usr/sbin/x` entries, so it needs the same conversion
+  applied automatically.
+- Fedora's Makefile does `CHECKMODULE += -M` without `override`, so tool paths must be passed
+  via the environment (make command-line assignments silently drop `-M`). Found by failing.
+
+### 4. Design ideas so far (not yet tested)
+
+1. **A store path is a little `/usr`.** `P/bin/x` is looked up as `/usr/bin/x`, `P/etc/y` as
+   `/etc/y`, using unmodified upstream `file_contexts`. Zero per-package policy work, and any
+   third-party module with ordinary FHS paths in its `.fc` just works.
+2. **NixOS already knows the FHS name of the non-FHS-shaped paths**:
+   `environment.etc."ssh/sshd_config".source` *is* `/etc/ssh/sshd_config`;
+   `systemd.units."sshd.service".unit` *is* `/usr/lib/systemd/system/sshd.service`.
+   Generate those equivalences from the module system instead of hand-writing them.
+3. **Compute labels at build time, apply at activation/boot.** The closure is known when the
+   system is built, so a derivation can emit a manifest of the (few) files needing a
+   non-default label. Applying it is O(manifest), idempotent, and works before the policy is
+   loaded (plain `lsetxattr`), so it can run from the initrd and covers rollback.
+4. **Keep the policy derivation independent of the closure** (unlike SENix, whose policy
+   embeds concrete store paths and must be rebuilt for any package bump).
+5. **Uniform default type for generic store content** vs. faithful `bin_t`/`lib_t`/`usr_t`:
+   a single default (e.g. `bin_t`) is hard-link-safe, is inherited automatically by every
+   new store path the moment Nix creates it, and makes generic services transition
+   correctly even for single-file `writeShellScript` paths. To be decided with data.
+6. `nosuid` on the store blocks/skips domain transitions unless `process2 nosuid_transition`
+   is allowed. Either drop `nosuid` under SELinux or add the permission mechanically for
+   every existing `process transition` rule.
+
+### 5. Experiment 01: build Fedora's targeted policy, unmodified, with the nixpkgs toolchain
+
+Script: `experiments/01-build-fedora-policy-by-hand.sh`. **[verified]** it produces
+`policy.35` (3.8 MB), `file_contexts` (409 KB, 6.6k specs) and the module store.
+
+- Compiling base + ~450 modules: **~50 s** on this 2-core box. Linking (`semodule`): **17 s**.
+  So policy iteration is cheap; my fear that it would take many minutes was wrong.
+- Pitfalls found by failing, each now handled in the script:
+  1. tool paths via environment, not make arguments (drops `-M` otherwise);
+  2. Fedora's policy is **not self-contained**: base calls `container_spc_stream_connect()`
+     from `containers/container-selinux` (Fedora's spec untars it as `Source4`);
+  3. libsemanage needs `[setfiles]`, `[sefcontext_compile]`, `[load_policy]` sections
+     pointing at store paths (defaults are `/sbin/...`);
+  4. `semodule` wants to chown -> run under `fakeroot`;
+  5. `Error obtaining file context handle` during linking is benign: libsemanage tries to
+     open the *build host's* file contexts to relabel its own output
+     (`semanage_store.c` -> `selinux_restorecon_default_handle()`).
+  6. Fedora's spec installs `config/file_contexts.subs_dist` by hand; `make load` does not.
+
+### 6. Experiment 02: label a real NixOS closure by path translation
+
+Tool: `prototype/tools/compute-labels.py` (ctypes into the real `libselinux.so.1`, so the
+answers come from the same code `restorecon` uses). Input: the closure of
+`nixosConfigurations.baseline` (506 store paths, 1.23 GB, 138,412 entries; sshd, nginx,
+chrony, cron, sudo) and Fedora's **unmodified** `file_contexts`. **[verified]**
+
+- Runtime: **3.1 s** for all 138k entries (Python; 131k distinct lookups).
+- Result: 123 distinct types assigned with zero manual work, including every entrypoint
+  that matters: `sshd_exec_t` (openssh/bin/sshd), `httpd_exec_t` (nginx), `chronyd_exec_t`,
+  `crond_exec_t`, `dbusd_exec_t` (dbus-broker, dbus-daemon), `passwd_exec_t`, `su_exec_t`,
+  `sudo_exec_t`, `chkpwd_exec_t` (unix_chkpwd), `login_exec_t`, `getty_exec_t`,
+  `mount_exec_t`, `kmod_exec_t`, `syslogd_exec_t` (systemd-journald),
+  `systemd_logind_exec_t`, `init_exec_t` (systemd), `shell_exec_t` (bash), kernel modules
+  as `modules_object_t`, ~40 systemd helper/generator types.
+  This is what SENix transcribes by hand, module by module.
+- `chkpwd_exec_t` etc. only match because Fedora >= 42 is sbin-merged like Nix packages.
+- Distribution (faithful): `usr_t` 109.5k, `lib_t` 10.0k, `modules_object_t` 8.6k,
+  `locale_t` 5.3k, `bin_t` 3.3k, `man_t` 0.9k, `etc_t` 0.3k, everything else < 100 each.
+- Uniform mode (collapse `bin_t lib_t usr_t etc_t` into one default): 89% of entries are
+  default; 15.2k non-default, of which 14.8k are kernel modules/locale/man (compressible
+  to a handful of subtree rules). The genuinely special set is a few hundred files.
+
+Things the plain "P = /usr" translation does *not* get right (expected, need the
+NixOS-knows-the-FHS-name equivalences):
+
+- NixOS unit files `/nix/store/<h>-unit-foo.service/foo.service` -> `usr_t`, should be the
+  unit type of `/usr/lib/systemd/system/foo.service`.
+- `<toplevel>/init` is a **copy** of the systemd binary
+  (`cp "$systemd/lib/systemd/systemd" $out/init`, `top-level.nix`) -> must be `init_exec_t`.
+- single-file store paths (92 in this closure, 2 executable) have no FHS shape at all.
+
+Wrappers (`X` -> `.X-wrapped`): only 12 in this closure and only one (`mandb`) wraps a
+confined program. But **[verified in Fedora's source]** there is a subtler trap:
+`type_transition initrc_domain <exec_t>:process <domain>` exists only for `initrc_domain`
+(= `init_t`, `initrc_t`, ...). A `bin_t` script started by systemd runs as
+`unconfined_service_t`, which is *not* in that attribute, so a NixOS
+`unit-script-foo-start` or shell wrapper would silently leave the daemon it execs
+unconfined. Labelling such scripts `initrc_exec_t` ("init script", which is what they are)
+sends them through `initrc_t`, which does transition onward. NixOS can enumerate them
+(`systemd.services.*.jobScripts`, `Exec*=` lines).
+
+Hard-link conflicts, measured by grouping the closure's 84,135 regular files by content
+(what a fully optimised store would link):
+
+| mode | distinct contents | contents wanting >1 type |
+|---|---|---|
+| faithful | 81,873 | 68 (64x `lib_t` vs `usr_t`, plus `init_exec_t` vs `usr_t` = the init copy) |
+| uniform  | 81,873 | 4 |
+
+So conflicts are rare here even in faithful mode (0.08%), but they are real, they would
+grow with desktop closures, and in faithful mode `restorecon` would flip-flop them.
+
+### 7. The prior-art survey came back and changed the picture
+
+Raw report: `notes/prior-art-nix-raw.md` (subagent; its own claims are marked
+VERIFIED/UNVERIFIED there). What follows is what **I re-checked myself**:
+
+- **[verified]** nixpkgs *master* has `nixos/tests/selinux/default.nix` (maintainer
+  tomfitzhenry): 83-line custom policy, empty `file_contexts`, unlabelled store, confinement
+  only via `SELinuxContext=`; policy is put into the initrd so systemd loads it in stage 1.
+  It uses `systemd.override { withSelinux = true; }` and the same for openssh, which is why
+  both are in the binary cache. Mechanism test only; no policy reuse.
+- **[verified]** SELinux userspace **3.12** (tag `v3.12`, 2026-12-02; nixpkgs has 3.11):
+  - wildcard `*` in `file_contexts.subs` (the commit from section 3);
+  - `SELINUXFALLBACKDIRS "/usr/lib/selinux/"`: config, policy and contexts are looked up
+    under `/etc/selinux` first, then a build-time-configurable fallback directory;
+  - libsemanage `ro-store-root`: extra **read-only module store roots**, with a local
+    `store-root` on top (a local module shadows a vendor one; `semodule -r` on a vendor
+    module is refused, `-d` disables it);
+  - `setfiles -j`: skip files with multiple hard links.
+  The last three are built for immutable systems. For NixOS they would allow "declarative
+  base policy in the Nix store + the normal admin tools (`semanage`, `setsebool -P`,
+  `semodule -i`) on a small mutable overlay".
+- **[verified by reading its docs and policy]** `alisonjenkins/nix-selinux` (single commit,
+  2026-11-30; README: "prototype, proven in VM tests only ... not been tried on a real
+  machine") is the closest existing design to what I was converging on:
+  - real xattrs set from outside Nix; per-store-path marker xattr `trusted.nixos-selinux`;
+  - **generic types by regex, privileged types only by exact hashed path** (answers the
+    RFC 41 objection that pattern-assigned entrypoint labels can be forged by anyone who can
+    build a store path with the right layout);
+  - FHS lookup of refpolicy's own file contexts (`selabel_lookup -k /usr/<rel>`), but only
+    for executables of an explicit package list (`fhsLabelledPackages`: systemd and dbus by
+    default, "128 programs");
+  - everything else runs in `initrc_t`, **made unconfined**; "confinement is opt-in per
+    service". Even `login` and `sshd` run there unless opted in, so `initrc_t` is also
+    exempted from SELinux user/role-change constraints;
+  - 504 lines of hand-written `nixos.te` for refpolicy: blanket
+    `allow domain domain:process2 nosuid_transition`, every domain reads
+    `nix_store_t`/`etc_t`/`usr_t` and several symlink types, plus many systemd rules
+    refpolicy lacks ("behaviour of systemd releases newer than the policy");
+  - exact rules are appended to the policy's `file_contexts`, so the policy derivation
+    depends on the closure;
+  - policy loaded in the initrd by its own tool before activation;
+  - hard links: mitigated reactively (re-apply exact rules, a systemd path unit watching
+    every exact-rule file, `SELinuxContext=` pinning so a lost label fails closed).
+
+**Consequence for this research.** The mechanics (on-disk xattrs, exact paths, initrd
+labelling) are no longer the open question; two independent people got there. What nobody
+has is the thing the user actually asked for: *enable it and get the upstream confinement of
+ordinary daemons, with adaptations derived automatically*. Every existing project either
+hand-ports policy per module (SENix), or confines opt-in on top of an unconfined default
+(nix-selinux, nixpkgs test). The hypothesis worth testing is therefore:
+
+> Fedora's policy (not refpolicy) + FHS lookup for the **whole** closure + the equivalences
+> the module system already knows = upstream confinement for free, with only a small,
+> generic NixOS module.
+
+Fedora rather than refpolicy because (a) its `domain` base rules already treat
+`usr_t/bin_t/lib_t/etc_t` as readable by everyone, (b) it is sbin-merged like Nix
+packages, (c) it tracks current systemd.
+
+**The forgery objection applied to my own ideas:**
+
+- A build-time manifest of exact paths, computed from the administrator's system closure,
+  is not forgeable. Good.
+- The wildcard substitution `/nix/store/* /usr` used at *run time* (e.g. `restorecon -R`
+  on arbitrary store paths) **is** forgeable: any `…/bin/passwd` would become
+  `passwd_exec_t`. So that mechanism is only acceptable for build-time lookups over trusted
+  paths, never as a blanket runtime rule. I had been leaning toward it; corrected.
+- Open hardening idea: two-tier trust. Paths in an activated system closure get system
+  types; everything else Nix creates gets an "untrusted store content" type that confined
+  daemons may read but not execute.
+
+### 8. Hard links, properly (read from the Nix source)
+
+**[verified]** `optimise-store.cc`, `local-store.cc`, `gc.cc` in Nix 2.35.6:
+
+- No size threshold: **all empty files in an optimised store are one inode** (per exec bit).
+- A file is skipped only if `st_nlink > 1` and its inode is already in `.links`
+  (`loadInodeHash()` takes every entry of `.links`, whatever its name).
+- Otherwise it is replaced by a hard link to `.links/<hash>`; its own xattrs are gone.
+- `nix-store --verify --check-contents` requires every `.links` entry to be *named* by its
+  content hash.
+
+Consequences:
+
+1. Setting a special label on a shared inode leaks it to every other path with that content.
+   Harmless for a real program (identical bytes are the same program). Harmful for trivial
+   content: an empty `file_contexts.local` labelled `file_context_t` would relabel every
+   empty file in the store.
+2. Giving the special file a private inode avoids the leak, but the next full
+   `nix-store --optimise` links it back to the generic inode and the label is lost.
+   (`auto-optimise-store` alone only touches newly added paths, so it does not undo it.)
+3. Idea tried and **rejected**: add a second `.links` entry pointing at the private inode so
+   the optimiser considers it "already linked". It would work against the optimiser but
+   `--verify --check-contents` reports such an entry as "link was modified" and `--repair`
+   deletes it.
+4. The structural fix is in Nix: do not hard-link two files whose `security.selinux`
+   differs (about ten lines in `optimisePath_`; Nix already special-cases that xattr in
+   `ignored-acls`). Proposal to write up; not built or tested here.
+5. Until then: put *entrypoint* types on the shared inode (robust against the optimiser, no
+   harmful leak), and do not use restrictive *data* types for store content at all, since
+   the store is public anyway. Unit-file types are the awkward middle case.
+
+### 9. Experiment 03: boot it (QEMU without KVM, ext4 root with the store on it)
+
+Harness: `prototype/flake.nix` (`labs.*`), `prototype/tests/lab.py`,
+`experiments/lab/{start-lab.sh,vmrun,avc-summary.py}`. The VM's root is an ext4 image
+built by `nixos/lib/make-ext4-fs.nix` (no VM needed to build it), so the store is on an
+ordinary writable filesystem and nothing is labelled before first boot. Boot to
+multi-user takes 55-75 s even under TCG, so iteration is cheap.
+
+**Run 1 (v0, labels applied by hand because of a bug of mine).** **[verified]**
+
+- Stock NixOS kernel + `lsm=selinux,...` initialises SELinux; the real root's systemd
+  (`+SELINUX`) loads Fedora's policy from `/etc/selinux` ("Successfully loaded SELinux
+  policy"). With an unlabelled store PID 1 stays `kernel_t`, as predicted from the source.
+- After applying the build-time manifest and running stock `setfiles` on the rest, and
+  rebooting: **PID 1 `init_t`; sshd `sshd_t`, nginx `httpd_t`, chronyd `chronyd_t`, cron
+  `crond_t`, dbus-broker `system_dbusd_t`, journald `syslogd_t`, logind
+  `systemd_logind_t`, udev `udev_t`, dhcpcd `dhcpc_t`, getty `getty_t`, auditd `auditd_t`,
+  systemd-oomd `systemd_oomd_t`.** No per-package policy work of any kind.
+- Stock `setfiles` with the unmodified contexts labels the mutable tree correctly:
+  `/etc/shadow` `shadow_t`, `/etc/passwd` `passwd_file_t`, host keys `sshd_key_t`,
+  `/root` `admin_home_t`, `/home/alice` `user_home_dir_t`, `/etc/machine-id` `machineid_t`.
+- Permissive denials for a whole boot: **42, in 24 rules**
+  (`experiments/results/01-*`). They are not per-package noise; they fall into causes:
+
+| # | Cause | Example denial | Systematic fix |
+|---|---|---|---|
+| 1 | uniform labelling makes shared libraries `bin_t` | `systemd_logind_t bin_t:file { execute map }` | one rule: every domain may map the store type (upstream already says so for `lib_t`) |
+| 2 | NixOS runs `nsncd` as its nscd, so it is `unconfined_service_t` and every NSS client is denied | `sshd_t unconfined_service_t:unix_stream_socket connectto` | one equivalence: `nsncd` *is* `/usr/bin/nscd` |
+| 3 | `NoNewPrivileges=` in NixOS units | `init_t chronyd_t:process2 nnp_transition` | one rule |
+| 4 | `/etc/x` is a symlink carrying the specific type of `x` | `syslogd_t selinux_config_t:lnk_file read` | one line in `file_contexts.local` |
+| 5 | data types in the store restrict readers for no benefit | `dhcpc_hook_t dhcp_etc_t:file read` | uniform mode keeps only functional types |
+| 6 | NixOS-only paths | `init_t var_lib_t:sock_file create` (nix-daemon socket) | NixOS file contexts |
+| 7 | upstream units live in `$systemd/example/systemd/system` | `systemd_logind_t bin_t:service start` | one equivalence |
+| 8 | tmpfs mounted below `/run` after policy load is `tmpfs_t` | `sshd_t tmpfs_t:file execute` (`/run/wrappers/.../unix_chkpwd`) | label the mount root (`rootcontext=`) |
+| 9 | no `pam_selinux` | `systemd --user` runs as `init_t` | PAM wiring as on Fedora |
+| 10 | genuinely different behaviour of a NixOS service | dhcpcd hook, auditd `LogsDirectory=`, tmpfiles immutable flag | a few lines contributed by that NixOS module |
+
+Other things observed in run 1:
+
+- A store path built through the daemon (as root and as an unprivileged user) is **born
+  `bin_t`**, inherited from `/nix/store`. No relabel hook needed for the default label.
+- nix-daemon and builders run in `unconfined_service_t`, i.e. what Fedora does with any
+  service it has no policy for.
+- With a policy loaded, reading `security.selinux` of a never-labelled file returns a
+  synthesized `...:unlabeled_t` instead of ENODATA. The applier must treat both as
+  "not labelled yet" (bug found and fixed).
+- The initrd unit must test `-L`, not `-x`, on `$closure/selinux/apply-labels`: it is a
+  symlink with an absolute target that only resolves inside the chroot (bug found, fixed).
+
+**Run 2 (v1: causes 1-9 fixed generically; the system labels itself).** **[verified]**
+
+- First boot, unattended: initrd unit labels 547 store paths (39,157 default + 8,098
+  special) in 17 s (Python, under TCG), one-off `setfiles` of the rest 0.3 s, policy load
+  1.6 s, systemd relabels `/run` "and additional files". Multi-user after ~75 s.
+- `nsncd` now `nscd_t`. SSH logins are `unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023`
+  (identical to Fedora); `systemd --user` runs in the user's domain.
+- Denials for the boot: **9, in 6 rules.** Denials added by ssh logins, user sessions, su,
+  sudo, ping, an nginx request, a user's `nix-build`, crontab + cron run, service
+  restarts/reloads: **2, both repeats** (`experiments/results/02-*`).
+- All six remaining rules are cause 10 or NNP-below-a-unit. Three of them have source
+  `dhcpc_hook_t`, which **Fedora's own policy declares permissive**
+  (`sysnetwork.te:319`), so they are not enforced on Fedora either.
+- The manifest shrank to 8,099 entries: 7,294 kernel modules, ~800 unit files and
+  entrypoints. 29 upstream data types fold into the default. Content-level hard-link
+  conflicts in this closure: 1.
+- Which types are "functional" is read off the policy: members of `entry_type` and
+  `systemd_unit_file_type`, minus `base_ro_file_type` (Fedora's own "every domain may read
+  this" set). No hand-kept list.
+- Verified with the real libselinux before relying on it: one `file_contexts.local` line
+  (`/etc/.* -l etc_t`) makes every symlink under `/etc` generic while regular files keep
+  `shadow_t`, `selinux_config_t`, ...; upstream literal specs still win.
+- Wrong assumption corrected: I expected `relabel-extra.d` to fix `/run/wrappers`. In
+  26.11 that tmpfs is a systemd mount unit filled by `suid-sgid-wrappers.service` *after*
+  policy load, so its root is born `tmpfs_t`. `relabel-extra.d` does work for the mounts
+  activation creates in the initrd (`/run/keys` came out `var_run_t`).
+
+### 10. Experiment 04: enforcing
+
+**Run 3 (v2 = v1 + NNP for all allowed transitions, tmpfiles `linux_immutable`, init may
+create the audit log directory, wrapper-directory root labelled before it is filled).**
+Configuration: `labs.fedora-enforcing`. **[verified]**, evidence in
+`experiments/results/03-*`.
+
+NixOS 26.11 with **unmodified Fedora targeted policy 45.28 in enforcing mode**:
+
+- First boot (unattended, includes labelling everything): multi-user after 70 s under TCG.
+  `getenforce` = Enforcing, PID 1 `init_t`, `systemctl is-system-running` = `running`,
+  0 failed units. sshd, nginx, chronyd, cron, dbus-broker, journald, logind, udevd,
+  dhcpcd, nsncd, auditd, systemd-oomd each active in its Fedora domain.
+- Audit log for the boot: 6 denials in 3 rules, all from `dhcpc_hook_t`, the domain
+  Fedora itself ships permissive.
+- Functional checks under enforcement, all passing with **no additional denials**:
+  - SSH login as a user and as root -> `unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023`;
+  - `systemd --user` in the user's domain; session registered with logind;
+  - `sudo` with password (PAM -> setuid `unix_chkpwd` wrapper -> `chkpwd_t`);
+  - `su - alice`;
+  - user changes own password: the real `passwd` runs in `passwd_t` (observed on the live
+    process) after the setuid wrapper execs it across the `ro,nosuid,nodev` store mount;
+    `/etc/shadow` is rewritten and still `shadow_t`;
+  - a new `~/.ssh/authorized_keys` is born `ssh_home_t` (upstream named transitions work);
+  - nginx serves a request; ping;
+  - unprivileged `nix-build` through the daemon; output born `bin_t`;
+  - `nix-store --verify --check-contents` passes on the labelled store;
+  - user crontab installed and executed by cron;
+  - restart of nginx, sshd, chronyd, cron, nscd, dbus-broker; nginx reload.
+- Second boot (steady state): the applier checks 550 store paths and 8,100 special labels
+  and writes nothing, **2.2 s** under TCG in Python; boot 51 s; same clean state.
+
+Not yet tested at this point: switching generations, rollback, GC/optimise interplay,
+confined users, a console login, any service beyond this set, refpolicy, and whether
+`dontaudit` rules hide breakage (nothing failed functionally, but I have not looked with
+dontaudit disabled). Cosmetic gap: `id -Z`/`ls -Z` do not work because nixpkgs' coreutils
+is built without SELinux support.
+
+### 11. Experiment 05: switch, rollback, a confined user (all under enforcement)
+
+Setup: generation 2 is a NixOS `specialisation` of the enforcing lab that adds PostgreSQL,
+one package and a policy boolean, so both generations are in one image. **[verified]**
+
+- Before the switch: generation 2's store paths are plain `bin_t` (born that way / bulk
+  default); its manifest already says `postgres`, `pg_ctl` -> `postgresql_exec_t` and the
+  unit -> `postgresql_unit_file_t`, derived from Fedora's contexts with no input.
+- `switch-to-configuration test` to generation 2: new policy loaded, applier sets 10
+  labels and resets 3 stale ones in **0.8 s**, PostgreSQL starts **in `postgresql_t`**,
+  answers SQL, its `StateDirectory` is created `postgresql_db_t`. 0 denials, 0 failed units.
+- Back to generation 1: PostgreSQL stopped, its binary back to `bin_t` (10 stale labels
+  reset, 3 restored), old policy loaded, still 0 denials.
+- **Bug found:** the boolean changed in generation 2 stayed `off` after the switch. The
+  policy file is right (`seinfo` shows `true`); the kernel preserves running boolean
+  values across a policy reload. A declarative switch must set them explicitly. Fixed by
+  shipping the linked policy's full boolean list and running `setsebool` with it.
+- **Wrapper observed in the wild:** NixOS starts
+  `postgresql-and-plugins/bin/postgres`, a compiled `makeBinaryWrapper` that got
+  `postgresql_exec_t` from its FHS name and execs the real binary (same type). Works
+  because Fedora has `can_exec(postgresql_t, postgresql_exec_t)`. A domain without that
+  rule would fail here; whether it has it is checkable at build time with `sesearch`.
+- Confined user: `bob` mapped to `user_u` (new `security.selinux.logins` option) logs in
+  as `user_u:user_r:user_t:s0`, can list the store, run store programs, use his home;
+  `sudo`, `/etc/shadow`, `dmesg` are denied; his `systemd --user` is `user_t`.
+  Not working for him: the Nix daemon socket (`user_t var_run_t:sock_file write`).
+  Giving confined users access to Nix needs a NixOS-owned policy module with a real
+  `nix_daemon_t`; no upstream policy has one.
+
+### 12. Experiment 06: is anything hidden, and were my choices right? (comparisons)
+
+All **[verified]**; raw logs in `experiments/results/04-*`, `05-*`, `06-*`.
+
+**(a) Enforcing with `dontaudit` rules removed** (`semodule -D` at link time, as a
+specialisation; switched to live, then restarted nginx, sshd, chronyd, cron, nscd, dhcpcd,
+logind, journald, udevd, dbus-broker and did ssh login + sudo + password change):
+56 denials, 12 rules. All of the kind every Fedora system hides: `noatsecure rlimitinh
+siginh` on transitions, `capability net_admin` probes, PAM reading `shadow_t` before
+falling back to the helper, journald writing `memory.pressure`. **Nothing store-related
+or NixOS-specific is being hidden by dontaudit rules.**
+
+**(b) Reference Policy under the identical mechanism** (same labeller, same equivalences,
+same NixOS module plus the one rule refpolicy obviously needs, "every domain may read the
+store type"; permissive):
+
+| policy | boots, daemons in their domains | boot denials | distinct rules |
+|---|---|---|---|
+| Fedora 45.28 (v1) | yes | 9 | 6 |
+| refpolicy 2.20250923 | yes (systemd-oomd stays `init_t`: no domain for it) | **383** | **34** |
+
+The refpolicy rules are, almost one for one, what SENix and nix-selinux each fixed by
+hand: journald/logind `memory.pressure` (`cgroup_t`), logind's `io.systemd.Login` socket,
+`systemd-machine-id-setup` on pidfs/nsfs + `getcap`, credential directories (`tmpfs_t`),
+udev's inherited kernel socket and memfd, journald creating `/var/log`, tmpfiles managing
+other domains' state, `nscd_t getsched`, `initrc_t execmem`, `etc_t` symlinks. They are
+"refpolicy trails current systemd" and "no broad base rules", not store problems.
+=> The mechanism is policy-agnostic, and **Fedora's policy is the right default upstream.**
+
+**(c) Faithful vs. uniform store labelling** (Fedora, permissive):
+
+| | uniform (default `bin_t`) | faithful (default `usr_t`) |
+|---|---|---|
+| boot denials (rules) | 9 (6) at v1; 6 (3) at v2 | 7 (3) |
+| extra allow rules needed | 2 (`map`/`execute` and `watch` on the store type) | 0 |
+| manifest entries | 8,100 | 35,166 |
+| content-level hard-link conflicts | 1 | 52 |
+| empty files wanting a non-default type | 0 | 66 |
+| what a newly built store path is born as | correct (`bin_t`) | `usr_t`, so its programs are not `bin_t` until relabelled |
+
+Both work. Uniform is the robust default; faithful is a legitimate option for people who
+want upstream's exact types and do not optimise the store.
+
+**(d) A full `nix-store --optimise` on the labelled store** (8,741 files linked):
+no special label lost (applier dry run: nothing to do); 183 paths gained a special label
+they did not ask for, all benign (byte-identical unit files in the second systemd build,
+`init` copies of other generations). No special label is wanted on an empty file in this
+closure. Guard added to the applier anyway: never put a special label on an empty file.
+
+**(e) Boolean handling** re-verified after the fix: off at boot, on after switching to the
+generation that declares it, off again after rolling back.
+
+### 13. Experiment 07: does it generalise? A broader, server-like system
+
+To check that the results are not an artefact of twelve daemons: `labs.fedora-broad-permissive`
+adds NetworkManager, the firewall, avahi, unbound, postfix, CUPS, fail2ban, PostgreSQL,
+redis, memcached, rsyslog, atd and smartd (804 store paths, 69.6k entries). **[verified]**,
+`experiments/results/07-*`.
+
+- First boot labels 59,939 default + 8,349 special entries in 27 s under TCG.
+- With no per-service work the new daemons land in Fedora's domains: `avahi_t`,
+  `cupsd_t` (cupsd and cups-browsed), `memcached_t`, `named_t` (unbound),
+  `NetworkManager_t`, `postfix_master_t` / `postfix_pickup_t` / `postfix_qmgr_t` (the
+  master's children transition correctly), `postgresql_t`, `redis_t`, `syslogd_t` (rsyslog).
+- Denials for the whole boot: **51, in 8 rules.** Seven of the eight have one new cause:
+
+| # | Cause | Denial | Generic fix |
+|---|---|---|---|
+| 11 | NixOS keeps a service's mutable state in a different directory than upstream | `postfix_master_t var_lib_t:{dir file sock_file}` (`/var/lib/postfix/queue` instead of `/var/spool/postfix`); `cupsd_t var_lib_t` (`/var/lib/cups` instead of `/etc/cups`) | a path alias in `file_contexts.subs`, one line in the service's module (new option `security.selinux.pathAliases`) |
+| 12 | a runtime directory created by whoever comes first inherits a generic type | `NetworkManager_t var_run_t:file` (`/run/resolvconf`) | a tmpfiles entry, so it is created labelled |
+| 10 | unit options that make systemd create directories | `init_t avahi_conf_t:dir add_name` | a line in that module |
+
+- Two services came up **unconfined**, and both are instructive:
+  - `fail2ban`: Fedora's base policy has no fail2ban module (Fedora ships it separately as
+    `fail2ban-selinux`). Unconfined is the faithful result. Packages that carry their own
+    policy module are a follow-up (`extraModules` exists for it).
+  - `atd`: the binary is correctly `crond_exec_t`, but NixOS starts it through a generated
+    `unit-script-atd-start` shell script. That script is `bin_t`, so it runs in
+    `unconfined_service_t`, which has no onward transitions (`sesearch` confirms:
+    `type_transition initrc_t crond_exec_t:process crond_t` exists, nothing for
+    `unconfined_service_t`). **The silent-loss-of-confinement case predicted in §6,
+    observed.** Fix, in the same mechanism: generated unit scripts are equivalent to
+    `/etc/rc.d/init.d/<name>` (-> `initrc_exec_t` -> `initrc_t`, which is unconfined *and*
+    transitions onward).
+- smartd failed for an unrelated reason (no SMART devices in the VM).
+
+So thirteen more services added one new *category* (relocated state directories), not
+thirteen sets of rules.
+
+### 14. Generic fixes from the broad run, and an automated test
+
+- Implemented: generated unit scripts (`systemd.services.*.jobScripts`) are equivalent to
+  `/etc/rc.d/init.d/<name>` and so become `initrc_exec_t`; new option
+  `security.selinux.pathAliases` (written to `file_contexts.subs`); tmpfiles entry for
+  `/run/resolvconf`. **[verified]** on the enforcing base system: still 0 failed units and
+  0 denials; unit scripts (e.g. the test backdoor, sshd's pre-start) now run in `initrc_t`.
+- **[verified]** `policy.package`'s add-on module for the enforcing base system, printed
+  from the build: 6 allow rules, 12 file-context specs, plus 1 line in
+  `file_contexts.local`.
+- **[verified]** `pkgs.coreutils.override { selinuxSupport = true; inherit (pkgs) libselinux
+  libsepol; }` evaluates (the plain override does not: bootstrap `fetchurlBoot` issue);
+  procps with `--enable-libselinux` evaluates too. Neither was built here.
+- `tests/lab.py` now carries an automated version of the manual checks
+  (`checks.x86_64-linux.selinux-fedora-enforcing`). Two bugs in the *test*, not the system,
+  found while getting it to pass in the sandbox:
+  1. it looked for the `passwd` process after the ssh session that owned it had ended;
+  2. its audit-log filter assumed every matching line has an `scontext=` field.
+- Native read-side timing on the research host (Python, 2 slow cores, a build running):
+  top-level check of 580 store paths 2-6 ms; steady-state check of a 35k-entry manifest
+  0.12 s; full walk + `lgetxattr` of 53k entries 0.3-0.8 s.
+
+### 15. A real gap found by the automated test: confined users and per-user contexts
+
+Symptom: the switch step of the test failed intermittently with exit code 4:
+`Error: Failed to open dbus connection` / `warning: user activation for bob failed`.
+It only failed when `bob`'s `systemd --user` was still alive at the time of the switch.
+
+Root cause, **[verified]** step by step:
+
+1. `bob` is mapped to `user_u`; his `systemd --user` runs as `user_u:user_r:user_t:s0`.
+2. The denial is `user_t session_dbusd_tmp_t:sock_file { create }` for `/run/user/1001/bus`.
+3. The policy *allows* it: `user_t` is in `login_userdomain`, and
+   `allow login_userdomain session_dbusd_tmp_t:sock_file { ... create ... }` exists
+   (`seinfo`, `sesearch` on the built policy).
+4. But there is a constraint:
+   `constrain sock_file { create relabelfrom relabelto } (u1 == u2 or t1 == can_change_object_identity)`.
+5. The context systemd asks for comes from `file_contexts.homedirs`, and the build-time
+   file says `/run/user/[0-9]+/bus -s unconfined_u:object_r:session_dbusd_tmp_t:s0` for
+   every uid: `unconfined_u`, not `user_u`.
+
+So this is a defect of the prototype's `security.selinux.logins` option, not of Fedora's
+policy: it only appends to `seusers`. On other distributions `semanage login -a` makes
+libsemanage regenerate `file_contexts.homedirs` with entries per mapped user
+(`/run/user/<uid>/...`, `/home/<name>/...` with that user's SELinux identity).
+
+Consequences for the design:
+
+- declared login mappings must also expand the policy's `homedir_template` per user.
+  That needs the user's home (known at evaluation time) **and uid** (known only for users
+  with a static uid; NixOS assigns the others at activation). So the last step has to
+  happen at activation, into a context file that is not in the store. SELinux 3.12's
+  per-file fallback lookup may make that easy; not checked.
+- until then, a `user_u`/`staff_u` user has no session bus, and NixOS' per-user activation
+  on switch fails for him while he is logged in, which makes `switch-to-configuration`
+  report failure. The targeted default (everyone `unconfined_u`) is not affected:
+  `unconfined_t` is exempt from the constraint, and the generic entries already say
+  `unconfined_u`.
+
+The test now ends bob's session before the switch step and says why.
+
+(Two further failures on the way were flaws in the test itself: `str.splitlines()` splits
+auditd's enriched records at their 0x1d separator, which produced fragments without
+`scontext=`.)
+
+### 16. The automated test passes; the broad system under enforcement
+
+**Automated test.** `nix build .#checks.x86_64-linux.selinux-fedora-enforcing` succeeds in
+the Nix sandbox (266 s without KVM). **[verified]**, excerpt in
+`experiments/results/08-*`. Its nine groups: enforcing and PID 1 `init_t`; ten daemons in
+their upstream domains; labels (exact special, new path born default, fake `bin/sshd`
+stays `bin_t`, `nix-store --verify --check-contents`); login contexts and sudo; `passwd`
+in `passwd_t` across the nosuid store; confined user; switch to the PostgreSQL generation
+and back (policy, boolean, labels, service domain); no denials except `dhcpc_hook_t`
+(permissive upstream) and `user_t` (the confined user being denied things); second boot
+relabels nothing.
+
+**Broad system, second round** (unit scripts as init scripts, path aliases).
+**[verified]**, `experiments/results/09-*`, `10-*`, `11-*`.
+
+- `atd` now runs in `crond_t`. The unit-script equivalence works.
+- Path aliases alone changed nothing, and the reason is worth keeping: `matchpathcon`
+  answered correctly (`postfix_spool_t`, `postfix_public_t`, `cupsd_rw_etc_t`), but the
+  directories are created by NixOS setup scripts with `mkdir` and inherit `var_lib_t`.
+  On Fedora the package manager lays them down labelled. `restorecon -R` plus a restart
+  made the CUPS and postfix-queue denials disappear (tested by hand in the VM).
+  => relocated state needs something that *applies* the label:
+  - automatically: a tmpfiles `d <alias key> - - - -` line per alias, so the directory
+    exists and is labelled before the service's script runs;
+  - explicitly: `security.selinux.relabelBeforeStart.<unit>` (restorecon as the last
+    `ExecStartPre=`).
+- **Enforcing boot of the broad system, first attempt:** `avahi-daemon` and
+  `postfix-setup` failed. Three denial rules in total:
+  `NetworkManager_t net_conf_t:dir create` (735 retries: NixOS has NM drive openresolv,
+  which takes a lock directory), `init_t avahi_conf_t:dir add_name`
+  (`ConfigurationDirectory=avahi/services`), `postfix_master_t var_lib_t:dir write`.
+- **Second attempt**, with the automatic tmpfiles lines plus three per-service fragments
+  (one allow rule for NM/openresolv; one tmpfiles line for avahi; aliases + relabel hook
+  for CUPS and postfix): avahi `avahi_t`, NetworkManager, CUPS `cupsd_t`, unbound
+  `named_t`, PostgreSQL, redis, memcached, rsyslog, `atd` all active and confined;
+  fail2ban active and unconfined (no upstream module). **One denial in the whole boot**,
+  and it is postfix: its setup script deletes and recreates `/var/lib/postfix/conf` on
+  every start, so pre-creation cannot help and the script itself needs one
+  `restorecon` line. `postfix-setup` therefore still fails under enforcement. Left as the
+  documented example of a service that needs a change in its NixOS module.
+- Functional checks on that system under enforcement, **0 denials**: `redis-cli ping`,
+  memcached `stats`, a PostgreSQL query, `nmcli` (connected), `lpstat -r`, an `at` job
+  that ran, an nginx request, a message through rsyslog, the firewall ruleset present.
+
+**Tally for the 25 services exercised** (12 base + 13 added):
+
+| needed | services |
+|---|---|
+| nothing | sshd, nginx, chronyd, cron, dbus-broker, journald, logind, udevd, oomd, unbound, PostgreSQL, redis, memcached, rsyslog, firewall |
+| only a generic mechanism of the module | atd (unit script), dhcpcd (NNP; its hook domain is permissive upstream) |
+| one line in "its" module | nsncd (equivalence), auditd (1 rule), avahi (1 tmpfiles line), NetworkManager+openresolv (1 rule), CUPS (1 alias + relabel hook) |
+| more than that | postfix (3 aliases, relabel hook, and a `restorecon` in its setup script; not finished) |
+| no upstream policy, runs unconfined | fail2ban, nix-daemon |
+| not assessable in a VM | smartd (no SMART devices) |
+
+### 17. Making the test stricter: three more defects, and console login
+
+All found by turning "known gap" comments in the test into assertions.
+
+**(a) Per-user file contexts (the gap of §15) fixed.** `security.selinux.logins` now goes
+where `semanage login -a` puts it (`seusers.local` in the module store) and the policy is
+rebuilt by the real libsemanage, which derives `file_contexts.homedirs` from the login
+mappings and the password database. In the sandbox that database is the build's, so the
+derivation hands libsemanage the entries of the system being built through `nss_wrapper`
+(root, plus name/uid/gid/home of each mapped user). A mapped user therefore needs a static
+uid (assertion). **[verified]** in the automated test: `/home/bob` is
+`user_u:object_r:user_home_dir_t`, `/run/user/1001/bus` exists as
+`user_u:object_r:session_dbusd_tmp_t`, bob's `systemd --user` runs as `user_t`,
+`systemctl --user` and `busctl --user list` work, and a switch with bob's manager running
+succeeds.
+
+**(b) A defect nobody had noticed.** The same code path had been producing 194 entries for
+`/build/...` in `file_contexts.homedirs`: root's home directory *in the sandbox*. Harmless
+only by accident (`/root` is covered by the base contexts). With the real password entry
+libsemanage first produced 194 `/root/...` entries, which is not what Fedora has either:
+there `/root` is `admin_home_t` from the base policy. The reason is Red Hat's
+`semanage.conf`: `ignoredirs=/root;/bin;/boot;/dev;/etc;/lib;/lib64;/proc;/run;/sbin;/sys;/tmp;/usr;/var`
+([checked] against CentOS Stream's `rpms/libsemanage`). Adopted verbatim, together with
+`usepasswd=False` and `optimize-policy=true`. Now: `/root` -> `admin_home_t`,
+`/root/.ssh` -> `ssh_home_t`, no `/build`, per-user entries only for bob. Lesson: reusing a
+distribution's policy includes reusing its *libsemanage configuration*.
+
+**(c) Console login.** **[verified]** by typing on the VM's keyboard (lab) : `agetty` in
+`getty_t`, `login` in `local_login_t`, password accepted, shell in
+`unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023`, `/dev/tty1` relabelled to
+`user_tty_device_t` for the session and back afterwards. One denial:
+`local_login_t lastlog_t:dir { read }`. Cause, traced: `pam_lastlog2` keeps an SQLite
+database; nixpkgs builds SQLite with directory syncs, Red Hat with
+`-DSQLITE_DISABLE_DIRSYNC=1` ([checked]: nixpkgs `sqlite/default.nix` has no such flag;
+CentOS Stream `sqlite.spec` line 189 has it). SQLite opens the directory read-only to
+fsync it, and Fedora's policy grants `login_pgm` everything on that directory except
+`read`. One rule added to the NixOS module: `allow login_pgm lastlog_t:dir read;`.
+A second kind of "NixOS differs from Fedora": not layout, not unit files, but a compile
+flag of a library.
+
+**(d) Two test-harness facts worth knowing.** NixOS tests give root an empty password
+(`test-instrumentation.nix`), so a console login as root asks for none; and on a slow VM
+the first `login:` prompt is scrolled away by late kernel messages, so the test restarts
+the getty before it looks for the prompt.
+
+### 18. The store optimiser can strip a label: demonstrated, then closed
+
+§12(d) noted in theory that `nix-store --optimise` could replace a specially labelled file
+by a hard link to an identical generic one. This is now **[verified] as an attack an
+unprivileged user can mount** (`experiments/results/12-*`):
+
+1. alice adds a byte-identical copy of the nginx binary to the store (`nix-store --add`,
+   through the daemon), choosing a name whose store path sorts before nginx's;
+2. the optimiser runs (it visits paths in sorted order; the first file with given contents
+   becomes `/nix/store/.links/<hash>`, later ones are replaced by links to it);
+3. the system's nginx binary is now a link to alice's inode and carries its label, `bin_t`;
+4. on its next start nginx runs in `unconfined_service_t`. No denial, no error.
+
+It lasts until labels are next applied (boot, switch). Responses, in order of strength:
+
+- **Canonical links (implemented, `security.selinux.store.canonicalLinks`, default on).**
+  When the labeller gives a regular file a special label it also enters it into `.links`
+  under its content hash, exactly as the optimiser would (hard link named by the SHA-256 of
+  the file's NAR form in Nix base-32; the 30-line implementation agrees with `nix-hash` on
+  every sample and with the host's own `.links`). From then on any copy becomes a link *to
+  the program*. If a copy is already canonical, the program is linked to it at once and the
+  shared inode gets the label. Cost: hashing the special files once, 185 MB for the test
+  system (823 programs and units, 7,294 kernel modules). Unit-tested without root
+  (`tests/applier-unit-test.sh`: a user namespace with a tmpfs accepts `security.*`
+  xattrs). VM test: see §20.
+- **Hook on `nix-optimise.service`** (`ExecStartPost=selinux-relabel-store`).
+  **[verified]**: restores both labels in 2 s. Belt and braces now.
+- **`selinux-relabel-store`** in the system path, for use after a manual optimise or
+  `--repair-path`.
+- **The structural fix remains a change in Nix** (never merge files whose security labels
+  differ), see `upstream-proposals/`. With canonical links it is no longer a precondition.
+
+This relies on an internal of Nix (the layout of `.links`). It has been stable for more
+than a decade and is trivially checkable, but a real implementation should get the hash
+from libstore rather than re-implement it.
+
+### 19. Two tiers of store trust (`security.selinux.store.trust = "system"`)
+
+The objection that stays after §3's manifest: with one default type, *everything* in the
+store is `bin_t`, including what any user of the Nix daemon builds. To the policy that is
+installed software. On Fedora a confined daemon can execute what root installed and not
+what a user dropped into `/tmp` or `$HOME`; here it could execute a user's store path.
+
+**What the policy says about candidate types** (queries on the built policy, **[verified]**):
+
+- Fedora implements "may execute programs" as execute permission on the attribute
+  `base_ro_file_type` (`bin_t`, `usr_t`, `lib_t`, `etc_t`, `shell_exec_t`, ...): about 400
+  rules with domains like `httpd_t`, `postgresql_t`, `postfix_*`, `NetworkManager_t` as
+  source. So `usr_t` is no "data only" tier: 626 types may execute it, 943 `bin_t`.
+- `init_t` transitions to `unconfined_service_t` on `bin_t` *and* on `usr_t`.
+- `user_home_t` is executable by 120 types; for login users under the `*_exec_content`
+  booleans (all on by default).
+- 88 domains are in `files_unconfined_type` (may do anything with any file type):
+  `unconfined_t`, `unconfined_service_t`, `initrc_t`, `crond_t`, `rpm_t`, `kmod_t`, ...
+
+=> a second tier needs a type of its own. That is the one place where NixOS introduces a
+type, and it is for a concept only NixOS has.
+
+**Design.**
+
+- `nix_store_t`: label of `/nix/store` itself, so everything Nix creates is born with it.
+  Rules: every domain may read it (3 rules, the store is world-readable anyway); login
+  users may execute it under the same booleans that govern their home directories
+  (5 conditional rules); nothing else. Domains unconfined for files may execute it because
+  they may execute anything.
+- `bin_t` (the existing default) is given, recursively, to the closure of a system when
+  it is activated: at boot from the initrd, on switch from the activation script. The
+  manifest derivation already knows that closure (`trusted-paths`). The top-level entry
+  is relabelled last and is the marker, so the steady-state check is still one
+  `lgetxattr` per closure path.
+- Nothing is ever lowered. A path that an activated system contained stays `bin_t`.
+- Hard links across the tiers (identical files): the trusted label wins, in whichever
+  order things happen. Giving a user's copy of a system file the system file's label
+  gives nothing away.
+
+**PID 1 and untrusted content: decided against.** A first draft let `init_t` execute
+`nix_store_t` with a transition to `unconfined_service_t`, as upstream has for `bin_t` and
+`usr_t`, because `nixos-rebuild` starts `switch-to-configuration` of a not yet activated
+system through `systemd-run`. Dropped, for two reasons: on Fedora `systemd-run ~/tool`
+fails the same way (PID 1 does not execute `user_home_t`), and without the rule a system
+program that has lost its label (§18) fails to start instead of starting unconfined.
+Cost: `nixos-rebuild` must start `switch-to-configuration` through a launcher that is
+installed software, e.g. `systemd-run ... env <toplevel>/bin/switch-to-configuration`
+(`SWITCH_TO_CONFIGURATION_CMD_PREFIX` in nixos-rebuild-ng, one list element). Not done in
+the prototype; its tests call `switch-to-configuration` directly.
+
+**The optimiser again.** With two tiers the hazard of §18 extends to every file of the
+system closure (an untrusted twin as canonical inode makes, say, a library of the system
+unusable for confined domains: fail-closed, but an outage). So with two tiers
+`canonicalLinks` enters *every* regular file of a path into `.links` when the path is
+raised (files that already have more than one link have been through the optimiser and
+are skipped). Cost: hashing new system paths once at activation; nothing when
+`auto-optimise-store` is on, since Nix has linked every file already. `--deep` (used on
+switch and after the optimiser) additionally re-checks every entry of every trusted path.
+
+Unit tests of all of this without a VM: `prototype/tests/applier-unit-test.sh`.
+VM verification: §20.
+
+**A domain for the Nix daemon (`security.selinux.nixDaemonDomain`, default on).** Until
+now the daemon ran in `unconfined_service_t` with every other service upstream has no
+policy for, and a confined login user could not reach it: allowing `user_t` to connect to
+`unconfined_service_t` would have opened every such service's sockets. Now:
+`nix_daemon_t` (declared exactly like upstream declares `unconfined_service_t`:
+`init_daemon_domain` + `unconfined_domain`), `nix_daemon_exec_t` on the `nix` program
+(through the equivalence "`<nix>/bin/nix` is `/usr/bin/nix-daemon`": `nix-daemon` is a
+symlink to the multi-call program), `nix_var_run_t` on the daemon socket, and connect
+permission for `user_usertype`, `staff_usertype`, `sysadm_usertype`. Not for the guest
+users: the daemon fetches from the network for its clients, which they may not do
+themselves. Queries on the built policy **[verified]**: the only transitions keyed on
+`nix_daemon_exec_t` are from `init_t` and the `initrc` domains, so a user running `nix`
+stays in his own domain. This is the seed of the one policy module NixOS has to own; the
+daemon and the builds are still unconfined. VM result: §20.
+
+**Test-harness lessons (cost: two one-hour runs).**
+
+- A `nix` indented string that ends a shell line with `\` followed by an interpolation
+  that can be empty (`''${lib.optionalString ...}`) silently ends the command there. The
+  applier script lost its last arguments that way for one run; the test for the optimiser
+  attack then failed, which doubled as a negative control (without canonical links the
+  planted copy does displace the program). The script now builds a bash array.
+- An `ssh` without `-n` started from the test driver's shell reads the driver's command
+  channel. One background `ssh` (the `passwd` test) swallowed a command in one run and the
+  test hung until the global timeout. All test `ssh` calls now use `-n`.
+- Reading a unit's context right after `systemctl restart` can still see the forked child
+  in `init_t`; the test now waits for the expected domain.
+- `systemd-run --pipe` from the driver's shell fails with "Connection reset by peer" (PID 1
+  will not take that shell's descriptors); from an ssh session it works
+  (`systemd-run --wait --pipe --quiet echo` returns its output). The test uses
+  `StandardOutput=file:` where it needs a transient unit's output.
+
+### 20. VM results for §17 to §19
+
+Interim, from the automated test run with `store.trust = "system"` (enforcing):
+
+- boots enforcing, PID 1 `init_t`, daemons in their upstream domains; first boot labels
+  596 store paths: 547 trusted, the rest `nix_store_t`; every regular file of the trusted
+  closure entered into `.links` (`links_checked=30241 links_made=28261 links_adopted=1980`,
+  95 s under emulation against 38 s with one tier and 19 s without canonical links);
+- a path added at run time is born `nix_store_t`; so is a fake `bin/sshd`;
+  `nix-store --verify --check-contents` is clean, which also proves the `.links` entries
+  the labeller made carry the right names (Nix checks them);
+- **confined user and the Nix daemon:** bob (`user_t`) runs `nix-store --add`; the daemon
+  is in `nix_daemon_t`. First attempt failed with "cannot connect to socket: Permission
+  denied": `<nix>/bin/nix` is itself a symlink into a component package, so the equivalence
+  named a link and the program stayed `bin_t`. `compute-labels` now applies an equivalence
+  also to what a named link resolves to (one new manifest entry, nothing else changed);
+- **who may run what a user built:** alice (unconfined) yes, bob (`user_t`,
+  `user_exec_content`) yes, `systemd-run <path>` no (203/EXEC),
+  `systemd-run env <path>` yes, in `unconfined_service_t`;
+- **the optimiser attack fails:** after `nix-store --optimise` the planted copy is a link
+  to nginx's inode, the label is `httpd_exec_t`, nginx restarts into `httpd_t`;
+- **console login** as alice with password: `local_login_t` -> `unconfined_t`, tty
+  relabelled.
+
+A consequence of "PID 1 does not execute untrusted content" that reading had not shown:
+`<toplevel>/bin/switch-to-configuration` is not a link into a package but a wrapper
+script *in the toplevel*, so for a new generation it is always untrusted, and
+`nixos-rebuild`'s `systemd-run <toplevel>/bin/switch-to-configuration` always fails with
+203/EXEC under two tiers (seen in the test). Until nixos-rebuild starts it through a
+launcher (`systemd-run ... env <path>`: seen to work), the module sets
+`NIXOS_REBUILD_NO_SYSTEMD_RUN=1`, which nixos-rebuild-ng honours by running the program
+itself.
+
+Next run of the same test, **[verified]**: the switch subtest passes with two tiers:
+PID 1 refuses `<gen2>/bin/switch-to-configuration` (203/EXEC), accepts it behind `env`;
+activation raises the new closure (PostgreSQL's program goes from `nix_store_t` to
+`postgresql_exec_t`, `psql` to `bin_t`); PostgreSQL runs in `postgresql_t`; **told to run a
+program (`COPY ... FROM PROGRAM`), it runs `/run/current-system/sw/bin/echo` and is
+refused the script alice built** (with one tier the same script runs, in `postgresql_t`:
+asserted by the one-tier variant of the test); switch back resets the labels.
+
+**One more NixOS difference, found because the test now restarts nginx:**
+`init_t httpd_tmp_t:dir { rmdir }`, 5 per stop. nixpkgs builds nginx with its five scratch
+directories in `/tmp` (`--http-*-temp-path=/tmp/nginx_*`, relying on `PrivateTmp=`);
+Fedora's are below `/var/lib/nginx/tmp`. When the unit stops, systemd removes the private
+`/tmp`, and Fedora's policy lets `init_t` unlink `httpd_tmp_t` *files* only. Without the
+permission the directories leak. Since NixOS sets `PrivateTmp=` on far more units than
+upstream, this is solved generally: `init_t` may delete `tmpfile`-typed directories and
+files (five `delete_*_pattern` lines in the NixOS module). Third kind of difference after
+"layout" and "compile flags": *hardening options in unit files*.
+
+Run after that, **[verified]**: everything up to and including "no denials" passes with
+two tiers; booting the older generation after the newer one had been active works
+(`stale_reset=12`, `special_set=3`, 3 s). The denial check after that reboot (the audit
+log survives it, so it also sees what happened during shutdown) found one more:
+
+`ifconfig_t dnsmasq_var_run_t:file { read }`, `comm="ip"`,
+`path="/run/nixos/network/addresses/eth1"`, at shutdown.
+
+Two things at once. (1) Why is NixOS' network state `dnsmasq_var_run_t`? Because upstream
+has a *named type transition*: `type_transition initrc_t var_run_t:dir dnsmasq_var_run_t
+"network"` (meant for libvirt's dnsmasq), and NixOS' scripted networking, whose unit
+scripts now run in `initrc_t` (§13), does `mkdir /run/nixos/network`. The file contexts
+say `var_run_t` for that path; a label given at creation by a transition is not what
+`matchpathcon` predicts. (2) The denial itself is an inherited descriptor: the stop script
+runs `ip` inside `while read ...; done < "$state"`, and on entering `ifconfig_t` the
+kernel revalidates the open file. Fix in the module that owns the path: a file context
+entry `/run/nixos/network(/.*)? net_conf_t` (which `ifconfig_t` may read) and a tmpfiles
+line creating the directory, so the script's `mkdir -p` finds it there, labelled.
+
+Lesson: named type transitions in the upstream policy are keyed on bare file names
+("network", "conf", ".ssh", ...) and so can fire on NixOS-specific paths that happen to
+share a name. Only a denial check that spans a full boot/shutdown cycle finds these.
+
+**Both automated checks pass** (`experiments/results/13-*`, `14-*`), 13 groups of
+assertions each at this point (14 after §21): one tier in 511 s, two tiers in 580 s of test time (without KVM). The
+table in `02-design.md` §7 lists what each group asserts. (They were re-run after the
+changes of §21; see the note at the end of that section.)
+
+### 21. Broad system again, a label audit, and what the second boot hid
+
+Broad system (25 services), enforcing, with the state of the module after §20.
+Raw: `experiments/results/15-*` to `17-*`.
+
+**postfix finished.** What its NixOS module needs, found by one enforcing boot, two passes
+in permissive mode for the complete list, and a reboot:
+
+| what | why |
+|---|---|
+| three path aliases (queue, data, conf) | NixOS keeps all three below `/var/lib/postfix` |
+| relabel hook on `/var/lib/postfix`, `/var/spool/mail`, `/var/mail` | created by the setup script with `mkdir`/`ln` |
+| tmpfiles line for `/var/spool/mail` | exists on other distributions as part of the base system |
+| named type transition `initrc_t` + `postfix_data_t` -> `postfix_etc_t` for a directory `conf` | the script deletes and re-creates it on every start |
+| `allow { postfix_domain user_mail_domain sendmail_t } postfix_data_t:dir search` | queue and configuration are *inside* the data directory; upstream hides the denial with `dontaudit`, so `sendmail` just says "Permission denied" and nothing is logged |
+| `allow postfix_master_t self:capability { fowner fsetid }` and `setattr` on four directory types | NixOS runs `postfix set-permissions` on every start; elsewhere the package manager does it once, unconfined |
+
+With that: postfix active in `postfix_master_t`, mail to root delivered into
+`/var/spool/mail/root/new/` under enforcement. **[verified]** on the first boot; second
+start **[verified]** below. This is the honest upper end of "a line or two per service":
+about ten lines, for a module that relocates everything and re-does installation work on
+every start.
+
+**Whole system, first boot, enforcing: 0 denials at boot, 0 failed units except smartd**
+(no SMART devices in a VM). Function checks (redis, PostgreSQL, NetworkManager, CUPS,
+nginx, an `at` job, rsyslog, a user's `nix-store --add` with the daemon in
+`nix_daemon_t`), then a restart of eleven services: no failures, and the only denials are
+two that the test shell causes itself (`postfix_postdrop_t`/`postfix_postqueue_t` writing
+to the shell's pipe).
+
+**On a real terminal** (root logged in on tty1): `systemd-run --pty`, `systemd-run --pipe`
+and `run0` work; the transient unit is `unconfined_service_t`. So PID 1 does accept the
+descriptors of a login session; the failures seen earlier were the test driver's shell.
+
+**A label audit.** `restorecon -R -n -v` lists everything on disk whose label differs
+from what the file contexts say, whether or not anything has tripped over it yet. On the
+broad system: 12 entries on the first try, 7 of them postfix's mail spool, 2 the
+prototype's own marker file (created after the relabelling pass: fixed), and three
+harmless ones (`/etc/at/at.deny`, `/var/log/mail`, a systemd socket). After the fixes: 3.
+In other words, outside the store a 25-service NixOS system carries the labels the
+unmodified upstream contexts ask for, almost to the file.
+
+**What the second boot hid.** The same audit after a reboot, extended to `/bin` and
+`/usr`: `/bin/sh` and `/usr/bin/env` are `unlabeled_t`. NixOS activation replaces both on
+*every* boot, in the initrd, where no policy is loaded and a new file gets no label; the
+prototype relabelled only `/etc` and `/var/lib/nixos` on boots after the first. The
+effect was already in the log of that boot: `NetworkManager_t unlabeled_t:lnk_file
+{ read }` name="sh". Every confined daemon that runs `/bin/sh` would have failed from the
+second boot on; the base test had not noticed because nothing confined runs a shell
+there after a reboot. Fixed: the every-boot pass covers `/bin` and `/usr/bin`, and home
+directories that activation has just created (recognised by having no label). The
+labeller's own state files were unlabelled for the same reason; it now rewrites them only
+when they change and labels them like their directory.
+
+Both findings came from the audit, not from a denial. It is now part of the automated
+test, after the first boot and after the last one.
+
+Lessons for the design:
+
+- "label what activation creates" needs a complete list of what activation creates, per
+  boot. The audit is the way to check that list; guessing is not.
+- `dontaudit` rules of the upstream policy hide exactly the denials a relocated layout
+  produces (directory `search` on a type that upstream never has in the path). A policy
+  linked without them (`policy.disableDontaudit`) belongs in the workflow for adapting a
+  service.
+
+**Re-run after these changes, [verified]:** both automated checks pass with 14 groups each
+(the label audit is the new one): one tier in 521 s, two tiers in 562 s of test time.
+Logs: `experiments/results/13-*`, `14-*`; both were checked to be the build of the
+current source (`nix eval` of the check's output path equals the GC root).
+
+### 22. Second session (2026-12-07): bookkeeping, and predicting domains at build time
+
+Bookkeeping first: the §7 status placeholder of `02-design.md` is filled in, `results/14-*`
+is replaced by the log of the passing 14-group run, and the README's numbers and section
+references now match the design. The NixOS add-on policy, counted from the built
+`nixos.te`/`nixos.fc` of the one-tier test: 12 rule statements for the base system
+(7 `allow`, 5 `delete_*_pattern`), 8 lines for the Nix daemon's domain, 14 file-context
+lines plus the `/etc` symlink line.
+
+**Build-time domain prediction** (`prototype/tools/predict-domains.py`, option
+`security.selinux.checks.domains`, report in `$toplevel/selinux/domains`). Section 4
+said that the per-service surprises are only found by booting. Most of them have one
+shape: a daemon that upstream confines ends up unconfined, without any error. That
+is decidable from what the build already has: the unit files, the label manifest and
+the linked policy (setools' Python API, so attributes are expanded). For each service
+the tool follows exec as the kernel does: the label of the resolved program,
+`type_transition <domain> <type>:process`, the interpreter of a script, and one level
+into the script (store paths it names, and the command word of each line looked up in
+the unit's `PATH=`). It warns:
+
+- `UNCONFINED`: the unit runs a program whose type upstream starts in a daemon domain
+  (a `type_transition` from `init_t` or `initrc_t`), but the predicted chain never gets
+  there;
+- `DENIED`: a step lacks `execute`, `transition` or `entrypoint`.
+
+Validation **[verified]**:
+
+- base test system: 88 services, 0 warnings; the ten daemons the VM test checks are
+  predicted in exactly the domains the VM test observes; `nix-daemon` in
+  `nix_daemon_t`, NixOS unit scripts in `initrc_t`;
+- broad system (25 services): every daemon predicted in the domain observed in the VM
+  (§16, §21), including atd -> `crond_t`, unbound -> `named_t`, smartd ->
+  `fsdaemon_t`, fail2ban -> `unconfined_service_t`;
+- the same system with the §13 fix undone (unit scripts left `bin_t`): 8 warnings,
+  among them **atd** (the bug that took a VM run to find in §13), sshd-keygen
+  (`ssh_keygen_t`), prepare-kexec (`kdump_t`), scripted networking (`ifconfig_t`),
+  postfix-setup (`postfix_master_t`).
+
+The first version missed atd: its unit script says `atd`, not a store path, and the
+program is found through the unit's `PATH=`. Hence the command-word lookup.
+
+**New finding from it:** `firewall.service` loads the rules unconfined. Its
+`ExecStart=` is a `writeShellScript` of its own, not a NixOS `script =`, so the
+"unit scripts are init scripts" rule does not reach it; the iptables/nft programs it
+runs stay in `unconfined_service_t`, where upstream's `initrc_t` would transition to
+`iptables_t`. Harmless for function (which is why §16 saw nothing), a loss of
+confinement nonetheless. The general fix: treat *any* shell script that is a unit's
+`ExecStart=` and lives in a store path of its own as an init script, not only
+`jobScripts`. Not done yet.
+
+Limits: programs reached through variables or shell functions are not followed; only
+one level of script is followed; it predicts the main process, not helpers.
+
+**Desktop lab** (`labs.fedora-desktop-{permissive,enforcing}`): GNOME on Wayland with
+GDM and autologin, Fedora Workstation's default. Pitfall on the way: the test driver
+spins at 100 % CPU forever if its VDE switch dies, and the switch dies when the path of
+its control socket exceeds the 108 bytes of `sun_path` (it resolves symlinks first, so
+a short link does not help). Labs now run from `.lab/` in the repository (git-ignored).
+
+### 23. A desktop: GNOME on Fedora's policy (permissive) [verified]
+
+`labs.fedora-desktop-permissive`: the test system plus GNOME (Wayland, GDM, autologin of
+alice), with what GNOME's NixOS module pulls in (NetworkManager, PipeWire/WirePlumber,
+udisks, upower, power-profiles-daemon, colord, geoclue, accounts-daemon, polkit, rtkit,
+avahi, gvfs, localsearch, xdg-desktop-portal, ibus). Under emulation: multi-user after
+~4 min, the session a minute later, the shell settled after ~20 min.
+
+**Domains**, as on Fedora Workstation: the session (gnome-shell, gnome-session,
+gvfs, keyring, PipeWire, portals, apps) `unconfined_u:unconfined_r:unconfined_t`, its
+D-Bus `unconfined_dbusd_t`; gdm `xdm_t`; accounts-daemon `accountsd_t`, polkitd
+`policykit_t`, colord `colord_t`, rtkit `rtkit_daemon_t`, upowerd `devicekit_power_t`,
+udisksd `devicekit_disk_t`, power-profiles-daemon `powerprofiles_t`, NetworkManager
+`NetworkManager_t`, the dispatcher `NetworkManager_dispatcher_t`, avahi `avahi_t`. GDM's
+own PAM stacks needed nothing: the session is started by `systemd --user`, whose PAM
+stack has `pam_selinux` already (§9 of the design).
+
+**Exercised**: Console, Files, Settings, Text Editor, System Monitor open (screenshot
+taken through `org.gnome.Shell.Screenshot`); `wpctl status` (PipeWire, WirePlumber,
+GNOME's media keys client); `udisksctl status`; `powerprofilesctl get`; `upower -e`;
+GeoClue on the system bus.
+
+**Denials: 9, five rules** (`experiments/results/18-*`), all in services, none in the
+session:
+
+| rule | cause | kind (design §4) | fix, in the module, when the service is enabled |
+|---|---|---|---|
+| `NetworkManager_t net_conf_t:dir { create rmdir }` | openresolv's lock directory (known from §16) | 3 | the rule from the broad lab, now in the module |
+| `init_t avahi_conf_t:dir add_name` | `ConfigurationDirectory=` (known) | 2 | the tmpfiles line, now in the module |
+| `NetworkManager_t avahi_var_run_t:file read` | openresolv's avahi hook reads avahi's pid file | 3 | one rule |
+| `colord_t colord_exec_t:file execute_no_trans` | nixpkgs builds colord with its SANE helper | 4 | `can_exec(colord_t, colord_exec_t)` |
+| `chronyd_t NetworkManager_dispatcher_custom_t:unix_dgram_socket sendto` | chrony's dispatcher script is installed as `03userscript0001`; Fedora's policy knows it as `20-chrony-*` and gives it `NetworkManager_dispatcher_chronyc_t` | 1 (a name) | `security.selinux.fileAliases` (new: label lookup only, no tmpfiles); upstream: a `name` for `dispatcherScripts` |
+
+So a GNOME desktop added two new one-line fixes and one name, on top of what the
+server work had found. Not yet done: the same system **enforcing** (next), Flatpak,
+a browser, printing from an app, Bluetooth, KDE.

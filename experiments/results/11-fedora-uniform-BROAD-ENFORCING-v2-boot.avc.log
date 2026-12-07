@@ -1,0 +1,1 @@
+type=AVC msg=audit(1796607403.563:352): avc:  denied  { read } for  pid=675 comm="postalias" name="main.cf" dev="vda" ino=127045 scontext=system_u:system_r:postfix_master_t:s0 tcontext=system_u:object_r:postfix_data_t:s0 tclass=lnk_file permissive=0

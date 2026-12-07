@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run a shell command inside the lab VM and print its output (stdout+stderr).
+# usage: vmrun 'command'      exit status = the command's
+# LAB=<dir> selects the lab (default /tmp/opencode/lab).
+lab=${LAB:-/tmp/opencode/lab}
+if [ ! -e "$lab/ready" ]; then echo "vmrun: lab not ready ($lab/ready missing)" >&2; exit 254; fi
+id=$(date +%s%N)
+case "$1" in
+  '!'*) printf '%s' "$1" > "$lab/cmd/$id.tmp" ;;
+  *)    printf 'set +eu; set +o pipefail\n( %s\n) 2>&1' "$1" > "$lab/cmd/$id.tmp" ;;
+esac
+mv "$lab/cmd/$id.tmp" "$lab/cmd/$id"
+while [ ! -e "$lab/out/$id.status" ]; do
+  if [ ! -e "$lab/ready" ]; then echo "vmrun: lab went away" >&2; exit 254; fi
+  sleep 0.2
+done
+cat "$lab/out/$id.out"
+exit "$(cat "$lab/out/$id.status")"

@@ -1,0 +1,324 @@
+# Builds an upstream SELinux policy (Fedora's selinux-policy or the Reference
+# Policy) *unmodified*, plus a small NixOS add-on module, in two stages:
+#
+#   modules : compile every upstream module to a .pp       (~1 min, config independent)
+#   linked  : link them with semodule into policy.NN       (~20 s, cheap to redo)
+#
+# The result has the same layout a distribution installs:
+#   $out/etc/selinux/<name>/{policy/policy.NN,contexts/...,seusers,...}
+#   $out/var/lib/selinux/<name>/active/...   (the module store)
+{
+  lib,
+  stdenv,
+  runCommand,
+  writeText,
+  bash,
+  gnum4,
+  gawk,
+  gnugrep,
+  gnused,
+  getopt,
+  python3,
+  fakeroot,
+  nss_wrapper,
+  checkpolicy,
+  policycoreutils,
+  semodule-utils,
+  libselinux,
+  libsepol,
+  setools,
+
+  # upstream policy source tree
+  src,
+  version ? "unstable",
+  # "fedora" or "refpolicy"
+  flavor ? "fedora",
+  # Fedora's policy is not self-contained: its base module uses interfaces from
+  # containers/container-selinux, which Fedora's spec untars into contrib/.
+  containerSelinuxSrc ? null,
+  # SELINUXTYPE, i.e. the directory name below /etc/selinux
+  name ? "targeted",
+  # Extra policy modules in source form: { name = { te = path; fc = path; if = path; }; }
+  # They are dropped into the upstream tree (layer "system") so that they can use
+  # every upstream interface, and compiled exactly like upstream modules.
+  extraModules ? { },
+  # Extra already-compiled modules (.cil or .pp) to add when linking.
+  extraLinkModules ? [ ],
+  # Boolean overrides applied when linking: { httpd_can_network_connect = true; }
+  booleans ? { },
+  # Extra lines for contexts/files/file_contexts.subs (local path equivalences).
+  extraSubs ? "",
+  # contexts/files/file_contexts.local: entries here take precedence over the
+  # policy's own (libselinux prefers specs from later input files).
+  localFileContexts ? "",
+  # Linux user -> SELinux user mappings (what `semanage login -a` records):
+  # { alice = "staff_u"; }
+  logins ? { },
+  # The password database entries libsemanage needs to derive per-user file
+  # contexts for those mappings: [ { name; uid; gid; home; } ]. root is implied.
+  loginUsers ? [ ],
+  # Leave dontaudit rules out of the linked policy (semodule -D).
+  disableDontaudit ? false,
+}:
+
+assert lib.elem flavor [
+  "fedora"
+  "refpolicy"
+];
+assert flavor == "fedora" -> containerSelinuxSrc != null;
+
+let
+  isFedora = flavor == "fedora";
+
+  # Policy build parameters, as the upstream distribution uses them.
+  params =
+    if isFedora then
+      # selinux-policy.spec: %common_params + "targeted mcs allow"
+      "DISTRO=redhat UBAC=n DIRECT_INITRC=n MONOLITHIC=n MLS_CATS=1024 MCS_CATS=1024 UNK_PERMS=allow NAME=${name} TYPE=mcs"
+    else
+      "DISTRO=nixos UBAC=n DIRECT_INITRC=n MONOLITHIC=n SYSTEMD=y UNK_PERMS=allow NAME=${name} TYPE=mcs";
+
+  # NOTE: tool locations are passed through the *environment*. Fedora's Makefile
+  # appends with a plain `CHECKMODULE += -M`; a make command-line assignment would
+  # silently win over that and drop -M.
+  toolEnv = ''
+    export CHECKPOLICY=${checkpolicy}/bin/checkpolicy
+    export CHECKMODULE=${checkpolicy}/bin/checkmodule
+    export SEMODULE=${policycoreutils}/bin/semodule
+    export SEMOD_PKG=${semodule-utils}/bin/semodule_package
+    export SEMOD_LNK=${semodule-utils}/bin/semodule_link
+    export SEMOD_EXP=${semodule-utils}/bin/semodule_expand
+    export SETFILES=${policycoreutils}/bin/setfiles
+    export PYTHON=${python3}/bin/python3
+    export AWK=${gawk}/bin/awk
+    export M4=${gnum4}/bin/m4
+    export GREP="${gnugrep}/bin/grep -E"
+  '';
+
+  extraModuleNames = lib.attrNames extraModules;
+
+  modules = stdenv.mkDerivation {
+    pname = "selinux-policy-${flavor}-modules";
+    inherit version src;
+
+    nativeBuildInputs = [
+      gnum4
+      gawk
+      gnugrep
+      gnused
+      getopt
+      python3
+      checkpolicy
+      policycoreutils
+      semodule-utils
+    ];
+
+    postPatch = ''
+      substituteInPlace Makefile --replace-quiet "/bin/bash" "${bash}/bin/bash"
+      patchShebangs support
+    ''
+    + lib.optionalString isFedora ''
+      cp ${containerSelinuxSrc}/container.{te,if,fc} policy/modules/contrib/
+      chmod u+w policy/modules/contrib/container.*
+    ''
+    + lib.concatMapStrings (n: ''
+      cp ${extraModules.${n}.te} policy/modules/system/${n}.te
+      cp ${extraModules.${n}.fc or (builtins.toFile "empty.fc" "")} policy/modules/system/${n}.fc
+      cp ${
+        extraModules.${n}."if" or (builtins.toFile "stub.if" "## <summary>${n}</summary>\n")
+      } policy/modules/system/${n}.if
+      chmod u+w policy/modules/system/${n}.*
+    '') extraModuleNames;
+
+    configurePhase = ''
+      runHook preConfigure
+      ${toolEnv}
+      make ${params} bare
+      make ${params} conf
+    ''
+    + lib.optionalString isFedora ''
+      # What Fedora's spec does (%makeCmds / %makeModulesConf).
+      install -m0644 dist/targeted/booleans.conf policy/booleans.conf
+      install -m0644 dist/targeted/users policy/users
+      install -m0644 dist/targeted/modules.conf policy/modules.conf
+    ''
+    + lib.concatMapStrings (n: ''
+      # Leading newline on purpose: Fedora's modules.conf has no trailing one, and
+      # a plain append silently fuses with (and disables) its last module.
+      printf '\n%s = module\n' "${n}" >> policy/modules.conf
+    '') extraModuleNames
+    + ''
+      runHook postConfigure
+    '';
+
+    enableParallelBuilding = true;
+
+    buildPhase = ''
+      runHook preBuild
+      ${toolEnv}
+      make -j$NIX_BUILD_CORES ${params} base.pp
+      make -j$NIX_BUILD_CORES ${params} modules
+      runHook postBuild
+    '';
+
+    installPhase = ''
+      runHook preInstall
+      ${toolEnv}
+      make ${params} DESTDIR=$out install
+      make ${params} DESTDIR=$out install-appconfig
+      make ${params} DESTDIR=$out install-headers
+
+      # Files the distribution installs by hand next to the generated ones.
+      install -Dm0644 config/file_contexts.subs_dist $out/etc/selinux/${name}/contexts/files/file_contexts.subs_dist
+    ''
+    + lib.optionalString isFedora ''
+      install -Dm0644 dist/targeted/setrans.conf $out/etc/selinux/${name}/setrans.conf
+      install -Dm0644 dist/customizable_types $out/etc/selinux/${name}/contexts/customizable_types
+      install -Dm0644 dist/booleans.subs_dist $out/etc/selinux/${name}/booleans.subs_dist
+      install -Dm0644 dist/permissivedomains.cil $out/usr/share/selinux/${name}/permissivedomains.cil
+    ''
+    + ''
+      runHook postInstall
+    '';
+
+    dontFixup = true;
+  };
+
+  semanageConf = writeText "semanage.conf" ''
+    module-store = direct
+    expand-check = 0
+    # The next three as in Red Hat's semanage.conf. ignoredirs: a login mapping
+    # for a user whose home is one of these (root, system users) must not turn
+    # that directory into a "home directory" in file_contexts.homedirs.
+    usepasswd = false
+    ignoredirs = /root;/bin;/boot;/dev;/etc;/lib;/lib64;/proc;/run;/sbin;/sys;/tmp;/usr;/var
+    optimize-policy = true
+    compiler-directory = ${policycoreutils}/libexec/selinux/hll
+    [load_policy]
+    path = ${policycoreutils}/bin/load_policy
+    [end]
+    [setfiles]
+    path = ${policycoreutils}/bin/setfiles
+    args = -q -c $@ $<
+    [end]
+    [sefcontext_compile]
+    path = ${libselinux.bin}/bin/sefcontext_compile
+    args = -r $@
+    [end]
+  '';
+
+  linked =
+    runCommand "selinux-policy-${flavor}-${name}-${version}"
+      {
+        nativeBuildInputs = [
+          policycoreutils
+          fakeroot
+          nss_wrapper
+          libselinux.bin
+          libsepol.bin
+          setools
+        ];
+        passthru = {
+          inherit
+            modules
+            flavor
+            name
+            semanageConf
+            ;
+          policyRoot = "etc/selinux/${name}";
+        };
+      }
+      ''
+        mkdir -p $out
+        # appconfig (contexts/, seusers come from semodule), subs_dist, setrans.conf ...
+        cp -r --no-preserve=mode ${modules}/etc $out/etc
+
+        pp=${modules}/usr/share/selinux/${name}
+        args=(-i $pp/base.pp)
+        for m in $pp/*.pp; do
+          [ "$m" = "$pp/base.pp" ] || args+=(-i "$m")
+        done
+        ${lib.concatMapStrings (m: ''
+          args+=(-i ${m})
+        '') extraLinkModules}
+        ${lib.optionalString isFedora ''
+          args+=(-i $pp/permissivedomains.cil)
+        ''}
+
+        # libsemanage derives file_contexts.homedirs from the login mappings and
+        # the password database: generic entries for /home/*, and specific ones
+        # (home directory, /run/user/<uid>) for root and for every mapped user.
+        # In the sandbox root's home is the build directory and the mapped users
+        # do not exist, so hand it the entries of the system being built.
+        cat > passwd <<'EOF'
+        root:x:0:0:root:/root:/bin/sh
+        ${lib.concatMapStringsSep "\n" (
+          u: "${u.name}:x:${toString u.uid}:${toString u.gid}::${u.home}:/bin/sh"
+        ) loginUsers}
+        EOF
+        sed -i 's/^ *//; /^$/d' passwd
+        echo "root:x:0:" > group
+        export NSS_WRAPPER_PASSWD=$PWD/passwd NSS_WRAPPER_GROUP=$PWD/group
+        semod() {
+          LD_PRELOAD=${nss_wrapper}/lib/libnss_wrapper.so \
+            fakeroot semodule -g ${semanageConf} -p $out -n -s ${name} "$@"
+        }
+
+        # "Error obtaining file context handle" printed here is harmless: libsemanage
+        # tries to relabel its own output using the build host's file contexts.
+        semod -X 100 ${lib.optionalString disableDontaudit "-D"} "''${args[@]}"
+
+        # Local customisations go where `setsebool -P` and `semanage login -a`
+        # put them, and the policy is rebuilt from the module store.
+        active=$out/var/lib/selinux/${name}/active
+        ${lib.optionalString (booleans != { }) ''
+          cat > $active/booleans.local <<'EOF'
+          ${lib.concatStringsSep "\n" (
+            lib.mapAttrsToList (n: v: "${n}=${if v then "1" else "0"}") booleans
+          )}
+          EOF
+          sed -i 's/^ *//' $active/booleans.local
+        ''}
+        ${lib.optionalString (logins != { }) ''
+          cat > $active/seusers.local <<'EOF'
+          ${lib.concatStringsSep "\n" (lib.mapAttrsToList (user: seuser: "${user}:${seuser}:s0") logins)}
+          EOF
+          sed -i 's/^ *//' $active/seusers.local
+        ''}
+        ${lib.optionalString (booleans != { } || logins != { }) ''
+          semod ${lib.optionalString disableDontaudit "-D"} -B
+        ''}
+
+        fc=$out/etc/selinux/${name}/contexts/files
+        cat > $fc/file_contexts.subs <<'EOF'
+        ${extraSubs}
+        EOF
+        sed -i 's/^ *//' $fc/file_contexts.subs
+        cat > $fc/file_contexts.local <<'EOF'
+        ${localFileContexts}
+        EOF
+        sed -i 's/^ *//; /^$/d' $fc/file_contexts.local
+        # every context named there must exist in the linked policy
+        setfiles -c $out/etc/selinux/${name}/policy/policy.* $fc/file_contexts.local
+        mkdir -p $out/etc/selinux/${name}/logins
+        ${lib.concatStrings (
+          lib.mapAttrsToList (user: seuser: ''
+            grep -q -x -F "${user}:${seuser}:s0" $out/etc/selinux/${name}/seusers
+          '') logins
+        )}
+        # nothing may be derived from the build user's home directory
+        ! grep -q "^$NIX_BUILD_TOP" $fc/file_contexts.homedirs
+
+        # The kernel keeps the *running* value of every boolean across a policy
+        # reload, so a declarative switch has to set them. Record what this policy
+        # says each one should be.
+        seinfo -b -x $out/etc/selinux/${name}/policy/policy.* \
+          | sed -n 's/^[[:space:]]*bool \([A-Za-z0-9_]\+\) \(true\|false\);$/\1=\2/p' \
+          | sed 's/=true$/=1/; s/=false$/=0/' | sort > $out/booleans
+        test -s $out/booleans
+
+        test -s $out/etc/selinux/${name}/policy/policy.*
+        test -s $fc/file_contexts
+      '';
+in
+linked

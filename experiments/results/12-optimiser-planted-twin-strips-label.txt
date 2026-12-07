@@ -1,0 +1,43 @@
+Experiment: can an unprivileged user make a confined daemon lose its domain?
+Lab: fedora-enforcing (uniform labelling, one tier), BEFORE the canonical-links fix.
+Date: 2026-12-07. VM under TCG.
+
+1. Baseline
+   sshd  (sw/bin/sshd)  sshd_exec_t   ino=51142 nlink=1
+   nginx (unit's)       httpd_exec_t  ino=30287 nlink=1   domain httpd_t
+   /nix/store/.links: 0 entries (store never optimised)
+
+2. As user alice, through the Nix daemon (su alice -c "nix-store --add <dir with a copy>"),
+   repeated under different names until the resulting store path sorts before the victim's
+   (first try in both cases):
+   planted /nix/store/9n0wkskmww4adh2fwgv29abvcdnbqgzv-sshd-1/x   (bin_t)  < r8ifq0dl...-openssh-10.6p2
+   planted /nix/store/0gkhnlqw7f5gyb8fmcyng7jiydd4f54j-nginx-1/x  (bin_t)  < br670kzy...-nginx-1.30.8
+
+3. root: nix-store --optimise          (75 s; "37.3 MiB freed by hard-linking 12111 files")
+   after optimise: sshd=bin_t  ino=128082 nlink=3 (twin ino=128082)
+                   nginx=bin_t ino=128086 nlink=3 (twin ino=128086)
+   => both programs are now hard links to the planted copies and carry their label.
+
+4. systemctl restart nginx
+   nginx runs as unconfined_service_t                     <== confinement gone, no error anywhere
+   (sshd.service uses a different openssh derivation than sw/bin/sshd, so the service
+   was not affected by the copy planted against sw/bin/sshd.)
+
+5. systemctl start nix-optimise.service   (the unit the weekly timer runs; now with
+   ExecStartPost=selinux-relabel-store)
+   selinux-apply-labels: store_paths=598 bulk_paths=0 bulk_files=0 specials=8117 special_set=2 ... seconds=1.95
+   after the hook: sshd=sshd_exec_t nginx=httpd_exec_t  twins: sshd_exec_t httpd_exec_t
+   systemctl restart nginx  ->  httpd_t
+
+Conclusions
+ - `nix-store --optimise` iterates the valid paths in sorted order and makes the first file
+   with given contents the canonical inode (/nix/store/.links/<hash>); later identical files
+   are replaced by links to it. Which path sorts first is under the control of whoever
+   chooses the name of the copy.
+ - With labels in xattrs the label belongs to the inode, so the system's program takes on
+   the label of the copy: bin_t. systemd then starts it in unconfined_service_t.
+ - Window: from the optimiser run until labels are next applied (boot, switch, or the hook).
+ - Fixes implemented afterwards: (1) the labeller enters every special file into .links
+   itself when it labels it, so the copy becomes a link to the program instead
+   (security.selinux.store.canonicalLinks); (2) hook on nix-optimise.service;
+   (3) selinux-relabel-store for manual use. See 00-research-log.md section 18.

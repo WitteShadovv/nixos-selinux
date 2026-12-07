@@ -1,0 +1,1 @@
+type=AVC msg=audit(1796620517.473:403): avc:  denied  { setattr } for  pid=958 comm="chown" name="conf" dev="vda" ino=127237 scontext=system_u:system_r:postfix_master_t:s0 tcontext=system_u:object_r:postfix_etc_t:s0 tclass=dir permissive=0

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Block until the lab VM has booted (or the driver died). usage: wait-ready [labdir] [timeout-seconds]
+lab=${1:-/tmp/opencode/lab}; t=${2:-3000}; n=0
+while [ ! -e "$lab/ready" ]; do
+  if ! pgrep -f "SELINUX_LAB_MARK|nixos-test-driver" >/dev/null 2>&1 && [ $n -gt 20 ]; then echo "driver not running"; tail -30 "$lab/driver.log"; exit 1; fi
+  sleep 5; n=$((n+5)); [ $n -ge $t ] && { echo "timeout after ${t}s"; tail -30 "$lab/driver.log"; exit 2; }
+done
+echo "ready after ~${n}s"

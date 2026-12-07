@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Predict, at build time, the SELinux domain every system service will run in,
+and warn where the result differs from what the upstream policy intends.
+
+Inputs are what the system build already has: the systemd units, the label
+manifest computed by compute-labels.py, and the linked policy. Nothing is
+booted. The prediction follows the kernel's rules for exec:
+
+  * the new domain is chosen by the label of the file that is executed (after
+    symbolic links are resolved), by `type_transition <domain> <type>:process`;
+    with no such rule the process stays in its domain;
+  * a script is executed by its interpreter in the domain chosen for the
+    *script*; the interpreter needs only `execute` permission there;
+  * a script that runs further programs is followed one level: every store
+    program its text names is a candidate for the next exec.
+
+Warnings:
+
+  UNCONFINED  the unit names a program that the upstream policy starts in a
+              daemon domain of its own (a type_transition from init_t or
+              initrc_t exists for its type), but the chain predicted here never
+              reaches that domain. The daemon would run unconfined, silently.
+              (Found the hard way with atd: log §13.)
+  DENIED      a step of the chain is not allowed (execute or transition): the
+              service would fail to start under enforcement.
+
+Limits: programs named through environment variables, shell indirection or
+paths outside the store are not followed; only ExecStart= is considered for
+the daemon domain (ExecStartPre= and friends are checked for DENIED only).
+"""
+
+import argparse
+import collections
+import json
+import os
+import re
+import sys
+
+STORE = "/nix/store"
+STORE_REF = re.compile(r"/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-9+._@=,:-]+)*")
+# Domains that mean "not confined": what upstream gives a service it has no
+# policy for, the init script domain, and PID 1 itself.
+UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
+
+
+class Policy:
+    def __init__(self, path):
+        import setools
+
+        self.setools = setools
+        self.p = setools.SELinuxPolicy(path)
+        self.trans = collections.defaultdict(dict)  # source -> target -> default
+        self.daemon_entry = collections.defaultdict(set)  # exec type -> {domain} from init_t/initrc_t
+        for r in setools.TERuleQuery(self.p, ruletype=["type_transition"], tclass=["process"]).results():
+            for s in r.source.expand():
+                for t in r.target.expand():
+                    self.trans[str(s)][str(t)] = str(r.default)
+                    if str(s) in ("init_t", "initrc_t"):
+                        self.daemon_entry[str(t)].add(str(r.default))
+        self._allow = {}
+
+    def allowed(self, source, target, tclass, perms):
+        key = (source, target, tclass, tuple(perms))
+        if key not in self._allow:
+            q = self.setools.TERuleQuery(
+                self.p, ruletype=["allow"], source=source, target=target,
+                tclass=[tclass], perms=perms, perms_subset=True,
+            )
+            granted = set()
+            for r in q.results():
+                granted |= set(r.perms)
+            self._allow[key] = set(perms) <= granted
+        return self._allow[key]
+
+    def exec_(self, domain, ftype):
+        """Domain after `domain` executes a file of type `ftype`, and a list of
+        problems (missing permissions)."""
+        problems = []
+        if not self.allowed(domain, ftype, "file", ["execute"]):
+            problems.append(f"{domain} may not execute {ftype}")
+        new = self.trans.get(domain, {}).get(ftype)
+        if new is None:
+            if not self.allowed(domain, ftype, "file", ["execute_no_trans"]):
+                problems.append(f"{domain} may not execute {ftype} without a transition")
+            return domain, problems
+        if not self.allowed(domain, new, "process", ["transition"]):
+            problems.append(f"{domain} may not transition to {new}")
+        if not self.allowed(new, ftype, "file", ["entrypoint"]):
+            problems.append(f"{ftype} is not an entrypoint of {new}")
+        return new, problems
+
+
+class Labels:
+    def __init__(self, manifest, default_type):
+        self.default = default_type
+        self.by_path = {}
+        with open(manifest) as f:
+            for line in f:
+                line = line.rstrip("\n")
+                if not line:
+                    continue
+                ctx, path = line.split("\t", 1)
+                self.by_path[path] = ctx.split(":")[2]
+
+    def type_of(self, path):
+        return self.by_path.get(path, self.default)
+
+
+SEARCH = []  # directories systemd searches for a program named without a path
+
+
+def resolve(path, sw):
+    """Store path of what executing `path` runs, or None."""
+    if "/" not in path:
+        for d in SEARCH:
+            if os.path.isfile(os.path.join(d, path)):
+                path = os.path.join(d, path)
+                break
+        else:
+            return None
+    if path.startswith("/run/current-system/sw/") and sw:
+        path = sw + path[len("/run/current-system/sw"):]
+    elif sw and (path.startswith("/bin/") or path.startswith("/usr/bin/")):
+        # /bin/sh and /usr/bin/env are the only entries there; both are sw's
+        path = sw + "/bin/" + os.path.basename(path)
+    if not path.startswith(STORE + "/"):
+        return None
+    real = os.path.realpath(path)
+    return real if os.path.isfile(real) else None
+
+
+def interpreter(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(256)
+    except OSError:
+        return None
+    if not head.startswith(b"#!"):
+        return None
+    words = head[2:].split(b"\n", 1)[0].split()
+    return words[0].decode(errors="replace") if words else None
+
+
+SHELL_WORDS = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done",
+               "case", "esac", "exec", "!", "{", "}", "(", ")", "[[", "set", "export", "local",
+               "echo", "printf", "test", "[", "cd", "return", "exit", "shift", "read", "trap",
+               "source", ".", "eval", "true", "false", ":", "unset", "declare", "wait"}
+
+
+def store_programs(path, unit_path=()):
+    """Executable store files a script runs: those its text names by store
+    path, and the command word of each line looked up in the unit's PATH."""
+    try:
+        with open(path, "rb") as f:
+            text = f.read(1 << 20).decode(errors="replace")
+    except OSError:
+        return []
+    cands = set(STORE_REF.findall(text))
+    for line in text.split("\n")[1:]:
+        words = line.strip().split()
+        while words and (words[0] in SHELL_WORDS or "=" in words[0]):
+            words = words[1:]
+        if words and re.fullmatch(r"[A-Za-z0-9_.+-]+", words[0]):
+            for d in unit_path:
+                if os.path.isfile(os.path.join(d, words[0])):
+                    cands.add(os.path.join(d, words[0]))
+                    break
+    out = []
+    for ref in sorted(cands):
+        real = os.path.realpath(ref)
+        if os.path.isfile(real) and os.access(real, os.X_OK) and real != os.path.realpath(path):
+            out.append(real)
+    return sorted(set(out))
+
+
+def parse_unit(files):
+    """ExecStart= and the other Exec*= lines of a unit, drop-ins applied in
+    order, and the directories of its PATH= (under the key "PATH")."""
+    execs = collections.defaultdict(list)
+    for fn in files:
+        with open(fn, errors="replace") as f:
+            for line in f:
+                m = re.match(r'\s*Environment\s*=\s*"?PATH=([^"\s]*)', line)
+                if m:
+                    execs["PATH"] = [d for d in m.group(1).split(":") if d]
+                    continue
+                m = re.match(r"\s*(Exec(?:Start|StartPre|StartPost|Stop|Reload))\s*=\s*(.*)", line)
+                if not m:
+                    continue
+                key, val = m.group(1), m.group(2).strip()
+                if not val:
+                    execs[key] = []
+                else:
+                    execs[key].append(val)
+    return execs
+
+
+def program_of(cmdline):
+    # strip systemd's special prefixes: @ - : + ! !!
+    cmd = cmdline.lstrip("@-:+!")
+    words = cmd.split()
+    return words[0] if words else None
+
+
+def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=()):
+    """Follow exec of `path` from `start_domain`: list of (domain, problems,
+    program) along the way, the first entry being `path` itself."""
+    steps = []
+    real = resolve(path, sw)
+    if real is None:
+        return [("unresolved", [], path, None)]
+    ftype = labels.type_of(real)
+    dom, problems = pol.exec_(start_domain, ftype)
+    interp = interpreter(real)
+    if interp:
+        ireal = resolve(interp, sw)
+        if ireal:
+            itype = labels.type_of(ireal)
+            if not pol.allowed(dom, itype, "file", ["execute"]):
+                problems.append(f"{dom} may not execute its interpreter ({itype})")
+    steps.append((dom, problems, real, ftype))
+    if interp and depth < 1:
+        # the domain the script runs in tries each program it names
+        for prog in store_programs(real, unit_path):
+            steps.extend(chain(pol, labels, dom, prog, sw, depth + 1, unit_path))
+    return steps
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--policy", required=True)
+    ap.add_argument("--manifest", required=True)
+    ap.add_argument("--default-type", required=True)
+    ap.add_argument("--units", required=True, help="directory of system units (etc/systemd/system)")
+    ap.add_argument("--sw", default=None, help="store path of /run/current-system/sw")
+    ap.add_argument("--search", action="append", default=[],
+                    help="directory systemd searches for programs named without a path")
+    ap.add_argument("--report", required=True)
+    ap.add_argument("--json", default=None)
+    ap.add_argument("--ignore", action="append", default=[], help="unit names whose warnings are expected")
+    args = ap.parse_args()
+
+    SEARCH.extend(args.search + ([args.sw + "/bin"] if args.sw else []))
+    pol = Policy(args.policy)
+    labels = Labels(args.manifest, args.default_type)
+
+    units = {}
+    for name in sorted(os.listdir(args.units)):
+        if not name.endswith(".service") or name.endswith("@.service"):
+            continue
+        files = [os.path.join(args.units, name)]
+        dropins = os.path.join(args.units, name + ".d")
+        if os.path.isdir(dropins):
+            files += [os.path.join(dropins, d) for d in sorted(os.listdir(dropins)) if d.endswith(".conf")]
+        units[name] = [f for f in files if os.path.isfile(f)]
+
+    results = {}
+    warnings = []
+    for name, files in units.items():
+        execs = parse_unit(files)
+        if not execs.get("ExecStart"):
+            continue
+        main_prog = program_of(execs["ExecStart"][0])
+        upath = execs.pop("PATH", [])
+        steps = chain(pol, labels, "init_t", main_prog, args.sw, unit_path=upath)
+        # the daemon domain: the last confined domain reached, else the first step's
+        confined = [s for s in steps if s[0] not in UNCONFINED]
+        domain = confined[-1][0] if confined else steps[0][0]
+        problems = [p for s in steps[:1] for p in s[1]]
+        # what upstream would have started this unit's programs as
+        intended = set()
+        for _, _, prog, ftype in steps:
+            if ftype:
+                intended |= pol.daemon_entry.get(ftype, set())
+        intended -= UNCONFINED
+        for key, lines in execs.items():
+            if key == "ExecStart":
+                continue
+            for line in lines:
+                p = program_of(line)
+                st = chain(pol, labels, "init_t", p, args.sw, unit_path=upath)
+                problems += [f"{key}: {x}" for x in st[0][1]]
+        results[name] = {
+            "program": steps[0][2],
+            "type": steps[0][3],
+            "domain": domain,
+            "chain": [(s[0], s[3]) for s in steps[:6]],
+            "intended": sorted(intended),
+            "problems": problems,
+        }
+        if name in args.ignore:
+            continue
+        if intended and domain not in intended:
+            warnings.append(f"UNCONFINED {name}: runs as {domain}, upstream starts "
+                            f"{', '.join(sorted(intended))} for a program it names")
+        for p in problems:
+            warnings.append(f"DENIED {name}: {p}")
+
+    by_domain = collections.Counter(r["domain"] for r in results.values())
+    with open(args.report, "w") as f:
+        f.write(f"# {len(results)} services; predicted domains:\n")
+        for d, n in by_domain.most_common():
+            f.write(f"#   {n:4d}  {d}\n")
+        f.write(f"# {len(warnings)} warnings\n")
+        for w in warnings:
+            f.write(w + "\n")
+        f.write("\n")
+        for name, r in sorted(results.items()):
+            f.write(f"{name}\t{r['domain']}\t{r['type']}\t{r['program']}\n")
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump(results, f, indent=1, sort_keys=True)
+    sys.stdout.write("".join(open(args.report).readlines()[: len(by_domain) + 3 + len(warnings)]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

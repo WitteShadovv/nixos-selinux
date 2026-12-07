@@ -1,0 +1,39 @@
+selinux-apply-labels: store_paths=596 bulk_paths=596 bulk_files=46714 specials=8119 special_set=8117 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 trusted=548 raised_paths=0 deep_paths=0 links_checked=30242 links_made=28262 links_adopted=1980 seconds=98.13
+[156.72s] subtest: enforcing, and PID 1 left kernel_t
+[157.31s] (finished: subtest: enforcing, and PID 1 left kernel_t, in 0.59 seconds)
+[157.31s] subtest: daemons run in the domains the upstream policy has for them
+[161.22s] (finished: subtest: daemons run in the domains the upstream policy has for them, in 3.91 seconds)
+[161.22s] subtest: outside the store, everything carries the label the upstream contexts give it
+[162.13s] (finished: subtest: outside the store, everything carries the label the upstream contexts give it, in 0.91 seconds)
+[162.13s] subtest: labels: exact paths special, everything else the store default
+[217.91s] (finished: subtest: labels: exact paths special, everything else the store default, in 55.78 seconds)
+[217.91s] subtest: logins get the context the policy maps the user to
+authorized_keys as created by the test shell: system_u:object_r:ssh_home_t:s0
+[228.01s] (finished: subtest: logins get the context the policy maps the user to, in 10.10 seconds)
+[228.01s] subtest: a setuid wrapper reaches the confined program across the nosuid store
+[240.34s] (finished: subtest: a setuid wrapper reaches the confined program across the nosuid store, in 12.33 seconds)
+[240.34s] subtest: a confined user is confined, and can still use the store
+bob: busctl --user list -> 0: org.freedesktop.machine1     - -       -    (activatable) -                 -       -
+[249.40s] (finished: subtest: a confined user is confined, and can still use the store, in 9.06 seconds)
+[249.40s] subtest: what a user builds: who may run it
+[253.01s] (finished: subtest: what a user builds: who may run it, in 3.61 seconds)
+[253.01s] subtest: a planted copy and the store optimiser cannot strip a label
+machine # 26.7 MiB freed by hard-linking 10136 files
+[324.85s] (finished: subtest: a planted copy and the store optimiser cannot strip a label, in 71.83 seconds)
+[324.85s] subtest: a console login goes through login(1) into the user's context
+[333.20s] (finished: subtest: a console login goes through login(1) into the user's context, in 8.35 seconds)
+[333.20s] subtest: switching generations switches policy, booleans and labels
+selinux-apply-labels: store_paths=603 bulk_paths=26 bulk_files=2361 specials=8128 special_set=12 special_missing=0 stale_reset=3 hardlink_conflicts=11 empty_skipped=0 trusted=561 raised_paths=26 deep_paths=535 links_checked=12 links_made=0 links_adopted=0 seconds=10.82
+[398.63s] (finished: subtest: switching generations switches policy, booleans and labels, in 65.43 seconds)
+[398.63s] subtest: no denials other than the known ones
+user_t was denied: []
+[398.88s] (finished: subtest: no denials other than the known ones, in 0.26 seconds)
+[398.88s] subtest: booting an older generation resets what the newer one labelled
+selinux-apply-labels: store_paths=603 bulk_paths=0 bulk_files=0 specials=8119 special_set=3 special_missing=0 stale_reset=12 hardlink_conflicts=0 empty_skipped=0 trusted=548 raised_paths=0 deep_paths=0 links_checked=3 links_made=0 links_adopted=0 seconds=2.93
+selinux-apply-labels: store_paths=603 bulk_paths=0 bulk_files=0 specials=8119 special_set=3 special_missing=0 stale_reset=12 hardlink_conflicts=0 empty_skipped=0 trusted=548 raised_paths=0 deep_paths=0 links_checked=3 links_made=0 links_adopted=0 seconds=2.93
+[492.35s] (finished: subtest: booting an older generation resets what the newer one labelled, in 93.46 seconds)
+[492.35s] subtest: a second boot has nothing to relabel
+selinux-apply-labels: store_paths=603 bulk_paths=0 bulk_files=0 specials=8119 special_set=0 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 trusted=548 raised_paths=0 deep_paths=0 links_checked=0 links_made=0 links_adopted=0 seconds=2.21
+selinux-apply-labels: store_paths=603 bulk_paths=0 bulk_files=0 specials=8119 special_set=0 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 trusted=548 raised_paths=0 deep_paths=0 links_checked=0 links_made=0 links_adopted=0 seconds=2.21
+[557.04s] (finished: subtest: a second boot has nothing to relabel, in 64.69 seconds)
+[562.14s] test script finished in 562.13s

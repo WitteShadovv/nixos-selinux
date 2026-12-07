@@ -1,0 +1,44 @@
+Broad system (25 services), enforcing, 2026-12-07. Two checks done by hand in the lab VM.
+
+1. Label audit: restorecon -R -n -v /etc /var /run /root /home /srv /tmp /boot /nix/var
+   (lists everything on disk whose label differs from what the file contexts say)
+
+   entries that differ: 12
+      6 var_spool_t -> mail_spool_t        /var/spool/mail/**      (postfix setup script: mkdir)
+      1 var_t -> mail_spool_t              /var/mail               (same script: ln -s)
+      1 var_log_t -> sendmail_log_t        /var/log/mail           (rsyslog's mail log)
+      2 unlabeled_t -> semanage_store_t    /var/lib/selinux, .relabelled   (the prototype's own
+                                           marker, created after the relabelling pass: a bug, fixed)
+      1 init_var_run_t -> systemd_oomd_var_run_t   /run/systemd/io.systemd.ManagedOOM
+      1 etc_runtime_t -> etc_t             /etc/at/at.deny         (atd's start script)
+
+   Everything else outside the store carries exactly the label the unmodified upstream
+   contexts give it.
+
+2. On a real terminal (root logged in on tty1; typed through the VM's keyboard):
+
+   # systemd-run --wait --pty --quiet /run/current-system/sw/bin/echo pty-works; echo rc=$?
+   pty-works
+   rc=0
+   # run0 /run/current-system/sw/bin/cat /proc/self/attr/current; echo; echo rc=$?
+   system_u:system_r:unconfined_service_t:s0
+   rc=0
+   # systemd-run --wait --pipe --quiet /run/current-system/sw/bin/echo pipe-works; echo rc=$?
+   pipe-works
+   rc=0
+
+   No denials from these. (The hang seen with `ssh -tt` from the test driver's shell was an
+   artefact of that shell having no terminal of its own.)
+
+3. The same audit after the fixes of that round, first boot: 3 entries
+   (/etc/at/at.deny, /var/log/mail, /run/systemd/io.systemd.ManagedOOM).
+
+4. The same audit on the SECOND boot (v5), including /bin and /usr: 11 entries, among them
+      unlabeled_t -> bin_t      /bin/sh
+      unlabeled_t -> bin_t      /usr/bin/env
+      unlabeled_t -> var_lib_t  /nix/var/nix/selinux/applied, applied.links
+   NixOS activation re-creates /bin/sh and /usr/bin/env on every boot, in the initrd, where
+   no policy is loaded; the prototype relabelled only /etc and /var/lib/nixos on later
+   boots. Visible effect in that boot: NetworkManager_t unlabeled_t:lnk_file { read }
+   name="sh". Fixed (every-boot pass covers /bin and /usr/bin; the labeller keeps the label
+   of its own state files).
