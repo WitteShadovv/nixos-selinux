@@ -5,3 +5,4 @@ result-*
 __pycache__/
 /.gcroots/
 /.lab/
+/prototype/hetzner-key.pub

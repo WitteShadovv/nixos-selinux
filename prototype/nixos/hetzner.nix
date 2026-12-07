@@ -215,6 +215,12 @@
       PermitRootLogin = "prohibit-password";
     };
   };
+  assertions = [
+    {
+      assertion = sshKeys != [ ];
+      message = "No SSH key for the server: put your public key in prototype/hetzner-key.pub (git-ignored) and `git add -f -N prototype/hetzner-key.pub`.";
+    }
+  ];
   users.users.root.openssh.authorizedKeys.keys = sshKeys;
   users.mutableUsers = false;
   # Users as in the test system, but without passwords: alice reaches the

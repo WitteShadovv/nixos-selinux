@@ -222,8 +222,11 @@
           inherit system;
           specialArgs = {
             inherit rootFs;
-            # the dedicated key of the research machine (.lab is git-ignored)
-            sshKeys = lib.filter (k: k != "") (lib.splitString "\n" (builtins.readFile ./hetzner-key.pub));
+            # Your SSH public key(s), one per line, in prototype/hetzner-key.pub:
+            # git-ignored; `git add -f -N` it so the flake can see it, never commit it.
+            sshKeys = lib.optionals (builtins.pathExists ./hetzner-key.pub) (
+              lib.filter (k: k != "") (lib.splitString "\n" (builtins.readFile ./hetzner-key.pub))
+            );
           };
           modules = [
             disko.nixosModules.disko
