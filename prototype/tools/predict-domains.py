@@ -21,6 +21,11 @@ Warnings:
               initrc_t exists for its type), but the chain predicted here never
               reaches that domain. The daemon would run unconfined, silently.
               (Found the hard way with atd: log §13.)
+  MISPLACED   the service runs unconfined and its program carries no telling
+              label, but a program of that name installed where distributions
+              put daemons (/usr/sbin, /usr/libexec/<package>, ...) would be an
+              entrypoint upstream starts in a daemon domain. The equivalence
+              that fixes it is printed (roadmap C2).
   DENIED      a step of the chain is not allowed (execute or transition): the
               service would fail to start under enforcement.
 
@@ -196,10 +201,47 @@ def parse_unit(files):
 
 
 def program_of(cmdline):
-    # strip systemd's special prefixes: @ - : + ! !!
+    # strip systemd's special prefixes: @ - : + ! !!, and quotes
     cmd = cmdline.lstrip("@-:+!")
     words = cmd.split()
-    return words[0] if words else None
+    return words[0].strip("'\"") if words else None
+
+
+class NameLookup:
+    """Where would upstream have put a program of this name? Looks the name up
+    in the places distributions install daemons, in the policy's own
+    file_contexts, through the real libselinux (as compute-labels does)."""
+
+    def __init__(self, libselinux, file_contexts):
+        import ctypes
+
+        class Opt(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_int), ("value", ctypes.c_char_p)]
+
+        self.ct = ctypes
+        self.lib = ctypes.CDLL(libselinux)
+        self.lib.selabel_open.restype = ctypes.c_void_p
+        self.lib.selabel_open.argtypes = [ctypes.c_uint, ctypes.POINTER(Opt), ctypes.c_uint]
+        self.lib.selabel_lookup_raw.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p, ctypes.c_int]
+        opts = (Opt * 1)(Opt(3, file_contexts.encode()))
+        self.hnd = self.lib.selabel_open(0, opts, 1)
+
+    def type_of(self, path):
+        con = self.ct.c_void_p()
+        if self.lib.selabel_lookup_raw(self.hnd, self.ct.byref(con), path.encode(), 0o100000) != 0 or not con.value:
+            return None
+        return self.ct.string_at(con.value).decode().split(":")[2]
+
+    @staticmethod
+    def candidates(prog):
+        base = os.path.basename(prog)
+        # <hash>-name-1.2.3 -> name
+        pkg = re.sub(r"-[0-9][^/]*$", "", os.path.basename(prog.split("/")[3]).split("-", 1)[1]) if prog.startswith(STORE + "/") else ""
+        names = [base] + ([base[1:-len("-wrapped")]] if base.startswith(".") and base.endswith("-wrapped") else [])
+        for n in names:
+            yield from (f"/usr/sbin/{n}", f"/usr/bin/{n}", f"/usr/libexec/{n}")
+            if pkg:
+                yield from (f"/usr/libexec/{pkg}/{n}", f"/usr/lib/{pkg}/{n}")
 
 
 def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=()):
@@ -238,11 +280,15 @@ def main():
     ap.add_argument("--report", required=True)
     ap.add_argument("--json", default=None)
     ap.add_argument("--ignore", action="append", default=[], help="unit names whose warnings are expected")
+    ap.add_argument("--libselinux", help="for the name lookup of unconfined programs")
+    ap.add_argument("--file-contexts", help="for the name lookup of unconfined programs")
     args = ap.parse_args()
 
     SEARCH.extend(args.search + ([args.sw + "/bin"] if args.sw else []))
     pol = Policy(args.policy)
     labels = Labels(args.manifest, args.default_type)
+    names = NameLookup(args.libselinux, args.file_contexts) if args.libselinux and args.file_contexts else None
+    suggestions = []
 
     units = {}
     for name in sorted(os.listdir(args.units)):
@@ -295,6 +341,25 @@ def main():
                             f"{', '.join(sorted(intended))} for a program it names")
         for p in problems:
             warnings.append(f"DENIED {name}: {p}")
+        # Unconfined, and the label gives no hint: would upstream have
+        # confined a program of this name, installed where it installs them?
+        if names and domain in UNCONFINED | {"unresolved"} and not intended:
+            # only the unit's own program: what a setup script runs is no daemon
+            for _, _, prog, ftype in steps[:1]:
+                if not prog or not prog.startswith(STORE + "/"):
+                    continue
+                for cand in NameLookup.candidates(prog):
+                    ctype = names.type_of(cand)
+                    want = (pol.daemon_entry.get(ctype, set()) - UNCONFINED) if ctype else set()
+                    if want:
+                        warnings.append(f"MISPLACED {name}: {prog} would be {ctype} as {cand} "
+                                        f"(upstream starts {', '.join(sorted(want))}); "
+                                        f"suggested: fhsEquivalents = [ {{ path = \"{prog}\"; fhs = \"{cand}\"; }} ]")
+                        suggestions.append({"unit": name, "path": prog, "fhs": cand, "type": ctype, "domains": sorted(want)})
+                        break
+                else:
+                    continue
+                break
 
     by_domain = collections.Counter(r["domain"] for r in results.values())
     with open(args.report, "w") as f:
@@ -310,6 +375,8 @@ def main():
     if args.json:
         with open(args.json, "w") as f:
             json.dump(results, f, indent=1, sort_keys=True)
+        with open(os.path.join(os.path.dirname(args.json), "suggested-equivalences.json"), "w") as f:
+            json.dump(suggestions, f, indent=1)
     sys.stdout.write("".join(open(args.report).readlines()[: len(by_domain) + 3 + len(warnings)]))
     return 0
 

@@ -247,6 +247,22 @@
       nixosConfigurations.hetzner-selinux = mkHetzner "ext4" true;
       nixosConfigurations.hetzner-btrfs-selinux = mkHetzner "btrfs" true;
       nixosConfigurations.hetzner-btrfs-plain = mkHetzner "btrfs" false;
+      nixosConfigurations.hetzner-xfs-selinux = mkHetzner "xfs" true;
+      nixosConfigurations.hetzner-split-selinux = mkHetzner "split" true;
+      nixosConfigurations.hetzner-zfs-selinux = mkHetzner "zfs" true;
+      nixosConfigurations.hetzner-tmpfs-selinux = mkHetzner "tmpfs" true;
+
+      # Many service modules at once, never booted: the build-time domain
+      # prediction over all of them (`nix build .#service-matrix-domains`).
+      nixosConfigurations.service-matrix = lib.nixosSystem {
+        inherit system;
+        modules = [
+          selinuxModule
+          ./nixos/test-system.nix
+          ./nixos/service-matrix.nix
+          { security.selinux.enable = true; }
+        ];
+      };
 
       # A plain NixOS system without SELinux. Used as realistic input for the
       # label-computation experiments (what would the closure be labelled as?).
@@ -268,6 +284,21 @@
         # not an artefact of a dozen daemons.
         fedora-broad-permissive = mkBroad "permissive";
         fedora-broad-enforcing = mkBroad "enforcing";
+        # Containers: podman with Fedora's container-selinux, a local image.
+        fedora-podman-enforcing = mkLab "fedora-podman-enforcing" (
+          { pkgs, ... }:
+          {
+            security.selinux.mode = "enforcing";
+            virtualisation.podman.enable = true;
+            virtualisation.memorySize = pkgs.lib.mkForce 2048;
+            environment.etc."lab/busybox-image.tar".source = pkgs.dockerTools.buildImage {
+              name = "lab-busybox";
+              tag = "latest";
+              copyToRoot = [ pkgs.busybox ];
+              config.Cmd = [ "/bin/sh" ];
+            };
+          }
+        );
         # GNOME, the largest untested area.
         fedora-desktop-permissive = mkDesktop "permissive";
         fedora-desktop-enforcing = mkDesktop "enforcing";
@@ -309,9 +340,11 @@
         lab-refpolicy-permissive = self.labs.refpolicy-permissive.driver;
         lab-fedora-broad-permissive = self.labs.fedora-broad-permissive.driver;
         lab-fedora-broad-enforcing = self.labs.fedora-broad-enforcing.driver;
+        lab-fedora-podman-enforcing = self.labs.fedora-podman-enforcing.driver;
         lab-fedora-desktop-permissive = self.labs.fedora-desktop-permissive.driver;
         lab-fedora-desktop-enforcing = self.labs.fedora-desktop-enforcing.driver;
         policy-refpolicy = self.labs.refpolicy-permissive.nodes.machine.security.selinux.policy.package;
+        service-matrix-domains = self.nixosConfigurations.service-matrix.config.security.selinux.domainReport;
       };
     };
 }

@@ -1,0 +1,30 @@
+vm-test-run-selinux-fedora-enforcing-system-trust> [136.91s] subtest: enforcing, and PID 1 left kernel_t
+vm-test-run-selinux-fedora-enforcing-system-trust> [137.63s] (finished: subtest: enforcing, and PID 1 left kernel_t, in 0.72 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [137.63s] subtest: daemons run in the domains the upstream policy has for them
+vm-test-run-selinux-fedora-enforcing-system-trust> [140.91s] (finished: subtest: daemons run in the domains the upstream policy has for them, in 3.28 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [140.91s] subtest: outside the store, everything carries the label the upstream contexts give it
+vm-test-run-selinux-fedora-enforcing-system-trust> [141.71s] (finished: subtest: outside the store, everything carries the label the upstream contexts give it, in 0.81 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [141.71s] subtest: labels: exact paths special, everything else the store default
+vm-test-run-selinux-fedora-enforcing-system-trust> [203.05s] (finished: subtest: labels: exact paths special, everything else the store default, in 61.34 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [203.05s] subtest: logins get the context the policy maps the user to
+vm-test-run-selinux-fedora-enforcing-system-trust> [212.74s] (finished: subtest: logins get the context the policy maps the user to, in 9.69 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [212.74s] subtest: a setuid wrapper reaches the confined program across the nosuid store
+vm-test-run-selinux-fedora-enforcing-system-trust> [225.26s] (finished: subtest: a setuid wrapper reaches the confined program across the nosuid store, in 12.52 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [225.26s] subtest: a confined user is confined, and can still use the store
+vm-test-run-selinux-fedora-enforcing-system-trust> [234.56s] (finished: subtest: a confined user is confined, and can still use the store, in 9.29 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [234.56s] subtest: what a user builds: who may run it
+vm-test-run-selinux-fedora-enforcing-system-trust> [238.27s] (finished: subtest: what a user builds: who may run it, in 3.72 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [238.27s] subtest: a planted copy and the store optimiser cannot strip a label
+vm-test-run-selinux-fedora-enforcing-system-trust> [323.41s] (finished: subtest: a planted copy and the store optimiser cannot strip a label, in 85.14 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [323.41s] subtest: a console login goes through login(1) into the user's context
+vm-test-run-selinux-fedora-enforcing-system-trust> [342.97s] (finished: subtest: a console login goes through login(1) into the user's context, in 19.56 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [342.97s] subtest: switching generations switches policy, booleans and labels
+vm-test-run-selinux-fedora-enforcing-system-trust> [402.41s] (finished: subtest: switching generations switches policy, booleans and labels, in 59.45 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [402.41s] subtest: no denials other than the known ones
+vm-test-run-selinux-fedora-enforcing-system-trust> [402.71s] (finished: subtest: no denials other than the known ones, in 0.29 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [402.71s] subtest: booting an older generation resets what the newer one labelled
+vm-test-run-selinux-fedora-enforcing-system-trust> [494.22s] (finished: subtest: booting an older generation resets what the newer one labelled, in 91.51 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [494.22s] subtest: a second boot has nothing to relabel
+vm-test-run-selinux-fedora-enforcing-system-trust> [557.17s] (finished: subtest: a second boot has nothing to relabel, in 62.96 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [561.94s] test script finished in 561.93s
+/nix/store/cxzw3b2ai62rbrdjk4pv191px4qcr8j1-vm-test-run-selinux-fedora-enforcing-system-trust

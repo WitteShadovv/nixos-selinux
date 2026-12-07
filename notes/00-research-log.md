@@ -1195,3 +1195,106 @@ boots, autologin, five apps, PipeWire, udisks, power-profiles, upower, GeoClue
 one tier 496 s after a fix to the test: the console-login subtest must wait until the
 user's manager has stopped, or the following switch fails "user activation for alice",
 a race the faster machine exposed; 0 denials in that run).
+
+## 25. Roadmap work: wrapper mount, service matrix, containers (2026-12-07)
+
+**B4, `rootcontext=` on `/run/wrappers`** [verified]. The `restorecon` in
+`suid-sgid-wrappers.preStart` is gone; a drop-in for `run-wrappers.mount` (shipped via
+`systemd.packages`, because nixpkgs already defines the unit's text) mounts the tmpfs
+with `rootcontext=system_u:object_r:bin_t:s0`. The automated tests now assert the label
+of `/run/wrappers` and the option in `findmnt`; both pass (one tier, two tiers). In
+nixpkgs this is one more entry in the mount options of `security/wrappers`.
+
+**C1, service matrix** [verified]. `nixos/service-matrix.nix` enables ~75 service modules
+at once (web, mail, DNS, DHCP, databases, file sharing, directory, printing, monitoring,
+containers, virtualisation, desktop daemons). It is never booted:
+`nix build .#service-matrix-domains` runs the build-time domain prediction over its
+204 units. Three modules dropped because they need mandatory settings (opendkim,
+snmpd, zabbixAgent), nsd because its module does not evaluate with defaults, varnish
+and iscsid because the options do not exist under those names.
+
+Findings, in order:
+1. **The container policy was missing.** container-selinux's `container.te` was copied
+   into the source tree but never enabled in Fedora's `modules.conf` (Fedora ships it
+   as a separate package, priority 200). podman, docker and their helper units would
+   have run in `unconfined_service_t` with containers in `spc_t`/unconfined. Fixed in
+   the policy package (`container = module`): 429 modules, `container_runtime_t` for all
+   7 container units.
+2. **slapd** is installed in `libexec/` by nixpkgs; on Fedora it is `/usr/sbin/slapd`
+   (`slapd_exec_t`). The service ran unconfined. A new check found it: when a service
+   runs unconfined and its program's label says nothing, the checker asks libselinux
+   what a program of that *name* would be in the places distributions install daemons
+   (`/usr/sbin`, `/usr/bin`, `/usr/libexec[/<pkg>]`, `/usr/lib/<pkg>`), and if that is
+   an entrypoint of a daemon domain it warns `MISPLACED` and prints the
+   `fhsEquivalents` line that fixes it (also written as `suggested-equivalences.json`,
+   the start of roadmap C2). The suggested line is now in the module; `openldap.service`
+   → `slapd_t`.
+3. **libvirt-guests**: a false positive. Fedora runs `/usr/libexec/libvirt-guests.sh` as
+   `bin_t` too, so the script and the `virsh` it calls are unconfined there as well.
+   Accepted in the module (`checks.ignoreUnits`), with the reason next to it.
+4. A first version of the name lookup also looked at programs a unit script *calls*
+   (`postgresql-setup` calling `psql`); that over-reports. It now looks only at the
+   unit's own program.
+
+Result: 204 services, **0 warnings**; 33 `unconfined_service_t`, each one a daemon
+Fedora's policy has no module for either (grafana, mosquitto, netdata, rspamd,
+node_exporter, ...), so they behave as on Fedora (results `23-*`).
+
+**D2, podman** [verified] (`labs.fedora-podman-enforcing`, enforcing, image built by
+`dockerTools`): `conmon` in `container_runtime_t`, each container in `container_t` with
+its own MCS pair (`s0:c271,c896` vs `s0:c215,c738`), root file system
+`container_file_t` with the same pair. A host directory bind-mounted without `:Z` is
+refused (`container_t var_t:file read`, the one denial of the run besides
+`dhcpc_hook_t`); with `:Z` it is relabelled `container_file_t:s0:c30,c962` and readable.
+Rootless podman as alice: `container_t` too.
+
+## 26. File system matrix on a real machine (2026-12-07)
+
+Fresh installs with nixos-anywhere + disko on the Hetzner target, SELinux enforcing from
+the first boot, each checked after the first boot and after a reboot
+(`.lab/fs-check.sh`: state, failed units, denials, label audit, daemon domains;
+results `22-hetzner-fs-*`).
+
+| Layout | Result |
+|---|---|
+| XFS root | enforcing, running, both boots |
+| ext4 `/` + separate ext4 `/nix` partition | enforcing, running, both boots |
+| tmpfs `/` ("impermanence"), ext4 `/nix`, state bind-mounted from `/nix/persist` | enforcing, running, both boots, after two fixes (below) |
+| ZFS (`rpool/root`, `rpool/nix`, `xattr=sa`) | enforcing, running, both boots |
+| ext4 (one partition) | enforcing, running, both boots |
+| btrfs (subvolumes `/` and `/nix`) | enforcing, running, both boots |
+
+Label audit (`restorecon -n -R` per mounted file system, outside the store): clean on
+all six except `/etc/resolv.conf.bak`, written by the permissive `dhcpc_hook_t` as
+`etc_runtime_t` instead of `net_conf_t` (harmless). sshd, nginx, chronyd, cron, auditd
+in their Fedora domains on every layout.
+
+The only denials in all of them are `dhcpc_hook_t` (dhcpcd's resolvconf hook), a
+domain Fedora's own policy declares permissive: logged, never enforced.
+
+**tmpfs root, three attempts.**
+1. Unreachable. Journal (persisted on `/nix`, read from the rescue system): the one-off
+   pass listed `file systems: /nix /var/log /var/lib/nixos`. tmpfs was not in the list
+   of types it relabels, so `/etc` and the rest of `/` stayed unlabelled: 204 denials,
+   sshd, nsncd, journald refused their configuration. And because the marker lives on the
+   tmpfs, every boot is a "first" boot.
+2. `/` added when it is a tmpfs: `file systems: / /nix ...`, but still 193 denials,
+   all on `tmpfs_t`. **Labels written to a tmpfs before the policy is loaded do not
+   survive the load**: the kernel gives every existing tmpfs inode `tmpfs_t` (tmpfs is
+   `fs_use_trans`; the xattr written before is not consulted). This is why systemd
+   relabels `/dev` and `/run` itself right after loading the policy.
+3. The tmpfs root is handed to the same mechanism: the initrd service writes `/` into
+   `/run/systemd/relabel-extra.d/nixos.relabel` when the root is a tmpfs; PID 1 relabels
+   it after loading the policy, before any service starts, and does not cross into
+   `/nix` ("Relabeled /dev/, /dev/shm/, /run/, and additional files in 30 ms").
+   Down to 11 denials: `ssh_keygen_t` may not write the host key to
+   `/nix/persist/ssh` (`default_t`). That is configuration: persisted state must be
+   labelled as the path it stands in for. `pathAliases` does it
+   (`/nix/persist/ssh` → `/etc/ssh`, and the same for `/var/log`, `/var/lib/nixos`,
+   which the one-off pass over `/nix` had otherwise labelled `default_t` again). An
+   impermanence module would declare this for every path it persists (roadmap item).
+
+**Harness lessons.** Installing over a running system kexecs into the installer; from a
+tmpfs-root system on a 4 GB machine that never came back, so the matrix now goes
+through Hetzner's rescue system (with the builder's key added) after a failed or
+tmpfs layout.

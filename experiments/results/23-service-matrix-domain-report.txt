@@ -1,0 +1,303 @@
+# 204 services; predicted domains:
+#     33  unconfined_service_t
+#     17  init_t
+#     12  initrc_t
+#      7  container_runtime_t
+#      5  systemd_tmpfiles_t
+#      4  NetworkManager_t
+#      4  rpcd_t
+#      4  systemd_sleep_t
+#      3  nix_daemon_t
+#      3  udev_t
+#      2  modemmanager_t
+#      2  NetworkManager_dispatcher_t
+#      2  crond_t
+#      2  kmod_t
+#      2  named_t
+#      2  bluetooth_t
+#      2  antivirus_t
+#      2  cupsd_t
+#      2  system_dbusd_t
+#      2  systemd_hostnamed_t
+#      2  systemd_importd_t
+#      2  systemd_localed_t
+#      2  systemd_logind_t
+#      2  systemd_machined_t
+#      2  systemd_timedated_t
+#      2  unresolved
+#      2  httpd_t
+#      2  virtd_lxc_t
+#      2  logrotate_t
+#      2  postfix_master_t
+#      2  gssd_t
+#      2  syslogd_t
+#      2  systemd_passwd_agent_t
+#      2  fsadm_t
+#      2  nut_upsdrvctl_t
+#      2  virtlogd_t
+#      1  accountsd_t
+#      1  apmd_t
+#      1  tftpd_t
+#      1  avahi_t
+#      1  chronyd_t
+#      1  colord_t
+#      1  dnsmasq_t
+#      1  dovecot_t
+#      1  iptables_t
+#      1  fwupd_t
+#      1  geoclue_t
+#      1  gpm_t
+#      1  irqbalance_t
+#      1  keepalived_t
+#      1  virtd_t
+#      1  lldpad_t
+#      1  memcached_t
+#      1  nfsd_t
+#      1  NetworkManager_priv_helper_t
+#      1  nscd_t
+#      1  slapd_t
+#      1  pcscd_t
+#      1  policykit_t
+#      1  postgresql_t
+#      1  powerprofiles_t
+#      1  kdump_t
+#      1  privoxy_t
+#      1  redis_t
+#      1  rpcbind_t
+#      1  nmbd_t
+#      1  smbd_t
+#      1  winbind_t
+#      1  fsdaemon_t
+#      1  squid_t
+#      1  ssh_keygen_t
+#      1  sshd_t
+#      1  sssd_t
+#      1  systemd_hibernate_resume_t
+#      1  systemd_modules_load_t
+#      1  systemd_oomd_t
+#      1  systemd_pstore_t
+#      1  systemd_rfkill_t
+#      1  systemd_sysctl_t
+#      1  tor_t
+#      1  devicekit_disk_t
+#      1  devicekit_power_t
+#      1  nut_upsd_t
+#      1  nut_upsmon_t
+#      1  uuidd_t
+#      1  virtinterfaced_t
+#      1  virtnetworkd_t
+#      1  virtnodedevd_t
+#      1  virtnwfilterd_t
+#      1  virtproxyd_t
+#      1  virtqemud_t
+#      1  virtsecretd_t
+#      1  virtstoraged_t
+#      1  virtvboxd_t
+#      1  virtxend_t
+#      1  ftpd_t
+# 0 warnings
+
+ModemManager.service	modemmanager_t	modemmanager_exec_t	/nix/store/…-modemmanager-1.24.2/bin/ModemManager
+NetworkManager-config-initrd.service	initrc_t	shell_exec_t	/nix/store/…-bash-interactive-5.3p20/bin/bash
+NetworkManager-dispatcher.service	NetworkManager_dispatcher_t	NetworkManager_dispatcher_exec_t	/nix/store/…-networkmanager-1.58.1/libexec/nm-dispatcher
+NetworkManager-initrd.service	NetworkManager_t	NetworkManager_exec_t	/nix/store/…-networkmanager-1.58.1/bin/NetworkManager
+NetworkManager-wait-online-initrd.service	unconfined_service_t	bin_t	/nix/store/…-networkmanager-1.58.1/bin/nm-online
+NetworkManager-wait-online.service	unconfined_service_t	bin_t	/nix/store/…-networkmanager-1.58.1/bin/nm-online
+NetworkManager.service	NetworkManager_t	NetworkManager_exec_t	/nix/store/…-networkmanager-1.58.1/bin/NetworkManager
+accounts-daemon.service	accountsd_t	accountsd_exec_t	/nix/store/…-accountsservice-26.27.3/libexec/accounts-daemon
+acpid.service	apmd_t	apmd_exec_t	/nix/store/…-acpid-2.0.34/bin/acpid
+atd.service	crond_t	initrc_exec_t	/nix/store/…-unit-script-atd-start/bin/atd-start
+atftpd.service	tftpd_t	tftpd_exec_t	/nix/store/…-atftp-0.8.1/bin/atftpd
+auth-rpcgss-module.service	kmod_t	kmod_exec_t	/nix/store/…-kmod-31/bin/kmod
+avahi-daemon.service	avahi_t	avahi_exec_t	/nix/store/…-avahi-0.8/bin/avahi-daemon
+bind.service	named_t	named_exec_t	/nix/store/…-bind-9.20.31/bin/named
+blk-availability.service	unconfined_service_t	bin_t	/nix/store/…-coreutils-9.12/bin/coreutils
+bluetooth-logger.service	unconfined_service_t	bin_t	/nix/store/…-bluez-5.87/libexec/bluetooth/btmon-logger
+bluetooth-mesh.service	unconfined_service_t	bin_t	/nix/store/…-bluez-5.87/libexec/bluetooth/bluetooth-meshd
+bluetooth.service	bluetooth_t	bluetooth_exec_t	/nix/store/…-bluez-5.87/libexec/bluetooth/bluetoothd
+chronyd.service	chronyd_t	chronyd_exec_t	/nix/store/…-chrony-4.9/bin/chronyd
+clamav-daemon.service	antivirus_t	antivirus_exec_t	/nix/store/…-clamav-1.5.5/bin/clamd
+clamav-freshclam.service	antivirus_t	antivirus_exec_t	/nix/store/…-clamav-1.5.5/bin/freshclam
+colord.service	colord_t	colord_exec_t	/nix/store/…-colord-1.4.8/libexec/colord
+cron.service	crond_t	crond_exec_t	/nix/store/…-cron-4.1/bin/cron
+cups-browsed.service	cupsd_t	cupsd_exec_t	/nix/store/…-cups-browsed-2.1.1/bin/cups-browsed
+cups.service	cupsd_t	cupsd_exec_t	/nix/store/…-cups-2.4.20/bin/cupsd
+dbus-broker.service	system_dbusd_t	dbusd_exec_t	/nix/store/…-dbus-broker-37/bin/dbus-broker-launch
+dbus-org.bluez.service	bluetooth_t	bluetooth_exec_t	/nix/store/…-bluez-5.87/libexec/bluetooth/bluetoothd
+dbus-org.freedesktop.ModemManager1.service	modemmanager_t	modemmanager_exec_t	/nix/store/…-modemmanager-1.24.2/bin/ModemManager
+dbus-org.freedesktop.NetworkManager.service	NetworkManager_t	NetworkManager_exec_t	/nix/store/…-networkmanager-1.58.1/bin/NetworkManager
+dbus-org.freedesktop.hostname1.service	systemd_hostnamed_t	systemd_hostnamed_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-hostnamed
+dbus-org.freedesktop.import1.service	systemd_importd_t	systemd_importd_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-importd
+dbus-org.freedesktop.locale1.service	systemd_localed_t	systemd_localed_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-localed
+dbus-org.freedesktop.login1.service	systemd_logind_t	systemd_logind_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-logind
+dbus-org.freedesktop.machine1.service	systemd_machined_t	systemd_machined_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-machined
+dbus-org.freedesktop.nm-dispatcher.service	NetworkManager_dispatcher_t	NetworkManager_dispatcher_exec_t	/nix/store/…-networkmanager-1.58.1/libexec/nm-dispatcher
+dbus-org.freedesktop.portable1.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-portabled
+dbus-org.freedesktop.thermald.service	unconfined_service_t	bin_t	/nix/store/…-thermald-2.5.13/bin/thermald
+dbus-org.freedesktop.timedate1.service	systemd_timedated_t	systemd_timedated_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-timedated
+dbus.service	system_dbusd_t	dbusd_exec_t	/nix/store/…-dbus-broker-37/bin/dbus-broker-launch
+debug-shell.service	initrc_t	shell_exec_t	/nix/store/…-bash-interactive-5.3p20/bin/bash
+dnsmasq.service	dnsmasq_t	dnsmasq_exec_t	/nix/store/…-dnsmasq-2.93/bin/dnsmasq
+docker-prune.service	container_runtime_t	container_runtime_exec_t	/nix/store/…-docker-29.9.3/bin/docker
+docker.service	container_runtime_t	container_runtime_exec_t	/nix/store/…-moby-29.9.3/bin/dockerd
+dovecot.service	dovecot_t	dovecot_exec_t	/nix/store/…-dovecot-2.4.5/bin/dovecot
+emergency.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-sulogin-shell
+epmd.service	unconfined_service_t	bin_t	/nix/store/…-erlang-28.5.0.9/bin/epmd
+fail2ban.service	unconfined_service_t	bin_t	/nix/store/…-fail2ban-1.1.1/bin/fail2ban-server
+firewall.service	iptables_t	initrc_exec_t	/nix/store/…-firewall-start/bin/firewall-start
+fsidd.service	unconfined_service_t	bin_t	/nix/store/…-nfs-utils-3.2.1/bin/fsidd
+fstrim.service	unconfined_service_t	bin_t	/nix/store/…-util-linux-2.42.4-bin/bin/fstrim
+fwupd-refresh.service	unconfined_service_t	bin_t	/nix/store/…-fwupd-2.1.10/bin/fwupdmgr
+fwupd.service	fwupd_t	fwupd_exec_t	/nix/store/…-fwupd-2.1.10/libexec/fwupd/fwupd
+generate-shutdown-ramfs.service	unconfined_service_t	bin_t	/nix/store/…-make-initrd-ng-0.1.0/bin/make-initrd-ng
+geoclue.service	geoclue_t	geoclue_exec_t	/nix/store/…-geoclue-2.8.2/libexec/geoclue
+gpm.service	gpm_t	gpm_exec_t	/nix/store/…-gpm-1.20.7-unstable-2020-06-17/bin/gpm
+grafana.service	unconfined_service_t	bin_t	/nix/store/…-grafana-13.3.2/bin/grafana
+haproxy.service	unresolved	None	/run/haproxy/haproxy
+httpd.service	httpd_t	httpd_exec_t	/nix/store/…-apache-httpd-2.4.71/bin/httpd
+irqbalance.service	irqbalance_t	irqbalance_exec_t	/nix/store/…-irqbalance-1.9.5/bin/irqbalance
+kea-dhcp4-server.service	unconfined_service_t	bin_t	/nix/store/…-kea-3.2.1/bin/kea-dhcp4
+keepalived.service	keepalived_t	keepalived_exec_t	/nix/store/…-keepalived-2.4.3/bin/keepalived
+kmod-static-nodes.service	kmod_t	kmod_exec_t	/nix/store/…-kmod-31/bin/kmod
+lastlog2-import.service	unconfined_service_t	bin_t	/nix/store/…-util-linux-2.42.4-lastlog/bin/lastlog2
+libvirt-guests.service	unconfined_service_t	bin_t	/nix/store/…-libvirt-12.8.0/libexec/libvirt-guests.sh
+libvirtd-config.service	virtd_lxc_t	initrc_exec_t	/nix/store/…-unit-script-libvirtd-config-start/bin/libvirtd-config-start
+libvirtd.service	virtd_t	virtd_exec_t	/nix/store/…-libvirt-12.8.0/bin/libvirtd
+linger-users.service	initrc_t	initrc_exec_t	/nix/store/…-unit-script-linger-users-start/bin/linger-users-start
+lldpd.service	lldpad_t	lldpad_exec_t	/nix/store/…-lldpd-1.0.23/bin/lldpd
+logrotate-checkconf.service	logrotate_t	logrotate_exec_t	/nix/store/…-logrotate-3.22.0/bin/logrotate
+logrotate.service	logrotate_t	logrotate_exec_t	/nix/store/…-logrotate-3.22.0/bin/logrotate
+lvm-devices-import.service	unresolved	None	/usr/sbin/vgimportdevices
+memcached.service	memcached_t	memcached_exec_t	/nix/store/…-memcached-1.6.45/bin/memcached
+mosquitto.service	unconfined_service_t	bin_t	/nix/store/…-mosquitto-2.1.4/bin/mosquitto
+mysql.service	initrc_t	initrc_exec_t	/nix/store/…-unit-script-mysql-start/bin/mysql-start
+netdata.service	unconfined_service_t	bin_t	/nix/store/…-netdata-2.12.3/bin/netdata
+network-local-commands.service	initrc_t	initrc_exec_t	/nix/store/…-unit-script-network-local-commands-start/bin/network-local-commands-start
+nfs-idmapd.service	rpcd_t	rpcd_exec_t	/nix/store/…-nfs-utils-3.2.1/bin/rpc.idmapd
+nfs-mountd.service	nfsd_t	nfsd_exec_t	/nix/store/…-nfs-utils-3.2.1/bin/rpc.mountd
+nfs-server.service	initrc_t	shell_exec_t	/nix/store/…-bash-interactive-5.3p20/bin/bash
+nfs-utils.service	unconfined_service_t	bin_t	/nix/store/…-coreutils-9.12/bin/coreutils
+nfsdcld.service	rpcd_t	rpcd_exec_t	/nix/store/…-nfs-utils-3.2.1/bin/nfsdcld
+nginx.service	httpd_t	httpd_exec_t	/nix/store/…-nginx-1.30.8/bin/nginx
+nix-daemon.service	nix_daemon_t	nix_daemon_exec_t	/nix/store/…-nix-2.35.6/bin/nix
+nix-gc.service	nix_daemon_t	initrc_exec_t	/nix/store/…-unit-script-nix-gc-start/bin/nix-gc-start
+nix-optimise.service	nix_daemon_t	nix_daemon_exec_t	/nix/store/…-nix-2.35.6/bin/nix
+nm-cloud-setup.service	unconfined_service_t	bin_t	/nix/store/…-networkmanager-1.58.1/libexec/nm-cloud-setup
+nm-priv-helper.service	NetworkManager_priv_helper_t	NetworkManager_priv_helper_exec_t	/nix/store/…-networkmanager-1.58.1/libexec/nm-priv-helper
+nscd.service	nscd_t	nscd_exec_t	/nix/store/…-nsncd-1.5.3/bin/nsncd
+openldap.service	slapd_t	slapd_exec_t	/nix/store/…-openldap-2.6.13/libexec/slapd
+pcscd.service	pcscd_t	pcscd_exec_t	/nix/store/…-pcsclite-with-polkit-2.5.3/bin/pcscd
+podman-auto-update.service	container_runtime_t	container_runtime_exec_t	/nix/store/…-podman-6.2.1/bin/podman
+podman-clean-transient.service	container_runtime_t	container_runtime_exec_t	/nix/store/…-podman-6.2.1/bin/podman
+podman-prune.service	container_runtime_t	container_runtime_exec_t	/nix/store/…-podman-6.2.1/bin/podman
+podman-restart.service	container_runtime_t	container_runtime_exec_t	/nix/store/…-podman-6.2.1/bin/podman
+podman.service	container_runtime_t	container_runtime_exec_t	/nix/store/…-podman-6.2.1/bin/podman
+polkit.service	policykit_t	policykit_exec_t	/nix/store/…-polkit-128/lib/polkit-1/polkitd
+post-boot.service	initrc_t	initrc_exec_t	/nix/store/…-unit-script-post-boot-start/bin/post-boot-start
+postfix-setup.service	postfix_master_t	initrc_exec_t	/nix/store/…-unit-script-postfix-setup-start/bin/postfix-setup-start
+postfix.service	postfix_master_t	postfix_master_exec_t	/nix/store/…-postfix-3.11.8/bin/postfix
+postgresql-setup.service	initrc_t	initrc_exec_t	/nix/store/…-unit-script-postgresql-setup-start/bin/postgresql-setup-start
+postgresql.service	postgresql_t	postgresql_exec_t	/nix/store/…-postgresql-and-plugins-18.7/bin/postgres
+power-profiles-daemon.service	powerprofiles_t	powerprofiles_exec_t	/nix/store/…-power-profiles-daemon-0.30/libexec/power-profiles-daemon
+prepare-kexec.service	kdump_t	initrc_exec_t	/nix/store/…-unit-script-prepare-kexec-start/bin/prepare-kexec-start
+privoxy.service	privoxy_t	privoxy_exec_t	/nix/store/…-privoxy-4.2.0/bin/privoxy
+prometheus-node-exporter.service	unconfined_service_t	bin_t	/nix/store/…-node_exporter-1.13.1/bin/node_exporter
+rabbitmq.service	unconfined_service_t	bin_t	/nix/store/…-rabbitmq-server-4.3.1/bin/rabbitmq-server
+redis.service	redis_t	redis_exec_t	/nix/store/…-redis-8.10.3/bin/redis-server
+reload-systemd-vconsole-setup.service	unconfined_service_t	bin_t	/nix/store/…-coreutils-9.12/bin/coreutils
+rescue.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-sulogin-shell
+resolvconf.service	initrc_t	initrc_exec_t	/nix/store/…-unit-script-resolvconf-start/bin/resolvconf-start
+rpc-gssd.service	gssd_t	gssd_exec_t	/nix/store/…-nfs-utils-3.2.1/bin/rpc.gssd
+rpc-statd-notify.service	rpcd_t	rpcd_exec_t	/nix/store/…-nfs-utils-3.2.1/bin/sm-notify
+rpc-statd.service	rpcd_t	rpcd_exec_t	/nix/store/…-nfs-utils-3.2.1/bin/rpc.statd
+rpc-svcgssd.service	gssd_t	gssd_exec_t	/nix/store/…-nfs-utils-3.2.1/bin/rpc.svcgssd
+rpcbind.service	rpcbind_t	rpcbind_exec_t	/nix/store/…-rpcbind-1.3.1/bin/rpcbind
+rspamd.service	unconfined_service_t	bin_t	/nix/store/…-rspamd-4.3.1/bin/rspamd-4.3.1
+samba-nmbd.service	nmbd_t	nmbd_exec_t	/nix/store/…-samba-4.25.1/bin/nmbd
+samba-smbd.service	smbd_t	smbd_exec_t	/nix/store/…-samba-4.25.1/bin/smbd
+samba-winbindd.service	winbind_t	winbind_exec_t	/nix/store/…-samba-4.25.1/bin/winbindd
+selinux-autorelabel-mark.service	unconfined_service_t	bin_t	/nix/store/…-coreutils-9.12/bin/coreutils
+sleep-actions.service	initrc_t	initrc_exec_t	/nix/store/…-unit-script-sleep-actions-start/bin/sleep-actions-start
+smartd.service	fsdaemon_t	fsdaemon_exec_t	/nix/store/…-smartmontools-7.5/bin/smartd
+squid.service	squid_t	squid_exec_t	/nix/store/…-squid-7.6/bin/squid
+sshd-keygen.service	ssh_keygen_t	initrc_exec_t	/nix/store/…-unit-script-sshd-keygen-start/bin/sshd-keygen-start
+sshd.service	sshd_t	sshd_exec_t	/nix/store/…-openssh-10.6p2/bin/sshd
+sssd.service	sssd_t	sssd_exec_t	/nix/store/…-sssd-2.13.2/bin/sssd
+suid-sgid-wrappers.service	initrc_t	initrc_exec_t	/nix/store/…-unit-script-suid-sgid-wrappers-start/bin/suid-sgid-wrappers-start
+syslog.service	syslogd_t	syslogd_exec_t	/nix/store/…-rsyslog-8.2610.0/bin/rsyslogd
+systemd-ask-password-console.service	systemd_passwd_agent_t	systemd_passwd_agent_exec_t	/nix/store/…-systemd-262.2/bin/systemd-tty-ask-password-agent
+systemd-ask-password-wall.service	systemd_passwd_agent_t	systemd_passwd_agent_exec_t	/nix/store/…-systemd-262.2/bin/systemd-tty-ask-password-agent
+systemd-bless-boot.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-bless-boot
+systemd-boot-random-seed.service	unconfined_service_t	bin_t	/nix/store/…-systemd-262.2/bin/bootctl
+systemd-factory-reset-request.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-factory-reset
+systemd-fsck-root.service	fsadm_t	fsadm_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-fsck
+systemd-growfs-root.service	fsadm_t	fsadm_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-growfs
+systemd-hibernate-clear.service	systemd_hibernate_resume_t	systemd_hibernate_resume_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-hibernate-resume
+systemd-hibernate.service	systemd_sleep_t	systemd_sleep_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-sleep
+systemd-hostnamed.service	systemd_hostnamed_t	systemd_hostnamed_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-hostnamed
+systemd-hybrid-sleep.service	systemd_sleep_t	systemd_sleep_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-sleep
+systemd-importd.service	systemd_importd_t	systemd_importd_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-importd
+systemd-journal-catalog-update.service	init_t	journalctl_exec_t	/nix/store/…-systemd-262.2/bin/journalctl
+systemd-journal-flush.service	init_t	journalctl_exec_t	/nix/store/…-systemd-262.2/bin/journalctl
+systemd-journald.service	syslogd_t	syslogd_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-journald
+systemd-localed.service	systemd_localed_t	systemd_localed_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-localed
+systemd-logind.service	systemd_logind_t	systemd_logind_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-logind
+systemd-machine-id-commit.service	unconfined_service_t	bin_t	/nix/store/…-systemd-262.2/bin/systemd-machine-id-setup
+systemd-machined.service	systemd_machined_t	systemd_machined_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-machined
+systemd-modules-load.service	systemd_modules_load_t	systemd_modules_load_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-modules-load
+systemd-oomd.service	systemd_oomd_t	systemd_oomd_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-oomd
+systemd-portabled.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-portabled
+systemd-pstore.service	systemd_pstore_t	systemd_pstore_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-pstore
+systemd-random-seed.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-random-seed
+systemd-remount-fs.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-remount-fs
+systemd-rfkill.service	systemd_rfkill_t	systemd_rfkill_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-rfkill
+systemd-suspend-then-hibernate.service	systemd_sleep_t	systemd_sleep_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-sleep
+systemd-suspend.service	systemd_sleep_t	systemd_sleep_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-sleep
+systemd-sysctl.service	systemd_sysctl_t	systemd_sysctl_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-sysctl
+systemd-timedated.service	systemd_timedated_t	systemd_timedated_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-timedated
+systemd-tmpfiles-clean.service	systemd_tmpfiles_t	systemd_tmpfiles_exec_t	/nix/store/…-systemd-262.2/bin/systemd-tmpfiles
+systemd-tmpfiles-resetup.service	systemd_tmpfiles_t	systemd_tmpfiles_exec_t	/nix/store/…-systemd-262.2/bin/systemd-tmpfiles
+systemd-tmpfiles-setup-dev-early.service	systemd_tmpfiles_t	systemd_tmpfiles_exec_t	/nix/store/…-systemd-262.2/bin/systemd-tmpfiles
+systemd-tmpfiles-setup-dev.service	systemd_tmpfiles_t	systemd_tmpfiles_exec_t	/nix/store/…-systemd-262.2/bin/systemd-tmpfiles
+systemd-tmpfiles-setup.service	systemd_tmpfiles_t	systemd_tmpfiles_exec_t	/nix/store/…-systemd-262.2/bin/systemd-tmpfiles
+systemd-tpm2-clear.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-tpm2-clear
+systemd-tpm2-setup-early.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-tpm2-setup
+systemd-tpm2-setup.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-tpm2-setup
+systemd-udev-trigger.service	udev_t	udev_exec_t	/nix/store/…-systemd-262.2/bin/udevadm
+systemd-udevd.service	udev_t	udev_exec_t	/nix/store/…-systemd-262.2/bin/udevadm
+systemd-update-done.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-update-done
+systemd-update-utmp.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-update-utmp
+systemd-user-sessions.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-user-sessions
+systemd-vconsole-setup.service	init_t	init_exec_t	/nix/store/…-systemd-262.2/lib/systemd/systemd-vconsole-setup
+thermald.service	unconfined_service_t	bin_t	/nix/store/…-thermald-2.5.13/bin/thermald
+tomcat.service	unconfined_service_t	bin_t	/nix/store/…-apache-tomcat-9.0.124/bin/startup.sh
+tor.service	tor_t	tor_exec_t	/nix/store/…-tor-0.4.9.18/bin/tor
+tpm2-udev-trigger.service	udev_t	initrc_exec_t	/nix/store/…-tpm2-udev-trigger.sh
+udisks2.service	devicekit_disk_t	devicekit_disk_exec_t	/nix/store/…-udisks-2.11.2/libexec/udisks2/udisksd
+unbound.service	named_t	named_exec_t	/nix/store/…-unbound-1.26.2/bin/unbound
+upower.service	devicekit_power_t	devicekit_power_exec_t	/nix/store/…-upower-1.91.5/libexec/upowerd
+ups-killpower.service	nut_upsdrvctl_t	nut_upsdrvctl_exec_t	/nix/store/…-nut-2.8.5/bin/upsdrvctl
+upsd.service	nut_upsd_t	nut_upsd_exec_t	/nix/store/…-nut-2.8.5/bin/upsd
+upsdrv.service	nut_upsdrvctl_t	nut_upsdrvctl_exec_t	/nix/store/…-nut-2.8.5/bin/upsdrvctl
+upsmon.service	nut_upsmon_t	nut_upsmon_exec_t	/nix/store/…-nut-2.8.5/bin/upsmon
+usbguard.service	unconfined_service_t	bin_t	/nix/store/…-usbguard-1.1.4/bin/usbguard-daemon
+uuidd.service	uuidd_t	uuidd_exec_t	/nix/store/…-util-linux-2.42.4-bin/bin/uuidd
+virt-secret-init-encryption.service	initrc_t	initrc_exec_t	/nix/store/…-virt-secret-init-encryption-sh/bin/virt-secret-init-encryption-sh
+virtchd.service	unconfined_service_t	bin_t	/nix/store/…-libvirt-12.8.0/bin/virtchd
+virtinterfaced.service	virtinterfaced_t	virtinterfaced_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtinterfaced
+virtlockd.service	virtlogd_t	virtlogd_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtlockd
+virtlogd.service	virtlogd_t	virtlogd_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtlogd
+virtlxcd.service	virtd_lxc_t	virtd_lxc_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtlxcd
+virtnetworkd.service	virtnetworkd_t	virtnetworkd_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtnetworkd
+virtnodedevd.service	virtnodedevd_t	virtnodedevd_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtnodedevd
+virtnwfilterd.service	virtnwfilterd_t	virtnwfilterd_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtnwfilterd
+virtproxyd.service	virtproxyd_t	virtproxyd_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtproxyd
+virtqemud.service	virtqemud_t	virtqemud_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtqemud
+virtsecretd.service	virtsecretd_t	virtsecretd_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtsecretd
+virtstoraged.service	virtstoraged_t	virtstoraged_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtstoraged
+virtvboxd.service	virtvboxd_t	virtvboxd_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtvboxd
+virtxend.service	virtxend_t	virtxend_exec_t	/nix/store/…-libvirt-12.8.0/bin/virtxend
+vsftpd.service	ftpd_t	ftpd_exec_t	/nix/store/…-vsftpd-3.0.5/bin/vsftpd
+wpa_supplicant.service	NetworkManager_t	initrc_exec_t	/nix/store/…-unit-script-wpa_supplicant-start/bin/wpa_supplicant-start
+xrdp-sesman.service	unconfined_service_t	bin_t	/nix/store/…-xrdp-0.10.6.1/bin/xrdp-sesman
+xrdp.service	unconfined_service_t	bin_t	/nix/store/…-xrdp-0.10.6.1/bin/xrdp

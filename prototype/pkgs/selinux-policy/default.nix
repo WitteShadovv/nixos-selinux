@@ -141,6 +141,14 @@ let
       install -m0644 dist/targeted/booleans.conf policy/booleans.conf
       install -m0644 dist/targeted/users policy/users
       install -m0644 dist/targeted/modules.conf policy/modules.conf
+      # container-selinux ships container.pp as a module of its own (Fedora
+      # installs it at priority 200); without it podman/docker get no
+      # container_runtime_t/container_t. Enable it like any other module.
+      if grep -q '^container = ' policy/modules.conf; then
+        sed -i 's/^container = .*/container = module/' policy/modules.conf
+      else
+        printf '\ncontainer = module\n' >> policy/modules.conf
+      fi
     ''
     + lib.concatMapStrings (n: ''
       # Leading newline on purpose: Fedora's modules.conf has no trailing one, and

@@ -436,6 +436,8 @@ let
           --units $units \
           --sw ${config.system.path} \
           --search ${config.systemd.package}/bin \
+          --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
+          --file-contexts ${policyRoot}/contexts/files/file_contexts \
           ${lib.concatMapStringsSep " " (u: "--ignore ${lib.escapeShellArg u}") cfg.checks.ignoreUnits} \
           --report $out/report.txt --json $out/report.json
         n=$(sed -n 's/^# \([0-9]\+\) warnings$/\1/p' $out/report.txt)
@@ -809,6 +811,13 @@ in
       };
     };
 
+    domainReport = mkOption {
+      type = types.package;
+      readOnly = true;
+      default = domainReport;
+      description = "Build-time prediction of the domain of every service (tools/predict-domains.py).";
+    };
+
     labels = mkOption {
       type = types.package;
       readOnly = true;
@@ -868,6 +877,10 @@ in
       ]
     );
 
+    # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
+    # unconfined there and virsh inherits that. Same behaviour, not a loss.
+    security.selinux.checks.ignoreUnits = lib.optional config.virtualisation.libvirtd.enable "libvirt-guests.service";
+
     # Layout quirks of individual packages, stated once where the quirk lives.
     security.selinux.fhsEquivalents = [
       # nixpkgs' systemd installs the upstream units and tmpfiles under example/
@@ -880,6 +893,12 @@ in
     ++ lib.optional (config.services.nscd.enable && config.services.nscd.enableNsncd) {
       path = "${pkgs.nsncd}/bin/nsncd";
       fhs = "/usr/bin/nscd";
+    }
+    # nixpkgs' openldap installs slapd in libexec/ (found by the service matrix,
+    # the checker's MISPLACED warning; it suggested exactly this line)
+    ++ lib.optional config.services.openldap.enable {
+      path = "${config.services.openldap.package}/libexec/slapd";
+      fhs = "/usr/sbin/slapd";
     }
     # `nix-daemon` is a symlink to the multi-call program `nix`.
     ++ lib.optional nixDomain {
@@ -948,13 +967,6 @@ in
         ];
       }) cfg.relabelBeforeStart)
       {
-        # The wrapper directory is a tmpfs that systemd mounts after the policy
-        # is loaded, so its root is born tmpfs_t and everything created in it
-        # would inherit that. Label the root first; the wrappers then inherit
-        # bin_t. (Upstream fix: `rootcontext=` on the mount unit.)
-        suid-sgid-wrappers.preStart = ''
-          ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true
-        '';
 
         # `nix-store --optimise` replaces files by hard links to one inode per
         # content, and which of several identical files provides that inode is
@@ -966,6 +978,18 @@ in
           "${relabelStore}/bin/selinux-relabel-store /run/current-system ${lib.optionalString twoTier "--deep"}"
         ];
       }
+    ];
+
+    # The wrapper directory is a tmpfs that systemd mounts after the policy is
+    # loaded; without a context its root is tmpfs_t and every wrapper created
+    # in it inherits that. `rootcontext=` gives it the type the file contexts
+    # name for /run/wrappers when it is mounted. (In nixpkgs: one more entry
+    # in the options of the mount in security/wrappers.)
+    systemd.packages = [
+      (pkgs.writeTextDir "etc/systemd/system/run-wrappers.mount.d/selinux.conf" ''
+        [Mount]
+        Options=nodev,mode=755,size=${config.security.wrapperDirSize},rootcontext=system_u:object_r:${storeType}:s0
+      '')
     ];
 
     # openresolv keeps its state below /run/resolvconf; have it exist (and be
@@ -1155,7 +1179,14 @@ in
               if [ "''${f[i]}" = "-" ]; then fs=''${f[i+1]}; break; fi
             done
             case "$mp" in /sysroot | /sysroot/*) ;; *) continue ;; esac
-            case "$fs" in ext2 | ext3 | ext4 | xfs | btrfs | f2fs | bcachefs | zfs | jfs) ;; *) continue ;; esac
+            case "$fs" in
+              ext2 | ext3 | ext4 | xfs | btrfs | f2fs | bcachefs | zfs | jfs) ;;
+              # A tmpfs root ("impermanence"): activation has just filled it,
+              # unlabelled, and the marker below does not survive the reboot,
+              # so this pass runs on every boot - as it must.
+              tmpfs) [ "$mp" = /sysroot ] || continue ;;
+              *) continue ;;
+            esac
             rel=''${mp#/sysroot}
             rel=''${rel:-/}
             case "$rel" in /nix/store | /nix/store/*) continue ;; esac
@@ -1188,8 +1219,14 @@ in
         # not cross mount points, and activation mounts tmpfs instances below /run
         # (setuid wrappers, keys). Name them, so systemd does those as well.
         mkdir -p /run/systemd/relabel-extra.d
-        while read -r _ target _; do
+        while read -r _ target fstype _; do
           case "$target" in
+            # A tmpfs root: the labels setfiles wrote above do not survive the
+            # policy load (on tmpfs the kernel gives every inode that existed
+            # before it tmpfs_t; verified on a real machine). systemd relabels
+            # it right after loading the policy, before any service runs, and
+            # does not descend into /nix or other mounts.
+            /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
             /sysroot/run/?*) echo "''${target#/sysroot}" ;;
             /run/systemd/*) ;;
             /run/?*) echo "$target" ;;

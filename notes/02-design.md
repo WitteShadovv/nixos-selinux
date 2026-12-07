@@ -219,9 +219,12 @@ Stock tools and the unmodified contexts:
   context files take precedence; checked against libselinux);
 - mounts that activation creates below `/run` are listed in
   `/run/systemd/relabel-extra.d/`, which systemd processes right after loading the policy;
-- the setuid-wrapper tmpfs is mounted by systemd *after* policy load, so its root is
-  labelled before `suid-sgid-wrappers.service` fills it (upstream fix: `rootcontext=` on
-  the mount unit);
+  so is `/` when the root is a tmpfs. **Labels written to a tmpfs before a policy is
+  loaded are lost at the load** (every existing tmpfs inode becomes `tmpfs_t`; verified on
+  a real machine, log §26), so anything on a tmpfs must be labelled afterwards, by PID 1;
+- the setuid-wrapper tmpfs is mounted by systemd *after* policy load with
+  `rootcontext=`, so its root has the right type before `suid-sgid-wrappers.service`
+  fills it;
 - state directories that NixOS keeps somewhere else than upstream are aliased
   (`file_contexts.subs`) and pre-created by tmpfiles, which looks the label up;
 - `/nix/store/.+` is `<<none>>` in `file_contexts`: `restorecon`, `fixfiles` and systemd
@@ -570,11 +573,11 @@ Not tested at all:
   what kinds of surprises to expect.
 - **A real `nixos-rebuild switch`** (the test runs its `systemd-run` command line, not
   the tool: the VM has no nixpkgs to evaluate).
-- **Containers** (podman/docker with `container-selinux`), libvirt/sVirt, and
-  `nixos-container`. `container.te` is linked in, nothing more is known.
-- **Filesystems other than ext4** for the store (btrfs, XFS, ZFS, bcachefs, tmpfs roots
-  with impermanence, erofs/squashfs images, 9p/virtiofs). xattr support and behaviour
-  differ.
+- **Containers**: podman is verified enforcing (`container_t`, per-container MCS, `:Z`,
+  rootless; log §25); docker only predicted; libvirt/sVirt and `nixos-container` open.
+- **File systems**: ext4, XFS, btrfs subvolumes, separate `/nix`, ZFS and a tmpfs root
+  are verified on a real machine (log §26). bcachefs, erofs/squashfs images and
+  9p/virtiofs are not.
 - **`system.etc.overlay`, `system.nixos-init`, `image.repart`** (the image-based track):
   not supported by the prototype. They want labels baked into the image (see 10).
 - **Enabling SELinux on an existing installation**, as opposed to a fresh image. The code

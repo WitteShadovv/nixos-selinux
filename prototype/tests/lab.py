@@ -196,6 +196,9 @@ def checks():
         assert label(sshd) == "system_u:object_r:sshd_exec_t:s0", label(sshd)
         assert label("/etc/shadow") == "system_u:object_r:shadow_t:s0"
         assert label("$(readlink -f /run/wrappers/bin/sudo)") == "system_u:object_r:bin_t:s0"
+        # the wrapper tmpfs gets its type when mounted (rootcontext=), not afterwards
+        assert label("/run/wrappers") == "system_u:object_r:bin_t:s0", label("/run/wrappers")
+        assert "rootcontext=" in machine.succeed("findmnt -no OPTIONS /run/wrappers"), "wrapper mount without rootcontext"
         # a path added to the store at run time is born with the store's label
         assert label("/nix/store") == BORN, label("/nix/store")
         new = machine.succeed("echo data > /tmp/f && nix-store --add /tmp/f").strip()

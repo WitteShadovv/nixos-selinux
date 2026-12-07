@@ -1,0 +1,48 @@
+# hetzner-split-selinux: fresh install with SELinux enforcing from the start, on Hetzner Cloud cx23 (BIOS, virtio SCSI)
+# 2026-12-07T10:16:23+01:00
+### Done! ###
+## first boot (install + boot: 275s)
+getenforce: Enforcing
+system: running
+failed units: 
+mounts: / ext4 /nix ext4 /nix/store ext4 /boot vfat 
+selinux-apply-labels: store_paths=576 bulk_paths=576 bulk_files=141053 specials=8146 special_set=8146 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 links_checked=8146 links_made
+relabelling all file systems (one-off)...
+file systems: / /nix
+denials since boot (source target class):
+      3    dhcpc_hook_t net_conf_t dir
+      1    dhcpc_hook_t nscd_unit_file_t service
+      1    dhcpc_hook_t tmpfs_t filesystem
+label audit (outside the store; known: ManagedOOM socket):
+  Would relabel /etc/resolv.conf.bak from system_u:object_r:etc_runtime_t:s0 to system_u:object_r:net_conf_t:s0
+domains:
+  sshd               system_u:system_r:sshd_t:s0-s0:c0.c1023
+  nginx              system_u:system_r:httpd_t:s0
+  chronyd            system_u:system_r:chronyd_t:s0
+  cron               system_u:system_r:crond_t:s0-s0:c0.c1023
+  auditd             system_u:system_r:auditd_t:s0
+pgrep: pattern that searches for process name longer than 15 characters will result in zero matches
+Try `pgrep -f' option to match against the complete command line.
+bash: line 15: /proc//attr/current: No such file or directory
+  systemd-journald   
+## second boot
+getenforce: Enforcing
+system: running
+failed units: 
+mounts: / ext4 /nix ext4 /nix/store ext4 /boot vfat 
+selinux-apply-labels: store_paths=576 bulk_paths=0 bulk_files=0 specials=8146 special_set=0 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 links_checked=0 links_made=0 links_adop
+denials since boot (source target class):
+      2    dhcpc_hook_t net_conf_t dir
+      1    dhcpc_hook_t nscd_unit_file_t service
+      1    dhcpc_hook_t tmpfs_t filesystem
+label audit (outside the store; known: ManagedOOM socket):
+domains:
+  sshd               system_u:system_r:sshd_t:s0-s0:c0.c1023
+  nginx              system_u:system_r:httpd_t:s0
+  chronyd            system_u:system_r:chronyd_t:s0
+  cron               system_u:system_r:crond_t:s0-s0:c0.c1023
+  auditd             system_u:system_r:auditd_t:s0
+pgrep: pattern that searches for process name longer than 15 characters will result in zero matches
+Try `pgrep -f' option to match against the complete command line.
+bash: line 15: /proc//attr/current: No such file or directory
+  systemd-journald   
