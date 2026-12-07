@@ -222,8 +222,9 @@
           inherit system;
           specialArgs = {
             inherit rootFs;
-            # Your SSH public key(s), one per line, in prototype/hetzner-key.pub:
-            # git-ignored; `git add -f -N` it so the flake can see it, never commit it.
+            # Your SSH public key(s), one per line, in prototype/hetzner-key.pub
+            # (git-ignored). A git flake reference does not see untracked files;
+            # use a path one: --flake "path:$PWD#hetzner-selinux".
             sshKeys = lib.optionals (builtins.pathExists ./hetzner-key.pub) (
               lib.filter (k: k != "") (lib.splitString "\n" (builtins.readFile ./hetzner-key.pub))
             );

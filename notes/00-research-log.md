@@ -1111,7 +1111,8 @@ one level of script is followed; it predicts the main process, not helpers.
 GDM and autologin, Fedora Workstation's default. Pitfall on the way: the test driver
 spins at 100 % CPU forever if its VDE switch dies, and the switch dies when the path of
 its control socket exceeds the 108 bytes of `sun_path` (it resolves symlinks first, so
-a short link does not help). Labs now run from `.lab/` in the repository (git-ignored).
+a short link does not help). Labs now run from a short path (here `.lab/` in the
+repository, git-ignored; the README uses `/tmp/selinux-lab`).
 
 ### 23. A desktop: GNOME on Fedora's policy (permissive) [verified]
 
@@ -1150,7 +1151,7 @@ So a GNOME desktop added two new one-line fixes and one name, on top of what the
 server work had found. Not yet done: the same system **enforcing** (next), Flatpak,
 a browser, printing from an app, Bluetooth, KDE.
 
-### 24. Real machines (Hetzner Cloud), enforcing desktop, and three bugs VMs could not show
+### 24. Real machines (Hetzner Cloud), enforcing desktop, and two bugs VMs could not show
 
 Machines: a 16-core builder (`cpx62`) that runs builds, VM tests and nixos-anywhere, and
 a small target (`cx23`, BIOS boot, 38 GB disk) installed and reinstalled from it.
@@ -1252,8 +1253,8 @@ Rootless podman as alice: `container_t` too.
 
 Fresh installs with nixos-anywhere + disko on the Hetzner target, SELinux enforcing from
 the first boot, each checked after the first boot and after a reboot
-(`.lab/fs-check.sh`: state, failed units, denials, label audit, daemon domains;
-results `22-hetzner-fs-*`).
+(`experiments/lab/fs-test.sh` and `fs-check.sh`: state, failed units, denials, label
+audit, daemon domains; results `22-hetzner-fs-*`).
 
 | Layout | Result |
 |---|---|

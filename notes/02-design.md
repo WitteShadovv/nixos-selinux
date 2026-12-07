@@ -135,8 +135,8 @@ Then decide what to keep:
 - everything else gets the default type, `bin_t`.
 
 Output: `manifest.tsv` (`context<TAB>path`, only the non-default entries) and
-`trusted-paths` (the closure itself). For the base test system the manifest has 8,118
-lines, 7,294 of them kernel modules; the rest are about 800 unit files and entrypoints.
+`trusted-paths` (the closure itself). For the base test system the manifest has about
+8,100 lines, 7,294 of them kernel modules; the rest are about 800 unit files and entrypoints.
 Computing it takes ~2 s.
 
 Why `bin_t` as the default: upstream keys "a service with no policy of its own" on it
@@ -257,7 +257,7 @@ is in the trusted path between "policy loaded" and "first unit".
 
 Cost, measured under emulation (no KVM; upper bounds): first boot of the test system
 labels 596 store paths and 48,500 entries in 19 s, 38 s with canonical links (hashing the
-185 MB of special files), 95 s with two tiers (hashing every file of the system closure).
+185 MB of special files), 98 s with two tiers (hashing every file of the system closure).
 Every later boot: 2 to 3 s, read-only.
 
 ### 3.6 Switch, rollback, nixos-rebuild
@@ -502,9 +502,13 @@ with two tiers it does not start.
 
 ## 7. What was verified
 
-All in QEMU without KVM, NixOS 26.11 (nixpkgs dd3cfca), Fedora selinux-policy 45.28
-(2f55041), SELinux userspace 3.11, kernel 6.18.66, Nix 2.35.6, ext4 root with the store
-on it.
+The tables below: QEMU without KVM, NixOS 26.11 (nixpkgs dd3cfca), Fedora
+selinux-policy 45.28 (2f55041), SELinux userspace 3.11, kernel 6.18.66, Nix 2.35.6, ext4
+root with the store on it. Beyond them: GNOME enforcing (log §23, §24, results `18`,
+`21`), podman (log §25), real machines with six file system layouts and enabling on an
+existing installation (log §24, §26, results `19`, `20`, `22`), the service matrix
+(results `23`), and a final run of both automated tests on the published code (results
+`24`: 507 s and 562 s).
 
 **Automated** (`nix build .#checks.x86_64-linux.<name>`, sandboxed, `tests/lab.py`):
 `selinux-fedora-enforcing` (one tier) and `selinux-fedora-enforcing-system-trust` (two
@@ -524,7 +528,7 @@ in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 | 9 | optimiser attack | planted copy + `nix-store --optimise`: inode, label and domain of nginx unchanged |
 | 10 | console login | typed on the VM's keyboard: `local_login_t` -> `unconfined_t`, tty relabelled |
 | 11 | switch | started as nixos-rebuild does; policy, boolean, labels and a new confined service (PostgreSQL) follow; PostgreSQL may run a system program, and a user's program only with one tier; switch back |
-| 12 | denials | none except `dhcpc_hook_t` (permissive upstream) and the two refusals the test provokes |
+| 12 | denials | none except `dhcpc_hook_t` (permissive upstream) and those of the confined user `user_t`, which the test provokes |
 | 13 | older generation | boot it after the newer one was active: labels reset, booleans, domains, no denials (shutdown included) |
 | 14 | steady state | second boot writes nothing; what activation re-created is labelled (audit of `/bin`, `/usr`, `/etc`, `/nix/var`); no denials |
 
@@ -557,20 +561,15 @@ Known defects and limits of the prototype:
 - `systemd-run --pipe` from a service's shell (as opposed to a login session) fails:
   PID 1 will not take over that shell's descriptors. Seen only with the test driver.
 - The applier is single-threaded Python.
-- `firewall.service` loads its rules unconfined: its `ExecStart=` is a script of its own,
-  not a `script =`, so the unit-script rule of 3.2 does not reach it (found by 3.11).
-  Fix: treat every single-purpose shell script that is a unit's `ExecStart=` as an init
-  script.
 - Login mappings need static uids.
 
 Not tested at all:
 
-- **Real hardware**, and stores with millions of files (first-boot labelling scales with
-  file count; with two tiers also with bytes).
-- **Desktops**: no display manager, GNOME/KDE, Wayland, PipeWire, Flatpak, or browser was
-  run. Fedora's policy covers them on Fedora; how many NixOS-specific fragments they need
-  is unknown. This is the largest open risk to "like on other systems". Section 4 says
-  what kinds of surprises to expect.
+- **Bare metal**, and stores with millions of files (first-boot labelling scales with
+  file count; with two tiers also with bytes). Real machines were tested, but cloud VMs
+  (Hetzner, log §24, §26).
+- **Desktops other than GNOME**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
+  runs enforcing with 0 denials (log §23, §24). KDE, Flatpak and a browser were not run.
 - **A real `nixos-rebuild switch`** (the test runs its `systemd-run` command line, not
   the tool: the VM has no nixpkgs to evaluate).
 - **Containers**: podman is verified enforcing (`container_t`, per-container MCS, `:Z`,
@@ -580,9 +579,8 @@ Not tested at all:
   9p/virtiofs are not.
 - **`system.etc.overlay`, `system.nixos-init`, `image.repart`** (the image-based track):
   not supported by the prototype. They want labels baked into the image (see 10).
-- **Enabling SELinux on an existing installation**, as opposed to a fresh image. The code
-  path (bulk default for unlabelled paths, one-off relabel) is the one a fresh image
-  takes, but an old system has more state lying around.
+- **Enabling SELinux on an existing installation** worked once, on a fresh-ish server
+  (log §24, results `19-*`); a long-lived system has more state lying around.
 - **Wrappers around confined programs.** Works when the domain may re-execute its own
   entrypoint type (PostgreSQL). A shell wrapper needs the domain to run a shell. A
   build-time check with `sesearch` could warn; not implemented.
@@ -592,7 +590,7 @@ Not tested at all:
 - The Nix optimiser proposal is a sketch; it was not compiled.
 
 And a caveat on every "no denials" above: it means none during those tests. 25 services
-were exercised, lightly, in a VM. Each time the test was made stricter it found
+were exercised, lightly, in a VM; 204 units were only checked at build time. Each time the test was made stricter it found
 something (log §15, §17, §20).
 
 ## 9. Path to nixpkgs

@@ -4,9 +4,15 @@
 # Runs in the foreground until <labdir>/quit is created; meant to be backgrounded.
 set -euo pipefail
 driver=$1
-lab=${2:-/tmp/opencode/lab}
+lab=${2:-${TMPDIR:-/tmp}/selinux-lab}
+# Reuse only a directory this script made before (or an empty one).
+if [ -e "$lab" ] && [ ! -e "$lab/.selinux-lab" ] && [ -n "$(ls -A "$lab")" ]; then
+  echo "start-lab: $lab exists and is not a lab directory; refusing to delete it" >&2
+  exit 1
+fi
 rm -rf "$lab"
 mkdir -p "$lab/cmd" "$lab/out" "$lab/tmp"
+touch "$lab/.selinux-lab"
 export SELINUX_LAB=$lab
 export TMPDIR=$lab/tmp
 # The driver prefers XDG_RUNTIME_DIR for VM state; that is a small RAM-backed tmpfs.

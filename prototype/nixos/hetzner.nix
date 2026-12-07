@@ -218,7 +218,7 @@
   assertions = [
     {
       assertion = sshKeys != [ ];
-      message = "No SSH key for the server: put your public key in prototype/hetzner-key.pub (git-ignored) and `git add -f -N prototype/hetzner-key.pub`.";
+      message = "No SSH key for the server: put your public key in prototype/hetzner-key.pub (git-ignored) and use a path: flake reference (--flake path:$PWD#...) so that Nix sees the untracked file.";
     }
   ];
   users.users.root.openssh.authorizedKeys.keys = sshKeys;

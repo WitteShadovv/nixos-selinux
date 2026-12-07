@@ -6,13 +6,13 @@ Survey date: 2026-12-06/07. Web research and source reading only; nothing was bu
 
 - **VERIFIED** = I fetched the primary source in this session and read it (GitHub page or API,
   Discourse raw post, mailing-list archive, or a file in a shallow clone under `prior-art/`).
+- `prior-art/<name>` paths below are those local clones; they are not part of this
+  repository. Each project's URL and the commit read are given where it is discussed.
 - **UNVERIFIED** = seen only in a search snippet, a third party's summary, or it is my own
   inference. Runtime claims made by a project about itself (for example "boots enforcing")
   are marked "VERIFIED (text)" when I read the claim and the code, but I did **not** run
   anything, so the behaviour itself stays unverified.
 - Quotes are verbatim. `[...]` marks an omission.
-- Raw copies of fetched pages were kept in `/tmp/opencode/{pages,gh,discourse,diffs,misc}`
-  (ephemeral, outside the repository).
 
 Shallow clones made for this survey (all under `prior-art/`, `git clone --depth 1`):
 

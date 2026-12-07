@@ -26,7 +26,7 @@ five active attempts.
 | F | nixpkgs PR #396177, ExpidusOS [reported] | Nowhere | `semodule -i` at activation | none | stale |
 | G | Nix installers on Fedora/RHEL (Determinate, nix-community, upstream) [reported] | Real xattrs, eight regex rules, `restorecon` once at install | tiny `nix.pp` on the host policy | none for Nix content; aim is only "Nix works on an SELinux host" | shipping; known: new paths stay `default_t`, optimiser links get reset |
 | H | GNU Guix `guix-daemon.cil` [reported] | One type for the whole store + a confined daemon | CIL module on the host policy | daemon only | foreign distros only; manual documents the regex-forgery weakness |
-| **P** | **this prototype** (`prototype/`) | Real xattrs; build-time manifest of exact paths for the system closure; everything else one default type inherited at creation | **Fedora's policy unmodified** (refpolicy also builds) + ~40 lines of generic NixOS rules | **what Fedora confines, automatically** (FHS lookup for the *whole* closure + equivalences from the module system) | enforcing in a VM, see `00-research-log.md` §10-12; not tried on hardware |
+| **P** | **this prototype** (`prototype/`) | Real xattrs; build-time manifest of exact paths for the system closure; everything else one default type inherited at creation | **Fedora's policy unmodified** (refpolicy also builds) + 12 rule statements, 8 lines for the Nix daemon, 15 file-context lines | **what Fedora confines, automatically** (FHS lookup for the *whole* closure + equivalences from the module system) | enforcing in VM tests, GNOME, podman and on real (cloud) machines; see `03-roadmap.md` |
 
 ## What each approach gets right, and what it costs
 

@@ -4,6 +4,9 @@ Web + source survey done 2026-12-06/07 by a research subagent. Scope: how *other
 unusual filesystem layouts solved SELinux labelling and policy distribution, to find techniques
 NixOS can borrow.
 
+`prior-art/<name>` paths below are local clones made for the survey; they are not part of
+this repository. Each project's URL is given where it is discussed.
+
 ## How to read this file
 
 - **VERIFIED** = I fetched the primary source (upstream source file, man page, official doc) in

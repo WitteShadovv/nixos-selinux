@@ -1,12 +1,14 @@
-# Logic test of tools/apply-labels.py without root and without SELinux:
-#   PATH=$PATH:<dir with getfattr and setfattr> unshare -Urm bash tests/applier-unit-test.sh
-# In a user namespace a tmpfs mounted there accepts security.* xattrs. PY and AP
-# below point at the research machine; adjust.
-set -e
-PY=/home/witteshadovv/git/selinux-research/.gcroots/tools/bin/python3
-AP=/home/witteshadovv/git/selinux-research/prototype/tools/apply-labels.py
-mkdir -p /tmp/opencode/t && mount -t tmpfs none /tmp/opencode/t
-cd /tmp/opencode/t
+#!/usr/bin/env bash
+# Logic test of tools/apply-labels.py without root and without SELinux. From prototype/:
+#   nix shell nixpkgs#python3 nixpkgs#attr -c unshare -Urm bash tests/applier-unit-test.sh
+# In a user namespace a tmpfs mounted there accepts security.* xattrs; the mount
+# goes away with the namespace. Prints the labels for inspection (no assertions).
+set -eu
+PY=${PY:-python3}
+AP=$(cd "$(dirname "$0")/.." && pwd)/tools/apply-labels.py
+work=$(mktemp -d)
+mount -t tmpfs none "$work"
+cd "$work"
 S=$PWD/store
 mkdir -p $S/aaa-sys/bin $S/aaa-sys/lib $S/bbb-user/bin $S/ccc-newsys/bin $S/.links
 echo tool > $S/aaa-sys/bin/tool; echo lib > $S/aaa-sys/lib/x; echo same > $S/aaa-sys/bin/same

@@ -315,7 +315,11 @@ let
           '') logins
         )}
         # nothing may be derived from the build user's home directory
-        ! grep -q "^$NIX_BUILD_TOP" $fc/file_contexts.homedirs
+        # (`! grep` would not do: set -e ignores a negated command)
+        if grep -q "^$NIX_BUILD_TOP" $fc/file_contexts.homedirs; then
+          echo "file_contexts.homedirs was derived from the build directory" >&2
+          exit 1
+        fi
 
         # The kernel keeps the *running* value of every boolean across a policy
         # reload, so a declarative switch has to set them. Record what this policy

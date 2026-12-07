@@ -5,6 +5,10 @@
 # before turning it into a derivation.
 #
 # usage: 01-build-fedora-policy-by-hand.sh <tools-env> <policy-src> <workdir>
+# <tools-env>: a profile with checkpolicy, policycoreutils, semodule-utils, python3,
+# m4, gawk, getopt, e.g.
+#   nix build --impure --expr 'with import <nixpkgs> {}; buildEnv { name = "t"; paths = [ checkpolicy policycoreutils semodule-utils python3 gnum4 gawk getopt gnumake ]; }'
+# Historical: superseded by prototype/pkgs/selinux-policy; assumes a NixOS host.
 set -euo pipefail
 T=$1
 SRC=$2

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run a shell command inside the lab VM and print its output (stdout+stderr).
 # usage: vmrun 'command'      exit status = the command's
-# LAB=<dir> selects the lab (default /tmp/opencode/lab).
-lab=${LAB:-/tmp/opencode/lab}
+# LAB=<dir> selects the lab (default $TMPDIR/selinux-lab, as start-lab.sh).
+lab=${LAB:-${TMPDIR:-/tmp}/selinux-lab}
 if [ ! -e "$lab/ready" ]; then echo "vmrun: lab not ready ($lab/ready missing)" >&2; exit 254; fi
 id=$(date +%s%N)
 case "$1" in
