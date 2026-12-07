@@ -1,11 +1,11 @@
 # Research log: SELinux on NixOS
 
 Chronological record of what was looked at, tried, and learned. Newest entries at the bottom.
-Entries are marked **[verified]** when I observed the thing myself in this session (command
-output, source read, test run) and **[unverified]** when it is recall, inference, or something
-a third party claims.
+This is a lab notebook, written as the work went. Entries are marked **[verified]** when the
+thing was observed directly (command output, source read, test run) and **[unverified]**
+when it is recall, inference, or something a third party claims.
 
-## Goal (from the user)
+## Goal
 
 - Find out how SELinux could be done properly on NixOS.
 - Look at existing attempts (e.g. https://github.com/Naxdy/SENix); a lot is probably missing.
@@ -22,7 +22,7 @@ a third party claims.
   kernel 6.18.66, Nix 2.35.6.
 - 2 cores, 3.7 GiB RAM, 69 GiB free disk.
 - No `/dev/kvm` (no vmx/svm flags) -> any VM test runs under QEMU TCG, i.e. slow.
-- I am an unprivileged user (`uid=1000`), not in `trusted-users`. Flakes enabled.
+- The research ran as an unprivileged user (`uid=1000`), not in `trusted-users`. Flakes enabled.
   Substituter: cache.nixos.org only.
 - Running kernel config: `CONFIG_SECURITY_SELINUX=y`, `..._BOOTPARAM=y`, `..._DEVELOP=y`,
   `CONFIG_AUDIT=y`, `CONFIG_LSM="landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,ipe,bpf"`.
@@ -42,8 +42,8 @@ What it does:
 - `security.selinux.enable`, policy built at Nix build time from refpolicy, exposed via
   `environment.etc."selinux/targeted"`. Default mode is **permissive**; README says the user
   is expected to go through `audit2allow` themselves before switching to enforcing.
-- Labels are **not** stored on disk. A bespoke FUSE filesystem (`metafs`, Rust, "98% LLM code,
-  performance not benchmarked" per its README) is mounted over `/nix/store` from the initrd and
+- Labels are **not** stored on disk. A bespoke FUSE filesystem (`metafs`, Rust, not yet
+  benchmarked per its README) is mounted over `/nix/store` from the initrd and
   keeps `security.selinux` xattrs in an in-memory map, with synthetic per-path inode numbers so
   that hard-linked store files can carry different labels.
   - Consequence 1: the whole store is relabelled **on every boot**.
@@ -75,7 +75,8 @@ solution has to handle *systematically*):
 | tmpfiles manages far more of the tree on NixOS | `systemd_tmpfiles_manage_all` boolean |
 
 Gap versus the stated goal: nothing is automatic. The path translation, the nosuid grants and
-the symlink grants are all per-module manual work, and the result is still permissive-only.
+the symlink grants are all per-module manual work, and the default is permissive (an
+enforcing test exists for a small system, `tests/selinux-enforce`).
 
 ### 2. What nixpkgs already has (rev dd3cfca)
 
@@ -162,7 +163,7 @@ file so that Fedora's dist subs such as `/usr/sbin -> /usr/bin` still apply afte
 - The optimiser hard-links identical regular files with no regard to labels. One inode =
   one label, so hard links are the real hazard for any path-dependent labelling.
 
-**Policy sources** (refpolicy 2.20250923; fedora-selinux/selinux-policy 2f55041 = 45.28):
+**Policy sources** (refpolicy 2.20250923; fedora-selinux/selinux-policy 2f55041 = rawhide, v45.27 + 9 commits; the tree's VERSION file is stale and says 41.34):
 
 - Neither mentions Nix/NixOS. `DISTRO=nixos` in the nixpkgs refpolicy package is a no-op.
 - Generic services: Fedora `init_t` --exec `bin_t`--> `unconfined_service_t`
@@ -321,7 +322,7 @@ VERIFIED/UNVERIFIED there). What follows is what **I re-checked myself**:
 
 **Consequence for this research.** The mechanics (on-disk xattrs, exact paths, initrd
 labelling) are no longer the open question; two independent people got there. What nobody
-has is the thing the user actually asked for: *enable it and get the upstream confinement of
+has is the goal of this research: *enable it and get the upstream confinement of
 ordinary daemons, with adaptations derived automatically*. Every existing project either
 hand-ports policy per module (SENix), or confines opt-in on top of an unconfined default
 (nix-selinux, nixpkgs test). The hypothesis worth testing is therefore:
@@ -460,7 +461,7 @@ create the audit log directory, wrapper-directory root labelled before it is fil
 Configuration: `labs.fedora-enforcing`. **[verified]**, evidence in
 `experiments/results/03-*`.
 
-NixOS 26.11 with **unmodified Fedora targeted policy 45.28 in enforcing mode**:
+NixOS 26.11 with **unmodified Fedora targeted policy (rawhide 2f55041, v45.27+9) in enforcing mode**:
 
 - First boot (unattended, includes labelling everything): multi-user after 70 s under TCG.
   `getenforce` = Enforcing, PID 1 `init_t`, `systemctl is-system-running` = `running`,
@@ -538,7 +539,7 @@ store type"; permissive):
 
 | policy | boots, daemons in their domains | boot denials | distinct rules |
 |---|---|---|---|
-| Fedora 45.28 (v1) | yes | 9 | 6 |
+| Fedora rawhide 2f55041 (v1) | yes | 9 | 6 |
 | refpolicy 2.20250923 | yes (systemd-oomd stays `init_t`: no domain for it) | **383** | **34** |
 
 The refpolicy rules are, almost one for one, what SENix and nix-selinux each fixed by
@@ -869,7 +870,7 @@ are skipped). Cost: hashing new system paths once at activation; nothing when
 `auto-optimise-store` is on, since Nix has linked every file already. `--deep` (used on
 switch and after the optimiser) additionally re-checks every entry of every trusted path.
 
-Unit tests of all of this without a VM: `prototype/tests/applier-unit-test.sh`.
+A run of all of this without a VM, printing the labels for inspection (no assertions): `prototype/tests/applier-unit-test.sh`.
 VM verification: §20.
 
 **A domain for the Nix daemon (`security.selinux.nixDaemonDomain`, default on).** Until
@@ -1237,9 +1238,10 @@ Findings, in order:
    (`postgresql-setup` calling `psql`); that over-reports. It now looks only at the
    unit's own program.
 
-Result: 204 services, **0 warnings**; 33 `unconfined_service_t`, each one a daemon
-Fedora's policy has no module for either (grafana, mosquitto, netdata, rspamd,
-node_exporter, ...), so they behave as on Fedora (results `23-*`).
+Result at the time: 204 services, **0 warnings**; 33 `unconfined_service_t`. The claim
+made here, that each of those is a daemon Fedora's policy has no module for either, was
+wrong: rabbitmq and tomcat have Fedora modules (and haproxy, reported as unresolved,
+too). See §27, where the check was extended to catch them.
 
 **D2, podman** [verified] (`labs.fedora-podman-enforcing`, enforcing, image built by
 `dockerTools`): `conmon` in `container_runtime_t`, each container in `container_t` with
@@ -1299,3 +1301,49 @@ domain Fedora's own policy declares permissive: logged, never enforced.
 tmpfs-root system on a 4 GB machine that never came back, so the matrix now goes
 through Hetzner's rescue system (with the builder's key added) after a failed or
 tmpfs layout.
+
+## 27. A critical review before publishing, and what it changed (2026-12-07)
+
+An independent review of the published state looked for what a critical SELinux or
+NixOS reader would object to. What it found, checked one by one, and what was done:
+
+**The confined-user test did not test SELinux.** It asserted that bob cannot read
+`/etc/shadow` or run `sudo`; both are refused by Unix permissions alone (bob is not in
+`wheel`), and the results showed no `user_t` denial at all. Replaced: bob may append to
+a world-writable file of type `etc_t` by permissions, and the policy must refuse it with
+an AVC; alice, unconfined, may. Both tests now record `user_t was denied:
+['etc_t:file { append }']`.
+
+**The denial filter was too wide.** It dropped every `user_t` denial and every
+`init_t`/`postgresql_t` denial on `nix_store_t`, the very denial a two-tier system
+produces when a program loses its label. It now drops only denials the test provokes
+on purpose, recognised by the file or process involved: the probe file, the program a
+user built, and PID 1 refusing the `switch-to-configuration` of a never-activated
+generation. The first run with the narrow filter failed on exactly that last refusal
+(the test asserts it; the old filter had hidden it among everything else); with it
+listed, both tests pass: one tier 639 s, two tiers 743 s (results `25-*`).
+
+**"204 units, 0 warnings" was overstated.** rabbitmq and tomcat run unconfined although
+Fedora has modules for them, and haproxy's program is not found at build time; the
+checker saw none of it, because an unresolved program never warned and its name lookup
+does not know their install locations. Two new warnings: `UNRESOLVED`, and
+`UPSTREAM-POLICY` when a service runs unconfined while the policy has a daemon domain of
+the unit's own name. A first version also tried the first word of the unit name and
+flagged helper units (`NetworkManager-wait-online`, `fwupd-refresh`) that are
+unconfined on Fedora too; dropped. Now 4 warnings: rabbitmq, tomcat, haproxy, and
+`lvm-devices-import`, whose upstream unit calls `/usr/sbin/vgimportdevices`, absent on
+NixOS (results `23`). Template units are still not checked; the report says so.
+
+**Evidence that was not in the repository.** The GNOME enforcing run is a summary line
+and a screenshot; the last raw log of the 25-service system predates its fixes. Claims
+now say so (design §7, §8, `experiments/results/README.md`).
+
+**Also fixed:** the one-off relabel was marked done even when `setfiles` failed (now it
+runs again next boot); a live switch ignored failures of `load_policy`, `setfiles` and
+the store relabel silently (now reported); the module refuses `filter-syscalls = false`,
+on which the trust in user-built content rests; the policy version was given as 45.28,
+a release that does not exist (it is rawhide 2f55041, v45.27 + 9 commits); the prior-art
+notes misstated SENix as permissive-only and quoted its README unfairly; the design's
+security section now states what a critical reader would raise (confined users with
+Nix access, executing and mapping `bin_t`, name collisions in the closure, the
+`initrc_t` unit scripts).

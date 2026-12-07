@@ -4,6 +4,13 @@ Question: how should SELinux be done on NixOS, so that it can be switched on lik
 distributions and reuse the policies that already exist, with any necessary adaptation
 done automatically?
 
+## Related work
+
+The closest earlier work is [nix-selinux](https://github.com/alisonjenkins/nix-selinux)
+(exact store paths, labels written from the initrd); [SENix](https://github.com/Naxdy/SENix)
+takes a different route (labels in a FUSE layer, policy written for NixOS). Both are
+compared in `notes/01-prior-art.md`.
+
 ## Short answer
 
 Build an upstream policy unmodified (Fedora's works best), compute the labels of the
@@ -15,8 +22,8 @@ policy unmodified**; daemons run in the domains Fedora gives them; the NixOS-spe
 policy for the base system is 12 rule statements, 8 lines giving the Nix daemon a domain of
 its own, and 15 file-context lines.
 
-Verified in NixOS VM tests, on GNOME, with podman, and on real (cloud) machines with six
-different file system layouts; not yet on bare metal or by anyone but me. This is a
+Verified in NixOS VM tests, on GNOME, with podman, and on cloud VMs (Hetzner) with six
+different file system layouts; not yet on bare metal or by anyone else. This is a
 **research prototype**, not something to run in production. Current status and what is
 left: `notes/03-roadmap.md`; limits: `notes/02-design.md` §8.
 
@@ -27,10 +34,10 @@ left: `notes/03-roadmap.md`; limits: `notes/02-design.md` §8.
 | `notes/03-roadmap.md` | **Status**: what is done, what is planned and what each item needs |
 | `notes/02-design.md` | **The proposed design**: how it works, why, what was verified, what was not, path to nixpkgs |
 | `notes/01-prior-art.md` | The existing attempts (SENix and at least five others) compared |
-| `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and my own bugs |
+| `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and bugs |
 | `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents (their claims carry their own verified/unverified marks; I re-checked the ones the design rests on) |
 | `prototype/` | The working prototype (a flake): policy build, label computation, applier, NixOS module, VM labs and test |
-| `experiments/` | Scripts used along the way and `results/` with the raw audit logs behind every number |
+| `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
 | `upstream-proposals/` | The one change this design would ask of Nix (a sketch, untested) |
 
 ## Reproducing
@@ -84,17 +91,22 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 - unmodified Fedora policy builds in the Nix sandbox and loads on the stock NixOS kernel;
 - an unattended first boot labels the store and the rest, and reaches enforcing
   multi-user with no failed units;
-- 25 services exercised; those Fedora has policy for land in Fedora's domains, and a
-  build-time check predicts every service's domain (204 units, 0 warnings);
+- 25 services exercised; those Fedora has policy for land in Fedora's domains. A
+  build-time check predicts the domain of each service (204 units of ~75 modules) and
+  flags those that would silently run unconfined. It currently reports rabbitmq,
+  tomcat and haproxy, which Fedora confines and this prototype does not yet; it cannot
+  catch every such case (`notes/02-design.md` §8);
 - ssh, sudo, su, passwd (reaching `passwd_t` across the nosuid store), cron, nginx and
   unprivileged `nix-build` work under enforcement;
 - switch to a generation with another confined service and back;
-- GNOME enforcing with 0 denials; podman with `container_t` and per-container MCS;
-- fresh installs on real (cloud) machines with ext4, XFS, btrfs, ZFS, a separate `/nix`
-  and a tmpfs root, and enabling SELinux on an existing installation;
+- GNOME enforcing with no denials observed (summary only, see design §8); podman with
+  `container_t` and per-container MCS;
+- fresh installs on cloud VMs with ext4, XFS, btrfs, ZFS, a separate `/nix` and a tmpfs
+  root, and enabling SELinux on an existing installation;
 - the same mechanism with the Reference Policy needs far more adaptation (34 denial
   rules at boot against 6).
 
 Not established: bare metal, large stores, desktops other than GNOME, other container
-setups (docker booted, libvirt, nixos-container), image-based NixOS, use by anyone but
-me over weeks. "No denials" always means "none during these tests".
+setups (docker booted, libvirt, nixos-container), image-based NixOS, use by anyone over
+weeks, confined users who also use Nix (that currently undoes much of their
+confinement). "No denials" always means "none during these tests".

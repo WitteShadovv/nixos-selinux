@@ -1,7 +1,8 @@
 # Roadmap: from prototype to the way SELinux is done on NixOS
 
-Written 2026-12-07 from a review of what "the solution" would take (an outside list,
-checked against the state of the repository; corrections in "Disagreements" below).
+Written 2026-12-07 from a review of what a complete solution would take: a list of
+requirements written by a second, independent AI review, checked against the state of the
+repository (where that list was wrong: "Disagreements" below).
 Each item says whether it is **done**, **in this repository now**, or **planned** (with
 what it needs). Status is kept up to date in this file; the evidence is in
 `00-research-log.md` and `experiments/results/`.
@@ -29,7 +30,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 
 | # | Item | Status |
 |---|---|---|
-| C1 | Domain prediction as a gate | **done**: the option (`checks.domains = "error"`) and the service matrix (~75 modules, 204 units, `nix build .#service-matrix-domains`). It found the missing container module and an unconfined slapd; now 0 warnings (log §25, results `23-*`) |
+| C1 | Domain prediction as a gate | **done**: the option (`checks.domains = "error"`) and the service matrix (~75 modules, 204 units, `nix build .#service-matrix-domains`). It found the missing container module and an unconfined slapd (log §25). Since the review of log §27 it also reports rabbitmq, tomcat and haproxy, which still run unconfined: 4 warnings (results `23-*`) |
 | C2 | Derive equivalences automatically (match unit names and ExecStart programs against upstream units and entrypoint types) | **started**: the checker's `MISPLACED` warning looks a program up by name in distributions' install locations and prints the equivalence (`suggested-equivalences.json`); its one finding is applied. Next: match unit *names* against Fedora's units, and run it over all of nixpkgs' service modules in CI |
 | C3 | Enforcing VM test with a denial check across a reboot, per confined service module | **planned** for nixpkgs; the prototype's `tests/lab.py` is the template |
 | C4 | Single-script `ExecStart=` as init scripts | **done** (firewall, log §22) |
@@ -51,9 +52,9 @@ what it needs). Status is kept up to date in this file; the evidence is in
 - Talk to the nix-selinux author first: their mechanism is close; one effort, not a sixth.
 - An RFC (Nix change plus nixpkgs-wide flags).
 
-These need the owner of this work; nothing in this repository can do them.
+These need people, not code.
 
-## Disagreements with the outside list
+## Disagreements with that list
 
 - "Support the systemd initrd": already required.
 - "Two tiers currently breaks colmena, deploy-rs, nixos-anywhere, morph": only a start

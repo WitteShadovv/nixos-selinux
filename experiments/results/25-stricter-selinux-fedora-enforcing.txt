@@ -1,0 +1,31 @@
+vm-test-run-selinux-fedora-enforcing> [107.92s] subtest: enforcing, and PID 1 left kernel_t
+vm-test-run-selinux-fedora-enforcing> [108.24s] (finished: subtest: enforcing, and PID 1 left kernel_t, in 0.32 seconds)
+vm-test-run-selinux-fedora-enforcing> [108.24s] subtest: daemons run in the domains the upstream policy has for them
+vm-test-run-selinux-fedora-enforcing> [111.23s] (finished: subtest: daemons run in the domains the upstream policy has for them, in 2.99 seconds)
+vm-test-run-selinux-fedora-enforcing> [111.23s] subtest: outside the store, everything carries the label the upstream contexts give it
+vm-test-run-selinux-fedora-enforcing> [112.11s] (finished: subtest: outside the store, everything carries the label the upstream contexts give it, in 0.88 seconds)
+vm-test-run-selinux-fedora-enforcing> [112.11s] subtest: labels: exact paths special, everything else the store default
+vm-test-run-selinux-fedora-enforcing> [165.88s] (finished: subtest: labels: exact paths special, everything else the store default, in 53.77 seconds)
+vm-test-run-selinux-fedora-enforcing> [165.88s] subtest: logins get the context the policy maps the user to
+vm-test-run-selinux-fedora-enforcing> [177.93s] (finished: subtest: logins get the context the policy maps the user to, in 12.05 seconds)
+vm-test-run-selinux-fedora-enforcing> [177.93s] subtest: a setuid wrapper reaches the confined program across the nosuid store
+vm-test-run-selinux-fedora-enforcing> [191.12s] (finished: subtest: a setuid wrapper reaches the confined program across the nosuid store, in 13.19 seconds)
+vm-test-run-selinux-fedora-enforcing> [191.12s] subtest: a confined user is confined, and can still use the store
+vm-test-run-selinux-fedora-enforcing> [204.06s] (finished: subtest: a confined user is confined, and can still use the store, in 12.94 seconds)
+vm-test-run-selinux-fedora-enforcing> [204.06s] subtest: what a user builds: who may run it
+vm-test-run-selinux-fedora-enforcing> [208.65s] (finished: subtest: what a user builds: who may run it, in 4.59 seconds)
+vm-test-run-selinux-fedora-enforcing> [208.65s] subtest: a planted copy and the store optimiser cannot strip a label
+vm-test-run-selinux-fedora-enforcing> [339.17s] (finished: subtest: a planted copy and the store optimiser cannot strip a label, in 130.51 seconds)
+vm-test-run-selinux-fedora-enforcing> [339.17s] subtest: a console login goes through login(1) into the user's context
+vm-test-run-selinux-fedora-enforcing> [359.45s] (finished: subtest: a console login goes through login(1) into the user's context, in 20.28 seconds)
+vm-test-run-selinux-fedora-enforcing> [359.45s] subtest: switching generations switches policy, booleans and labels
+vm-test-run-selinux-fedora-enforcing> [421.68s] (finished: subtest: switching generations switches policy, booleans and labels, in 62.23 seconds)
+vm-test-run-selinux-fedora-enforcing> [421.68s] subtest: no denials other than the known ones
+vm-test-run-selinux-fedora-enforcing> user_t was denied: ['etc_t:file { append }']
+vm-test-run-selinux-fedora-enforcing> [422.09s] (finished: subtest: no denials other than the known ones, in 0.41 seconds)
+vm-test-run-selinux-fedora-enforcing> [422.09s] subtest: booting an older generation resets what the newer one labelled
+vm-test-run-selinux-fedora-enforcing> [543.82s] (finished: subtest: booting an older generation resets what the newer one labelled, in 121.73 seconds)
+vm-test-run-selinux-fedora-enforcing> [543.82s] subtest: a second boot has nothing to relabel
+vm-test-run-selinux-fedora-enforcing> [631.83s] (finished: subtest: a second boot has nothing to relabel, in 88.00 seconds)
+vm-test-run-selinux-fedora-enforcing> [638.89s] test script finished in 638.89s
+/nix/store/apmywcfyh4fmqnfh6sb44m2z0cvc1f8z-vm-test-run-selinux-fedora-enforcing

@@ -107,13 +107,8 @@ one; the others were fetched by the commit shown:
 | libselinux release notes | github.com/SELinuxProject/selinux/releases (`RELEASE-3.8.txt` ... `RELEASE-3.12.txt`) | - |
 | nixpkgs erofs-utils | github.com/NixOS/nixpkgs `pkgs/by-name/er/erofs-utils/package.nix` | `dd3cfca` |
 
-Clones made by other agents that I only read: `prior-art/NixOS-nix` @ `7bfa23b`,
+Other clones read for this survey: `prior-art/NixOS-nix` @ `7bfa23b`,
 `prior-art/NixOS-nix-installer` @ `ef7650b`, `prior-art/SENix` @ `1f046a4`.
-
-Search hygiene note for whoever re-checks this: the project `.gitignore` contains
-`/prior-art/*/`, so `rg <pattern> .` run from `prior-art/` silently matches nothing. Pass the
-clone directory explicitly or use `rg --no-ignore`. (I hit this once; the affected negative
-result was redone.)
 
 Kernel caveat: kernel quotes are from **mainline v7.4-rc6**, while the research host runs 6.18.
 The SELinux code paths quoted (nosuid check, mount options, setxattr) are long-standing, but I

@@ -16,7 +16,7 @@ five active attempts.
 
 | | Project | Where labels live | Policy | Confinement you get | Status |
 |---|---|---|---|---|---|
-| A | **Naxdy/SENix** [checked] | In RAM, in a bespoke FUSE filesystem (`metafs`) mounted over `/nix/store`; synthetic per-path inodes | refpolicy transcribed into Nix module options by a tool; NixOS changes hand-written per module (~1.9k lines) | whatever has been ported | default permissive; whole store relabelled every boot; needs a kernel patch until 7.4; README: metafs "98% LLM code", unbenchmarked |
+| A | **Naxdy/SENix** [checked] | In RAM, in a bespoke FUSE filesystem (`metafs`) mounted over `/nix/store`; synthetic per-path inodes | refpolicy transcribed into Nix module options by a tool; NixOS changes hand-written per module (~1.9k lines) | whatever has been ported | default permissive, with an enforcing test for a small system (`tests/selinux-enforce`); whole store relabelled every boot; needs a kernel patch until 7.4; not yet benchmarked |
 | B | **alisonjenkins/nix-selinux** [checked: design doc, policy] | Real xattrs on the store, set from outside Nix; marker xattr per store path | monolithic refpolicy + 504-line `nixos.te`; exact rules appended to `file_contexts` | generic types by regex; privileged types by exact path; FHS lookup for a package list (systemd, dbus); everything else in an **unconfined `initrc_t`**, confinement opt-in | "prototype, proven in VM tests only"; claims enforcing with zero denials |
 | B' | Yunor743/security.nix [reported] | vendored copy of B | same | same + desktop bits | claims a real Hyprland desktop enforcing |
 | C | **sjcobb2022/senix** [reported] | Metadata-only EROFS image per store path, overlaid on the real store (overlayfs `metacopy`) | nixpkgs refpolicy `.pp` via `semodule` at activation | per-path `file_contexts.subs` mapping to FHS | permissive; "not reactive to change"; needs patched erofs-utils and IFD |
@@ -26,7 +26,7 @@ five active attempts.
 | F | nixpkgs PR #396177, ExpidusOS [reported] | Nowhere | `semodule -i` at activation | none | stale |
 | G | Nix installers on Fedora/RHEL (Determinate, nix-community, upstream) [reported] | Real xattrs, eight regex rules, `restorecon` once at install | tiny `nix.pp` on the host policy | none for Nix content; aim is only "Nix works on an SELinux host" | shipping; known: new paths stay `default_t`, optimiser links get reset |
 | H | GNU Guix `guix-daemon.cil` [reported] | One type for the whole store + a confined daemon | CIL module on the host policy | daemon only | foreign distros only; manual documents the regex-forgery weakness |
-| **P** | **this prototype** (`prototype/`) | Real xattrs; build-time manifest of exact paths for the system closure; everything else one default type inherited at creation | **Fedora's policy unmodified** (refpolicy also builds) + 12 rule statements, 8 lines for the Nix daemon, 15 file-context lines | **what Fedora confines, automatically** (FHS lookup for the *whole* closure + equivalences from the module system) | enforcing in VM tests, GNOME, podman and on real (cloud) machines; see `03-roadmap.md` |
+| **P** | **this prototype** (`prototype/`) | Real xattrs; build-time manifest of exact paths for the system closure; everything else one default type inherited at creation | **Fedora's policy unmodified** (refpolicy also builds) + 12 rule statements, 8 lines for the Nix daemon, 15 file-context lines | **most of what Fedora confines, without per-package work** (FHS lookup for the *whole* closure + equivalences from the module system); known misses listed in `02-design.md` §8 | enforcing in VM tests, GNOME, podman and on real (cloud) machines; see `03-roadmap.md` |
 
 ## What each approach gets right, and what it costs
 
@@ -34,15 +34,18 @@ five active attempts.
 hard-link problem disappear entirely, and it never writes to the store. The price: a
 userspace filesystem in the path of every `open()` of every program (passthrough helps
 I/O, not metadata), a full relabel on every boot, a kernel patch, no inotify on the store,
-and a new piece of critical-path code to maintain. The policy side is fully manual.
+and a new piece of critical-path code to maintain. The policy is transcribed from
+refpolicy by a tool; the NixOS adaptations are written by hand per module.
 
-**B. Exact paths on the real store (nix-selinux).** I consider this the right mechanical
-foundation, and arrived at the same core independently: xattrs from outside Nix, privileged
+**B. Exact paths on the real store (nix-selinux).** This is the right mechanical
+foundation, and this research arrived at the same core before reading it (log §4 predates
+§7): xattrs from outside Nix, privileged
 types only on exact hashed paths (which defeats the RFC 41 forgery objection), initrd
-labelling, markers for incremental work. What it does not attempt is the user's actual
-wish. Its default system is *unconfined*: only programs of listed packages get upstream
-types, and `login`/`sshd`/everything else run in an `initrc_t` that is made unconfined and
-exempt from user/role-change constraints. Its policy file is 504 hand-written lines, many
+labelling, markers for incremental work. Where the two differ is the default: in
+nix-selinux only programs of listed packages get upstream types, and `login`, `sshd` and
+everything else run in an `initrc_t` that is made unconfined and exempt from
+user/role-change constraints. (This prototype also runs NixOS' unit scripts in
+`initrc_t`, but the daemons they start transition to their own domains.) Its policy file is 504 hand-written lines, many
 of them "behaviour of systemd releases newer than the [reference] policy". Its exact rules
 are compiled into the policy's `file_contexts`, so the policy is rebuilt for any package
 change. Hard links are handled reactively (a path unit watching every special file).

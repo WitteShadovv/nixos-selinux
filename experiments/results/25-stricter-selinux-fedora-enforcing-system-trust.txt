@@ -1,0 +1,31 @@
+vm-test-run-selinux-fedora-enforcing-system-trust> [190.36s] subtest: enforcing, and PID 1 left kernel_t
+vm-test-run-selinux-fedora-enforcing-system-trust> [190.99s] (finished: subtest: enforcing, and PID 1 left kernel_t, in 0.63 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [190.99s] subtest: daemons run in the domains the upstream policy has for them
+vm-test-run-selinux-fedora-enforcing-system-trust> [195.13s] (finished: subtest: daemons run in the domains the upstream policy has for them, in 4.15 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [195.13s] subtest: outside the store, everything carries the label the upstream contexts give it
+vm-test-run-selinux-fedora-enforcing-system-trust> [196.08s] (finished: subtest: outside the store, everything carries the label the upstream contexts give it, in 0.95 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [196.08s] subtest: labels: exact paths special, everything else the store default
+vm-test-run-selinux-fedora-enforcing-system-trust> [264.88s] (finished: subtest: labels: exact paths special, everything else the store default, in 68.80 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [264.88s] subtest: logins get the context the policy maps the user to
+vm-test-run-selinux-fedora-enforcing-system-trust> [276.22s] (finished: subtest: logins get the context the policy maps the user to, in 11.34 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [276.22s] subtest: a setuid wrapper reaches the confined program across the nosuid store
+vm-test-run-selinux-fedora-enforcing-system-trust> [289.43s] (finished: subtest: a setuid wrapper reaches the confined program across the nosuid store, in 13.21 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [289.43s] subtest: a confined user is confined, and can still use the store
+vm-test-run-selinux-fedora-enforcing-system-trust> [302.22s] (finished: subtest: a confined user is confined, and can still use the store, in 12.79 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [302.22s] subtest: what a user builds: who may run it
+vm-test-run-selinux-fedora-enforcing-system-trust> [307.24s] (finished: subtest: what a user builds: who may run it, in 5.02 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [307.24s] subtest: a planted copy and the store optimiser cannot strip a label
+vm-test-run-selinux-fedora-enforcing-system-trust> [411.40s] (finished: subtest: a planted copy and the store optimiser cannot strip a label, in 104.16 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [411.40s] subtest: a console login goes through login(1) into the user's context
+vm-test-run-selinux-fedora-enforcing-system-trust> [432.01s] (finished: subtest: a console login goes through login(1) into the user's context, in 20.61 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [432.01s] subtest: switching generations switches policy, booleans and labels
+vm-test-run-selinux-fedora-enforcing-system-trust> [512.74s] (finished: subtest: switching generations switches policy, booleans and labels, in 80.73 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [512.74s] subtest: no denials other than the known ones
+vm-test-run-selinux-fedora-enforcing-system-trust> user_t was denied: ['etc_t:file { append }']
+vm-test-run-selinux-fedora-enforcing-system-trust> [513.08s] (finished: subtest: no denials other than the known ones, in 0.34 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [513.08s] subtest: booting an older generation resets what the newer one labelled
+vm-test-run-selinux-fedora-enforcing-system-trust> [646.93s] (finished: subtest: booting an older generation resets what the newer one labelled, in 133.86 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [646.93s] subtest: a second boot has nothing to relabel
+vm-test-run-selinux-fedora-enforcing-system-trust> [734.71s] (finished: subtest: a second boot has nothing to relabel, in 87.77 seconds)
+vm-test-run-selinux-fedora-enforcing-system-trust> [743.47s] test script finished in 743.46s
+/nix/store/rm5z1fn9px4b9dw0xhd87ijlwr11ky95-vm-test-run-selinux-fedora-enforcing-system-trust

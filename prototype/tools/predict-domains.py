@@ -302,6 +302,8 @@ def main():
 
     results = {}
     warnings = []
+    # every domain the policy starts some daemon in
+    daemon_domains = set().union(*pol.daemon_entry.values()) - UNCONFINED
     for name, files in units.items():
         execs = parse_unit(files)
         if not execs.get("ExecStart"):
@@ -336,6 +338,7 @@ def main():
         }
         if name in args.ignore:
             continue
+        before = len(warnings)
         if intended and domain not in intended:
             warnings.append(f"UNCONFINED {name}: runs as {domain}, upstream starts "
                             f"{', '.join(sorted(intended))} for a program it names")
@@ -360,10 +363,26 @@ def main():
                 else:
                     continue
                 break
+        # Nothing above fired. Two more things a reader must not mistake for
+        # "fine": a program the check could not find at all, and a service
+        # running unconfined although the policy has a daemon domain of the
+        # service's own name (rabbitmq_t, tomcat_t, ...), installed somewhere
+        # neither the label nor the name lookup knows about.
+        if len(warnings) == before:
+            if domain == "unresolved":
+                warnings.append(f"UNRESOLVED {name}: {steps[0][2]} not found at build time; its domain is unknown")
+            elif domain in UNCONFINED:
+                base = name[: -len(".service")]
+                for cand in (f"{base}_t", f"{base.rstrip('d')}_t", f"{base}d_t"):
+                    if cand in daemon_domains:
+                        warnings.append(f"UPSTREAM-POLICY {name}: runs as {domain}, but the policy has a daemon "
+                                        f"domain {cand}; its program is installed where the check does not "
+                                        f"recognise it")
+                        break
 
     by_domain = collections.Counter(r["domain"] for r in results.values())
     with open(args.report, "w") as f:
-        f.write(f"# {len(results)} services; predicted domains:\n")
+        f.write(f"# {len(results)} services (template units, *@.service, are not checked); predicted domains:\n")
         for d, n in by_domain.most_common():
             f.write(f"#   {n:4d}  {d}\n")
         f.write(f"# {len(warnings)} warnings\n")

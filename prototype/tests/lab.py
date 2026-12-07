@@ -122,7 +122,9 @@ def label_audit(paths):
 
 def denials(exclude, exclude_pairs=()):
     """AVC denials in the audit log whose source type is not in `exclude` and
-    whose (source type, target type) is not in `exclude_pairs`."""
+    that do not match an entry (source type, target type, name) of
+    `exclude_pairs`: a denial the test provokes on purpose, recognised by the
+    name of the file it provokes it with."""
     out = machine.succeed("grep 'avc:  denied' /var/log/audit/audit.log || true")
     found = []
     # split on newlines only: auditd appends its enriched fields after a 0x1d
@@ -136,17 +138,32 @@ def denials(exclude, exclude_pairs=()):
         m = re.search(r"tcontext=([^ ']+)", line)
         parts = m.group(1).split(":") if m else []
         target = parts[2] if len(parts) > 2 else "?"
-        if source not in exclude and (source, target) not in exclude_pairs:
+        provoked = any(
+            source == s and target == t and (f'name="{n}"' in line or f'comm="{n}"' in line or f"/{n}" in line)
+            for s, t, n in exclude_pairs
+        )
+        if source not in exclude and not provoked:
             found.append(line)
     return found
 
 
-# dhcpc_hook_t: permissive in Fedora's own policy. user_t: bob trying things a
-# confined user may not do is the point of that subtest. postgresql_t on
-# nix_store_t: the test has PostgreSQL, and systemd, try to run what a user built.
+# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Everything
+# else is excluded only for the files the test provokes denials with: bob
+# writing to the probe file, and (two tiers) PostgreSQL and PID 1 refusing to
+# run the program a user built, and PID 1 refusing to start the
+# switch-to-configuration of a generation never activated (the switch subtest
+# asserts that refusal; the process is named "(switch-to-con)" at that point).
+# Any other denial of these domains fails the test.
+PROBE = "selinux-lab-probe"
+USER_TOOL = "whoami-selinux"
 KNOWN = dict(
-    exclude=["dhcpc_hook_t", "user_t"],
-    exclude_pairs=[("postgresql_t", "nix_store_t"), ("init_t", "nix_store_t")],
+    exclude=["dhcpc_hook_t"],
+    exclude_pairs=[
+        ("user_t", "etc_t", PROBE),
+        ("postgresql_t", "nix_store_t", USER_TOOL),
+        ("init_t", "nix_store_t", USER_TOOL),
+        ("init_t", "nix_store_t", "(switch-to-con)"),
+    ],
 )
 
 
@@ -264,8 +281,16 @@ def checks():
         added = machine.succeed(f"{SSH} bob@localhost 'echo bobs-data > f && nix-store --add f'").strip()
         assert label(added) == BORN, label(added)
         wait_unit_context("nix-daemon", "nix_daemon_t")
-        machine.fail(f"{SSH} bob@localhost 'cat /etc/shadow'")
-        machine.fail(f"{SSH} bob@localhost 'sudo -n true'")
+        # Something ordinary file permissions allow and only the policy forbids:
+        # appending to a world-writable file of a system type. (Reading
+        # /etc/shadow would prove nothing: Unix permissions refuse it anyway.)
+        machine.succeed(f"echo > /etc/{PROBE} && chmod 666 /etc/{PROBE} && restorecon /etc/{PROBE}")
+        assert label(f"/etc/{PROBE}") == "system_u:object_r:etc_t:s0", label(f"/etc/{PROBE}")
+        machine.succeed(f"{SSH} alice@localhost 'echo alice >> /etc/{PROBE}'")
+        machine.fail(f"{SSH} bob@localhost 'echo bob >> /etc/{PROBE}'")
+        assert "bob" not in machine.succeed(f"cat /etc/{PROBE}")
+        refused = [l for l in denials(exclude=[]) if ":user_t:" in l and PROBE in l]
+        assert refused, "bob was refused, but not by SELinux"
         # His own service manager and session bus. These need the per-user file
         # contexts that belong to a login mapping (file_contexts.homedirs names
         # user_u for /home/bob and /run/user/1001); with the generic unconfined_u

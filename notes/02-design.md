@@ -12,20 +12,26 @@ not. The chronological record, including dead ends and my own bugs, is
 { security.selinux.enable = true; }
 ```
 
-- NixOS boots in **enforcing** mode with **Fedora's targeted policy, unmodified**.
-- Services are confined the way Fedora confines them, with no per-package policy work.
-  Seen under enforcement in their upstream domains: sshd, nginx, chronyd, cron, atd,
+- NixOS boots in **enforcing** mode with **Fedora's targeted policy, unmodified**: built
+  from Fedora's source as Fedora's spec builds it, plus one module of NixOS rules. The one
+  deviation in the build: container-selinux's `container` module is enabled in the same
+  build (Fedora ships it as a separate package).
+- Services Fedora has policy for run in Fedora's domains, as long as their programs get
+  the upstream label (most do with no per-package work; not all, see 6 and 8).
+  Seen under enforcement in their upstream domains (observed in the labs; a full process
+  listing was not kept, the build-time prediction for each is in results `23`): sshd, nginx, chronyd, cron, atd,
   dbus-broker, journald, rsyslog, logind, udevd, auditd, nscd (nsncd), NetworkManager,
   avahi, CUPS, unbound, PostgreSQL, redis, memcached. What upstream has no policy for
   (fail2ban) runs unconfined, exactly as on Fedora.
 - Logins (ssh, console, su, sudo) get `unconfined_u:unconfined_r:unconfined_t`, as on
-  Fedora. Users can be mapped to confined SELinux users (`user_u`, `staff_u`) and still
-  use Nix.
+  Fedora. Users can be mapped to confined SELinux users (`user_u`, `staff_u`); they can
+  still use Nix, which today undoes much of their confinement (6).
 - Switching generations, rolling back live or by booting an older generation,
   `nix build` (also by unprivileged users), `nix-store --verify`, `--optimise` keep
   working.
-- The NixOS-specific policy for the base system is about 20 lines of source and 15
-  file-context lines (3.7). None names a package other than Nix itself.
+- The NixOS-specific policy for the base system is 12 rule statements (counting each
+  macro call once; they expand to more), 8 lines for the Nix daemon and 15 file-context
+  lines (3.7). Apart from Nix, only one rule names a package (auditd).
 - A service whose NixOS module does things differently from upstream is adapted with a
   line or two in that module (3.8). Of the 26 services and base components in that table,
   15 needed nothing, 3 only a generic mechanism, 6 a line or two, one (postfix, which
@@ -159,7 +165,7 @@ not be born correct (see 5).
 
 `prototype/tools/apply-labels.py` (Python in the prototype; a few hundred lines of C or
 Rust in a real implementation). It needs neither a loaded policy nor libselinux, only
-`lgetxattr`/`lsetxattr`. Logic test without root: `prototype/tests/applier-unit-test.sh`.
+`lgetxattr`/`lsetxattr`. Without root and without a VM, `prototype/tests/applier-unit-test.sh` runs it on a scratch store and prints the labels for inspection (it asserts nothing; the VM tests do).
 
 1. **Bulk.** Every top-level store entry with no label is labelled recursively with the
    default, the top-level entry last (so its label doubles as the "done" marker). On a
@@ -453,14 +459,27 @@ and nothing is logged).
 ## 6. Security analysis
 
 **What is enforced.** Whatever Fedora's targeted policy enforces for a service it knows,
-with the same domains and the same rules.
+with the same domains and the same rules, **provided the service's program got its
+upstream label**. When NixOS installs it somewhere neither the path lookup nor an
+equivalence covers, the service runs unconfined, silently. The build-time check (3.11)
+finds many such cases, not all: of the service matrix, rabbitmq, tomcat and haproxy run
+unconfined although Fedora confines them (section 8).
 
 **Forgery.** A user who can build store paths cannot obtain a privileged type by
 imitation: special labels come only from the manifest of the system closure, which only
 the administrator's configuration determines. Tested: a store path containing `bin/sshd`
 added at run time carries the store default.
 
-**The store optimiser (demonstrated, then closed).** `nix-store --optimise` replaces
+This is about users, not about the closure itself. The FHS mapping gives *every*
+package's `bin/<name>` the name `/usr/bin/<name>`, so if some dependency in the closure
+ships its own `bin/passwd` or `bin/su`, that file gets the privileged entrypoint type
+too. Nothing reports such collisions yet; the manifest computation should list every
+special type that more than one path received.
+
+**The store optimiser (demonstrated, then worked around).** Preconditions: root runs the
+optimiser (by hand, `nix.optimise.automatic`, or `auto-optimise-store`), and the outcome
+is that one daemon loses its confinement; exploiting that daemon is still needed for any
+gain. `nix-store --optimise` replaces
 identical files by hard links to whichever of them it met first, and a hard link has one
 label. An unprivileged user can add a byte-identical copy of a daemon's program under a
 name that sorts before the original; after the next optimiser run the program is a link
@@ -482,6 +501,13 @@ system runs; that is also tested. The price of two tiers: activation relabels th
 paths of a closure (and hashes them once unless `auto-optimise-store` already has), and
 `nixos-rebuild` needs the launcher of 3.6.
 
+**Executing and mapping `bin_t`.** The add-on lets every domain execute and `mmap` with
+`PROT_EXEC` any `bin_t` file, because uniform labelling gives libraries that type (on
+Fedora they are `lib_t`). With one tier, every file a user adds to the store is `bin_t`
+too, so a confined domain may load user-supplied code as a library, where on Fedora
+`lib_t` is only what root installed. Two tiers narrow this to the system closure. Keeping
+a separate library type would be the stricter alternative.
+
 **`nnp_transition` for all transitions.** A process that sets NoNewPrivileges and a
 seccomp filter on itself can still enter another SELinux domain by executing its
 entrypoint; setuid bits and file capabilities remain ignored. The domains reachable are
@@ -493,6 +519,20 @@ upstream declares `unconfined_service_t`). The gain so far is a name: the policy
 who may talk to the daemon. Confining the daemon and its builders is the one substantial
 piece of policy NixOS has to write itself.
 
+The consequence for confined users is serious: a `user_u` or `staff_u` user who may talk
+to the daemon can have anything run in an unconfined builder (as a build user, inside
+Nix's sandbox; fixed-output derivations have network access). So **giving a confined
+user Nix access currently undoes most of that user's confinement.** The option exists
+because confined users otherwise could not use Nix at all; it should not be read as
+"confined and fully functional".
+
+**An assumption about Nix.** Builders run unconfined, and Nix does not remove a
+`security.selinux` xattr a build sets on its output (it is in Nix's `ignored-acls`). What
+keeps a build from giving its output a privileged label is Nix's seccomp filter, which
+refuses xattr calls in the sandbox (`filter-syscalls`, on by default). With it turned
+off, both tiers' guarantees about user-built content are void; the module refuses to
+build a system with it turned off.
+
 **Labels that can still be lost.** `nix-store --repair-path` rewrites files, which are
 then born with the store's label; the next boot, switch or `selinux-relabel-store` puts
 the special label back. In between, with one tier the program would start unconfined;
@@ -500,11 +540,21 @@ with two tiers it does not start.
 
 **Before policy load.** The initrd phase is not enforced, as on Fedora with dracut.
 
+**Unit scripts are `initrc_t`.** NixOS' generated unit scripts (`script =`, `preStart`)
+are labelled as init scripts (3.2), so they run in `initrc_t`, which is unconfined in
+the targeted policy, as Fedora's own init scripts are. That is the price of letting them
+start the daemon in its domain. It also means a unit script that pipes into a program
+whose domain only talks to specific callers can be refused: the postfix denials of log
+§21 (`postdrop_t`/`postqueue_t` on a pipe from `initrc_t`) came from the test's shell,
+but a NixOS service script piping into `sendmail` would hit the same.
+
 ## 7. What was verified
 
 The tables below: QEMU without KVM, NixOS 26.11 (nixpkgs dd3cfca), Fedora
-selinux-policy 45.28 (2f55041), SELinux userspace 3.11, kernel 6.18.66, Nix 2.35.6, ext4
-root with the store on it. Beyond them: GNOME enforcing (log §23, §24, results `18`,
+selinux-policy rawhide 2f55041 (v45.27 + 9 commits), SELinux userspace 3.11, kernel 6.18.66, Nix 2.35.6, ext4
+root with the store on it. Beyond them: GNOME enforcing (log §23, §24, results `18`;
+the enforcing run is recorded as a summary line and a screenshot, its raw log was not
+kept, results `21`,
 `21`), podman (log §25), real machines with six file system layouts and enabling on an
 existing installation (log §24, §26, results `19`, `20`, `22`), the service matrix
 (results `23`), and a final run of both automated tests on the published code (results
@@ -541,7 +591,7 @@ in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 | nothing NixOS-specific hidden by `dontaudit` | policy linked with `-D` | results `04-*` |
 | refpolicy and faithful mode under the same mechanism | permissive | results `05-*`, `06-*` |
 | 13 more services: per-service needs as in 3.8 | permissive, then enforcing | results `07-*`, `09-*` to `11-*`, `15-*` to `17-*` |
-| broad system (25 services) under enforcement: 0 denials at boot; function checks and a restart of eleven services without a denial of its own; mail delivered by postfix | enforcing | log §16, §21 |
+| broad system (25 services) under enforcement: 0 denials at boot after the fixes of log §21 (observed; the last raw log kept, `17-*`, predates those fixes and shows 5); function checks and a restart of eleven services; mail delivered by postfix | enforcing | log §16, §21 |
 | label audit of the broad system: 3 harmless differences outside the store | enforcing | results `15b-*` |
 | `systemd-run --pty`, `--pipe` and `run0` from a console login | enforcing, typed on the VM's keyboard | results `15b-*` |
 | the optimiser attack works without the defence | enforcing | results `12-*` |
@@ -569,7 +619,14 @@ Not tested at all:
   file count; with two tiers also with bytes). Real machines were tested, but cloud VMs
   (Hetzner, log §24, §26).
 - **Desktops other than GNOME**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
-  runs enforcing with 0 denials (log §23, §24). KDE, Flatpak and a browser were not run.
+  ran enforcing with no denials observed (log §23, §24); the raw log of that run was not
+  kept, so the repository has only the permissive run's log (results `18`) and a summary.
+  KDE, Flatpak and a browser were not run.
+- **Services Fedora confines that run unconfined here**: rabbitmq, tomcat and haproxy in
+  the service matrix (their programs are installed where neither the label lookup nor
+  the name lookup finds them). The checker reports them (results `23`), but only
+  because their unit names match a policy domain; a service whose name does not would
+  still slip through, and template units (`*@.service`) are not checked at all.
 - **A real `nixos-rebuild switch`** (the test runs its `systemd-run` command line, not
   the tool: the VM has no nixpkgs to evaluate).
 - **Containers**: podman is verified enforcing (`container_t`, per-container MCS, `:Z`,

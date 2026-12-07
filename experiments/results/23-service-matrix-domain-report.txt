@@ -1,4 +1,4 @@
-# 204 services; predicted domains:
+# 204 services (template units, *@.service, are not checked); predicted domains:
 #     33  unconfined_service_t
 #     17  init_t
 #     12  initrc_t
@@ -95,7 +95,11 @@
 #      1  virtvboxd_t
 #      1  virtxend_t
 #      1  ftpd_t
-# 0 warnings
+# 4 warnings
+UNRESOLVED haproxy.service: /run/haproxy/haproxy not found at build time; its domain is unknown
+UNRESOLVED lvm-devices-import.service: /usr/sbin/vgimportdevices not found at build time; its domain is unknown
+UPSTREAM-POLICY rabbitmq.service: runs as unconfined_service_t, but the policy has a daemon domain rabbitmq_t; its program is installed where the check does not recognise it
+UPSTREAM-POLICY tomcat.service: runs as unconfined_service_t, but the policy has a daemon domain tomcat_t; its program is installed where the check does not recognise it
 
 ModemManager.service	modemmanager_t	modemmanager_exec_t	/nix/store/…-modemmanager-1.24.2/bin/ModemManager
 NetworkManager-config-initrd.service	initrc_t	shell_exec_t	/nix/store/…-bash-interactive-5.3p20/bin/bash

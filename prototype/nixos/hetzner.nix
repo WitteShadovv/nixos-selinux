@@ -223,8 +223,8 @@
   ];
   users.users.root.openssh.authorizedKeys.keys = sshKeys;
   users.mutableUsers = false;
-  # Users as in the test system, but without passwords: alice reaches the
-  # machine via `su`, bob (the confined user) likewise.
+  # Users as in the test system, but without passwords: both log in with the SSH
+  # key; alice may use sudo without a password, bob is the confined user.
   users.users.alice = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];

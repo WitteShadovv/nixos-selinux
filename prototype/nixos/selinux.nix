@@ -854,6 +854,13 @@ in
   (lib.mkIf cfg.enable {
     assertions = [
       {
+        # Builders run unconfined and Nix keeps a security.selinux xattr on build
+        # outputs; only the sandbox's seccomp filter stops a build from labelling
+        # its own output with a privileged type (design 6).
+        assertion = (config.nix.settings.filter-syscalls or true) != false;
+        message = "security.selinux needs nix.settings.filter-syscalls (the default): without it a build can set SELinux labels on its own output.";
+      }
+      {
         assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";
         message = "security.selinux.store.trust = \"system\" is only implemented for the Fedora policy with uniform labelling.";
       }
@@ -1193,14 +1200,21 @@ in
             case " ''${mounts[*]} " in *" $rel "*) ;; *) mounts+=("$rel") ;; esac
           done < /proc/self/mountinfo
           echo "file systems: ''${mounts[*]:-/}"
+          relabel_ok=1
           chroot /sysroot ${setfiles} -F -q \
             -e /nix/store -e /proc -e /sys -e /dev -e /run \
-            "$fc" "''${mounts[@]:-/}" || true
+            "$fc" "''${mounts[@]:-/}" || relabel_ok=0
           for p in "''${immutable[@]}"; do
             chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr +i "$p" || true
           done
-          mv /sysroot/var/lib/selinux/.relabelling /sysroot/var/lib/selinux/.relabelled
-          rm -f /sysroot/.autorelabel
+          if [ "$relabel_ok" = 1 ]; then
+            mv /sysroot/var/lib/selinux/.relabelling /sysroot/var/lib/selinux/.relabelled
+            rm -f /sysroot/.autorelabel
+          else
+            # Not marked done: the next boot tries again. The boot goes on;
+            # what setfiles could not label shows up as denials.
+            echo "SELinux: the one-off relabel failed; it will run again on the next boot" >&2
+          fi
         else
           # Every boot: what activation (re)writes. It does so here, in the
           # initrd, so whatever it creates has no label at all. /bin/sh and
@@ -1249,14 +1263,14 @@ in
           # then fix up what activation wrote and label the new closure. The
           # store is mounted read-only here, so work in a private mount
           # namespace like the Nix daemon does.
-          ${pkgs.policycoreutils}/bin/load_policy || true
+          ${pkgs.policycoreutils}/bin/load_policy || echo "SELinux: loading the new policy failed" >&2
           # A reload keeps the running boolean values; make them what this
           # generation declares.
-          ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || true
-          ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || true
+          ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
+          ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
           # a home directory activation has just created (not its contents)
           ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
-          ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || true
+          ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
         fi
       '';
     };
