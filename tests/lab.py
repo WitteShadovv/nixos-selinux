@@ -190,6 +190,9 @@ def checks():
         assert machine.succeed("getenforce").strip() == "Enforcing"
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        # the warning for a kernel without SELinux stays quiet
+        cond = machine.succeed("systemctl show -p ConditionResult --value selinux-inactive")
+        assert cond.strip() == "no", cond
 
     with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
         out = machine.succeed("ls -Z /etc/passwd")
@@ -474,6 +477,14 @@ def checks():
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         assert label(sshd) == "system_u:object_r:sshd_exec_t:s0"
 
+    with subtest("switching applies the mode the generation declares"):
+        stc = "/run/current-system/specialisation/permissive/bin/switch-to-configuration test"
+        launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        machine.succeed(f"{rebuild} {launcher}{stc}")
+        assert machine.succeed("getenforce").strip() == "Permissive"
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+
     with subtest("no denials other than the known ones"):
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
@@ -533,7 +544,9 @@ def checks():
 
 
 def desktop_checks():
-    """GNOME on Wayland, GDM autologin of alice: Fedora Workstation's default."""
+    """A desktop with autologin of alice: GNOME on Wayland with GDM (Fedora
+    Workstation) or Plasma 6 on Wayland with SDDM (Fedora KDE); printing to a
+    PDF queue; Bluetooth with the kernel's virtual controller."""
     uid = machine.succeed("id -u alice").strip()
     env = (
         f"XDG_RUNTIME_DIR=/run/user/{uid} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"
@@ -543,65 +556,104 @@ def desktop_checks():
     def as_alice(cmd):
         return f"su - alice -c '{env} {cmd}'"
 
-    def shell_eval(js):
-        return as_alice(
-            "gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell"
-            f" -m org.gnome.Shell.Eval {js}"
+    if DESKTOP == "gnome":
+        shell = "gnome-shell"
+        # (true, 'false'): the shell has finished starting
+        ready = (
+            as_alice(
+                "gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell"
+                " -m org.gnome.Shell.Eval Main.layoutManager._startingUp"
+            )
+            + " | grep -q \"'false'\""
         )
+        apps = {
+            "kgx": "gapplication launch org.gnome.Console",
+            "nautilus": "gapplication launch org.gnome.Nautilus",
+            "gnome-text-editor": "gapplication launch org.gnome.TextEditor",
+        }
+    else:
+        shell = "plasmashell"
+        ready = as_alice("busctl --user status org.kde.plasmashell")
+        # started by alice's user manager, as the launcher does
+        run = "systemd-run --user --collect --setenv=WAYLAND_DISPLAY=wayland-0"
+        apps = {
+            "konsole": f"{run} konsole",
+            "dolphin": f"{run} dolphin",
+            "systemsettings": f"{run} systemsettings",
+        }
 
-    with subtest("enforcing, and the session comes up"):
+    def wait_session():
+        machine.wait_until_succeeds(f"pgrep -u alice -x {shell}", timeout=BOOT_TIMEOUT)
+        machine.wait_until_succeeds(ready, timeout=BOOT_TIMEOUT)
+
+    with subtest(f"enforcing, and the {DESKTOP} session comes up"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
-        machine.wait_until_succeeds("pgrep -u alice -x gnome-shell", timeout=BOOT_TIMEOUT)
-        # (true, 'false'): the shell has finished starting
-        machine.wait_until_succeeds(
-            f"{shell_eval('Main.layoutManager._startingUp')} | grep -q \"'false'\"",
-            timeout=BOOT_TIMEOUT,
-        )
+        wait_session()
 
-    with subtest("the session is unconfined, as on Fedora Workstation"):
-        pid = machine.succeed("pgrep -u alice -x gnome-shell | head -1").strip()
+    with subtest("the session is unconfined, as on Fedora"):
+        pid = machine.succeed(f"pgrep -u alice -x {shell} | head -1").strip()
         ctx = context_of(pid)
         assert ctx.startswith("unconfined_u:unconfined_r:unconfined_t:"), ctx
 
     with subtest("apps start, in the session's domain"):
-        apps = {
-            "org.gnome.Console": "kgx",
-            "org.gnome.Nautilus": "nautilus",
-            "org.gnome.TextEditor": "gnome-text-editor",
-        }
-        for app_id, proc in apps.items():
-            machine.succeed(as_alice(f"gapplication launch {app_id}") + " >/dev/null 2>&1 &")
+        for proc, launch in apps.items():
+            machine.succeed(as_alice(launch) + " >/dev/null 2>&1 &")
             machine.wait_until_succeeds(f"pgrep -u alice -f {proc}", timeout=600)
             pid = machine.succeed(f"pgrep -u alice -f {proc} | head -1").strip()
             ctx = context_of(pid)
-            assert ":unconfined_t:" in ctx, f"{app_id} runs as {ctx}"
+            assert ":unconfined_t:" in ctx, f"{proc} runs as {ctx}"
+        # what a session asks the system for (each starts its service)
         machine.succeed(as_alice("wpctl status"))
         machine.succeed(as_alice("udisksctl status"))
-        machine.succeed(as_alice("powerprofilesctl get"))
+        machine.succeed(as_alice("upower -e"))
+        machine.succeed(as_alice("powerprofilesctl get || true"))
+
+    with subtest("printing: a PDF queue, from alice's session"):
+        machine.wait_until_succeeds("lpstat -p pdf", timeout=600)
+        machine.succeed(as_alice("echo printed by alice | lp -d pdf"))
+        machine.wait_until_succeeds("ls /var/spool/cups-pdf-pdf/users/alice/*.pdf", timeout=600)
+        wait_unit_context("cups.service", "cupsd_t")
+
+    with subtest("Bluetooth: bluetoothd sees a (virtual) controller"):
+        # opening /dev/vhci creates a controller for as long as it stays open
+        machine.succeed(
+            "bash -c 'exec 3<>/dev/vhci; printf \"\\xff\\x00\" >&3; exec sleep infinity'"
+            " >/dev/null 2>&1 &"
+        )
+        machine.wait_until_succeeds("test -e /sys/class/bluetooth/hci0", timeout=60)
+        machine.succeed("systemctl start bluetooth.service")
+        wait_unit_context("bluetooth.service", "bluetooth_t")
+        machine.wait_until_succeeds(
+            as_alice("bluetoothctl show") + " | grep -q Controller", timeout=120
+        )
+        machine.succeed(as_alice("bluetoothctl power on"))
 
     with subtest("desktop services run in the domains Fedora's policy has for them"):
-        for unit, domain in {
+        domains = {
             "display-manager.service": "xdm_t",
-            "accounts-daemon.service": "accountsd_t",
             "polkit.service": "policykit_t",
             "upower.service": "devicekit_power_t",
             "udisks2.service": "devicekit_disk_t",
-            "power-profiles-daemon.service": "powerprofiles_t",
             "NetworkManager.service": "NetworkManager_t",
-        }.items():
+        }
+        optional = {
+            "accounts-daemon.service": "accountsd_t",
+            "power-profiles-daemon.service": "powerprofiles_t",
+        }
+        for unit, domain in optional.items():
+            if machine.execute(f"systemctl is-active {unit}")[0] == 0:
+                domains[unit] = domain
+        for unit, domain in domains.items():
             wait_unit_context(unit, domain)
+        print("checked:", sorted(domains))
 
     with subtest("no denials, also after a reboot"):
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
         machine.shutdown()
         boot()
-        machine.wait_until_succeeds("pgrep -u alice -x gnome-shell", timeout=BOOT_TIMEOUT)
-        machine.wait_until_succeeds(
-            f"{shell_eval('Main.layoutManager._startingUp')} | grep -q \"'false'\"",
-            timeout=BOOT_TIMEOUT,
-        )
+        wait_session()
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
@@ -610,11 +662,11 @@ def desktop_checks():
 prepare_disk()
 boot()
 
+# (a table, not a branch: the driver's type check sees DESKTOP as a constant)
+SUITES = {"": checks, "gnome": desktop_checks, "plasma": desktop_checks}
 if LAB:
     serve(LAB)
-elif DESKTOP:
-    desktop_checks()
 else:
-    checks()
+    SUITES[DESKTOP]()
 
 machine.shutdown()

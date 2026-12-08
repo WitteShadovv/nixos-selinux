@@ -1,0 +1,46 @@
+name: Denial report
+description: Something is denied (or broke) with SELinux enabled
+labels: ["denial"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing. Every denial is either a label this module gets wrong
+        or a known gap; the output below is usually all it takes to tell which.
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, and what happened?
+      placeholder: "Enabled services.foo; it fails to start in enforcing mode."
+    validations:
+      required: true
+  - type: textarea
+    id: denials
+    attributes:
+      label: Denials
+      description: "Output of `sudo ausearch -m avc,user_avc -ts boot` (or `-ts recent`)."
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: domains
+    attributes:
+      label: Domains of the affected services
+      description: "`ps -eZ | grep <name>` and `ls -Z` of the files involved."
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "`nixos-version`, and the nixos-selinux revision from your flake.lock."
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - enforcing
+        - permissive
+    validations:
+      required: true

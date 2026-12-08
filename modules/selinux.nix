@@ -1323,9 +1323,39 @@ in
                 # a home directory activation has just created (not its contents)
                 ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
                 ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                # The mode this generation declares, once its labels are in place
+                # (at boot the kernel reads it from /etc/selinux/config).
+                echo ${
+                  if cfg.mode == "enforcing" then "1" else "0"
+                } > /sys/fs/selinux/enforce || echo "SELinux: setting the mode failed" >&2
               fi
             '';
           };
+        }
+        {
+          # Configured, but not active: a kernel without SELinux (one built
+          # without it, as arm64's defconfig, or a custom one) or selinux=0. The
+          # system then runs entirely without SELinux and nothing else says so.
+          # Fail a unit (the system shows as degraded) and tell every login.
+          systemd.services.selinux-inactive = {
+            description = "Report that SELinux is configured but not active";
+            wantedBy = [ "multi-user.target" ];
+            unitConfig.ConditionSecurity = "!selinux";
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = pkgs.writeShellScript "selinux-inactive" ''
+                echo "<2>SELinux is enabled in the configuration, but the kernel runs without it (built without SELinux, or booted with selinux=0)"
+                exit 1
+              '';
+            };
+          };
+          environment.extraInit = ''
+            if [ ! -e /sys/fs/selinux/enforce ]; then
+              echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
+            elif [ "$(cat /sys/fs/selinux/enforce)" != ${if cfg.mode == "enforcing" then "1" else "0"} ]; then
+              echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode}" >&2
+            fi
+          '';
         }
       ]
     ))

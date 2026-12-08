@@ -23,8 +23,9 @@ rec {
     name: extraConfig:
     pkgs.testers.runNixOSTest {
       name = "selinux-${name}";
-      # no KVM here: generous, but a stuck run should not take an hour
-      globalTimeout = 2700;
+      # Without KVM a desktop takes a long time to settle; with KVM (CI)
+      # everything is done in minutes.
+      globalTimeout = 7200;
       nodes.machine =
         { ... }:
         {
@@ -50,7 +51,14 @@ rec {
           }"
           QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
           DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
-          DESKTOP = ${if nodes.machine.services.desktopManager.gnome.enable then "True" else "False"}
+          DESKTOP = "${
+            if nodes.machine.services.desktopManager.gnome.enable then
+              "gnome"
+            else if nodes.machine.services.desktopManager.plasma6.enable then
+              "plasma"
+            else
+              ""
+          }"
           ${builtins.readFile ./lab.py}
         '';
     };
@@ -58,24 +66,62 @@ rec {
   mkEnforcing =
     name: extraConfig:
     mkLab name (
-      { pkgs, ... }:
+      { lib, pkgs, ... }:
       {
         imports = [ extraConfig ];
         security.selinux.mode = "enforcing";
-        # A second generation in the same image, to test switch and rollback:
-        # one more upstream-confined daemon, one more package, a policy change.
-        specialisation.gen2.configuration = {
-          services.postgresql.enable = true;
-          environment.systemPackages = [ pkgs.hello ];
-          security.selinux.booleans.httpd_can_network_connect = true;
-        };
-        # Same system, policy linked without dontaudit rules: shows what
-        # enforcing mode denies silently.
-        specialisation.nodontaudit.configuration = {
-          security.selinux.policy.disableDontaudit = true;
+        specialisation = {
+          # A second generation in the same image, to test switch and rollback:
+          # one more upstream-confined daemon, one more package, a policy change.
+          gen2.configuration = {
+            services.postgresql.enable = true;
+            environment.systemPackages = [ pkgs.hello ];
+            security.selinux.booleans.httpd_can_network_connect = true;
+          };
+          # Same system, policy linked without dontaudit rules: shows what
+          # enforcing mode denies silently.
+          nodontaudit.configuration = {
+            security.selinux.policy.disableDontaudit = true;
+          };
+          # Same system, permissive: switching to it and back sets the mode.
+          permissive.configuration = {
+            security.selinux.mode = lib.mkForce "permissive";
+          };
         };
       }
     );
+
+  # What every desktop test adds to the test system: what a desktop session
+  # pulls in, printing (a PDF queue: Fedora's policy has a domain for the
+  # cups-pdf backend) and Bluetooth (bluetoothd; the controller is the kernel's
+  # virtual one, created by the test through /dev/vhci).
+  desktopCommon =
+    { lib, ... }:
+    {
+      services = {
+        displayManager.autoLogin = {
+          enable = true;
+          user = "alice";
+        };
+        udisks2.enable = lib.mkForce true;
+        printing = {
+          enable = true;
+          cups-pdf.enable = true;
+        };
+      };
+      hardware.bluetooth.enable = true;
+      boot.kernelModules = [ "hci_vhci" ];
+      xdg = {
+        # minimal.nix switches these off; a desktop needs them
+        autostart.enable = lib.mkForce true;
+        icons.enable = lib.mkForce true;
+        mime.enable = lib.mkForce true;
+        sounds.enable = lib.mkForce true;
+      };
+      # the desktop modules enable NetworkManager; the test system uses dhcpcd
+      networking.useDHCP = lib.mkForce false;
+      virtualisation.memorySize = lib.mkForce 3072;
+    };
 
   # A desktop: GNOME on Wayland with GDM, Fedora Workstation's default, plus
   # the things a desktop session pulls in (PipeWire, udisks, polkit, colord,
@@ -84,34 +130,38 @@ rec {
   mkDesktop =
     mode:
     mkLab "fedora-desktop-${mode}" (
-      { lib, pkgs, ... }:
+      { pkgs, ... }:
       {
+        imports = [ desktopCommon ];
         security.selinux.mode = mode;
         services = {
           displayManager.gdm.enable = true;
-          displayManager.autoLogin = {
-            enable = true;
-            user = "alice";
-          };
           desktopManager.gnome.enable = true;
-          udisks2.enable = lib.mkForce true;
         };
-        xdg = {
-          # minimal.nix switches these off; a desktop needs them
-          autostart.enable = lib.mkForce true;
-          icons.enable = lib.mkForce true;
-          mime.enable = lib.mkForce true;
-          sounds.enable = lib.mkForce true;
-        };
-        # GNOME's module enables NetworkManager; the test system uses dhcpcd
-        networking.useDHCP = lib.mkForce false;
         # GNOME Shell evaluates JavaScript over D-Bus only in unsafe mode;
         # the lab uses that to see whether the shell has finished starting.
         systemd.user.services."org.gnome.Shell@".serviceConfig.ExecStart = [
           ""
           "${pkgs.gnome-shell}/bin/gnome-shell --unsafe-mode"
         ];
-        virtualisation.memorySize = lib.mkForce 2048;
       }
     );
+
+  # KDE Plasma 6 on Wayland with SDDM (Fedora KDE's default), autologin of alice.
+  mkPlasma =
+    mode:
+    mkLab "fedora-plasma-${mode}" {
+      imports = [ desktopCommon ];
+      security.selinux.mode = mode;
+      services = {
+        displayManager = {
+          sddm = {
+            enable = true;
+            wayland.enable = true;
+          };
+          defaultSession = "plasma";
+        };
+        desktopManager.plasma6.enable = true;
+      };
+    };
 }

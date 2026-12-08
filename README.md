@@ -21,7 +21,11 @@ In your flake:
       modules = [
         ./configuration.nix
         nixos-selinux.nixosModules.default
-        { security.selinux.enable = true; }
+        {
+          security.selinux.enable = true;
+          # first boot: log what would be denied, block nothing
+          security.selinux.mode = "permissive";
+        }
       ];
     };
   };
@@ -29,21 +33,32 @@ In your flake:
 ```
 
 Then `nixos-rebuild boot` and reboot (the kernel needs SELinux enabled at boot). The first
-boot labels the file systems once (about 20 s for 150,000 files) and comes up **enforcing**.
+boot labels the file systems once (about 20 s for 150,000 files).
 
-Check it:
+Check it, and use the machine as usual for a while:
 
 ```sh
-getenforce                 # Enforcing
+getenforce                 # Permissive
 ps -eZ | grep -E 'sshd|nginx'   # daemons in their Fedora domains (sshd_t, httpd_t, ...)
-ausearch -m avc -ts boot   # denials since boot, if any
+ausearch -m avc -ts boot   # what enforcing mode would have denied
 ```
 
-Supported: NixOS 26.11 and unstable on x86_64-linux, where the VM tests run.
-aarch64-linux evaluates but has not been booted yet. systemd, PAM, OpenSSH and coreutils
+If `ausearch` shows nothing for the services you use, remove the `mode` line (the
+default is enforcing), `nixos-rebuild switch`, and `setenforce 1` (or reboot: the mode
+is read at boot). If it shows
+denials, please open an issue with them: each one is either a missing label in this
+module or a known gap (below).
+
+**If a machine does not come up** after enabling enforcing: in the boot menu, edit
+the entry and add `enforcing=0` to the kernel command line (permissive for this boot),
+or boot the previous generation. Then `ausearch -m avc -ts boot` shows what was denied.
+
+Supported: NixOS 26.11 and unstable on x86_64-linux, where the VM tests run (a server
+system, two store-trust settings, a GNOME desktop). aarch64-linux evaluates but has not
+been booted yet. systemd, PAM, OpenSSH and coreutils
 are rebuilt with SELinux support; until there is a binary cache for them, the first build
-compiles systemd (10-30 minutes). auditd is switched on, as on Fedora. To go back, boot an older generation; turning SELinux on again
-later relabels what changed meanwhile.
+compiles systemd (10-30 minutes). auditd is switched on, as on Fedora. To go back, boot
+an older generation; turning SELinux on again later relabels what changed meanwhile.
 
 The options you are most likely to need (all under `security.selinux`):
 
@@ -59,6 +74,26 @@ Known gaps: some services Fedora confines still run unconfined here (rabbitmq, t
 haproxy; the build-time check names them); confined users who may use Nix can undo much
 of their confinement; desktops other than GNOME are untested. Details:
 `notes/02-design.md` §6 and §8.
+
+## When something is denied
+
+```sh
+sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
+ps -eZ | grep <service>                    # the domain the service runs in
+ls -Z <file>                               # the label of the file it touched
+sudo setenforce 0                          # permissive until reboot (or setenforce 1)
+```
+
+For a lasting workaround set `security.selinux.mode = "permissive"`: everything keeps
+working, and every denial is still logged. Please report what you see with the
+[denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
+template: the `ausearch` output is usually all it takes to tell a wrong label in this
+module from a known gap.
+
+If the system says `SELinux is configured but not active` at login (and the unit
+`selinux-inactive` failed), the kernel runs without SELinux: a custom kernel built
+without `CONFIG_SECURITY_SELINUX`, or `selinux=0` on the command line. Nothing is
+enforced or labelled until that is fixed.
 
 ## How it works, and the research behind it
 

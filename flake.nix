@@ -6,14 +6,15 @@
     # In your flake: inputs.nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # Fedora's policy, built unmodified. Updating it is a bump of this input.
+    # Fedora's policy, built unmodified. The lock file pins the commit;
+    # Dependabot proposes newer ones monthly and CI boots them first.
     fedora-selinux-policy = {
-      url = "github:fedora-selinux/selinux-policy/2f55041dfeda22498d1696510de1ac60eb4fb9a1";
+      url = "github:fedora-selinux/selinux-policy/rawhide";
       flake = false;
     };
     # Fedora's policy uses interfaces from container-selinux (Source4 of its spec).
     container-selinux = {
-      url = "github:containers/container-selinux/464dd1655eb2488b3408fc60e160a2148aeabb16";
+      url = "github:containers/container-selinux/main";
       flake = false;
     };
   };
@@ -90,6 +91,8 @@
           # GNOME on Wayland, GDM autologin: session, apps and desktop services
           # in their domains, no denials across a reboot.
           desktop = tests.mkDesktop "enforcing";
+          # the same for KDE Plasma 6 with SDDM
+          desktop-plasma = tests.mkPlasma "enforcing";
         }
       );
 

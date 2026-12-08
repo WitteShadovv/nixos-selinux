@@ -13,8 +13,8 @@
       "original": {
         "owner": "containers",
         "repo": "container-selinux",
-        "rev": "464dd1655eb2488b3408fc60e160a2148aeabb16",
-        "type": "github"
+        "type": "github",
+        "ref": "main"
       }
     },
     "fedora-selinux-policy": {
@@ -30,8 +30,8 @@
       "original": {
         "owner": "fedora-selinux",
         "repo": "selinux-policy",
-        "rev": "2f55041dfeda22498d1696510de1ac60eb4fb9a1",
-        "type": "github"
+        "type": "github",
+        "ref": "rawhide"
       }
     },
     "nixpkgs": {
