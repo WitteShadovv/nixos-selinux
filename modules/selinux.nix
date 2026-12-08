@@ -343,7 +343,8 @@ let
     # same store references as the real activation script
     (pkgs.writeText "activation-script-references" config.system.activationScripts.script)
   ]
-  ++ map (e: e.path) cfg.fhsEquivalents;
+  ++ map (e: e.path) cfg.fhsEquivalents
+  ++ lib.mapAttrsToList (_: w: w.source) config.security.wrappers;
 
   # Which upstream types have a *function* (as opposed to describing read-only
   # data) is read off the policy itself.
@@ -375,6 +376,15 @@ let
               e.path
               e.fhs
             ]) equivalences
+          )
+        );
+        # which store program each setuid wrapper runs: a launcher script's
+        # target may be a wrapper (tools/compute-labels.py)
+        wrappers = pkgs.writeText "selinux-wrappers.json" (
+          builtins.toJSON (
+            lib.mapAttrs' (
+              _: w: lib.nameValuePair "${config.security.wrapperDir}/${w.program}" "${w.source}"
+            ) config.security.wrappers
           )
         );
       }
@@ -410,6 +420,7 @@ let
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --store-paths $closure/store-paths \
           --equiv $equiv \
+          --wrappers $wrappers \
           --units ${config.system.build.etc}/etc/systemd/system \
           --mode ${cfg.store.labeling} \
           --default-type ${storeType} \
@@ -936,18 +947,6 @@ in
               "/var/spool/cups"
               "/var/cache/cups"
             ];
-            # NixOS' cups-pdf driver is a shell script at lib/cups/backend/cups-pdf
-            # that runs the setuid wrapper, which runs the real backend. Labelled
-            # by its path, the script would already enter cups_pdf_t, and the real
-            # backend could then not be run from within it. The script is a
-            # launcher; cupsd entering cups_pdf_t at the real backend is what
-            # happens on Fedora.
-            fhsEquivalents = lib.optionals config.services.printing.cups-pdf.enable (
-              map (driver: {
-                path = "${driver}/lib/cups/backend/cups-pdf";
-                fhs = "/usr/libexec/cups-pdf-launcher";
-              }) (lib.filter (d: lib.hasSuffix "-wrapped" (d.name or "")) config.services.printing.drivers)
-            );
           };
         })
         {

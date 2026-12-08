@@ -222,6 +222,39 @@ def unit_start_scripts(units_dir):
     return sorted(found.items())
 
 
+ASSIGNMENT = re.compile(r"\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*=")
+NO_COMMAND = re.compile(r"\s*(#.*)?$|\s*(set|unset|shift)(\s|$)")
+EXEC = re.compile(r"""\s*exec\s+(?:-a\s+\S+\s+)?["']?(/[^"'\s]+)["']?(\s|$)""")
+
+
+def launcher_target(path, st):
+    """If `path` is a shell script that does nothing but set variables and exec
+    one absolute path (nixpkgs' wrapper scripts: makeWrapper, writeShellScript
+    in front of a setuid wrapper), that path; otherwise None."""
+    if not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o111 or st.st_size > 4096:
+        return None
+    try:
+        with open(path, "rb") as f:
+            data = f.read(4097)
+    except OSError:
+        return None
+    if not data.startswith(b"#!"):
+        return None
+    lines = data.decode(errors="replace").splitlines()
+    words = lines[0][2:].split()
+    if not words or os.path.basename(words[0]) not in SHELLS:
+        return None
+    target = None
+    for line in lines[1:]:
+        if NO_COMMAND.match(line) or ASSIGNMENT.match(line):
+            continue
+        m = EXEC.match(line)
+        if m is None or target is not None:
+            return None
+        target = m.group(1)
+    return target
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -266,6 +299,11 @@ def main():
     ap.add_argument(
         "--units",
         help="system units directory: single-script ExecStart= programs become init scripts",
+    )
+    ap.add_argument(
+        "--wrappers",
+        help="JSON object: setuid wrapper path (/run/wrappers/bin/x) -> the store "
+        "program it runs; lets a launcher script's target be resolved",
     )
     args = ap.parse_args()
 
@@ -313,6 +351,54 @@ def main():
     collapsed = collections.Counter()  # upstream type -> entries folded into the default
     dump = open(args.dump, "w") if args.dump else None
 
+    wrappers = json.load(open(args.wrappers)) if args.wrappers else {}
+
+    def decide(top, top_is_dir, top_exec, path, mode):
+        """(context, fhs path, whether libselinux had no entry, the upstream type
+        folded into the default or None) for one store entry"""
+        fhs = equiv.lookup(top, path)
+        if fhs is None:
+            fhs = fhs_path(path[len(top) :], top_is_dir, top_exec)
+        if args.mode == "uniform" and not stat.S_ISREG(mode):
+            # A directory or symlink in an immutable, world-readable store
+            # carries no information worth a type of its own, and giving it one
+            # only creates search/read denials for domains that never expected
+            # to traverse that type.
+            ctx = default_ctx
+        else:
+            ctx = lab.lookup(fhs, mode)
+        unmatched = ctx is None
+        if unmatched:
+            ctx = default_ctx
+        folded = None
+        if args.mode == "uniform" and ctx_type(ctx) not in keep:
+            folded = ctx_type(ctx)
+            ctx = default_ctx
+        return ctx, fhs, unmatched, folded
+
+    def type_of(path):
+        """The type a store file gets, decided as in the walk; None if unknown."""
+        path = os.path.realpath(wrappers.get(path, path))
+        if not path.startswith(STORE + "/"):
+            return None
+        top = top_of(path)
+        try:
+            tst, st = os.lstat(top), os.lstat(path)
+        except OSError:
+            return None
+        ctx = decide(top, stat.S_ISDIR(tst.st_mode), bool(tst.st_mode & 0o111), path, st.st_mode)
+        return ctx_type(ctx[0])
+
+    # A launcher script found where upstream has a program with a domain of its
+    # own (nixpkgs puts one in front of a setuid wrapper, or of the real program)
+    # would enter that domain itself, and the program it then runs could not be
+    # run from within it (execute_no_trans is not granted on entrypoints). When
+    # the program it runs carries the same type, the launcher is plain store
+    # content and the domain is entered there, where upstream enters it. A
+    # launcher whose target is generic (makeWrapper's .foo-wrapped) keeps its type:
+    # it is then the only place the domain can be entered.
+    launchers = 0
+
     for top in paths:
         try:
             tst = os.lstat(top)
@@ -323,27 +409,19 @@ def main():
         top_exec = bool(tst.st_mode & 0o111)
         for path, st in walk(top):
             nfiles += 1
-            rel = path[len(top) :]
-            fhs = equiv.lookup(top, path)
-            if fhs is None:
-                fhs = fhs_path(rel, top_is_dir, top_exec)
             mode = st.st_mode
-            if args.mode == "uniform" and not stat.S_ISREG(mode):
-                # A directory or symlink in an immutable, world-readable store
-                # carries no information worth a type of its own, and giving it one
-                # only creates search/read denials for domains that never expected
-                # to traverse that type.
-                ctx = default_ctx
-            else:
-                ctx = lab.lookup(fhs, mode)
-            if ctx is None:
+            ctx, fhs, unmatched, folded = decide(top, top_is_dir, top_exec, path, mode)
+            if unmatched:
                 nolabel += 1
-                ctx = default_ctx
+            if folded is not None:
+                collapsed[folded] += 1
             t = ctx_type(ctx)
-            if args.mode == "uniform" and t not in keep:
-                collapsed[t] += 1
-                ctx = default_ctx
-                t = args.default_type
+            if ctx != default_ctx:
+                target = launcher_target(path, st)
+                if target is not None and type_of(target) == t:
+                    launchers += 1
+                    ctx = default_ctx
+                    t = args.default_type
             by_type[t] += 1
             by_type_kind[(t, fc_kind(mode))] += 1
             if dump:
@@ -362,6 +440,7 @@ def main():
         f"time={dt:.1f}s lookups_cached={len(lab.cache)}"
     )
     print(f"entries with no fc match (got default): {nolabel}")
+    print(f"launcher scripts left to their target's transition: {launchers}")
     print(
         f"entries needing a non-default label: {len(special)} "
         f"({100.0 * len(special) / max(nfiles, 1):.2f}%)"
