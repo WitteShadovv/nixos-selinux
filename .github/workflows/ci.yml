@@ -6,6 +6,17 @@ on:
   push: # every branch: a branch is tested before it is merged
   pull_request: # pull requests from forks
   workflow_dispatch:
+  # the weekly policy update (policy-update.yml) runs all of this on the commit
+  # it proposes, and merges it only if every job passed
+  workflow_call:
+    inputs:
+      ref:
+        description: the commit to test
+        type: string
+        required: true
+    secrets:
+      CACHIX_AUTH_TOKEN:
+        required: false
   schedule:
     # daily: catch nixpkgs changes that break the module, and fill the binary cache
     # for the nixpkgs revisions users have just updated to
@@ -16,7 +27,7 @@ permissions:
 
 # a newer push to the same branch replaces a run still in progress
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ inputs.ref || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
@@ -25,6 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: Linters (nixfmt, deadnix, statix, ruff, shellcheck, actionlint)
@@ -44,6 +56,7 @@ jobs:
     steps: &build-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
         with:
@@ -60,7 +73,8 @@ jobs:
           [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
-            ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy"
+            ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy" \
+            ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.assertions"
 
   build-aarch64:
     strategy:
@@ -85,19 +99,23 @@ jobs:
     env:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
       TEST: ${{ matrix.test }}
-    steps: &vm-steps
+    steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Enable KVM
-        # GitHub's arm64 runners have no /dev/kvm (2026-12): there the test is skipped
+        # Without KVM a VM test would not finish in time; fail rather than skip, so
+        # that a green run means the tests ran. (GitHub's arm64 runners have no
+        # /dev/kvm, 2026-12, which is why aarch64 is only built here.)
         run: |
           if [ -e /dev/kvm ]; then
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
             sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
             echo "HAVE_KVM=1" >> "$GITHUB_ENV"
           else
-            echo "::warning::no /dev/kvm on $RUNNER_ARCH: the VM test is skipped (without KVM it would not finish in time)"
+            echo "::error::no /dev/kvm on $RUNNER_ARCH: the VM tests cannot run"
+            exit 1
           fi
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
         if: env.HAVE_KVM == '1'
@@ -116,17 +134,3 @@ jobs:
           [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST"
-
-  vm-tests-aarch64:
-    needs: build-aarch64
-    strategy:
-      fail-fast: false
-      matrix:
-        nixpkgs: [unstable, "26.11"]
-        test: [enforcing] # boots if the runner has KVM
-        runner: [ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    env:
-      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
-      TEST: ${{ matrix.test }}
-    steps: *vm-steps

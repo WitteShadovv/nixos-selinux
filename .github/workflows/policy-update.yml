@@ -1,0 +1,106 @@
+# Weekly: move the Fedora policy to Fedora's newest release tag, test it with
+# all of CI (ci.yml, every build and VM test), and merge it into main only if
+# every job passed. A failed run leaves main alone and shows up as a failed
+# workflow (GitHub notifies the repository's owner); the branch policy-update
+# keeps the proposed commit for a look.
+#
+# Release tags, not the rawhide branch: a tag is a version Fedora built and
+# shipped (to rawhide), after its own checks; a branch head is any commit. A tag
+# is taken only once it is seven days old, so that a broken release has time
+# to be followed by a fix.
+name: Policy update
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: policy-update
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # push the branch policy-update
+    outputs:
+      sha: ${{ steps.bump.outputs.sha }}
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: Find a newer release tag and update flake.nix and flake.lock
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=https://github.com/fedora-selinux/selinux-policy
+          current=$(sed -n 's|.*url = "github:fedora-selinux/selinux-policy/\(v[0-9.]*\)";.*|\1|p' flake.nix)
+          [ -n "$current" ] || { echo "::error::no release tag of the policy in flake.nix"; exit 1; }
+          # commits and tags only, no file contents: enough for the tag dates
+          git clone -q --bare --filter=tree:0 "$repo" "$RUNNER_TEMP/policy.git"
+          cutoff=$(( $(date +%s) - 7 * 86400 ))
+          latest=$(git -C "$RUNNER_TEMP/policy.git" for-each-ref refs/tags \
+              --format='%(refname:short) %(creatordate:unix)' \
+            | awk -v c="$cutoff" '$1 ~ /^v[0-9]+\.[0-9]+(\.[0-9]+)?$/ && $2 <= c {print $1}' \
+            | sort -V | tail -n 1)
+          echo "current $current, newest tag at least seven days old: ${latest:-none}"
+          if [ -z "$latest" ] || [ "$latest" = "$current" ] \
+            || [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)" = "$current" ]; then
+            echo "nothing to do"
+            exit 0
+          fi
+          sed -i "s|github:fedora-selinux/selinux-policy/$current\"|github:fedora-selinux/selinux-policy/$latest\"|" flake.nix
+          nix flake update fedora-selinux-policy
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "flake: Fedora policy $current -> $latest" \
+            -m "Proposed by the weekly policy update; merged only if all of CI passes."
+          git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" \
+            HEAD:refs/heads/policy-update
+          {
+            echo "sha=$(git rev-parse HEAD)"
+            echo "tag=$latest"
+          } >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: propose
+    if: needs.propose.outputs.sha != ''
+    # the commit this run itself proposed, in this repository
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] actionlint lacks $/
+    with:
+      ref: ${{ needs.propose.outputs.sha }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  merge:
+    needs: [propose, test]
+    if: needs.propose.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # fast-forward main
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.propose.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fast-forward main to the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.propose.outputs.sha }}
+          TAG: ${{ needs.propose.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Only a fast-forward: if main moved while CI ran, the tested commit is
+          # not what main would become; next week's run starts from the new main.
+          remote="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"
+          git push "$remote" "$SHA:refs/heads/main"
+          git push "$remote" --delete policy-update
+          echo "main now has the Fedora policy $TAG" >> "$GITHUB_STEP_SUMMARY"
