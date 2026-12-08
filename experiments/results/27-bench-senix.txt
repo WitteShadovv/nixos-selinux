@@ -1,0 +1,68 @@
+# bench: senix
+### Done! ###
+  [wait_up 08:55:35 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:55:55 +30s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:56:15 +50s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:56:35 +70s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:56:55 +90s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:57:06 +101s rc=0 Warning: Permanently added '<target>' (ED25519) to the list of known hosts. ]
+running
+## five boots (systemd-analyze; reachable = reboot command to ssh answering)
+  [wait_up 08:57:41 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:58:01 +30s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:58:21 +50s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:58:39 +68s rc=0 ]
+boot 1: reachable after 94s; Startup finished in 924ms (kernel) + 8.028s (initrd) + 1min 9.230s (userspace) = 1min 18.183s 
+  [wait_up 08:59:15 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:59:35 +30s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 08:59:55 +50s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:00:15 +70s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:00:35 +90s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:00:46 +101s rc=0 ]
+boot 2: reachable after 127s; Startup finished in 952ms (kernel) + 8.186s (initrd) + 1min 42.715s (userspace) = 1min 51.854s 
+  [wait_up 09:01:22 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:01:42 +30s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:02:02 +50s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:02:22 +70s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:02:42 +90s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:02:53 +101s rc=0 ]
+boot 3: reachable after 126s; Startup finished in 902ms (kernel) + 8.848s (initrd) + 1min 40.641s (userspace) = 1min 50.392s 
+  [wait_up 09:03:29 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:03:49 +30s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:04:09 +50s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:04:29 +70s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:04:49 +90s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:05:00 +101s rc=0 ]
+boot 4: reachable after 126s; Startup finished in 899ms (kernel) + 7.990s (initrd) + 1min 41.507s (userspace) = 1min 50.397s 
+  [wait_up 09:05:36 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:05:56 +30s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:06:16 +50s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:06:36 +70s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:06:56 +90s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:07:07 +101s rc=0 ]
+boot 5: reachable after 126s; Startup finished in 1.025s (kernel) + 7.896s (initrd) + 1min 40.371s (userspace) = 1min 49.293s 
+## slowest units of the last boot
+1min 41.483s dev-virtio\x2dports-org.qemu.guest_agent.0.device
+1min 41.483s dev-vport2p1.device
+1min 41.483s sys-devices-pci0000:00-0000:00:02.2-0000:03:00.0-virtio2-virtio\x2dports-vport2p1.device
+1min 41.443s sys-devices-virtual-dmi-id.device
+1min 41.393s sys-subsystem-net-devices-enp1s0.device
+1min 41.393s sys-devices-pci0000:00-0000:00:02.0-0000:01:00.0-virtio1-net-enp1s0.device
+1min 41.311s dev-ttyS1.device
+1min 41.311s sys-devices-platform-serial8250-serial8250:0-serial8250:0.1-tty-ttyS1.device
+## micro-benchmarks
+# 2026-12-08T09:07:12+00:00 6.18.65
+# selinux: Permissive; /nix/store: fuse
+fuse
+# 4 cpus, 15 GiB; store: 88923 files, closure 593 paths
+# boot: Startup finished in 1.025s (kernel) + 7.896s (initrd) + 1min 40.371s (userspace) = 1min 49.293s 
+walk store (cold)          median  10304 ms   runs: 11037 9317 11154 9736 10304 9314 10559
+walk store (warm)          median   4643 ms   runs: 4822 4543 4797 4636 5183 4516 4643
+read closure (cold)        median  71096 ms   runs: 81638 72391 71096 71718 69653 65361 68618
+read closure (warm)        median  15823 ms   runs: 16184 15596 15371 16094 15915 15372 15823
+exec true x2000            median   8465 ms   runs: 9282 9387 7630 8465 7171 9043 7511
+ls -l sw/bin x200          median  34424 ms   runs: 34402 35738 35203 34819 33985 33541 34424
+systemctl daemon-reload    median    465 ms   runs: 487 527 457 465 417 485 402
+nix-store --add 2000       median  12087 ms   runs: 10274 12087 11345 11894 15412 13524 17622
+## AVC denials during the benchmark (count)
+14736

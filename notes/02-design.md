@@ -596,6 +596,8 @@ in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 | `systemd-run --pty`, `--pipe` and `run0` from a console login | enforcing, typed on the VM's keyboard | results `15b-*` |
 | the optimiser attack works without the defence | enforcing | results `12-*` |
 | full `nix-store --optimise` on the labelled store | enforcing | log §12(d) |
+| enabling SELinux on a fully optimised store whose system programs share inodes with a user's copies: labels on the shared inodes, daemons in their domains, `--verify --check-contents` clean, again after a second optimise and a reboot; the confined user cannot execute his copies | enforcing, real machine | log §28, results `26` |
+| overhead against plain NixOS on the same machine: +5% boot, +4-12% on store-heavy work (one unexplained outlier, `ls -l`); the same table for SENix | enforcing, real machine | log §28, results `27` |
 
 Numbers under emulation are upper bounds. Native read-side cost measured on the research
 host: top-level check of 580 store paths 2-6 ms; steady-state manifest check ~0.1 s for
@@ -636,8 +638,9 @@ Not tested at all:
   9p/virtiofs are not.
 - **`system.etc.overlay`, `system.nixos-init`, `image.repart`** (the image-based track):
   not supported by the prototype. They want labels baked into the image (see 10).
-- **Enabling SELinux on an existing installation** worked once, on a fresh-ish server
-  (log §24, results `19-*`); a long-lived system has more state lying around.
+- **Enabling SELinux on an existing installation** worked on a fresh-ish server (log §24,
+  results `19-*`) and on one with a fully optimised store (log §28, results `26`); a
+  long-lived system has more state lying around.
 - **Wrappers around confined programs.** Works when the domain may re-execute its own
   entrypoint type (PostgreSQL). A shell wrapper needs the domain to run a shell. A
   build-time check with `sesearch` could warn; not implemented.

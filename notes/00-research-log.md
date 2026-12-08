@@ -1347,3 +1347,46 @@ notes misstated SENix as permissive-only and quoted its README unfairly; the des
 security section now states what a critical reader would raise (confined users with
 Nix access, executing and mapping `bin_t`, name collisions in the closure, the
 `initrc_t` unit scripts).
+
+## 28. Migration of an optimised store, and an overhead benchmark (2026-12-08)
+
+Two questions from the Discourse thread, tested on Hetzner (builder cpx62, target
+ccx23 with 4 dedicated vCPUs). Scripts: `experiments/lab/migrate-optimised.sh`,
+`experiments/bench/`.
+
+**Enabling SELinux on a store that is already full of hard links** [verified], results
+`26`. Plain NixOS installed; bob (an ordinary user) adds byte-identical copies of the
+programs of sshd, nginx, chronyd, cron and auditd, and an empty file; a full
+`nix-store --optimise` links each program to his copy (one inode each, 3 links; the
+empty file shares an inode with 73 others). Then switched to `hetzner-selinux` and
+rebooted (a new boot id is required, see below):
+
+- every program carries its Fedora entrypoint type, on the inode it shares with bob's
+  copy (`httpd_exec_t`, `chronyd_exec_t`, ...); the empty file is `bin_t`;
+- the five daemons run in their domains; enforcing; no denials but `dhcpc_hook_t`;
+- `nix-store --verify --check-contents`: clean;
+- the same after a second full optimise with the daemons restarted, and after a reboot;
+- bob, logged in over SSH as `user_u:user_r:user_t`, runs his copies of nginx and sshd:
+  `Permission denied` for both, with no AVC record. The policy says why:
+  `dontaudit user_usertype exec_type:file { execute execute_no_trans }`; confined users
+  may not execute any entrypoint type at all, and the refusal is not logged on purpose.
+  A copy that shares a daemon's label is therefore useless to a confined user, and an
+  unconfined user may enter any domain anyway (`sesearch`: `allow unconfined_t
+  domain:process transition`).
+
+The first two attempts were spoilt by the harness, not the system: the wait for SSH gave
+up early or connected before the machine had gone down, and `systemctl restart` of five
+units including auditd (which refuses manual restarts) restarted none. Now every
+connection attempt is logged, a reboot only counts with a new boot id, and auditd is left
+out of the restart. NixOS's coreutils have no SELinux support (`ls -Z` prints `?`), so
+labels are read with `getfilecon`.
+
+**Overhead, this prototype and SENix against plain NixOS** [verified], results `27`, table
+in `27-bench-summary.md`. The same machine installed four times: plain and with SELinux,
+on this prototype's nixpkgs and on SENix's (1f046a4, permissive: its documented starting
+state). This prototype costs +5% boot and +4-12% on store-heavy work, with one outlier:
+`ls -l` 2.6× with a wide spread, not explained. SENix costs 9× at boot (its relabel of
+the whole store, which its README describes; the journal is silent from the switch root
+to 93 s) and 2-20× on store-heavy work. SENix is an early prototype whose FUSE layer is
+not yet tuned and which logged 14,736 denials during the run; the numbers describe its
+current state, not what the design can reach.

@@ -6,3 +6,4 @@ __pycache__/
 /.gcroots/
 /.lab/
 /prototype/hetzner-key.pub
+/experiments/bench/flake.lock

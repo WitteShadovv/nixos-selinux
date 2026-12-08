@@ -1,0 +1,32 @@
+# bench: senix
+### Done! ###
+not reachable after install
+/root/selinux-research/experiments/bench/run.sh: line 24: continue: only meaningful in a `for', `while', or `until' loop
+running
+## five boots (systemd-analyze; reachable = reboot command to ssh answering)
+boot 1: not reachable
+## slowest units of the last boot
+1min 41.280s sys-devices-virtual-dmi-id.device
+1min 41.117s sys-devices-pci0000:00-0000:00:02.2-0000:03:00.0-virtio2-virtio\x2dports-vport2p1.device
+1min 41.117s dev-vport2p1.device
+1min 41.117s dev-virtio\x2dports-org.qemu.guest_agent.0.device
+1min 41.113s sys-devices-pnp0-00:00-00:00:0-00:00:0.0-tty-ttyS0.device
+1min 41.113s dev-ttyS0.device
+1min 41.078s dev-ttyS1.device
+1min 41.078s sys-devices-platform-serial8250-serial8250:0-serial8250:0.1-tty-ttyS1.device
+## micro-benchmarks
+# 2026-12-08T08:29:19+00:00 6.18.65
+# selinux: Permissive; /nix/store: fuse
+fuse
+# 4 cpus, 15 GiB; store: 88923 files, closure 593 paths
+# boot: Startup finished in 864ms (kernel) + 7.965s (initrd) + 1min 40.236s (userspace) = 1min 49.066s 
+walk store (cold)          median  11558 ms   runs: 10605 12074 12053 11100 11558 11352 12079
+walk store (warm)          median   4884 ms   runs: 4719 4897 4884 4955 4575 4696 4926
+read closure (cold)        median  72777 ms   runs: 88749 73058 71583 70777 71773 72833 72777
+read closure (warm)        median  16179 ms   runs: 16386 16179 17289 15038 16137 16077 17300
+exec true x2000            median   7668 ms   runs: 7970 6371 7762 7668 7203 7990 6791
+ls -l sw/bin x200          median  34930 ms   runs: 35191 34784 36809 34930 34675 33453 36211
+systemctl daemon-reload    median    429 ms   runs: 528 473 415 426 436 429 410
+nix-store --add 2000       median  17137 ms   runs: 18381 14077 17699 17137 17069 19643 16436
+## AVC denials during the benchmark (count)
+14256

@@ -1,0 +1,34 @@
+# bench: senix-plain
+### Done! ###
+running
+## five boots (systemd-analyze; reachable = reboot command to ssh answering)
+boot 1: reachable after 25s; Startup finished in 743ms (kernel) + 2.372s (initrd) + 9.343s (userspace) = 12.459s 
+boot 2: reachable after 25s; Startup finished in 889ms (kernel) + 2.347s (initrd) + 9.104s (userspace) = 12.341s 
+boot 3: reachable after 25s; Startup finished in 778ms (kernel) + 2.353s (initrd) + 8.329s (userspace) = 11.460s 
+boot 4: reachable after 24s; Startup finished in 816ms (kernel) + 2.391s (initrd) + 7.348s (userspace) = 10.556s 
+boot 5: reachable after 25s; Startup finished in 842ms (kernel) + 2.278s (initrd) + 8.884s (userspace) = 12.006s 
+## slowest units of the last boot
+7.129s dhcpcd.service
+2.813s sys-devices-virtual-dmi-id.device
+2.806s sys-devices-pci0000:00-0000:00:02.2-0000:03:00.0-virtio2-virtio\x2dports-vport2p1.device
+2.806s dev-vport2p1.device
+2.806s dev-virtio\x2dports-org.qemu.guest_agent.0.device
+2.704s dev-ttyS0.device
+2.704s sys-devices-pnp0-00:00-00:00:0-00:00:0.0-tty-ttyS0.device
+2.696s sys-devices-platform-serial8250-serial8250:0-serial8250:0.2-tty-ttyS2.device
+## micro-benchmarks
+# 2026-12-08T08:05:28+00:00 6.18.65
+# selinux: none; /nix/store: ext4
+# 4 cpus, 15 GiB; store: 88244 files, closure 554 paths
+# boot: Startup finished in 842ms (kernel) + 2.278s (initrd) + 8.884s (userspace) = 12.006s 
+walk store (cold)          median  12535 ms   runs: 12068 13538 12662 12661 12295 12494 12535
+walk store (warm)          median    573 ms   runs: 598 573 573 573 575 573 587
+read closure (cold)        median  37758 ms   runs: 40541 37758 37769 36994 34732 38563 37018
+read closure (warm)        median   1824 ms   runs: 1806 2069 1824 1811 1836 1827 1822
+exec true x2000            median   3102 ms   runs: 3102 3033 3211 3272 3141 3018 3021
+ls -l sw/bin x200          median   1757 ms   runs: 2329 1975 1752 1757 1754 1745 1762
+systemctl daemon-reload    median    177 ms   runs: 173 176 180 177 174 184 180
+nix-store --add 2000       median   4066 ms   runs: 3920 3891 4121 4066 3678 4121 4123
+## AVC denials during the benchmark (count)
+0
+none

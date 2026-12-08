@@ -1,0 +1,34 @@
+# bench: ours-plain
+### Done! ###
+running
+## five boots (systemd-analyze; reachable = reboot command to ssh answering)
+boot 1: reachable after 24s; Startup finished in 749ms (kernel) + 2.332s (initrd) + 7.463s (userspace) = 10.544s 
+boot 2: reachable after 25s; Startup finished in 771ms (kernel) + 2.256s (initrd) + 8.946s (userspace) = 11.974s 
+boot 3: reachable after 25s; Startup finished in 801ms (kernel) + 2.457s (initrd) + 8.539s (userspace) = 11.797s 
+boot 4: reachable after 23s; Startup finished in 762ms (kernel) + 2.355s (initrd) + 7.081s (userspace) = 10.199s 
+boot 5: reachable after 25s; Startup finished in 750ms (kernel) + 2.270s (initrd) + 8.680s (userspace) = 11.701s 
+## slowest units of the last boot
+6.776s dhcpcd.service
+2.901s sys-devices-virtual-dmi-id.device
+2.850s sys-devices-pci0000:00-0000:00:02.2-0000:03:00.0-virtio2-virtio\x2dports-vport2p1.device
+2.850s dev-vport2p1.device
+2.850s dev-virtio\x2dports-org.qemu.guest_agent.0.device
+2.771s dev-ttyS0.device
+2.771s sys-devices-pnp0-00:00-00:00:0-00:00:0.0-tty-ttyS0.device
+2.767s dev-ttyS2.device
+## micro-benchmarks
+# 2026-12-08T07:42:22+00:00 6.18.66
+# selinux: none; /nix/store: ext4
+# 4 cpus, 15 GiB; store: 88266 files, closure 555 paths
+# boot: Startup finished in 750ms (kernel) + 2.270s (initrd) + 8.680s (userspace) = 11.701s 
+walk store (cold)          median  12058 ms   runs: 12512 13168 12359 11914 11326 12058 11443
+walk store (warm)          median    587 ms   runs: 587 578 573 604 590 565 602
+read closure (cold)        median  38560 ms   runs: 38641 37864 37262 38560 35598 39012 40654
+read closure (warm)        median   1890 ms   runs: 2032 1935 1875 1893 1836 1852 1890
+exec true x2000            median   3035 ms   runs: 3236 3035 2866 2820 2968 3077 3256
+ls -l sw/bin x200          median   1739 ms   runs: 2006 1737 1734 1732 1739 1861 1747
+systemctl daemon-reload    median    178 ms   runs: 169 178 179 202 181 165 178
+nix-store --add 2000       median   4194 ms   runs: 3896 4345 4194 4348 3913 4045 4202
+## AVC denials during the benchmark (count)
+0
+none

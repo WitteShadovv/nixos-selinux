@@ -1,0 +1,35 @@
+# bench: ours
+### Done! ###
+not reachable after install
+/root/selinux-research/experiments/bench/run.sh: line 24: continue: only meaningful in a `for', `while', or `until' loop
+running
+## five boots (systemd-analyze; reachable = reboot command to ssh answering)
+boot 1: reachable after 24s; Startup finished in 744ms (kernel) + 3.144s (initrd) + 7.122s (userspace) = 11.011s 
+boot 2: reachable after 25s; Startup finished in 816ms (kernel) + 3.071s (initrd) + 8.359s (userspace) = 12.247s 
+boot 3: reachable after 28s; Startup finished in 805ms (kernel) + 3.095s (initrd) + 9.762s (userspace) = 13.663s 
+boot 4: reachable after 25s; Startup finished in 797ms (kernel) + 3.217s (initrd) + 8.040s (userspace) = 12.056s 
+boot 5: reachable after 26s; Startup finished in 777ms (kernel) + 3.247s (initrd) + 8.219s (userspace) = 12.244s 
+## slowest units of the last boot
+6.341s dhcpcd.service
+3.832s sys-devices-virtual-dmi-id.device
+3.812s dev-virtio\x2dports-org.qemu.guest_agent.0.device
+3.812s sys-devices-pci0000:00-0000:00:02.2-0000:03:00.0-virtio2-virtio\x2dports-vport2p1.device
+3.812s dev-vport2p1.device
+3.722s dev-ttyS1.device
+3.722s sys-devices-platform-serial8250-serial8250:0-serial8250:0.1-tty-ttyS1.device
+3.720s dev-ttyS2.device
+## micro-benchmarks
+# 2026-12-08T07:53:44+00:00 6.18.66
+# selinux: Enforcing; /nix/store: ext4
+# 4 cpus, 15 GiB; store: 99821 files, closure 576 paths
+# boot: Startup finished in 777ms (kernel) + 3.247s (initrd) + 8.219s (userspace) = 12.244s 
+walk store (cold)          median  13157 ms   runs: 13302 14571 12991 13157 13295 12477 13097
+walk store (warm)          median    624 ms   runs: 640 625 630 624 619 617 616
+read closure (cold)        median  40497 ms   runs: 40497 36079 42123 37826 41822 37787 42929
+read closure (warm)        median   1971 ms   runs: 1998 2056 1956 1962 1971 1965 1981
+exec true x2000            median   3205 ms   runs: 3053 3205 3221 2868 3222 3137 3295
+ls -l sw/bin x200          median   4608 ms   runs: 4237 3036 2938 4608 4900 5374 4989
+systemctl daemon-reload    median    200 ms   runs: 237 186 205 197 192 200 233
+nix-store --add 2000       median   4167 ms   runs: 3827 4021 4206 4067 4167 4519 4224
+## AVC denials during the benchmark (count)
+26

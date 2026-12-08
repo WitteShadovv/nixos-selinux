@@ -19,3 +19,6 @@ produced; where one is incomplete or was annotated by hand, it is listed here.
 - `23-service-matrix-domain-report.txt`: build-time prediction, not observation.
 - `24-final-*`: subtest lines of the last runs of both automated tests before
   publication; `25-*`: the runs after the test was made stricter (log §27).
+- `26-hetzner-migrate-optimised-store.txt`: enabling SELinux on an installation whose
+  store was fully optimised, with user copies hard-linked to system programs (log §28).
+- `27-bench-*`: the overhead benchmark of log §28; `27-bench-summary.md` is the table.

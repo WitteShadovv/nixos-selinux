@@ -180,16 +180,6 @@
       depends = [ "/nix" ];
     };
   };
-  # Persisted state stands in for paths the policy knows: label it as those.
-  # (Without this, ssh-keygen in ssh_keygen_t may not write to default_t
-  # /nix/persist/ssh, and the one-off pass over /nix labels the bind-mounted
-  # log and uid map default_t again.) An impermanence module would do this
-  # for every path it persists.
-  security.selinux.pathAliases = lib.mkIf (rootFs == "tmpfs") {
-    "/nix/persist/ssh" = "/etc/ssh";
-    "/nix/persist/var/log" = "/var/log";
-    "/nix/persist/var/lib/nixos" = "/var/lib/nixos";
-  };
   systemd.tmpfiles.rules = lib.optionals (rootFs == "tmpfs") [
     "d /nix/persist/ssh 0700 root root -"
   ];
