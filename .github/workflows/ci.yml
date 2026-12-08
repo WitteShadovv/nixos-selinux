@@ -1,0 +1,101 @@
+# Build and test against nixos-unstable (the lock file) and nixos-26.11, and push
+# what was built (systemd, PAM, OpenSSH with SELinux, the policy) to the Cachix
+# cache named by the repository variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN).
+name: CI
+on:
+  push: # every branch: a branch is tested before it is merged
+  pull_request: # pull requests from forks
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1" # weekly: catch nixpkgs changes that break the module
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: Linters (nixfmt, deadnix, statix, ruff, shellcheck, actionlint)
+        run: nix develop --command just lint
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - uses: cachix/cachix-action@3ba601ff5bbb07c7220846facfa2cd81eeee15a1 # v16
+        if: vars.CACHIX_NAME != ''
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Build a system with SELinux (policy, labels, systemd/PAM/OpenSSH with SELinux)
+        run: |
+          NIXPKGS=""
+          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
+            ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy"
+
+  vm-tests:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        test: [enforcing, enforcing-system-trust, desktop, desktop-plasma]
+        runner: [ubuntu-24.04]
+        include:
+          # aarch64: boots the same enforcing test, if the runner has KVM
+          - { nixpkgs: unstable, test: enforcing, runner: ubuntu-24.04-arm }
+          - { nixpkgs: "26.11", test: enforcing, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+      TEST: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          if [ -e /dev/kvm ]; then
+            echo "HAVE_KVM=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no /dev/kvm on $RUNNER_ARCH: the VM test is skipped (without KVM it would not finish in time)"
+          fi
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        if: env.HAVE_KVM == '1'
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - uses: cachix/cachix-action@3ba601ff5bbb07c7220846facfa2cd81eeee15a1 # v16
+        if: env.HAVE_KVM == '1' && vars.CACHIX_NAME != ''
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Boot enforcing and run the checks of tests/lab.py
+        if: env.HAVE_KVM == '1'
+        run: |
+          NIXPKGS=""
+          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST"
