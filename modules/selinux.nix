@@ -912,6 +912,21 @@ in
             ]
           );
         }
+        (lib.mkIf config.services.printing.enable {
+          security.selinux = {
+            # NixOS keeps CUPS' configuration in /var/lib/cups; /etc/cups is a
+            # symlink to it. Without the alias cupsd (cupsd_t) may not write its
+            # own configuration and fails to start.
+            pathAliases."/var/lib/cups" = "/etc/cups";
+            # cups.service's preStart (init_t) deletes and recreates these on
+            # every start, so they need their labels before cupsd runs.
+            relabelBeforeStart.cups = [
+              "/var/lib/cups"
+              "/var/spool/cups"
+              "/var/cache/cups"
+            ];
+          };
+        })
         {
 
           # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
