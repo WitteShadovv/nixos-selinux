@@ -17,7 +17,7 @@ echo "# $cfg: fresh install with SELinux enforcing from the start"
 echo "# $(date -Is)"
 t0=$(date +%s)
 # path: so that Nix sees the untracked key file
-nix run github:nix-community/nixos-anywhere -- --flake "path:$repo/prototype#$cfg" --target-host "root@$T" > "install-$fs.log" 2>&1
+nix run github:nix-community/nixos-anywhere -- --flake "path:$repo?dir=prototype#$cfg" --target-host "root@$T" > "install-$fs.log" 2>&1
 tail -1 "install-$fs.log"
 ssh-keygen -R "$T" >/dev/null 2>&1   # the installed system has a new host key
 if ! wait_up; then echo "FIRST BOOT: not reachable after 15 min"; exit 1; fi

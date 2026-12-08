@@ -10,7 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 # nixos-anywhere cannot pass --override-input: a copy with the absolute path
 flake=$(mktemp -d)
-sed "s|path:../../prototype|path:$repo/prototype|" "$here/flake.nix" > "$flake/flake.nix"
+sed "s|path:../../prototype|path:$repo?dir=prototype|" "$here/flake.nix" > "$flake/flake.nix"
 # (no flake.lock in git: it would record the absolute path of the prototype)
 ssh_t() { ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$T" "$@"; }
 wait_up() {

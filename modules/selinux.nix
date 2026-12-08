@@ -1,6 +1,6 @@
-# Research prototype of `security.selinux` for NixOS.
+# `security.selinux` for NixOS.
 #
-# Principles (see ../../notes for the reasoning and the experiments behind them):
+# Principles (see ../notes for the reasoning and the experiments behind them):
 #
 #  * The upstream policy (Fedora's selinux-policy or the Reference Policy) is
 #    built unmodified. NixOS adds one small module of its own.
@@ -253,7 +253,7 @@ let
   );
 
   policy = pkgs.callPackage ../pkgs/selinux-policy {
-    src = if isFedora then fedoraPolicySrc else refpolicySrc;
+    src = if isFedora then fedoraPolicySrc else (if refpolicySrc != null then refpolicySrc else pkgs.selinux-refpolicy.src);
     inherit containerSelinuxSrc;
     inherit (cfg.policy) flavor;
     name = cfg.type;
@@ -509,7 +509,13 @@ let
 in
 {
   options.security.selinux = {
-    enable = mkEnableOption "SELinux (research prototype)";
+    enable = mkEnableOption "SELinux with Fedora's targeted policy";
+
+    selinuxCoreutils = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Install coreutils built with SELinux support (ls -Z, id -Z, ...).";
+    };
 
     mode = mkOption {
       type = types.enum [
@@ -872,6 +878,11 @@ in
 
     security.lsm = [ "selinux" ];
 
+    # Denials in /var/log/audit/audit.log (ausearch, audit2allow), as on Fedora;
+    # without auditd they only reach the kernel log, rate-limited.
+    security.audit.enable = lib.mkDefault true;
+    security.auditd.enable = lib.mkDefault true;
+
     systemd.package = lib.mkDefault (pkgs.systemd.override { withSelinux = true; });
     security.pam.package = lib.mkDefault (pkgs.linux-pam.override { withSelinux = true; });
     services.openssh.package = lib.mkDefault (pkgs.openssh.override { withSelinux = true; });
@@ -1036,7 +1047,11 @@ in
       # /var/empty with them, from the system closure (they are not there by
       # default unless the root file system is ext*)
       pkgs.e2fsprogs
-    ];
+    ]
+    # ls -Z, id -Z, stat %C, cp --preserve=context: NixOS's coreutils are built
+    # without SELinux. This one takes precedence over the core package (which
+    # NixOS installs at a lower priority) and rebuilds nothing else.
+    ++ lib.optional cfg.selinuxCoreutils (pkgs.coreutils-full.override { selinuxSupport = true; });
 
     environment.etc = {
       "selinux/config".text = ''

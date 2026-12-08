@@ -187,6 +187,14 @@ def checks():
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
         machine.wait_until_succeeds("test \"$(systemctl is-system-running)\" = running", timeout=600)
 
+    with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
+        out = machine.succeed("ls -Z /etc/passwd")
+        assert out.startswith("system_u:object_r:"), out
+        out = machine.succeed("id -Z")
+        assert re.fullmatch(r"\w+_u:\w+_r:\w+_t:s0\S*", out.strip()), out
+        out = machine.succeed("ps -Z -p 1")
+        assert ":init_t:" in out, out
+
     with subtest("daemons run in the domains the upstream policy has for them"):
         expected = {
             "sshd": "sshd_t",

@@ -1,0 +1,63 @@
+{
+  "nodes": {
+    "container-selinux": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1788896034,
+        "narHash": "sha256-qs1sYGOwy3G2WXhFlpN/+e08b4dUn1nSGRC6vcA4u4I=",
+        "owner": "containers",
+        "repo": "container-selinux",
+        "rev": "464dd1655eb2488b3408fc60e160a2148aeabb16",
+        "type": "github"
+      },
+      "original": {
+        "owner": "containers",
+        "repo": "container-selinux",
+        "rev": "464dd1655eb2488b3408fc60e160a2148aeabb16",
+        "type": "github"
+      }
+    },
+    "fedora-selinux-policy": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796409902,
+        "narHash": "sha256-reR4/LjXdpPwPfSdrdHh+ADxOHPoasPESkpGpudQMiM=",
+        "owner": "fedora-selinux",
+        "repo": "selinux-policy",
+        "rev": "2f55041dfeda22498d1696510de1ac60eb4fb9a1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "fedora-selinux",
+        "repo": "selinux-policy",
+        "rev": "2f55041dfeda22498d1696510de1ac60eb4fb9a1",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "container-selinux": "container-selinux",
+        "fedora-selinux-policy": "fedora-selinux-policy",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

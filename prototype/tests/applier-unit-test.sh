@@ -5,7 +5,7 @@
 # goes away with the namespace. Prints the labels for inspection (no assertions).
 set -eu
 PY=${PY:-python3}
-AP=$(cd "$(dirname "$0")/.." && pwd)/tools/apply-labels.py
+AP=$(cd "$(dirname "$0")/../.." && pwd)/tools/apply-labels.py
 work=$(mktemp -d)
 mount -t tmpfs none "$work"
 cd "$work"

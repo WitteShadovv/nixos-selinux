@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start a lab VM (see prototype/tests/lab.py) and keep it serving commands.
+# Start a lab VM (see tests/lab.py) and keep it serving commands.
 # usage: start-lab.sh <driver store path or out-link> [labdir]
 # Runs in the foreground until <labdir>/quit is created; meant to be backgrounded.
 set -euo pipefail

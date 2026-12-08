@@ -42,6 +42,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 |---|---|---|
 | D1 | Desktops enforcing | GNOME **done** (0 denials, results `21-*`); KDE Plasma, Flatpak, a browser **planned** |
 | D2 | Containers: podman/docker with container-selinux, libvirt/sVirt, nixos-container | podman **done** (enforcing: `container_t` with per-container MCS, `:Z`, rootless; log §25); docker predicted `container_runtime_t`, not booted; libvirt/sVirt and nixos-container planned |
+| D5 | Confined users and the Nix daemon: keep logins mapped to a confined SELinux user out of `nix.settings.allowed-users` by default (config only, nothing to maintain; closes the gap of design §6) | **to do**, deliberately not yet the default: it takes Nix away from those users, which is a lot of friction while the module is new. Needs: the option, and the tests' "what a user builds" checks run as an unconfined user |
 | D3 | Admin workflow (userspace 3.12, `semanage`/`setsebool -P`/`semodule -i` on a mutable overlay), packages' own policy modules, `staff_u` with sudo, two-tier cron | **planned**: needs the userspace bump in nixpkgs first |
 | D4 | SELinux flags on by default in nixpkgs (coreutils, procps, util-linux, shadow, dbus-broker) so enabling never rebuilds the world | **planned**: a nixpkgs change; check closure size and the coreutils bootstrap issue |
 

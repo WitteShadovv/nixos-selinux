@@ -36,79 +36,21 @@
       pkgs = nixpkgs.legacyPackages.${system};
       lib = nixpkgs.lib;
 
-      selinuxModule = import ./nixos/selinux.nix {
+      selinuxModule = import ../modules/selinux.nix {
         fedoraPolicySrc = fedora-selinux-policy;
         containerSelinuxSrc = container-selinux;
         refpolicySrc = pkgs.selinux-refpolicy.src;
       };
 
-      # An ext4 root file system holding the whole system closure, built without
-      # a VM. This is the "ordinary install" layout: /nix/store on the root fs,
-      # nothing labelled yet (labels are applied by the system itself on first
-      # boot, which is the thing under test).
-      mkRootImage =
-        toplevel:
-        pkgs.callPackage "${nixpkgs}/nixos/lib/make-ext4-fs.nix" {
-          storePaths = [ toplevel ];
-          volumeLabel = "nixos";
-        };
-
-      mkLab =
-        name: extraConfig:
-        pkgs.testers.runNixOSTest {
-          name = "selinux-${name}";
-          # no KVM here: generous, but a stuck run should not take an hour
-          globalTimeout = 2700;
-          nodes.machine =
-            { lib, pkgs, ... }:
-            {
-              imports = [
-                selinuxModule
-                ./nixos/test-system.nix
-                ./nixos/lab-vm.nix
-                extraConfig
-              ];
-            };
-          testScript =
-            { nodes, ... }:
-            let
-              image = mkRootImage nodes.machine.system.build.toplevel;
-            in
-            ''
-              ROOT_IMAGE = "${image}"
-              NEW_PATH_TYPE = "${
-                if nodes.machine.security.selinux.store.trust == "system" then
-                  "nix_store_t"
-                else
-                  nodes.machine.security.selinux.store.defaultType
-              }"
-              QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
-              DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
-              ${builtins.readFile ./tests/lab.py}
-            '';
-        };
-
-      mkEnforcing =
-        name: extraConfig:
-        mkLab name (
-          { pkgs, ... }:
-          {
-            imports = [ extraConfig ];
-            security.selinux.mode = "enforcing";
-            # A second generation in the same image, to test switch and rollback:
-            # one more upstream-confined daemon, one more package, a policy change.
-            specialisation.gen2.configuration = {
-              services.postgresql.enable = true;
-              environment.systemPackages = [ pkgs.hello ];
-              security.selinux.booleans.httpd_can_network_connect = true;
-            };
-            # Same system, policy linked without dontaudit rules: shows what
-            # enforcing mode denies silently.
-            specialisation.nodontaudit.configuration = {
-              security.selinux.policy.disableDontaudit = true;
-            };
-          }
-        );
+      inherit
+        (import ../tests/lib.nix {
+          inherit pkgs nixpkgs;
+          module = selinuxModule;
+        })
+        mkRootImage
+        mkLab
+        mkEnforcing
+        ;
 
       # A broader, server-like system.
       mkBroad =
@@ -272,7 +214,7 @@
         inherit system;
         modules = [
           selinuxModule
-          ./nixos/test-system.nix
+          ../tests/test-system.nix
           ./nixos/service-matrix.nix
           { security.selinux.enable = true; }
         ];
@@ -282,7 +224,7 @@
       # label-computation experiments (what would the closure be labelled as?).
       nixosConfigurations.baseline = lib.nixosSystem {
         inherit system;
-        modules = [ ./nixos/test-system.nix ];
+        modules = [ ../tests/test-system.nix ];
       };
 
       labs = {
@@ -358,7 +300,8 @@
         lab-fedora-desktop-permissive = self.labs.fedora-desktop-permissive.driver;
         lab-fedora-desktop-enforcing = self.labs.fedora-desktop-enforcing.driver;
         policy-refpolicy = self.labs.refpolicy-permissive.nodes.machine.security.selinux.policy.package;
-        service-matrix-domains = self.nixosConfigurations.service-matrix.config.security.selinux.domainReport;
+        service-matrix-domains =
+          self.nixosConfigurations.service-matrix.config.security.selinux.domainReport;
       };
     };
 }

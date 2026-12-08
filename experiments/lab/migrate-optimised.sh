@@ -10,7 +10,7 @@ set -u
 T=$1
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 out=$repo/experiments/results/26-hetzner-migrate-optimised-store.txt
-flake="path:$repo/prototype"
+flake="path:$repo?dir=prototype"
 ssh_t() { ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$T" "$@"; }
 bootid() { ssh_t -o BatchMode=yes cat /proc/sys/kernel/random/boot_id </dev/null 2>/dev/null; }
 # reboot and wait until the machine answers with a new boot id

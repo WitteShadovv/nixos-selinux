@@ -1,17 +1,80 @@
-# SELinux on NixOS: research notes and prototype
+# nixos-selinux: SELinux for NixOS
 
-Question: how should SELinux be done on NixOS, so that it can be switched on like on other
-distributions and reuse the policies that already exist, with any necessary adaptation
-done automatically?
+Switch SELinux on in NixOS the way other distributions have it: Fedora's targeted policy,
+unmodified, with the labels for the Nix store computed at build time. Daemons run in the
+domains Fedora gives them; no FUSE, no kernel patch, no policy to write.
 
-## Related work
+> **Experimental.** Tested in VMs and on cloud machines, not yet on bare metal or by
+> many people over weeks. Try it on a machine you can reinstall, or in a VM first.
+
+## Quick start
+
+In your flake:
+
+```nix
+{
+  inputs.nixos-selinux.url = "github:WitteShadovv/nixos-selinux";
+  inputs.nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, nixos-selinux, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        nixos-selinux.nixosModules.default
+        { security.selinux.enable = true; }
+      ];
+    };
+  };
+}
+```
+
+Then `nixos-rebuild boot` and reboot (the kernel needs SELinux enabled at boot). The first
+boot labels the file systems once (about 20 s for 150,000 files) and comes up **enforcing**.
+
+Check it:
+
+```sh
+getenforce                 # Enforcing
+ps -eZ | grep -E 'sshd|nginx'   # daemons in their Fedora domains (sshd_t, httpd_t, ...)
+ausearch -m avc -ts boot   # denials since boot, if any
+```
+
+Supported: NixOS 26.11 and unstable on x86_64-linux, where the VM tests run.
+aarch64-linux evaluates but has not been booted yet. systemd, PAM, OpenSSH and coreutils
+are rebuilt with SELinux support; until there is a binary cache for them, the first build
+compiles systemd (10-30 minutes). auditd is switched on, as on Fedora. To go back, boot an older generation; turning SELinux on again
+later relabels what changed meanwhile.
+
+The options you are most likely to need (all under `security.selinux`):
+
+| Option | Default | What |
+|---|---|---|
+| `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing |
+| `booleans` | `{ }` | Fedora's booleans, e.g. `{ httpd_can_network_connect = true; }` |
+| `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
+| `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
+| `checks.domains` | `"warn"` | at build time, warn (or `"error"`) about services that would run unconfined |
+
+Known gaps: some services Fedora confines still run unconfined here (rabbitmq, tomcat,
+haproxy; the build-time check names them); confined users who may use Nix can undo much
+of their confinement; desktops other than GNOME are untested. Details:
+`notes/02-design.md` §6 and §8.
+
+## How it works, and the research behind it
+
+The question this started from: how should SELinux be done on NixOS, so that it can be
+switched on like on other distributions and reuse the policies that already exist, with
+any necessary adaptation done automatically? The notes record the answer, the
+experiments behind it, and what is still open.
+
+### Related work
 
 The closest earlier work is [nix-selinux](https://github.com/alisonjenkins/nix-selinux)
 (exact store paths, labels written from the initrd); [SENix](https://github.com/Naxdy/SENix)
 takes a different route (labels in a FUSE layer, policy written for NixOS). Both are
 compared in `notes/01-prior-art.md`.
 
-## Short answer
+### Short answer
 
 Build an upstream policy unmodified (Fedora's works best), compute the labels of the
 system closure at build time by looking every store file up under its FHS-equivalent
@@ -23,11 +86,10 @@ policy for the base system is 12 rule statements, 8 lines giving the Nix daemon 
 its own, and 15 file-context lines.
 
 Verified in NixOS VM tests, on GNOME, with podman, and on cloud VMs (Hetzner) with six
-different file system layouts; not yet on bare metal or by anyone else. This is a
-**research prototype**, not something to run in production. Current status and what is
+different file system layouts; not yet on bare metal or by anyone else. Current status and what is
 left: `notes/03-roadmap.md`; limits: `notes/02-design.md` §8.
 
-## Where things are
+### Where things are
 
 | Path | What |
 |---|---|
@@ -36,11 +98,12 @@ left: `notes/03-roadmap.md`; limits: `notes/02-design.md` §8.
 | `notes/01-prior-art.md` | The existing attempts (SENix and at least five others) compared |
 | `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and bugs |
 | `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents (their claims carry their own verified/unverified marks; I re-checked the ones the design rests on) |
-| `prototype/` | The working prototype (a flake): policy build, label computation, applier, NixOS module, VM labs and test |
+| `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
+| `prototype/` | The research flake: lab VMs, the service matrix, the real-machine configurations |
 | `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
 | `upstream-proposals/` | The one change this design would ask of Nix (a sketch, untested) |
 
-## Reproducing
+### Reproducing the research
 
 Needs Nix with flakes on x86_64-linux and about 4 GB of free RAM. KVM is optional: the
 timings quoted in the notes were measured without it, where each automated test takes
@@ -84,7 +147,7 @@ need your SSH public key in `prototype/hetzner-key.pub` (git-ignored) and, so th
 sees that untracked file, a `path:` flake reference, e.g.
 `nixos-anywhere --flake "path:$PWD#hetzner-selinux" --target-host root@<server>`.
 
-## What is and is not established
+### What is and is not established
 
 Established by running it (details and raw logs: `notes/02-design.md` §7):
 
