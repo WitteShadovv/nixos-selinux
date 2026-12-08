@@ -948,6 +948,17 @@ in
           # NixOS-specific behaviour of individual services. In nixpkgs these would
           # live in the respective service modules.
           security.selinux.policy.extraRules = lib.mkMerge [
+            ''
+              # systemd-udevd keeps its sockets in PID 1's file descriptor store
+              # across the switch to the real root (FileDescriptorStorePreserve=).
+              # One created in the initrd, before the policy, is kernel_t; PID 1
+              # cannot fstat it, drops it, and udevd opens a new one. Harmless, but
+              # it was logged now and then (VM test, two tiers).
+              gen_require(`
+              	type kernel_t;
+              ')
+              dontaudit init_t kernel_t:netlink_kobject_uevent_socket getattr;
+            ''
             (lib.mkIf config.security.auditd.enable ''
               # NixOS' auditd unit has systemd create /var/log/audit (LogsDirectory=).
               gen_require(`

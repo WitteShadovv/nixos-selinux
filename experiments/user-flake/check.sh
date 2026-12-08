@@ -52,7 +52,8 @@ check "labels outside the store as the policy says" test -z "$differing"
 check "nginx serves" curl -fsS -o /dev/null http://localhost/
 journalctl -b -o cat -u selinux-label | grep selinux-apply-labels | tail -1
 
-denied=$(ausearch -m avc,user_avc -ts boot 2>/dev/null | grep 'avc:  denied')
+# dhcpc_hook_t is permissive in Fedora's own policy (excluded in tests/lab.py too)
+denied=$(ausearch --input-logs -m avc,user_avc -ts boot 2>/dev/null | grep 'avc:  denied' | grep -v 'scontext=system_u:system_r:dhcpc_hook_t:')
 check "no denials this boot" test -z "$denied"
 [ -z "$denied" ] || echo "$denied" | head -20
 exit "$fail"
