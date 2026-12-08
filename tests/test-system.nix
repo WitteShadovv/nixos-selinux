@@ -16,31 +16,37 @@
 
   networking.hostName = "selinux-test";
   networking.useDHCP = lib.mkDefault true;
+  services = {
 
-  services.openssh.enable = true;
-  services.openssh.settings.PermitRootLogin = "yes";
+    openssh.enable = true;
+    openssh.settings.PermitRootLogin = "yes";
 
-  users.users.root.initialPassword = "root";
-  users.users.alice = {
-    isNormalUser = true;
-    initialPassword = "alice";
-    extraGroups = [ "wheel" ];
+    chrony.enable = true;
+    nginx.enable = true;
+    nginx.virtualHosts.localhost = {
+      default = true;
+      locations."/".return = "200 'hello from nginx\n'";
+    };
+    cron.enable = true;
   };
+  users = {
+    users = {
 
-  # A confined user (SELinux user_u) to check that the store works for one.
-  users.users.bob = {
-    isNormalUser = true;
-    uid = 1001;
-    initialPassword = "bob";
-  };
+      root.initialPassword = "root";
+      alice = {
+        isNormalUser = true;
+        initialPassword = "alice";
+        extraGroups = [ "wheel" ];
+      };
 
-  services.chrony.enable = true;
-  services.nginx.enable = true;
-  services.nginx.virtualHosts.localhost = {
-    default = true;
-    locations."/".return = "200 'hello from nginx\n'";
+      # A confined user (SELinux user_u) to check that the store works for one.
+      bob = {
+        isNormalUser = true;
+        uid = 1001;
+        initialPassword = "bob";
+      };
+    };
   };
-  services.cron.enable = true;
 
   documentation.enable = false;
   system.stateVersion = "26.11";

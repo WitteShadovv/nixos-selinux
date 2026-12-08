@@ -26,7 +26,7 @@ rec {
       # no KVM here: generous, but a stuck run should not take an hour
       globalTimeout = 2700;
       nodes.machine =
-        { lib, pkgs, ... }:
+        { ... }:
         {
           imports = [
             module
@@ -50,6 +50,7 @@ rec {
           }"
           QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
           DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
+          DESKTOP = ${if nodes.machine.services.desktopManager.gnome.enable then "True" else "False"}
           ${builtins.readFile ./lab.py}
         '';
     };
@@ -73,6 +74,44 @@ rec {
         specialisation.nodontaudit.configuration = {
           security.selinux.policy.disableDontaudit = true;
         };
+      }
+    );
+
+  # A desktop: GNOME on Wayland with GDM, Fedora Workstation's default, plus
+  # the things a desktop session pulls in (PipeWire, udisks, polkit, colord,
+  # geoclue, power-profiles, fwupd, accounts-daemon via GNOME's module).
+  # Logs in alice automatically, as nixpkgs' own GNOME test does.
+  mkDesktop =
+    mode:
+    mkLab "fedora-desktop-${mode}" (
+      { lib, pkgs, ... }:
+      {
+        security.selinux.mode = mode;
+        services = {
+          displayManager.gdm.enable = true;
+          displayManager.autoLogin = {
+            enable = true;
+            user = "alice";
+          };
+          desktopManager.gnome.enable = true;
+          udisks2.enable = lib.mkForce true;
+        };
+        xdg = {
+          # minimal.nix switches these off; a desktop needs them
+          autostart.enable = lib.mkForce true;
+          icons.enable = lib.mkForce true;
+          mime.enable = lib.mkForce true;
+          sounds.enable = lib.mkForce true;
+        };
+        # GNOME's module enables NetworkManager; the test system uses dhcpcd
+        networking.useDHCP = lib.mkForce false;
+        # GNOME Shell evaluates JavaScript over D-Bus only in unsafe mode;
+        # the lab uses that to see whether the shell has finished starting.
+        systemd.user.services."org.gnome.Shell@".serviceConfig.ExecStart = [
+          ""
+          "${pkgs.gnome-shell}/bin/gnome-shell --unsafe-mode"
+        ];
+        virtualisation.memorySize = lib.mkForce 2048;
       }
     );
 }

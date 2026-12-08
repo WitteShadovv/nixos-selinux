@@ -55,8 +55,12 @@ class Policy:
         self.setools = setools
         self.p = setools.SELinuxPolicy(path)
         self.trans = collections.defaultdict(dict)  # source -> target -> default
-        self.daemon_entry = collections.defaultdict(set)  # exec type -> {domain} from init_t/initrc_t
-        for r in setools.TERuleQuery(self.p, ruletype=["type_transition"], tclass=["process"]).results():
+        self.daemon_entry = collections.defaultdict(
+            set
+        )  # exec type -> {domain} from init_t/initrc_t
+        for r in setools.TERuleQuery(
+            self.p, ruletype=["type_transition"], tclass=["process"]
+        ).results():
             for s in r.source.expand():
                 for t in r.target.expand():
                     self.trans[str(s)][str(t)] = str(r.default)
@@ -68,8 +72,13 @@ class Policy:
         key = (source, target, tclass, tuple(perms))
         if key not in self._allow:
             q = self.setools.TERuleQuery(
-                self.p, ruletype=["allow"], source=source, target=target,
-                tclass=[tclass], perms=perms, perms_subset=True,
+                self.p,
+                ruletype=["allow"],
+                source=source,
+                target=target,
+                tclass=[tclass],
+                perms=perms,
+                perms_subset=True,
             )
             granted = set()
             for r in q.results():
@@ -124,7 +133,7 @@ def resolve(path, sw):
         else:
             return None
     if path.startswith("/run/current-system/sw/") and sw:
-        path = sw + path[len("/run/current-system/sw"):]
+        path = sw + path[len("/run/current-system/sw") :]
     elif sw and (path.startswith("/bin/") or path.startswith("/usr/bin/")):
         # /bin/sh and /usr/bin/env are the only entries there; both are sw's
         path = sw + "/bin/" + os.path.basename(path)
@@ -146,10 +155,49 @@ def interpreter(path):
     return words[0].decode(errors="replace") if words else None
 
 
-SHELL_WORDS = {"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done",
-               "case", "esac", "exec", "!", "{", "}", "(", ")", "[[", "set", "export", "local",
-               "echo", "printf", "test", "[", "cd", "return", "exit", "shift", "read", "trap",
-               "source", ".", "eval", "true", "false", ":", "unset", "declare", "wait"}
+SHELL_WORDS = {
+    "if",
+    "then",
+    "else",
+    "elif",
+    "fi",
+    "for",
+    "while",
+    "until",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "exec",
+    "!",
+    "{",
+    "}",
+    "(",
+    ")",
+    "[[",
+    "set",
+    "export",
+    "local",
+    "echo",
+    "printf",
+    "test",
+    "[",
+    "cd",
+    "return",
+    "exit",
+    "shift",
+    "read",
+    "trap",
+    "source",
+    ".",
+    "eval",
+    "true",
+    "false",
+    ":",
+    "unset",
+    "declare",
+    "wait",
+}
 
 
 def store_programs(path, unit_path=()):
@@ -222,13 +270,21 @@ class NameLookup:
         self.lib = ctypes.CDLL(libselinux)
         self.lib.selabel_open.restype = ctypes.c_void_p
         self.lib.selabel_open.argtypes = [ctypes.c_uint, ctypes.POINTER(Opt), ctypes.c_uint]
-        self.lib.selabel_lookup_raw.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p, ctypes.c_int]
+        self.lib.selabel_lookup_raw.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_char_p,
+            ctypes.c_int,
+        ]
         opts = (Opt * 1)(Opt(3, file_contexts.encode()))
         self.hnd = self.lib.selabel_open(0, opts, 1)
 
     def type_of(self, path):
         con = self.ct.c_void_p()
-        if self.lib.selabel_lookup_raw(self.hnd, self.ct.byref(con), path.encode(), 0o100000) != 0 or not con.value:
+        if (
+            self.lib.selabel_lookup_raw(self.hnd, self.ct.byref(con), path.encode(), 0o100000) != 0
+            or not con.value
+        ):
             return None
         return self.ct.string_at(con.value).decode().split(":")[2]
 
@@ -236,8 +292,16 @@ class NameLookup:
     def candidates(prog):
         base = os.path.basename(prog)
         # <hash>-name-1.2.3 -> name
-        pkg = re.sub(r"-[0-9][^/]*$", "", os.path.basename(prog.split("/")[3]).split("-", 1)[1]) if prog.startswith(STORE + "/") else ""
-        names = [base] + ([base[1:-len("-wrapped")]] if base.startswith(".") and base.endswith("-wrapped") else [])
+        pkg = (
+            re.sub(r"-[0-9][^/]*$", "", os.path.basename(prog.split("/")[3]).split("-", 1)[1])
+            if prog.startswith(STORE + "/")
+            else ""
+        )
+        names = [base] + (
+            [base[1 : -len("-wrapped")]]
+            if base.startswith(".") and base.endswith("-wrapped")
+            else []
+        )
         for n in names:
             yield from (f"/usr/sbin/{n}", f"/usr/bin/{n}", f"/usr/libexec/{n}")
             if pkg:
@@ -275,11 +339,17 @@ def main():
     ap.add_argument("--default-type", required=True)
     ap.add_argument("--units", required=True, help="directory of system units (etc/systemd/system)")
     ap.add_argument("--sw", default=None, help="store path of /run/current-system/sw")
-    ap.add_argument("--search", action="append", default=[],
-                    help="directory systemd searches for programs named without a path")
+    ap.add_argument(
+        "--search",
+        action="append",
+        default=[],
+        help="directory systemd searches for programs named without a path",
+    )
     ap.add_argument("--report", required=True)
     ap.add_argument("--json", default=None)
-    ap.add_argument("--ignore", action="append", default=[], help="unit names whose warnings are expected")
+    ap.add_argument(
+        "--ignore", action="append", default=[], help="unit names whose warnings are expected"
+    )
     ap.add_argument("--libselinux", help="for the name lookup of unconfined programs")
     ap.add_argument("--file-contexts", help="for the name lookup of unconfined programs")
     args = ap.parse_args()
@@ -287,7 +357,11 @@ def main():
     SEARCH.extend(args.search + ([args.sw + "/bin"] if args.sw else []))
     pol = Policy(args.policy)
     labels = Labels(args.manifest, args.default_type)
-    names = NameLookup(args.libselinux, args.file_contexts) if args.libselinux and args.file_contexts else None
+    names = (
+        NameLookup(args.libselinux, args.file_contexts)
+        if args.libselinux and args.file_contexts
+        else None
+    )
     suggestions = []
 
     units = {}
@@ -297,7 +371,9 @@ def main():
         files = [os.path.join(args.units, name)]
         dropins = os.path.join(args.units, name + ".d")
         if os.path.isdir(dropins):
-            files += [os.path.join(dropins, d) for d in sorted(os.listdir(dropins)) if d.endswith(".conf")]
+            files += [
+                os.path.join(dropins, d) for d in sorted(os.listdir(dropins)) if d.endswith(".conf")
+            ]
         units[name] = [f for f in files if os.path.isfile(f)]
 
     results = {}
@@ -317,7 +393,7 @@ def main():
         problems = [p for s in steps[:1] for p in s[1]]
         # what upstream would have started this unit's programs as
         intended = set()
-        for _, _, prog, ftype in steps:
+        for _, _, _prog, ftype in steps:
             if ftype:
                 intended |= pol.daemon_entry.get(ftype, set())
         intended -= UNCONFINED
@@ -340,25 +416,38 @@ def main():
             continue
         before = len(warnings)
         if intended and domain not in intended:
-            warnings.append(f"UNCONFINED {name}: runs as {domain}, upstream starts "
-                            f"{', '.join(sorted(intended))} for a program it names")
+            warnings.append(
+                f"UNCONFINED {name}: runs as {domain}, upstream starts "
+                f"{', '.join(sorted(intended))} for a program it names"
+            )
         for p in problems:
             warnings.append(f"DENIED {name}: {p}")
         # Unconfined, and the label gives no hint: would upstream have
         # confined a program of this name, installed where it installs them?
         if names and domain in UNCONFINED | {"unresolved"} and not intended:
             # only the unit's own program: what a setup script runs is no daemon
-            for _, _, prog, ftype in steps[:1]:
+            for _, _, prog, _ftype in steps[:1]:
                 if not prog or not prog.startswith(STORE + "/"):
                     continue
                 for cand in NameLookup.candidates(prog):
                     ctype = names.type_of(cand)
                     want = (pol.daemon_entry.get(ctype, set()) - UNCONFINED) if ctype else set()
                     if want:
-                        warnings.append(f"MISPLACED {name}: {prog} would be {ctype} as {cand} "
-                                        f"(upstream starts {', '.join(sorted(want))}); "
-                                        f"suggested: fhsEquivalents = [ {{ path = \"{prog}\"; fhs = \"{cand}\"; }} ]")
-                        suggestions.append({"unit": name, "path": prog, "fhs": cand, "type": ctype, "domains": sorted(want)})
+                        warnings.append(
+                            f"MISPLACED {name}: {prog} would be {ctype} as {cand} "
+                            f"(upstream starts {', '.join(sorted(want))}); "
+                            "suggested: fhsEquivalents ="
+                            f' [ {{ path = "{prog}"; fhs = "{cand}"; }} ]'
+                        )
+                        suggestions.append(
+                            {
+                                "unit": name,
+                                "path": prog,
+                                "fhs": cand,
+                                "type": ctype,
+                                "domains": sorted(want),
+                            }
+                        )
                         break
                 else:
                     continue
@@ -370,19 +459,27 @@ def main():
         # neither the label nor the name lookup knows about.
         if len(warnings) == before:
             if domain == "unresolved":
-                warnings.append(f"UNRESOLVED {name}: {steps[0][2]} not found at build time; its domain is unknown")
+                warnings.append(
+                    f"UNRESOLVED {name}: {steps[0][2]} not found at build time;"
+                    " its domain is unknown"
+                )
             elif domain in UNCONFINED:
                 base = name[: -len(".service")]
                 for cand in (f"{base}_t", f"{base.rstrip('d')}_t", f"{base}d_t"):
                     if cand in daemon_domains:
-                        warnings.append(f"UPSTREAM-POLICY {name}: runs as {domain}, but the policy has a daemon "
-                                        f"domain {cand}; its program is installed where the check does not "
-                                        f"recognise it")
+                        warnings.append(
+                            f"UPSTREAM-POLICY {name}: runs as {domain}, but the policy has a"
+                            f" daemon domain {cand}; its program is installed where the check"
+                            " does not recognise it"
+                        )
                         break
 
     by_domain = collections.Counter(r["domain"] for r in results.values())
     with open(args.report, "w") as f:
-        f.write(f"# {len(results)} services (template units, *@.service, are not checked); predicted domains:\n")
+        f.write(
+            f"# {len(results)} services (template units, *@.service, are not checked);"
+            " predicted domains:\n"
+        )
         for d, n in by_domain.most_common():
             f.write(f"#   {n:4d}  {d}\n")
         f.write(f"# {len(warnings)} warnings\n")
@@ -394,7 +491,9 @@ def main():
     if args.json:
         with open(args.json, "w") as f:
             json.dump(results, f, indent=1, sort_keys=True)
-        with open(os.path.join(os.path.dirname(args.json), "suggested-equivalences.json"), "w") as f:
+        with open(
+            os.path.join(os.path.dirname(args.json), "suggested-equivalences.json"), "w"
+        ) as f:
             json.dump(suggestions, f, indent=1)
     sys.stdout.write("".join(open(args.report).readlines()[: len(by_domain) + 3 + len(warnings)]))
     return 0

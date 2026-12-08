@@ -34,7 +34,7 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      lib = nixpkgs.lib;
+      inherit (nixpkgs) lib;
 
       selinuxModule = import ../modules/selinux.nix {
         fedoraPolicySrc = fedora-selinux-policy;
@@ -47,9 +47,9 @@
           inherit pkgs nixpkgs;
           module = selinuxModule;
         })
-        mkRootImage
         mkLab
         mkEnforcing
+        mkDesktop
         ;
 
       # A broader, server-like system.
@@ -58,103 +58,77 @@
         mkLab "fedora-broad-${mode}" (
           { lib, ... }:
           {
-            security.selinux.mode = mode;
-            networking.networkmanager.enable = true;
-            networking.useDHCP = lib.mkForce false;
-            networking.firewall.enable = true;
-            services.avahi.enable = true;
-            services.unbound.enable = true;
-            services.postfix.enable = true;
-            services.printing.enable = true;
-            services.fail2ban.enable = true;
-            services.postgresql.enable = true;
-            services.redis.servers."".enable = true;
-            services.memcached.enable = true;
-            services.rsyslogd.enable = true;
-            services.atd.enable = true;
-            services.smartd.enable = true;
-            services.smartd.notifications.mail.enable = false;
+            security = {
+              selinux = {
+                inherit mode;
+                # Where NixOS keeps these services' state, in upstream's terms. In
+                # nixpkgs each line would live in the respective service module.
+                pathAliases = {
+                  "/var/lib/postfix/queue" = "/var/spool/postfix";
+                  "/var/lib/postfix/data" = "/var/lib/postfix";
+                  "/var/lib/postfix/conf" = "/etc/postfix";
+                  "/var/lib/cups" = "/etc/cups";
+                };
+                relabelBeforeStart = {
+                  postfix = [
+                    "/var/lib/postfix"
+                    "/var/spool/mail"
+                    "/var/mail"
+                  ];
+                  cups = [
+                    "/var/lib/cups"
+                    "/var/spool/cups"
+                  ];
+                };
+                # postfix as NixOS lays it out (the NetworkManager/openresolv and avahi
+                # fixes live in the module now)
+                policy.extraRules = ''
+                  gen_require(`
+                  	type initrc_t, postfix_data_t, postfix_etc_t, postfix_master_t, sendmail_t;
+                  	type postfix_private_t, postfix_public_t, var_run_t;
+                  	attribute postfix_domain, user_mail_domain;
+                  ')
+                  # NixOS' postfix setup script deletes and re-creates its
+                  # configuration directory below the state directory on every
+                  # start, so pre-creating it labelled does not help. A named type
+                  # transition makes the script's own mkdir produce the right type.
+                  filetrans_pattern(initrc_t, postfix_data_t, postfix_etc_t, dir, "conf")
+                  # NixOS keeps the queue and the configuration below the data
+                  # directory, so every postfix daemon and everything that sends
+                  # mail passes through it. (Upstream hides this particular denial
+                  # with a dontaudit rule: sendmail just says "Permission denied".)
+                  allow { postfix_domain user_mail_domain sendmail_t } postfix_data_t:dir search;
+                  # NixOS runs `postfix set-permissions` on every start; elsewhere
+                  # the package manager does that once, unconfined.
+                  allow postfix_master_t self:capability { fowner fsetid };
+                  allow postfix_master_t { postfix_etc_t postfix_private_t postfix_public_t var_run_t }:dir setattr;
+                '';
+              };
+            };
+            networking = {
+              networkmanager.enable = true;
+              useDHCP = lib.mkForce false;
+              firewall.enable = true;
+            };
+            services = {
+              avahi.enable = true;
+              unbound.enable = true;
+              postfix.enable = true;
+              printing.enable = true;
+              fail2ban.enable = true;
+              postgresql.enable = true;
+              redis.servers."".enable = true;
+              memcached.enable = true;
+              rsyslogd.enable = true;
+              atd.enable = true;
+              smartd.enable = true;
+              smartd.notifications.mail.enable = false;
+            };
             virtualisation.memorySize = lib.mkForce 1800;
-            # Where NixOS keeps these services' state, in upstream's terms. In
-            # nixpkgs each line would live in the respective service module.
-            security.selinux.pathAliases = {
-              "/var/lib/postfix/queue" = "/var/spool/postfix";
-              "/var/lib/postfix/data" = "/var/lib/postfix";
-              "/var/lib/postfix/conf" = "/etc/postfix";
-              "/var/lib/cups" = "/etc/cups";
-            };
-            security.selinux.relabelBeforeStart = {
-              postfix = [
-                "/var/lib/postfix"
-                "/var/spool/mail"
-                "/var/mail"
-              ];
-              cups = [
-                "/var/lib/cups"
-                "/var/spool/cups"
-              ];
-            };
             systemd.tmpfiles.rules = [
               # exists on other distributions as part of the base file system
               "d /var/spool/mail 1777 root root -"
             ];
-            # postfix as NixOS lays it out (the NetworkManager/openresolv and avahi
-            # fixes live in the module now)
-            security.selinux.policy.extraRules = ''
-              gen_require(`
-              	type initrc_t, postfix_data_t, postfix_etc_t, postfix_master_t, sendmail_t;
-              	type postfix_private_t, postfix_public_t, var_run_t;
-              	attribute postfix_domain, user_mail_domain;
-              ')
-              # NixOS' postfix setup script deletes and re-creates its
-              # configuration directory below the state directory on every
-              # start, so pre-creating it labelled does not help. A named type
-              # transition makes the script's own mkdir produce the right type.
-              filetrans_pattern(initrc_t, postfix_data_t, postfix_etc_t, dir, "conf")
-              # NixOS keeps the queue and the configuration below the data
-              # directory, so every postfix daemon and everything that sends
-              # mail passes through it. (Upstream hides this particular denial
-              # with a dontaudit rule: sendmail just says "Permission denied".)
-              allow { postfix_domain user_mail_domain sendmail_t } postfix_data_t:dir search;
-              # NixOS runs `postfix set-permissions` on every start; elsewhere
-              # the package manager does that once, unconfined.
-              allow postfix_master_t self:capability { fowner fsetid };
-              allow postfix_master_t { postfix_etc_t postfix_private_t postfix_public_t var_run_t }:dir setattr;
-            '';
-          }
-        );
-
-      # A desktop: GNOME on Wayland with GDM, Fedora Workstation's default, plus
-      # the things a desktop session pulls in (PipeWire, udisks, polkit, colord,
-      # geoclue, power-profiles, fwupd, accounts-daemon via GNOME's module).
-      # Logs in alice automatically, as nixpkgs' own GNOME test does.
-      mkDesktop =
-        mode:
-        mkLab "fedora-desktop-${mode}" (
-          { lib, pkgs, ... }:
-          {
-            security.selinux.mode = mode;
-            services.displayManager.gdm.enable = true;
-            services.displayManager.autoLogin = {
-              enable = true;
-              user = "alice";
-            };
-            services.desktopManager.gnome.enable = true;
-            # minimal.nix switches these off; a desktop needs them
-            xdg.autostart.enable = lib.mkForce true;
-            xdg.icons.enable = lib.mkForce true;
-            xdg.mime.enable = lib.mkForce true;
-            xdg.sounds.enable = lib.mkForce true;
-            services.udisks2.enable = lib.mkForce true;
-            # GNOME's module enables NetworkManager; the test system uses dhcpcd
-            networking.useDHCP = lib.mkForce false;
-            # GNOME Shell evaluates JavaScript over D-Bus only in unsafe mode;
-            # the lab uses that to see whether the shell has finished starting.
-            systemd.user.services."org.gnome.Shell@".serviceConfig.ExecStart = [
-              ""
-              "${pkgs.gnome-shell}/bin/gnome-shell --unsafe-mode"
-            ];
-            virtualisation.memorySize = lib.mkForce 2048;
           }
         );
 
@@ -176,18 +150,22 @@
             selinuxModule
             ./nixos/hetzner.nix
             {
-              security.selinux.enable = withSelinux;
-              security.selinux.mode = "enforcing";
-              security.selinux.logins.bob = "user_u";
-              # Persisted state stands in for paths the policy knows: label it as
-              # those. (Without this, ssh-keygen in ssh_keygen_t may not write to
-              # default_t /nix/persist/ssh, and the one-off pass over /nix labels
-              # the bind-mounted log and uid map default_t again.) An impermanence
-              # module would do this for every path it persists.
-              security.selinux.pathAliases = lib.mkIf (rootFs == "tmpfs") {
-                "/nix/persist/ssh" = "/etc/ssh";
-                "/nix/persist/var/log" = "/var/log";
-                "/nix/persist/var/lib/nixos" = "/var/lib/nixos";
+              security = {
+                selinux = {
+                  enable = withSelinux;
+                  mode = "enforcing";
+                  logins.bob = "user_u";
+                  # Persisted state stands in for paths the policy knows: label it as
+                  # those. (Without this, ssh-keygen in ssh_keygen_t may not write to
+                  # default_t /nix/persist/ssh, and the one-off pass over /nix labels
+                  # the bind-mounted log and uid map default_t again.) An impermanence
+                  # module would do this for every path it persists.
+                  pathAliases = lib.mkIf (rootFs == "tmpfs") {
+                    "/nix/persist/ssh" = "/etc/ssh";
+                    "/nix/persist/var/log" = "/var/log";
+                    "/nix/persist/var/lib/nixos" = "/var/lib/nixos";
+                  };
+                };
               };
             }
           ];
@@ -195,36 +173,38 @@
     in
     {
       nixosModules.selinux = selinuxModule;
+      nixosConfigurations = {
 
-      # Real machines (Hetzner Cloud, installed with nixos-anywhere). "plain" is
-      # the same system without SELinux: install it, then switch to "selinux"
-      # to test enabling SELinux on a running installation.
-      nixosConfigurations.hetzner-plain = mkHetzner "ext4" false;
-      nixosConfigurations.hetzner-selinux = mkHetzner "ext4" true;
-      nixosConfigurations.hetzner-btrfs-selinux = mkHetzner "btrfs" true;
-      nixosConfigurations.hetzner-btrfs-plain = mkHetzner "btrfs" false;
-      nixosConfigurations.hetzner-xfs-selinux = mkHetzner "xfs" true;
-      nixosConfigurations.hetzner-split-selinux = mkHetzner "split" true;
-      nixosConfigurations.hetzner-zfs-selinux = mkHetzner "zfs" true;
-      nixosConfigurations.hetzner-tmpfs-selinux = mkHetzner "tmpfs" true;
+        # Real machines (Hetzner Cloud, installed with nixos-anywhere). "plain" is
+        # the same system without SELinux: install it, then switch to "selinux"
+        # to test enabling SELinux on a running installation.
+        hetzner-plain = mkHetzner "ext4" false;
+        hetzner-selinux = mkHetzner "ext4" true;
+        hetzner-btrfs-selinux = mkHetzner "btrfs" true;
+        hetzner-btrfs-plain = mkHetzner "btrfs" false;
+        hetzner-xfs-selinux = mkHetzner "xfs" true;
+        hetzner-split-selinux = mkHetzner "split" true;
+        hetzner-zfs-selinux = mkHetzner "zfs" true;
+        hetzner-tmpfs-selinux = mkHetzner "tmpfs" true;
 
-      # Many service modules at once, never booted: the build-time domain
-      # prediction over all of them (`nix build .#service-matrix-domains`).
-      nixosConfigurations.service-matrix = lib.nixosSystem {
-        inherit system;
-        modules = [
-          selinuxModule
-          ../tests/test-system.nix
-          ./nixos/service-matrix.nix
-          { security.selinux.enable = true; }
-        ];
-      };
+        # Many service modules at once, never booted: the build-time domain
+        # prediction over all of them (`nix build .#service-matrix-domains`).
+        service-matrix = lib.nixosSystem {
+          inherit system;
+          modules = [
+            selinuxModule
+            ../tests/test-system.nix
+            ./nixos/service-matrix.nix
+            { security.selinux.enable = true; }
+          ];
+        };
 
-      # A plain NixOS system without SELinux. Used as realistic input for the
-      # label-computation experiments (what would the closure be labelled as?).
-      nixosConfigurations.baseline = lib.nixosSystem {
-        inherit system;
-        modules = [ ../tests/test-system.nix ];
+        # A plain NixOS system without SELinux. Used as realistic input for the
+        # label-computation experiments (what would the closure be labelled as?).
+        baseline = lib.nixosSystem {
+          inherit system;
+          modules = [ ../tests/test-system.nix ];
+        };
       };
 
       labs = {
@@ -260,12 +240,16 @@
         fedora-desktop-enforcing = mkDesktop "enforcing";
         # The Reference Policy under exactly the same mechanism, for comparison.
         refpolicy-permissive = mkLab "refpolicy-permissive" {
-          security.selinux.mode = "permissive";
-          security.selinux.policy.flavor = "refpolicy";
-          # refpolicy maps everyone to the confined user_u by default
-          security.selinux.logins = {
-            __default__ = "unconfined_u";
-            root = "unconfined_u";
+          security = {
+            selinux = {
+              mode = "permissive";
+              policy.flavor = "refpolicy";
+              # refpolicy maps everyone to the confined user_u by default
+              logins = {
+                __default__ = "unconfined_u";
+                root = "unconfined_u";
+              };
+            };
           };
         };
         fedora-faithful-permissive = mkLab "fedora-faithful-permissive" {

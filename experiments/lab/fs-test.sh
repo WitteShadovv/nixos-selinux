@@ -11,7 +11,7 @@ cfg=hetzner-$fs-selinux; [ "$fs" = ext4 ] && cfg=hetzner-selinux
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 out=$repo/experiments/results/22-hetzner-fs-$fs.txt
 ssh_t() { ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$T" "$@"; }
-wait_up() { sleep 25; local t0=$(date +%s); until ssh_t true </dev/null 2>/dev/null; do sleep 10; [ $(( $(date +%s) - t0 )) -gt 900 ] && return 1; done; }
+wait_up() { sleep 25; local t0; t0=$(date +%s); until ssh_t true </dev/null 2>/dev/null; do sleep 10; [ $(( $(date +%s) - t0 )) -gt 900 ] && return 1; done; }
 {
 echo "# $cfg: fresh install with SELinux enforcing from the start"
 echo "# $(date -Is)"

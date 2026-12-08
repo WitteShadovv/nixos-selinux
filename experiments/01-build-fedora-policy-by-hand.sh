@@ -99,5 +99,5 @@ step load
 make "${PARAMS[@]}" DESTDIR="$OUT" \
   SEMODULE="$T/bin/fakeroot $T/bin/semodule -g $W/semanage.conf -p $OUT -X 100 -n" load
 
-step done
+step "done"
 find "$OUT/etc" -maxdepth 4 | sort | head -80

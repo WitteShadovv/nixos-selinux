@@ -70,7 +70,9 @@ class Labeler:
         if hit != 0:
             return hit
         con = ctypes.c_void_p()
-        rc = self.lib.selabel_lookup_raw(self.hnd, ctypes.byref(con), path.encode("utf-8", "surrogateescape"), key[1])
+        rc = self.lib.selabel_lookup_raw(
+            self.hnd, ctypes.byref(con), path.encode("utf-8", "surrogateescape"), key[1]
+        )
         if rc != 0 or not con.value:
             res = None
         else:
@@ -87,7 +89,7 @@ def ctx_type(ctx):
 
 def top_of(path):
     """/nix/store/<hash>-name[/...] -> /nix/store/<hash>-name"""
-    rest = path[len(STORE) + 1:]
+    rest = path[len(STORE) + 1 :]
     return STORE + "/" + rest.split("/", 1)[0]
 
 
@@ -123,7 +125,7 @@ class Equivalences:
             if path == key:
                 return fhs
             if path.startswith(key + "/"):
-                return (fhs if fhs != "/" else "") + path[len(key):]
+                return (fhs if fhs != "/" else "") + path[len(key) :]
         return None
 
 
@@ -205,7 +207,11 @@ def unit_start_scripts(units_dir):
                 if not prog.startswith(STORE + "/") or not os.path.isfile(prog):
                     continue
                 top = top_of(prog)
-                files = [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs] if os.path.isdir(top) else [top]
+                files = (
+                    [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs]
+                    if os.path.isdir(top)
+                    else [top]
+                )
                 if files != [prog]:
                     continue
                 with open(prog, "rb") as s:
@@ -217,25 +223,50 @@ def unit_start_scripts(units_dir):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--libselinux", required=True, help="path to libselinux.so.1")
-    ap.add_argument("--file-contexts", required=True, help="upstream file_contexts (its .subs_dist/.subs siblings are honoured)")
-    ap.add_argument("--store-paths", required=True, help="file with one store path per line (closureInfo's store-paths)")
+    ap.add_argument(
+        "--file-contexts",
+        required=True,
+        help="upstream file_contexts (its .subs_dist/.subs siblings are honoured)",
+    )
+    ap.add_argument(
+        "--store-paths",
+        required=True,
+        help="file with one store path per line (closureInfo's store-paths)",
+    )
     ap.add_argument("--equiv", help="JSON object: store path -> FHS path it is equivalent to")
-    ap.add_argument("--mode", choices=["faithful", "uniform"], default="uniform",
-                    help="faithful: every entry gets exactly what upstream would give the FHS path; "
-                         "uniform: directories, symlinks and plain data get --default-type, and a "
-                         "regular file keeps its upstream type only if that type is in --keep-types")
+    ap.add_argument(
+        "--mode",
+        choices=["faithful", "uniform"],
+        default="uniform",
+        help="faithful: every entry gets exactly what upstream would give the FHS path; "
+        "uniform: directories, symlinks and plain data get --default-type, and a "
+        "regular file keeps its upstream type only if that type is in --keep-types",
+    )
     ap.add_argument("--default-type", default="bin_t")
-    ap.add_argument("--keep-types",
-                    help="file with one type per line: the types that have a functional role "
-                         "(entrypoints, unit files, kernel modules); used by uniform mode")
-    ap.add_argument("--manifest", help="write manifest of non-default labels here (file_contexts syntax)")
-    ap.add_argument("--manifest-tsv", help="write manifest of non-default labels here (context<TAB>path)")
+    ap.add_argument(
+        "--keep-types",
+        help="file with one type per line: the types that have a functional role "
+        "(entrypoints, unit files, kernel modules); used by uniform mode",
+    )
+    ap.add_argument(
+        "--manifest", help="write manifest of non-default labels here (file_contexts syntax)"
+    )
+    ap.add_argument(
+        "--manifest-tsv", help="write manifest of non-default labels here (context<TAB>path)"
+    )
     ap.add_argument("--stats", help="also write the statistics to this file")
-    ap.add_argument("--dump", help="write every (type, kind, path, fhs) decision here, tab separated")
+    ap.add_argument(
+        "--dump", help="write every (type, kind, path, fhs) decision here, tab separated"
+    )
     ap.add_argument("--top", type=int, default=40)
-    ap.add_argument("--units", help="system units directory: single-script ExecStart= programs become init scripts")
+    ap.add_argument(
+        "--units",
+        help="system units directory: single-script ExecStart= programs become init scripts",
+    )
     args = ap.parse_args()
 
     if args.stats:
@@ -264,22 +295,22 @@ def main():
     equiv = Equivalences(pairs)
     keep = set()
     if args.keep_types:
-        keep = {l.strip() for l in open(args.keep_types) if l.strip() and not l.startswith("#")}
+        keep = {t.strip() for t in open(args.keep_types) if t.strip() and not t.startswith("#")}
     elif args.mode == "uniform":
         sys.exit("uniform mode needs --keep-types")
     default_ctx = f"system_u:object_r:{args.default_type}:s0"
 
-    paths = [l.strip() for l in open(args.store_paths) if l.strip()]
+    paths = [p.strip() for p in open(args.store_paths) if p.strip()]
     t0 = time.time()
 
     by_type = collections.Counter()
     by_type_kind = collections.Counter()
     special = []  # (path, mode, ctx)
-    inode_labels = collections.defaultdict(set)   # (dev, ino) -> {type}
+    inode_labels = collections.defaultdict(set)  # (dev, ino) -> {type}
     inode_paths = collections.defaultdict(list)
     nolabel = 0
     nfiles = 0
-    collapsed = collections.Counter()   # upstream type -> entries folded into the default
+    collapsed = collections.Counter()  # upstream type -> entries folded into the default
     dump = open(args.dump, "w") if args.dump else None
 
     for top in paths:
@@ -292,7 +323,7 @@ def main():
         top_exec = bool(tst.st_mode & 0o111)
         for path, st in walk(top):
             nfiles += 1
-            rel = path[len(top):]
+            rel = path[len(top) :]
             fhs = equiv.lookup(top, path)
             if fhs is None:
                 fhs = fhs_path(rel, top_is_dir, top_exec)
@@ -326,31 +357,42 @@ def main():
                     inode_paths[key].append((path, t))
 
     dt = time.time() - t0
-    print(f"mode={args.mode} default={args.default_type} store_paths={len(paths)} entries={nfiles} "
-          f"time={dt:.1f}s lookups_cached={len(lab.cache)}")
+    print(
+        f"mode={args.mode} default={args.default_type} store_paths={len(paths)} entries={nfiles} "
+        f"time={dt:.1f}s lookups_cached={len(lab.cache)}"
+    )
     print(f"entries with no fc match (got default): {nolabel}")
-    print(f"entries needing a non-default label: {len(special)} "
-          f"({100.0 * len(special) / max(nfiles, 1):.2f}%)")
+    print(
+        f"entries needing a non-default label: {len(special)} "
+        f"({100.0 * len(special) / max(nfiles, 1):.2f}%)"
+    )
     print(f"distinct types: {len(by_type)}")
-    print("\n-- entries per type (top %d) --" % args.top)
+    print(f"\n-- entries per type (top {args.top}) --")
     for t, n in by_type.most_common(args.top):
-        kinds = " ".join(f"{k}:{by_type_kind[(t, k)]}" for k in ("--", "-d", "-l") if by_type_kind[(t, k)])
+        kinds = " ".join(
+            f"{k}:{by_type_kind[(t, k)]}" for k in ("--", "-d", "-l") if by_type_kind[(t, k)]
+        )
         print(f"{n:8d}  {t:40s} {kinds}")
 
     if collapsed:
-        print("\n-- upstream types folded into the default (top %d of %d) --" % (min(args.top, len(collapsed)), len(collapsed)))
+        print(
+            f"\n-- upstream types folded into the default"
+            f" (top {min(args.top, len(collapsed))} of {len(collapsed)}) --"
+        )
         for t, n in collapsed.most_common(args.top):
             print(f"{n:8d}  {t}")
 
     conflicts = {k: v for k, v in inode_labels.items() if len(v) > 1}
     multi = len(inode_labels)
-    print(f"\n-- hard links: {multi} multiply-linked inodes seen in this closure, "
-          f"{len(conflicts)} would need conflicting types --")
+    print(
+        f"\n-- hard links: {multi} multiply-linked inodes seen in this closure, "
+        f"{len(conflicts)} would need conflicting types --"
+    )
     conflict_sets = collections.Counter(tuple(sorted(v)) for v in conflicts.values())
     for s, n in conflict_sets.most_common(25):
         print(f"{n:8d}  {' vs '.join(s)}")
     shown = 0
-    for k, v in conflicts.items():
+    for k in conflicts:
         if shown >= 8:
             break
         shown += 1
@@ -363,7 +405,7 @@ def main():
         print(f"\nmanifest: {args.manifest} ({len(special)} entries)")
     if args.manifest_tsv:
         with open(args.manifest_tsv, "w", encoding="utf-8", errors="surrogateescape") as f:
-            for path, mode, ctx in sorted(special):
+            for path, _mode, ctx in sorted(special):
                 f.write(f"{ctx}\t{path}\n")
 
 

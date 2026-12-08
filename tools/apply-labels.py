@@ -103,7 +103,8 @@ def links_name(path, st):
         raise OSError(errno.EIO, "size changed while hashing", path)
     h.update(b"\0" * (-n % 8) + _nar_str(b")"))
     digest = h.digest()
-    chars = "0123456789abcdfghijklmnpqrsvwxyz"
+    # the alphabet of Nix base32 (not a secret)
+    chars = "0123456789abcdfghijklmnpqrsvwxyz"  # pragma: allowlist secret
     out = []
     for i in range((len(digest) * 8 - 1) // 5, -1, -1):
         j, k = divmod(i * 5, 8)
@@ -162,29 +163,59 @@ def walk(top):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--manifest")
     ap.add_argument("--default-context")
-    ap.add_argument("--untrusted-context",
-                    help="two tiers: context of /nix/store itself and of every store path that is not trusted")
-    ap.add_argument("--trusted-paths", metavar="FILE",
-                    help="two tiers: file listing the trusted top-level store paths, one per line")
-    ap.add_argument("--trust", action="append", default=[], metavar="PATH",
-                    help="two tiers: one more trusted top-level store path")
+    ap.add_argument(
+        "--untrusted-context",
+        help="two tiers: context of /nix/store itself and of every store path that is not trusted",
+    )
+    ap.add_argument(
+        "--trusted-paths",
+        metavar="FILE",
+        help="two tiers: file listing the trusted top-level store paths, one per line",
+    )
+    ap.add_argument(
+        "--trust",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="two tiers: one more trusted top-level store path",
+    )
     ap.add_argument("--store", default="/nix/store")
-    ap.add_argument("--state", default="/nix/var/nix/selinux/applied",
-                    help="record of non-default labels this tool has applied")
-    ap.add_argument("--alias", action="append", default=[], metavar="PATH=LIKE",
-                    help="give PATH the manifest label of LIKE (e.g. <toplevel>/init = the systemd binary)")
-    ap.add_argument("--force", action="store_true", help="relabel every store path, not only unlabelled ones")
-    ap.add_argument("--deep", action="store_true",
-                    help="two tiers: look at every entry of every trusted path, not only at paths whose "
-                         "top-level entry says they are new (after `nix-store --optimise`, which can replace "
-                         "a file of a trusted path by a hard link to an identical untrusted one)")
-    ap.add_argument("--register-links", action="store_true",
-                    help="make every specially labelled regular file the store optimiser's canonical copy "
-                         "of its contents (see step 4 above)")
-    ap.add_argument("--hash-file", metavar="PATH", help="print PATH's name in /nix/store/.links and exit")
+    ap.add_argument(
+        "--state",
+        default="/nix/var/nix/selinux/applied",
+        help="record of non-default labels this tool has applied",
+    )
+    ap.add_argument(
+        "--alias",
+        action="append",
+        default=[],
+        metavar="PATH=LIKE",
+        help="give PATH the manifest label of LIKE (e.g. <toplevel>/init = the systemd binary)",
+    )
+    ap.add_argument(
+        "--force", action="store_true", help="relabel every store path, not only unlabelled ones"
+    )
+    ap.add_argument(
+        "--deep",
+        action="store_true",
+        help="two tiers: look at every entry of every trusted path, not only at paths whose "
+        "top-level entry says they are new (after `nix-store --optimise`, which can replace "
+        "a file of a trusted path by a hard link to an identical untrusted one)",
+    )
+    ap.add_argument(
+        "--register-links",
+        action="store_true",
+        help="make every specially labelled regular file the store optimiser's canonical copy "
+        "of its contents (see step 4 above)",
+    )
+    ap.add_argument(
+        "--hash-file", metavar="PATH", help="print PATH's name in /nix/store/.links and exit"
+    )
     ap.add_argument("--dry-run", "-n", action="store_true")
     ap.add_argument("--verbose", "-v", action="store_true")
     args = ap.parse_args()
@@ -211,9 +242,17 @@ def main():
         with open(args.trusted_paths, encoding="utf-8", errors="surrogateescape") as f:
             trusted.update(line.rstrip("\n") for line in f if line.strip())
 
-    stats = dict(store_paths=0, bulk_paths=0, bulk_files=0, specials=len(manifest),
-                 special_set=0, special_missing=0, stale_reset=0, hardlink_conflicts=0,
-                 empty_skipped=0)
+    stats = dict(
+        store_paths=0,
+        bulk_paths=0,
+        bulk_files=0,
+        specials=len(manifest),
+        special_set=0,
+        special_missing=0,
+        stale_reset=0,
+        hardlink_conflicts=0,
+        empty_skipped=0,
+    )
     if two_tier:
         stats.update(trusted=len(trusted), raised_paths=0, deep_paths=0)
 
@@ -297,7 +336,11 @@ def main():
             # An entry of a trusted path can carry the untrusted label although
             # the path itself is done: it is a hard link to a file that an
             # untrusted path got labelled through.
-            if c is None or (args.force and c != want) or (is_trusted and type_of(c) == untrusted_type):
+            if (
+                c is None
+                or (args.force and c != want)
+                or (is_trusted and type_of(c) == untrusted_type)
+            ):
                 set_label(p, want)
                 stats["bulk_files"] += 1
         # top-level last: its label is the "this path has been done" marker
@@ -348,8 +391,11 @@ def main():
             # path that wants a different label.
             if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
                 stats["hardlink_conflicts"] += 1
-                print(f"warning: {p} (nlink={st.st_nlink}) is {cur}, wanted {ctx}; "
-                      f"hard link shared with a differently labelled path", file=sys.stderr)
+                print(
+                    f"warning: {p} (nlink={st.st_nlink}) is {cur}, wanted {ctx}; "
+                    f"hard link shared with a differently labelled path",
+                    file=sys.stderr,
+                )
         set_label(p, ctx)
         stats["special_set"] += 1
 

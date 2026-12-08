@@ -1,0 +1,47 @@
+# Tasks for local development and CI; `just` lists them. The tools come from
+# the dev shell (`nix develop`, or direnv with .envrc).
+
+[private]
+default:
+    @{{ just_executable() }} --list --justfile {{ justfile() }}
+
+# Format everything in place.
+fmt:
+    git ls-files '*.nix' | xargs nixfmt
+    git ls-files '*.py' | xargs ruff format
+    git ls-files '*.py' | xargs ruff check --fix
+
+# Every linter over the whole tree, without rewriting anything (CI runs this).
+lint: nix-lint py-lint sh-lint actions-lint
+
+nix-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t files < <(git ls-files '*.nix')
+    nixfmt --check "${files[@]}"
+    deadnix --fail "${files[@]}"
+    for f in "${files[@]}"; do statix check "$f"; done
+
+py-lint:
+    git ls-files '*.py' | xargs ruff format --check
+    git ls-files '*.py' | xargs ruff check
+
+# Every tracked shell script: *.sh and anything with a sh/bash shebang.
+sh-lint:
+    { git ls-files '*.sh'; git ls-files -z | xargs -0 awk 'FNR == 1 && /^#!.*sh/ {print FILENAME}'; } | sort -u | xargs shellcheck -e SC1091
+
+actions-lint:
+    actionlint
+    zizmor --offline .github/workflows
+
+# Lint, then evaluate every output of the flake (no VM tests built).
+check: lint
+    nix flake check --no-build
+
+# Build the policy and a whole system with SELinux (no VM).
+build:
+    nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).minimal-system .#packages.$(nix eval --impure --raw --expr builtins.currentSystem).policy
+
+# Run one VM test: enforcing, enforcing-system-trust or desktop. Needs KVM.
+test name="enforcing":
+    nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).{{ name }}

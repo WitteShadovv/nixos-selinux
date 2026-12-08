@@ -82,9 +82,11 @@
   hardware.sane.enable = true;
   networking.networkmanager.enable = true;
   networking.useDHCP = lib.mkForce false;
-  virtualisation.libvirtd.enable = true;
-  virtualisation.podman.enable = true;
-  virtualisation.docker.enable = true;
+  virtualisation = {
+    libvirtd.enable = true;
+    podman.enable = true;
+    docker.enable = true;
+  };
   security.tpm2.enable = true;
   power.ups = {
     enable = true;

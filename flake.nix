@@ -20,13 +20,13 @@
 
   outputs =
     {
-      self,
       nixpkgs,
       fedora-selinux-policy,
       container-selinux,
+      ... # self
     }:
     let
-      lib = nixpkgs.lib;
+      inherit (nixpkgs) lib;
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -78,18 +78,56 @@
         {
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
-        }
-        // lib.optionalAttrs (system == "x86_64-linux") {
           # Boot enforcing and check what the notes claim (tests/lab.py):
           # daemons in their domains, confined users, switch and rollback,
           # the store optimiser attack, no unexpected denials.
           enforcing = tests.mkEnforcing "enforcing" { };
+        }
+        // lib.optionalAttrs (system == "x86_64-linux") {
           enforcing-system-trust = tests.mkEnforcing "enforcing-system-trust" {
             security.selinux.store.trust = "system";
           };
+          # GNOME on Wayland, GDM autologin: session, apps and desktop services
+          # in their domains, no denials across a reboot.
+          desktop = tests.mkDesktop "enforcing";
         }
       );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
+
+      # `nix develop`, or direnv with .envrc: the linters the pre-commit hooks
+      # and CI run (`just lint`), and the hooks themselves.
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = with pkgs; [
+            git
+            just
+            pre-commit
+            nixfmt
+            deadnix
+            statix
+            ruff
+            python3
+            shellcheck
+            actionlint
+            zizmor
+          ];
+          # A fresh clone has no git hooks: install them on first entry.
+          shellHook = ''
+            if git rev-parse --git-dir >/dev/null 2>&1; then
+              hooks_dir="$(git rev-parse --git-path hooks)"
+              if [ ! -x "$hooks_dir/pre-commit" ] \
+                || [ ! -x "$hooks_dir/pre-push" ] \
+                || [ ! -x "$hooks_dir/commit-msg" ]; then
+                pre-commit install --install-hooks \
+                  --hook-type pre-commit \
+                  --hook-type pre-push \
+                  --hook-type commit-msg
+              fi
+              git config commit.template .gitmessage
+            fi
+          '';
+        };
+      });
     };
 }

@@ -6,12 +6,15 @@ usage: avc-summary.py [--by rule|source|target|class] [--top N] [--show-paths] F
 Groups denials so that systematic causes stand out. A "rule" is
 (source type, target type, class) with the union of denied permissions.
 """
+
 import argparse
 import collections
 import re
 import sys
 
-AVC = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*?)scontext=(\S+)\s+tcontext=(\S+)\s+tclass=(\S+)(?:\s+permissive=(\d))?")
+AVC = re.compile(
+    r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*?)scontext=(\S+)\s+tcontext=(\S+)\s+tclass=(\S+)(?:\s+permissive=(\d))?"
+)
 KV = re.compile(r'(\w+)=("[^"]*"|\S+)')
 
 
@@ -25,12 +28,14 @@ def main():
     ap.add_argument("files", nargs="+")
     ap.add_argument("--by", choices=["rule", "source", "target", "class", "pair"], default="rule")
     ap.add_argument("--top", type=int, default=60)
-    ap.add_argument("--show-paths", action="store_true", help="show example comm/name/path per rule")
+    ap.add_argument(
+        "--show-paths", action="store_true", help="show example comm/name/path per rule"
+    )
     ap.add_argument("--source", help="only this source type")
     ap.add_argument("--target", help="only this target type")
     args = ap.parse_args()
 
-    rules = collections.defaultdict(set)      # (s, t, c) -> perms
+    rules = collections.defaultdict(set)  # (s, t, c) -> perms
     counts = collections.Counter()
     examples = collections.defaultdict(list)
     total = 0
@@ -72,8 +77,12 @@ def main():
                 for ex in examples[k]:
                     print(f"          {ex}")
     else:
-        idx = {"source": lambda k: k[0], "target": lambda k: k[1], "class": lambda k: k[2],
-               "pair": lambda k: (k[1], k[2])}[args.by]
+        idx = {
+            "source": lambda k: k[0],
+            "target": lambda k: k[1],
+            "class": lambda k: k[2],
+            "pair": lambda k: (k[1], k[2]),
+        }[args.by]
         agg = collections.Counter()
         nrules = collections.Counter()
         for k, n in counts.items():

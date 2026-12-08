@@ -13,19 +13,28 @@
 }:
 {
   imports = [ "${modulesPath}/profiles/qemu-guest.nix" ];
+  boot = {
 
-  boot.loader.grub = {
-    enable = true;
-    efiSupport = true;
-    efiInstallAsRemovable = true;
-    # disko adds the device of the BIOS boot partition
+    loader.grub = {
+      enable = true;
+      efiSupport = true;
+      efiInstallAsRemovable = true;
+      # disko adds the device of the BIOS boot partition
+    };
+    initrd.availableKernelModules = [
+      "virtio_pci"
+      "virtio_scsi"
+      "sd_mod"
+      "sr_mod"
+    ];
+    supportedFilesystems = lib.optional (rootFs == "zfs") "zfs";
+    initrd.systemd.tmpfiles.settings = lib.mkIf (rootFs == "tmpfs") {
+      "10-persist" = {
+        "/sysroot/nix/persist/var/lib/nixos".d.mode = "0755";
+        "/sysroot/nix/persist/var/log".d.mode = "0755";
+      };
+    };
   };
-  boot.initrd.availableKernelModules = [
-    "virtio_pci"
-    "virtio_scsi"
-    "sd_mod"
-    "sr_mod"
-  ];
 
   # rootFs: "ext4", "xfs" (one file system), "btrfs" (subvolumes / and /nix),
   # "split" (ext4 / and a separate ext4 /nix partition), "zfs" (datasets / and
@@ -153,18 +162,45 @@
         ];
       };
     };
+  networking = {
 
-  networking.hostId = lib.mkIf (rootFs == "zfs") "8425e349";
-  boot.supportedFilesystems = lib.optional (rootFs == "zfs") "zfs";
+    hostId = lib.mkIf (rootFs == "zfs") "8425e349";
 
-  # Impermanence: nothing below / survives a reboot. Keep what must (the
-  # host keys, NixOS' uid map, the journal) under /nix/persist.
-  services.openssh.hostKeys = lib.mkIf (rootFs == "tmpfs") [
-    {
-      path = "/nix/persist/ssh/ssh_host_ed25519_key";
-      type = "ed25519";
-    }
-  ];
+    hostName = "selinux-hetzner";
+    useDHCP = true;
+    firewall.allowedTCPPorts = [
+      22
+      80
+    ];
+  };
+  services = {
+
+    # Impermanence: nothing below / survives a reboot. Keep what must (the
+    # host keys, NixOS' uid map, the journal) under /nix/persist.
+    openssh.hostKeys = lib.mkIf (rootFs == "tmpfs") [
+      {
+        path = "/nix/persist/ssh/ssh_host_ed25519_key";
+        type = "ed25519";
+      }
+    ];
+
+    openssh = {
+      enable = true;
+      settings = {
+        PasswordAuthentication = false;
+        KbdInteractiveAuthentication = false;
+        PermitRootLogin = "prohibit-password";
+      };
+    };
+
+    chrony.enable = true;
+    nginx.enable = true;
+    nginx.virtualHosts.localhost = {
+      default = true;
+      locations."/".return = "200 'hello from nginx\n'";
+    };
+    cron.enable = true;
+  };
   fileSystems = lib.mkIf (rootFs == "tmpfs") {
     "/var/lib/nixos" = {
       device = "/nix/persist/var/lib/nixos";
@@ -183,59 +219,35 @@
   systemd.tmpfiles.rules = lib.optionals (rootFs == "tmpfs") [
     "d /nix/persist/ssh 0700 root root -"
   ];
-  boot.initrd.systemd.tmpfiles.settings = lib.mkIf (rootFs == "tmpfs") {
-    "10-persist" = {
-      "/sysroot/nix/persist/var/lib/nixos".d.mode = "0755";
-      "/sysroot/nix/persist/var/log".d.mode = "0755";
-    };
-  };
-
-  networking.hostName = "selinux-hetzner";
-  networking.useDHCP = true;
-  networking.firewall.allowedTCPPorts = [
-    22
-    80
-  ];
-
-  services.openssh = {
-    enable = true;
-    settings = {
-      PasswordAuthentication = false;
-      KbdInteractiveAuthentication = false;
-      PermitRootLogin = "prohibit-password";
-    };
-  };
   assertions = [
     {
       assertion = sshKeys != [ ];
       message = "No SSH key for the server: put your public key in prototype/hetzner-key.pub (git-ignored) and use a path: flake reference (--flake path:$PWD#...) so that Nix sees the untracked file.";
     }
   ];
-  users.users.root.openssh.authorizedKeys.keys = sshKeys;
-  users.mutableUsers = false;
-  # Users as in the test system, but without passwords: both log in with the SSH
-  # key; alice may use sudo without a password, bob is the confined user.
-  users.users.alice = {
-    isNormalUser = true;
-    extraGroups = [ "wheel" ];
-    openssh.authorizedKeys.keys = sshKeys;
+  users = {
+    users = {
+      root.openssh.authorizedKeys.keys = sshKeys;
+      # Users as in the test system, but without passwords: both log in with the SSH
+      # key; alice may use sudo without a password, bob is the confined user.
+      alice = {
+        isNormalUser = true;
+        extraGroups = [ "wheel" ];
+        openssh.authorizedKeys.keys = sshKeys;
+      };
+      bob = {
+        isNormalUser = true;
+        uid = 1001;
+        openssh.authorizedKeys.keys = sshKeys;
+      };
+    };
+    mutableUsers = false;
   };
-  users.users.bob = {
-    isNormalUser = true;
-    uid = 1001;
-    openssh.authorizedKeys.keys = sshKeys;
+  security = {
+    sudo.wheelNeedsPassword = false;
+    auditd.enable = true;
+    audit.enable = true;
   };
-  security.sudo.wheelNeedsPassword = false;
-
-  services.chrony.enable = true;
-  services.nginx.enable = true;
-  services.nginx.virtualHosts.localhost = {
-    default = true;
-    locations."/".return = "200 'hello from nginx\n'";
-  };
-  services.cron.enable = true;
-  security.auditd.enable = true;
-  security.audit.enable = true;
 
   documentation.enable = false;
   system.stateVersion = "26.11";

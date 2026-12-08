@@ -43,9 +43,7 @@ let
   nixDomain = isFedora && config.nix.enable && cfg.nixDaemonDomain;
 
   # login mappings that name a user (not `__default__`, not a `%group`)
-  userLogins = lib.filterAttrs (
-    name: _: name != "__default__" && !lib.hasPrefix "%" name
-  ) cfg.logins;
+  userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
 
   nixosFc = pkgs.writeText "nixos.fc" ''
     # NixOS specific file contexts. Only upstream types are used.
@@ -253,7 +251,11 @@ let
   );
 
   policy = pkgs.callPackage ../pkgs/selinux-policy {
-    src = if isFedora then fedoraPolicySrc else (if refpolicySrc != null then refpolicySrc else pkgs.selinux-refpolicy.src);
+    src =
+      if isFedora then
+        fedoraPolicySrc
+      else
+        (if refpolicySrc != null then refpolicySrc else pkgs.selinux-refpolicy.src);
     inherit containerSelinuxSrc;
     inherit (cfg.policy) flavor;
     name = cfg.type;
@@ -601,7 +603,8 @@ in
       type = types.attrsOf types.str;
       default = { };
       example = {
-        "/etc/NetworkManager/dispatcher.d/03userscript0001" = "/etc/NetworkManager/dispatcher.d/20-chrony-onoffline";
+        "/etc/NetworkManager/dispatcher.d/03userscript0001" =
+          "/etc/NetworkManager/dispatcher.d/20-chrony-onoffline";
       };
       description = ''
         Like {option}`security.selinux.pathAliases`, for single files that
@@ -833,462 +836,489 @@ in
   };
 
   config = lib.mkMerge [
-  {
-    # In every system that has the module, SELinux on or off (in nixpkgs: in
-    # every system). A machine that once ran with SELinux and is now booted
-    # without it creates files without labels; mark it so that the next boot
-    # with SELinux relabels everything. Fedora: selinux-autorelabel-mark.service.
-    systemd.services.selinux-autorelabel-mark = {
-      description = "Mark the need to relabel after a boot without SELinux";
-      wantedBy = [ "sysinit.target" ];
-      after = [ "local-fs.target" ];
-      before = [ "sysinit.target" ];
-      unitConfig = {
-        DefaultDependencies = false;
-        ConditionSecurity = "!selinux";
-        ConditionPathExists = [
-          "/var/lib/selinux/.relabelled"
-          "!/.autorelabel"
-        ];
-      };
-      serviceConfig = {
-        Type = "oneshot";
-        ExecStart = "${pkgs.coreutils}/bin/touch /.autorelabel";
-      };
-    };
-  }
-  (lib.mkIf cfg.enable {
-    assertions = [
-      {
-        # Builders run unconfined and Nix keeps a security.selinux xattr on build
-        # outputs; only the sandbox's seccomp filter stops a build from labelling
-        # its own output with a privileged type (design 6).
-        assertion = (config.nix.settings.filter-syscalls or true) != false;
-        message = "security.selinux needs nix.settings.filter-syscalls (the default): without it a build can set SELinux labels on its own output.";
-      }
-      {
-        assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";
-        message = "security.selinux.store.trust = \"system\" is only implemented for the Fedora policy with uniform labelling.";
-      }
-    ]
-    ++ lib.mapAttrsToList (name: _: {
-      assertion = (config.users.users ? ${name}) && config.users.users.${name}.uid != null;
-      message = "security.selinux.logins.${name}: users.users.${name}.uid must be set (the user's file contexts name /run/user/<uid>).";
-    }) userLogins;
-
-    security.lsm = [ "selinux" ];
-
-    # Denials in /var/log/audit/audit.log (ausearch, audit2allow), as on Fedora;
-    # without auditd they only reach the kernel log, rate-limited.
-    security.audit.enable = lib.mkDefault true;
-    security.auditd.enable = lib.mkDefault true;
-
-    systemd.package = lib.mkDefault (pkgs.systemd.override { withSelinux = true; });
-    security.pam.package = lib.mkDefault (pkgs.linux-pam.override { withSelinux = true; });
-    services.openssh.package = lib.mkDefault (pkgs.openssh.override { withSelinux = true; });
-
-    boot.nixStoreMountOpts = lib.mkIf cfg.store.allowSuidMount (
-      lib.mkForce [
-        "x-initrd.mount"
-        "ro"
-        "nodev"
-      ]
-    );
-
-    # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
-    # unconfined there and virsh inherits that. Same behaviour, not a loss.
-    security.selinux.checks.ignoreUnits = lib.optional config.virtualisation.libvirtd.enable "libvirt-guests.service";
-
-    # Layout quirks of individual packages, stated once where the quirk lives.
-    security.selinux.fhsEquivalents = [
-      # nixpkgs' systemd installs the upstream units and tmpfiles under example/
-      {
-        path = "${config.systemd.package}/example";
-        fhs = "/usr/lib";
-      }
-    ]
-    # NixOS runs nsncd as its nscd; every program's NSS lookups talk to it.
-    ++ lib.optional (config.services.nscd.enable && config.services.nscd.enableNsncd) {
-      path = "${pkgs.nsncd}/bin/nsncd";
-      fhs = "/usr/bin/nscd";
-    }
-    # nixpkgs' openldap installs slapd in libexec/ (found by the service matrix,
-    # the checker's MISPLACED warning; it suggested exactly this line)
-    ++ lib.optional config.services.openldap.enable {
-      path = "${config.services.openldap.package}/libexec/slapd";
-      fhs = "/usr/sbin/slapd";
-    }
-    # `nix-daemon` is a symlink to the multi-call program `nix`.
-    ++ lib.optional nixDomain {
-      path = "${config.nix.package.out}/bin/nix";
-      fhs = "/usr/bin/nix-daemon";
-    };
-
-    # NixOS-specific behaviour of individual services. In nixpkgs these would
-    # live in the respective service modules.
-    security.selinux.policy.extraRules = lib.mkMerge [
-      (lib.mkIf config.security.auditd.enable ''
-        # NixOS' auditd unit has systemd create /var/log/audit (LogsDirectory=).
-        gen_require(`
-        	type auditd_log_t;
-        ')
-        allow init_t auditd_log_t:dir { create getattr setattr };
-      '')
-      (lib.mkIf (config.networking.networkmanager.enable && config.networking.resolvconf.enable) (
-        ''
-          # NixOS has NetworkManager drive openresolv (Fedora: NetworkManager
-          # writes resolv.conf itself), which takes a lock *directory* below
-          # /run/resolvconf.
-          gen_require(`
-          	type NetworkManager_t, net_conf_t;
-          ')
-          allow NetworkManager_t net_conf_t:dir manage_dir_perms;
-        ''
-        + lib.optionalString config.services.avahi.enable ''
-          # openresolv's avahi hook reads avahi's pid file
-          gen_require(`
-          	type avahi_var_run_t;
-          ')
-          allow NetworkManager_t avahi_var_run_t:dir search_dir_perms;
-          allow NetworkManager_t avahi_var_run_t:file read_file_perms;
-        ''
-      ))
-      (lib.mkIf config.services.colord.enable ''
-        # nixpkgs builds colord with its SANE helper, which colord runs; it is
-        # labelled like colord itself (upstream: /usr/lib/*/colord/colord-sane).
-        gen_require(`
-        	type colord_t, colord_exec_t;
-        ')
-        can_exec(colord_t, colord_exec_t)
-      '')
-    ];
-
-    # NetworkManager dispatcher scripts are installed as 03userscriptNNNN; the
-    # upstream policy recognises chrony's by its name. (Upstream fix: a `name`
-    # for networking.networkmanager.dispatcherScripts, chrony using Fedora's.)
-    security.selinux.fileAliases = lib.listToAttrs (
-      lib.filter (a: a != null) (
-        lib.imap1 (
-          i: s:
-          if lib.hasInfix "chrony" (toString s.source) then
-            lib.nameValuePair "/etc/NetworkManager/dispatcher.d/03userscript${lib.fixedWidthNumber 4 i}" "/etc/NetworkManager/dispatcher.d/20-chrony-onoffline"
-          else
-            null
-        ) (lib.optionals config.networking.networkmanager.enable config.networking.networkmanager.dispatcherScripts)
-      )
-    );
-
-    systemd.services = lib.mkMerge [
-      (lib.mapAttrs (_: paths: {
-        serviceConfig.ExecStartPre = lib.mkAfter [
-          "+${pkgs.policycoreutils}/bin/restorecon -R ${lib.escapeShellArgs paths}"
-        ];
-      }) cfg.relabelBeforeStart)
-      {
-
-        # `nix-store --optimise` replaces files by hard links to one inode per
-        # content, and which of several identical files provides that inode is
-        # up to the order it meets them in. A specially labelled program can so
-        # end up as a link to an identical copy that somebody put into the
-        # store, with the copy's generic label. Put the labels back as soon as
-        # it is done.
-        nix-optimise.serviceConfig.ExecStartPost = [
-          "${relabelStore}/bin/selinux-relabel-store /run/current-system ${lib.optionalString twoTier "--deep"}"
-        ];
-      }
-    ];
-
-    # The wrapper directory is a tmpfs that systemd mounts after the policy is
-    # loaded; without a context its root is tmpfs_t and every wrapper created
-    # in it inherits that. `rootcontext=` gives it the type the file contexts
-    # name for /run/wrappers when it is mounted. (In nixpkgs: one more entry
-    # in the options of the mount in security/wrappers.)
-    systemd.packages = [
-      (pkgs.writeTextDir "etc/systemd/system/run-wrappers.mount.d/selinux.conf" ''
-        [Mount]
-        Options=nodev,mode=755,size=${config.security.wrapperDirSize},rootcontext=system_u:object_r:${storeType}:s0
-      '')
-    ];
-
-    # openresolv keeps its state below /run/resolvconf; have it exist (and be
-    # labelled by tmpfiles) before the first client creates it with a generic type.
-    systemd.tmpfiles.rules =
-      lib.optional config.networking.resolvconf.enable "d /run/resolvconf 0755 root root -"
-      # avahi's unit has systemd create this (ConfigurationDirectory=), which
-      # init_t may not do inside avahi_conf_t; tmpfiles may
-      ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
-      # see the file context entry for this directory
-      ++ [ "d /run/nixos/network 0755 root root -" ]
-      # A relocated state directory should exist, labelled, before the service's
-      # own setup script gets to `mkdir` it with an inherited generic type.
-      # tmpfiles looks the label up (through the alias); "-" leaves mode and
-      # owner of an existing directory alone.
-      ++ map (path: "d ${path} - - - -") (lib.attrNames cfg.pathAliases);
-
-    warnings =
-      lib.optional (!cfg.store.canonicalLinks)
-        "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";
-
-    # With two tiers PID 1 does not execute store content that no activated
-    # system contains, and `<new system>/bin/switch-to-configuration` is exactly
-    # that. nixos-rebuild starts it with `systemd-run`; until it does so through
-    # a launcher that is installed software (`systemd-run ... env <path>`),
-    # have it run the program itself, as it did before it used systemd-run.
-    environment.variables = lib.mkIf twoTier { NIXOS_REBUILD_NO_SYSTEMD_RUN = "1"; };
-
-    environment.systemPackages = [
-      relabelStore
-      pkgs.policycoreutils
-      pkgs.libselinux
-      pkgs.checkpolicy
-      pkgs.semodule-utils
-      pkgs.setools
-      # lsattr/chattr: the one-off relabel lifts the immutable flag of
-      # /var/empty with them, from the system closure (they are not there by
-      # default unless the root file system is ext*)
-      pkgs.e2fsprogs
-    ]
-    # ls -Z, id -Z, stat %C, cp --preserve=context: NixOS's coreutils are built
-    # without SELinux. This one takes precedence over the core package (which
-    # NixOS installs at a lower priority) and rebuilds nothing else.
-    ++ lib.optional cfg.selinuxCoreutils (pkgs.coreutils-full.override { selinuxSupport = true; });
-
-    environment.etc = {
-      "selinux/config".text = ''
-        SELINUX=${cfg.mode}
-        SELINUXTYPE=${cfg.type}
-      '';
-      "selinux/${cfg.type}".source = policyRoot;
-      "selinux/semanage.conf".source = policy.semanageConf;
-    };
-
-    system.systemBuilderCommands = ''
-      mkdir -p $out/selinux
-      ln -s ${labels} $out/selinux/labels
-      ln -s ${applyLabels} $out/selinux/apply-labels
-      ln -s ${policy} $out/selinux/policy
-    '' + lib.optionalString (cfg.checks.domains != "off") ''
-      ln -s ${domainReport} $out/selinux/domains
-    '';
-
-    # Sessions get their context from PAM, as on other distributions. Without it
-    # `systemd --user` stays in init_t and login shells keep system_u:system_r.
-    security.pam.services =
-      let
-        selinuxRules = openArgs: {
-          rules.session = {
-            selinux-close = {
-              order = 10010;
-              control = "required";
-              modulePath = "${pamPackage}/lib/security/pam_selinux.so";
-              args = [ "close" ];
-            };
-            selinux-open = {
-              order = 10020;
-              control = "required";
-              modulePath = "${pamPackage}/lib/security/pam_selinux.so";
-              args = openArgs;
-            };
-          };
+    {
+      # In every system that has the module, SELinux on or off (in nixpkgs: in
+      # every system). A machine that once ran with SELinux and is now booted
+      # without it creates files without labels; mark it so that the next boot
+      # with SELinux relabels everything. Fedora: selinux-autorelabel-mark.service.
+      systemd.services.selinux-autorelabel-mark = {
+        description = "Mark the need to relabel after a boot without SELinux";
+        wantedBy = [ "sysinit.target" ];
+        after = [ "local-fs.target" ];
+        before = [ "sysinit.target" ];
+        unitConfig = {
+          DefaultDependencies = false;
+          ConditionSecurity = "!selinux";
+          ConditionPathExists = [
+            "/var/lib/selinux/.relabelled"
+            "!/.autorelabel"
+          ];
         };
-      in
-      {
-        systemd-user = selinuxRules [
-          "nottys"
-          "open"
-        ];
-        login = selinuxRules [ "open" ];
-        sshd = selinuxRules [
-          "open"
-          "env_params"
-        ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${pkgs.coreutils}/bin/touch /.autorelabel";
+        };
       };
+    }
+    (lib.mkIf cfg.enable (
+      lib.mkMerge [
+        {
+          assertions = [
+            {
+              # Builders run unconfined and Nix keeps a security.selinux xattr on build
+              # outputs; only the sandbox's seccomp filter stops a build from labelling
+              # its own output with a privileged type (design 6).
+              assertion = (config.nix.settings.filter-syscalls or true) != false;
+              message = "security.selinux needs nix.settings.filter-syscalls (the default): without it a build can set SELinux labels on its own output.";
+            }
+            {
+              assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";
+              message = "security.selinux.store.trust = \"system\" is only implemented for the Fedora policy with uniform labelling.";
+            }
+          ]
+          ++ lib.mapAttrsToList (name: _: {
+            assertion = (config.users.users ? ${name}) && config.users.users.${name}.uid != null;
+            message = "security.selinux.logins.${name}: users.users.${name}.uid must be set (the user's file contexts name /run/user/<uid>).";
+          }) userLogins;
 
-    # Label the store before activation runs and long before the real root's
-    # systemd loads the policy. Uses only programs from the closure being booted,
-    # so every generation labels with its own manifest (rollback included) and the
-    # initrd does not grow.
-    boot.initrd.systemd.services.selinux-label = {
-      description = "SELinux: label the Nix store for the system being booted";
-      unitConfig = {
-        DefaultDependencies = false;
-        RequiresMountsFor = [
-          "/sysroot/nix/store"
-          "/sysroot/run"
-        ];
-      };
-      after = [
-        "initrd-find-nixos-closure.service"
-        "initrd-fs.target"
-      ];
-      before = [
-        "initrd-nixos-activation.service"
-        "shutdown.target"
-      ];
-      conflicts = [ "shutdown.target" ];
-      wantedBy = [ "initrd-nixos-activation.service" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        StandardOutput = "journal+console";
-      };
-      script = ''
-        export PATH=/bin
-        closure="$(realpath /nixos-closure)"
-        # A symlink with an absolute target: it only resolves inside the chroot,
-        # so test for the link, not for what it points to.
-        if ! [ -L "/sysroot$closure/selinux/apply-labels" ]; then
-          echo "$closure has no SELinux labels - skipping"
-          exit 0
-        fi
-        chroot /sysroot "$closure/selinux/apply-labels" "$closure"
-      '';
-    };
+          security.lsm = [ "selinux" ];
 
-    # Everything outside the store. Runs after activation because activation
-    # creates much of /etc and /var, and it does so before any policy is loaded,
-    # so those files are born without a label. setfiles needs no loaded policy.
-    boot.initrd.systemd.services.selinux-relabel = {
-      description = "SELinux: label what activation created";
-      unitConfig.DefaultDependencies = false;
-      after = [ "initrd-nixos-activation.service" ];
-      before = [
-        "initrd-switch-root.service"
-        "shutdown.target"
-      ];
-      conflicts = [ "shutdown.target" ];
-      wantedBy = [ "initrd-switch-root.service" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        StandardOutput = "journal+console";
-      };
-      script = ''
-        export PATH=/bin
-        closure="$(realpath /nixos-closure)"
-        [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
-        fc=$closure/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
+          # Denials in /var/log/audit/audit.log (ausearch, audit2allow), as on Fedora;
+          # without auditd they only reach the kernel log, rate-limited.
+          security.audit.enable = lib.mkDefault true;
+        }
+        {
+          security.auditd.enable = lib.mkDefault true;
 
-        if [ ! -e /sysroot/var/lib/selinux/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
-          # First boot with SELinux, or explicitly requested: everything, like
-          # other distributions' autorelabel.
-          echo "relabelling all file systems (one-off)..."
-          # The marker is created first, so that it gets labelled like
-          # everything else, and renamed when the pass is through.
-          mkdir -p /sysroot/var/lib/selinux
-          : > /sysroot/var/lib/selinux/.relabelling
-          # An installation that ran without SELinux has /var/empty marked
-          # immutable (NixOS' tmpfiles rule), and an immutable inode refuses a
-          # new label too. Lift the flag for the pass. (A fresh image never
-          # ran tmpfiles, which is why only enabling SELinux later shows it.)
-          immutable=()
-          for p in /var/empty; do
-            # (only shell builtins and the system's own programs here)
-            attrs=$(chroot /sysroot ${pkgs.e2fsprogs}/bin/lsattr -d "$p" 2>/dev/null) || continue
-            case "''${attrs%% *}" in
-              *i*) chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr -i "$p" && immutable+=("$p") ;;
-            esac
-          done
-          # setfiles does not descend into other file systems, so name every
-          # mounted one that stores labels (a separate /nix, /home or /var,
-          # a btrfs subvolume), as fixfiles does elsewhere. The store itself
-          # belongs to the labeller.
-          mounts=()
-          while read -r -a f; do
-            mp=''${f[4]}
-            fs=
-            for ((i = 6; i < ''${#f[@]} - 1; i++)); do
-              if [ "''${f[i]}" = "-" ]; then fs=''${f[i+1]}; break; fi
-            done
-            case "$mp" in /sysroot | /sysroot/*) ;; *) continue ;; esac
-            case "$fs" in
-              ext2 | ext3 | ext4 | xfs | btrfs | f2fs | bcachefs | zfs | jfs) ;;
-              # A tmpfs root ("impermanence"): activation has just filled it,
-              # unlabelled, and the marker below does not survive the reboot,
-              # so this pass runs on every boot - as it must.
-              tmpfs) [ "$mp" = /sysroot ] || continue ;;
-              *) continue ;;
-            esac
-            rel=''${mp#/sysroot}
-            rel=''${rel:-/}
-            case "$rel" in /nix/store | /nix/store/*) continue ;; esac
-            case " ''${mounts[*]} " in *" $rel "*) ;; *) mounts+=("$rel") ;; esac
-          done < /proc/self/mountinfo
-          echo "file systems: ''${mounts[*]:-/}"
-          relabel_ok=1
-          chroot /sysroot ${setfiles} -F -q \
-            -e /nix/store -e /proc -e /sys -e /dev -e /run \
-            "$fc" "''${mounts[@]:-/}" || relabel_ok=0
-          for p in "''${immutable[@]}"; do
-            chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr +i "$p" || true
-          done
-          if [ "$relabel_ok" = 1 ]; then
-            mv /sysroot/var/lib/selinux/.relabelling /sysroot/var/lib/selinux/.relabelled
-            rm -f /sysroot/.autorelabel
-          else
-            # Not marked done: the next boot tries again. The boot goes on;
-            # what setfiles could not label shows up as denials.
-            echo "SELinux: the one-off relabel failed; it will run again on the next boot" >&2
-          fi
-        else
-          # Every boot: what activation (re)writes. It does so here, in the
-          # initrd, so whatever it creates has no label at all. /bin/sh and
-          # /usr/bin/env are replaced on every boot.
-          chroot /sysroot ${setfiles} -F -q "$fc" /etc /var/lib/nixos /bin /usr/bin || true
-          # Home directories it has just created (a user added in this
-          # generation): the directory has no label yet, so it is new and empty.
-          for home in ${lib.escapeShellArgs homeDirs}; do
-            [ -d "/sysroot$home" ] || continue
-            chroot /sysroot ${pkgs.attr}/bin/getfattr -h -n security.selinux "$home" >/dev/null 2>&1 \
-              || chroot /sysroot ${setfiles} -F -q "$fc" "$home" || true
-          done
-        fi
+          systemd.package = lib.mkDefault (pkgs.systemd.override { withSelinux = true; });
+          security.pam.package = lib.mkDefault (pkgs.linux-pam.override { withSelinux = true; });
+          services.openssh.package = lib.mkDefault (pkgs.openssh.override { withSelinux = true; });
 
-        # systemd relabels /run right after it has loaded the policy, but it does
-        # not cross mount points, and activation mounts tmpfs instances below /run
-        # (setuid wrappers, keys). Name them, so systemd does those as well.
-        mkdir -p /run/systemd/relabel-extra.d
-        while read -r _ target fstype _; do
-          case "$target" in
-            # A tmpfs root: the labels setfiles wrote above do not survive the
-            # policy load (on tmpfs the kernel gives every inode that existed
-            # before it tmpfs_t; verified on a real machine). systemd relabels
-            # it right after loading the policy, before any service runs, and
-            # does not descend into /nix or other mounts.
-            /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
-            /sysroot/run/?*) echo "''${target#/sysroot}" ;;
-            /run/systemd/*) ;;
-            /run/?*) echo "$target" ;;
-          esac
-        done < /proc/mounts | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
-      '';
-    };
+          boot.nixStoreMountOpts = lib.mkIf cfg.store.allowSuidMount (
+            lib.mkForce [
+              "x-initrd.mount"
+              "ro"
+              "nodev"
+            ]
+          );
+        }
+        {
 
-    system.activationScripts.selinux = {
-      # After everything that writes to /etc.
-      deps = [
-        "etc"
-        "users"
-        "groups"
-        "specialfs"
-      ];
-      text = ''
-        if [ -e /sys/fs/selinux/enforce ]; then
-          # Live switch. Load the new policy first so that its types are known,
-          # then fix up what activation wrote and label the new closure. The
-          # store is mounted read-only here, so work in a private mount
-          # namespace like the Nix daemon does.
-          ${pkgs.policycoreutils}/bin/load_policy || echo "SELinux: loading the new policy failed" >&2
-          # A reload keeps the running boolean values; make them what this
-          # generation declares.
-          ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
-          ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
-          # a home directory activation has just created (not its contents)
-          ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
-          ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
-        fi
-      '';
-    };
-  })
+          # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
+          # unconfined there and virsh inherits that. Same behaviour, not a loss.
+          security.selinux.checks.ignoreUnits = lib.optional config.virtualisation.libvirtd.enable "libvirt-guests.service";
+
+          # Layout quirks of individual packages, stated once where the quirk lives.
+          security.selinux.fhsEquivalents = [
+            # nixpkgs' systemd installs the upstream units and tmpfiles under example/
+            {
+              path = "${config.systemd.package}/example";
+              fhs = "/usr/lib";
+            }
+          ]
+          # NixOS runs nsncd as its nscd; every program's NSS lookups talk to it.
+          ++ lib.optional (config.services.nscd.enable && config.services.nscd.enableNsncd) {
+            path = "${pkgs.nsncd}/bin/nsncd";
+            fhs = "/usr/bin/nscd";
+          }
+          # nixpkgs' openldap installs slapd in libexec/ (found by the service matrix,
+          # the checker's MISPLACED warning; it suggested exactly this line)
+          ++ lib.optional config.services.openldap.enable {
+            path = "${config.services.openldap.package}/libexec/slapd";
+            fhs = "/usr/sbin/slapd";
+          }
+          # `nix-daemon` is a symlink to the multi-call program `nix`.
+          ++ lib.optional nixDomain {
+            path = "${config.nix.package.out}/bin/nix";
+            fhs = "/usr/bin/nix-daemon";
+          };
+        }
+        {
+
+          # NixOS-specific behaviour of individual services. In nixpkgs these would
+          # live in the respective service modules.
+          security.selinux.policy.extraRules = lib.mkMerge [
+            (lib.mkIf config.security.auditd.enable ''
+              # NixOS' auditd unit has systemd create /var/log/audit (LogsDirectory=).
+              gen_require(`
+              	type auditd_log_t;
+              ')
+              allow init_t auditd_log_t:dir { create getattr setattr };
+            '')
+            (lib.mkIf (config.networking.networkmanager.enable && config.networking.resolvconf.enable) (
+              ''
+                # NixOS has NetworkManager drive openresolv (Fedora: NetworkManager
+                # writes resolv.conf itself), which takes a lock *directory* below
+                # /run/resolvconf.
+                gen_require(`
+                	type NetworkManager_t, net_conf_t;
+                ')
+                allow NetworkManager_t net_conf_t:dir manage_dir_perms;
+              ''
+              + lib.optionalString config.services.avahi.enable ''
+                # openresolv's avahi hook reads avahi's pid file
+                gen_require(`
+                	type avahi_var_run_t;
+                ')
+                allow NetworkManager_t avahi_var_run_t:dir search_dir_perms;
+                allow NetworkManager_t avahi_var_run_t:file read_file_perms;
+              ''
+            ))
+            (lib.mkIf config.services.colord.enable ''
+              # nixpkgs builds colord with its SANE helper, which colord runs; it is
+              # labelled like colord itself (upstream: /usr/lib/*/colord/colord-sane).
+              gen_require(`
+              	type colord_t, colord_exec_t;
+              ')
+              can_exec(colord_t, colord_exec_t)
+            '')
+          ];
+
+          # NetworkManager dispatcher scripts are installed as 03userscriptNNNN; the
+          # upstream policy recognises chrony's by its name. (Upstream fix: a `name`
+          # for networking.networkmanager.dispatcherScripts, chrony using Fedora's.)
+          security.selinux.fileAliases = lib.listToAttrs (
+            lib.filter (a: a != null) (
+              lib.imap1
+                (
+                  i: s:
+                  if lib.hasInfix "chrony" (toString s.source) then
+                    lib.nameValuePair "/etc/NetworkManager/dispatcher.d/03userscript${lib.fixedWidthNumber 4 i}" "/etc/NetworkManager/dispatcher.d/20-chrony-onoffline"
+                  else
+                    null
+                )
+                (
+                  lib.optionals config.networking.networkmanager.enable config.networking.networkmanager.dispatcherScripts
+                )
+            )
+          );
+
+          systemd.services = lib.mkMerge [
+            (lib.mapAttrs (_: paths: {
+              serviceConfig.ExecStartPre = lib.mkAfter [
+                "+${pkgs.policycoreutils}/bin/restorecon -R ${lib.escapeShellArgs paths}"
+              ];
+            }) cfg.relabelBeforeStart)
+            {
+
+              # `nix-store --optimise` replaces files by hard links to one inode per
+              # content, and which of several identical files provides that inode is
+              # up to the order it meets them in. A specially labelled program can so
+              # end up as a link to an identical copy that somebody put into the
+              # store, with the copy's generic label. Put the labels back as soon as
+              # it is done.
+              nix-optimise.serviceConfig.ExecStartPost = [
+                "${relabelStore}/bin/selinux-relabel-store /run/current-system ${lib.optionalString twoTier "--deep"}"
+              ];
+            }
+          ];
+
+          # The wrapper directory is a tmpfs that systemd mounts after the policy is
+          # loaded; without a context its root is tmpfs_t and every wrapper created
+          # in it inherits that. `rootcontext=` gives it the type the file contexts
+          # name for /run/wrappers when it is mounted. (In nixpkgs: one more entry
+          # in the options of the mount in security/wrappers.)
+          systemd.packages = [
+            (pkgs.writeTextDir "etc/systemd/system/run-wrappers.mount.d/selinux.conf" ''
+              [Mount]
+              Options=nodev,mode=755,size=${config.security.wrapperDirSize},rootcontext=system_u:object_r:${storeType}:s0
+            '')
+          ];
+        }
+        {
+
+          # openresolv keeps its state below /run/resolvconf; have it exist (and be
+          # labelled by tmpfiles) before the first client creates it with a generic type.
+          systemd.tmpfiles.rules =
+            lib.optional config.networking.resolvconf.enable "d /run/resolvconf 0755 root root -"
+            # avahi's unit has systemd create this (ConfigurationDirectory=), which
+            # init_t may not do inside avahi_conf_t; tmpfiles may
+            ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
+            # see the file context entry for this directory
+            ++ [ "d /run/nixos/network 0755 root root -" ]
+            # A relocated state directory should exist, labelled, before the service's
+            # own setup script gets to `mkdir` it with an inherited generic type.
+            # tmpfiles looks the label up (through the alias); "-" leaves mode and
+            # owner of an existing directory alone.
+            ++ map (path: "d ${path} - - - -") (lib.attrNames cfg.pathAliases);
+
+          warnings =
+            lib.optional (!cfg.store.canonicalLinks)
+              "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";
+
+          # With two tiers PID 1 does not execute store content that no activated
+          # system contains, and `<new system>/bin/switch-to-configuration` is exactly
+          # that. nixos-rebuild starts it with `systemd-run`; until it does so through
+          # a launcher that is installed software (`systemd-run ... env <path>`),
+          # have it run the program itself, as it did before it used systemd-run.
+          environment.variables = lib.mkIf twoTier { NIXOS_REBUILD_NO_SYSTEMD_RUN = "1"; };
+
+          environment.systemPackages = [
+            relabelStore
+            pkgs.policycoreutils
+            pkgs.libselinux
+            pkgs.checkpolicy
+            pkgs.semodule-utils
+            pkgs.setools
+            # lsattr/chattr: the one-off relabel lifts the immutable flag of
+            # /var/empty with them, from the system closure (they are not there by
+            # default unless the root file system is ext*)
+            pkgs.e2fsprogs
+          ]
+          # ls -Z, id -Z, stat %C, cp --preserve=context: NixOS's coreutils are built
+          # without SELinux. This one takes precedence over the core package (which
+          # NixOS installs at a lower priority) and rebuilds nothing else.
+          ++ lib.optional cfg.selinuxCoreutils (
+            (pkgs.coreutils-full.override { selinuxSupport = true; }).overrideAttrs (old: {
+              # With SELinux support ls reads every file's context, which is
+              # exactly what this test asserts ls does not do.
+              postPatch = (old.postPatch or "") + ''
+                sed '2i echo Skipping ls getxattr-speedup test && exit 77' -i ./tests/ls/getxattr-speedup.sh
+              '';
+            })
+          );
+        }
+        {
+
+          environment.etc = {
+            "selinux/config".text = ''
+              SELINUX=${cfg.mode}
+              SELINUXTYPE=${cfg.type}
+            '';
+            "selinux/${cfg.type}".source = policyRoot;
+            "selinux/semanage.conf".source = policy.semanageConf;
+          };
+
+          system.systemBuilderCommands = ''
+            mkdir -p $out/selinux
+            ln -s ${labels} $out/selinux/labels
+            ln -s ${applyLabels} $out/selinux/apply-labels
+            ln -s ${policy} $out/selinux/policy
+          ''
+          + lib.optionalString (cfg.checks.domains != "off") ''
+            ln -s ${domainReport} $out/selinux/domains
+          '';
+
+          # Sessions get their context from PAM, as on other distributions. Without it
+          # `systemd --user` stays in init_t and login shells keep system_u:system_r.
+          security.pam.services =
+            let
+              selinuxRules = openArgs: {
+                rules.session = {
+                  selinux-close = {
+                    order = 10010;
+                    control = "required";
+                    modulePath = "${pamPackage}/lib/security/pam_selinux.so";
+                    args = [ "close" ];
+                  };
+                  selinux-open = {
+                    order = 10020;
+                    control = "required";
+                    modulePath = "${pamPackage}/lib/security/pam_selinux.so";
+                    args = openArgs;
+                  };
+                };
+              };
+            in
+            {
+              systemd-user = selinuxRules [
+                "nottys"
+                "open"
+              ];
+              login = selinuxRules [ "open" ];
+              sshd = selinuxRules [
+                "open"
+                "env_params"
+              ];
+            };
+
+          # Label the store before activation runs and long before the real root's
+          # systemd loads the policy. Uses only programs from the closure being booted,
+          # so every generation labels with its own manifest (rollback included) and the
+          # initrd does not grow.
+          boot.initrd.systemd.services.selinux-label = {
+            description = "SELinux: label the Nix store for the system being booted";
+            unitConfig = {
+              DefaultDependencies = false;
+              RequiresMountsFor = [
+                "/sysroot/nix/store"
+                "/sysroot/run"
+              ];
+            };
+            after = [
+              "initrd-find-nixos-closure.service"
+              "initrd-fs.target"
+            ];
+            before = [
+              "initrd-nixos-activation.service"
+              "shutdown.target"
+            ];
+            conflicts = [ "shutdown.target" ];
+            wantedBy = [ "initrd-nixos-activation.service" ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              StandardOutput = "journal+console";
+            };
+            script = ''
+              export PATH=/bin
+              closure="$(realpath /nixos-closure)"
+              # A symlink with an absolute target: it only resolves inside the chroot,
+              # so test for the link, not for what it points to.
+              if ! [ -L "/sysroot$closure/selinux/apply-labels" ]; then
+                echo "$closure has no SELinux labels - skipping"
+                exit 0
+              fi
+              chroot /sysroot "$closure/selinux/apply-labels" "$closure"
+            '';
+          };
+
+          # Everything outside the store. Runs after activation because activation
+          # creates much of /etc and /var, and it does so before any policy is loaded,
+          # so those files are born without a label. setfiles needs no loaded policy.
+          boot.initrd.systemd.services.selinux-relabel = {
+            description = "SELinux: label what activation created";
+            unitConfig.DefaultDependencies = false;
+            after = [ "initrd-nixos-activation.service" ];
+            before = [
+              "initrd-switch-root.service"
+              "shutdown.target"
+            ];
+            conflicts = [ "shutdown.target" ];
+            wantedBy = [ "initrd-switch-root.service" ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              StandardOutput = "journal+console";
+            };
+            script = ''
+              export PATH=/bin
+              closure="$(realpath /nixos-closure)"
+              [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
+              fc=$closure/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
+
+              if [ ! -e /sysroot/var/lib/selinux/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
+                # First boot with SELinux, or explicitly requested: everything, like
+                # other distributions' autorelabel.
+                echo "relabelling all file systems (one-off)..."
+                # The marker is created first, so that it gets labelled like
+                # everything else, and renamed when the pass is through.
+                mkdir -p /sysroot/var/lib/selinux
+                : > /sysroot/var/lib/selinux/.relabelling
+                # An installation that ran without SELinux has /var/empty marked
+                # immutable (NixOS' tmpfiles rule), and an immutable inode refuses a
+                # new label too. Lift the flag for the pass. (A fresh image never
+                # ran tmpfiles, which is why only enabling SELinux later shows it.)
+                immutable=()
+                for p in /var/empty; do
+                  # (only shell builtins and the system's own programs here)
+                  attrs=$(chroot /sysroot ${pkgs.e2fsprogs}/bin/lsattr -d "$p" 2>/dev/null) || continue
+                  case "''${attrs%% *}" in
+                    *i*) chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr -i "$p" && immutable+=("$p") ;;
+                  esac
+                done
+                # setfiles does not descend into other file systems, so name every
+                # mounted one that stores labels (a separate /nix, /home or /var,
+                # a btrfs subvolume), as fixfiles does elsewhere. The store itself
+                # belongs to the labeller.
+                mounts=()
+                while read -r -a f; do
+                  mp=''${f[4]}
+                  fs=
+                  for ((i = 6; i < ''${#f[@]} - 1; i++)); do
+                    if [ "''${f[i]}" = "-" ]; then fs=''${f[i+1]}; break; fi
+                  done
+                  case "$mp" in /sysroot | /sysroot/*) ;; *) continue ;; esac
+                  case "$fs" in
+                    ext2 | ext3 | ext4 | xfs | btrfs | f2fs | bcachefs | zfs | jfs) ;;
+                    # A tmpfs root ("impermanence"): activation has just filled it,
+                    # unlabelled, and the marker below does not survive the reboot,
+                    # so this pass runs on every boot - as it must.
+                    tmpfs) [ "$mp" = /sysroot ] || continue ;;
+                    *) continue ;;
+                  esac
+                  rel=''${mp#/sysroot}
+                  rel=''${rel:-/}
+                  case "$rel" in /nix/store | /nix/store/*) continue ;; esac
+                  case " ''${mounts[*]} " in *" $rel "*) ;; *) mounts+=("$rel") ;; esac
+                done < /proc/self/mountinfo
+                echo "file systems: ''${mounts[*]:-/}"
+                relabel_ok=1
+                chroot /sysroot ${setfiles} -F -q \
+                  -e /nix/store -e /proc -e /sys -e /dev -e /run \
+                  "$fc" "''${mounts[@]:-/}" || relabel_ok=0
+                for p in "''${immutable[@]}"; do
+                  chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr +i "$p" || true
+                done
+                if [ "$relabel_ok" = 1 ]; then
+                  mv /sysroot/var/lib/selinux/.relabelling /sysroot/var/lib/selinux/.relabelled
+                  rm -f /sysroot/.autorelabel
+                else
+                  # Not marked done: the next boot tries again. The boot goes on;
+                  # what setfiles could not label shows up as denials.
+                  echo "SELinux: the one-off relabel failed; it will run again on the next boot" >&2
+                fi
+              else
+                # Every boot: what activation (re)writes. It does so here, in the
+                # initrd, so whatever it creates has no label at all. /bin/sh and
+                # /usr/bin/env are replaced on every boot.
+                chroot /sysroot ${setfiles} -F -q "$fc" /etc /var/lib/nixos /bin /usr/bin || true
+                # Home directories it has just created (a user added in this
+                # generation): the directory has no label yet, so it is new and empty.
+                for home in ${lib.escapeShellArgs homeDirs}; do
+                  [ -d "/sysroot$home" ] || continue
+                  chroot /sysroot ${pkgs.attr}/bin/getfattr -h -n security.selinux "$home" >/dev/null 2>&1 \
+                    || chroot /sysroot ${setfiles} -F -q "$fc" "$home" || true
+                done
+              fi
+
+              # systemd relabels /run right after it has loaded the policy, but it does
+              # not cross mount points, and activation mounts tmpfs instances below /run
+              # (setuid wrappers, keys). Name them, so systemd does those as well.
+              mkdir -p /run/systemd/relabel-extra.d
+              while read -r _ target fstype _; do
+                case "$target" in
+                  # A tmpfs root: the labels setfiles wrote above do not survive the
+                  # policy load (on tmpfs the kernel gives every inode that existed
+                  # before it tmpfs_t; verified on a real machine). systemd relabels
+                  # it right after loading the policy, before any service runs, and
+                  # does not descend into /nix or other mounts.
+                  /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
+                  /sysroot/run/?*) echo "''${target#/sysroot}" ;;
+                  /run/systemd/*) ;;
+                  /run/?*) echo "$target" ;;
+                esac
+              done < /proc/mounts | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
+            '';
+          };
+
+          system.activationScripts.selinux = {
+            # After everything that writes to /etc.
+            deps = [
+              "etc"
+              "users"
+              "groups"
+              "specialfs"
+            ];
+            text = ''
+              if [ -e /sys/fs/selinux/enforce ]; then
+                # Live switch. Load the new policy first so that its types are known,
+                # then fix up what activation wrote and label the new closure. The
+                # store is mounted read-only here, so work in a private mount
+                # namespace like the Nix daemon does.
+                ${pkgs.policycoreutils}/bin/load_policy || echo "SELinux: loading the new policy failed" >&2
+                # A reload keeps the running boolean values; make them what this
+                # generation declares.
+                ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
+                ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
+                # a home directory activation has just created (not its contents)
+                ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
+                ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+              fi
+            '';
+          };
+        }
+      ]
+    ))
   ];
 }

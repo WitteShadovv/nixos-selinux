@@ -281,9 +281,7 @@ let
         active=$out/var/lib/selinux/${name}/active
         ${lib.optionalString (booleans != { }) ''
           cat > $active/booleans.local <<'EOF'
-          ${lib.concatStringsSep "\n" (
-            lib.mapAttrsToList (n: v: "${n}=${if v then "1" else "0"}") booleans
-          )}
+          ${lib.concatStringsSep "\n" (lib.mapAttrsToList (n: v: "${n}=${if v then "1" else "0"}") booleans)}
           EOF
           sed -i 's/^ *//' $active/booleans.local
         ''}

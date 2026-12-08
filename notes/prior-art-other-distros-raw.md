@@ -2050,4 +2050,3 @@ Each item: what to borrow, where it is proven, and the caveat. Unless marked oth
   (lore.kernel.org returned a bot challenge); behaviour verified from current source only.
 - QEMU 9p xattr semantics per `security_model`; OE `pseudo` xattr capture; openSUSE
   `selinux-policy` RPM scriptlets (whether a policy update schedules a relabel). Not fetched.
-

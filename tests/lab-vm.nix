@@ -3,8 +3,15 @@
 # 9p mount of the host store, because labels have to be written to the store.
 { lib, pkgs, ... }:
 {
-  security.selinux.enable = true;
-  security.selinux.logins.bob = "user_u";
+  security = {
+    selinux.enable = true;
+    selinux.logins.bob = "user_u";
+
+    # Complete denial logs: audit=1 makes the kernel hold early records until
+    # auditd is up instead of pushing them through rate-limited printk.
+    audit.enable = true;
+    auditd.enable = true;
+  };
 
   virtualisation = {
     mountHostNixStore = false;
@@ -27,11 +34,6 @@
       ${pkgs.nix}/bin/nix-store --load-db < /nix-path-registration && rm /nix-path-registration
     fi
   '';
-
-  # Complete denial logs: audit=1 makes the kernel hold early records until
-  # auditd is up instead of pushing them through rate-limited printk.
-  security.audit.enable = true;
-  security.auditd.enable = true;
   boot.kernelParams = [ "audit_backlog_limit=65536" ];
 
   environment.systemPackages = [

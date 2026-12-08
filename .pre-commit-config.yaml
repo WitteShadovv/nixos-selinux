@@ -1,0 +1,123 @@
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
+
+exclude: flake\.lock$
+
+repos:
+  # General file checks (changed files only)
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      # Results are verbatim captures of logs and terminals: never rewritten.
+      - id: trailing-whitespace
+        exclude: ^experiments/results/
+      - id: end-of-file-fixer
+        exclude: ^experiments/results/
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-added-large-files
+        args: ["--maxkb=1000"]
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-symlinks
+
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        exclude: (\.lock$|^experiments/results/)
+        additional_dependencies: ["pyyaml", "gibberish-detector"]
+
+  # The tools come from the dev shell (`nix develop`, or direnv).
+  - repo: local
+    hooks:
+      - id: nixfmt
+        name: nixfmt
+        entry: nixfmt
+        language: system
+        files: \.nix$
+
+      - id: deadnix
+        name: deadnix
+        entry: deadnix
+        language: system
+        files: \.nix$
+        args: [--fail]
+
+      - id: statix
+        name: statix
+        entry: bash
+        language: system
+        files: \.nix$
+        args:
+          - -c
+          - 'for file in "$@"; do statix check "$file" || exit 1; done'
+          - --
+
+      - id: nix-store-check
+        name: no hard-coded store paths in Nix files
+        entry: bash
+        language: system
+        files: \.nix$
+        args:
+          - -c
+          - 'for file in "$@"; do if grep -qE "/nix/store/[0-9a-z]{32}-" "$file"; then echo "Hard-coded store path in $file"; exit 1; fi; done'
+          - --
+
+      - id: ruff
+        name: ruff check
+        entry: ruff check
+        language: system
+        types: [python]
+
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format
+        language: system
+        types: [python]
+
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        types: [shell]
+        exclude: ^\.envrc$ # direnv's stdlib, not a script
+        args: [-e, SC1091]
+
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+
+      - id: zizmor
+        name: zizmor (GitHub Actions security)
+        entry: zizmor --offline
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+
+      # Push gate: every linter over the whole tree, and the module evaluates.
+      - id: just-check
+        name: just check
+        entry: just check
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: commit-msg
+        name: Conventional Commits
+        entry: bash
+        language: system
+        stages: [commit-msg]
+        args:
+          - -c
+          - |
+            IFS= read -r msg < "$1"
+            if ! echo "$msg" | grep -qE '^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\(.+\))?!?: .+$'; then
+              echo "Expected: <type>[(scope)]: <description>"
+              echo "Types: feat fix docs style refactor perf test build ci chore revert"
+              echo "Example: fix(module): label /run/wrappers before activation"
+              exit 1
+            fi
+          - --

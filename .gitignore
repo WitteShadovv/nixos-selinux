@@ -7,3 +7,6 @@ __pycache__/
 /.lab/
 /prototype/hetzner-key.pub
 /experiments/bench/flake.lock
+
+# direnv
+/.direnv/

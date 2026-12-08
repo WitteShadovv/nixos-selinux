@@ -39,6 +39,7 @@ wait_up() {
 
 # What is checked after each step: the daemons' programs, the user's copies of
 # them, inode sharing, labels, domains.
+# shellcheck disable=SC2016 # expanded on the target, not here
 check='
 prog() { systemctl show -p ExecStart "$1" | grep -o "/nix/store/[^ ;]*" | head -1; }
 G=$(ls /nix/store/*-libselinux-*-bin/bin/getfilecon 2>/dev/null | head -1)

@@ -18,7 +18,7 @@ nop() { :; }
 
 closure=$(nix-store -qR /run/current-system)
 walk() { find /nix/store/ -type f | wc -l; }
-readall() { tar cf - $closure | wc -c; }
+readall() { tar cf - "$closure" | wc -c; }
 execs() { for _ in $(seq 2000); do $sw/true; done; }
 lsloop() { for _ in $(seq 200); do $sw/ls -l /run/current-system/sw/bin/ > /dev/null; done; }
 add() { local d; d=$(mktemp -d); for i in $(seq 2000); do echo "$RANDOM $i $(date +%s%N)" > "$d/f$i"; done; nix-store --add "$d"; rm -rf "$d"; }
