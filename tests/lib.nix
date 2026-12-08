@@ -93,11 +93,26 @@ rec {
 
   # What every desktop test adds to the test system: what a desktop session
   # pulls in, printing (a PDF queue: Fedora's policy has a domain for the
-  # cups-pdf backend) and Bluetooth (bluetoothd; the controller is the kernel's
-  # virtual one, created by the test through /dev/vhci).
+  # cups-pdf backend) and Bluetooth (bluetoothd; the controller is emulated by
+  # bluez' btvirt through the kernel's /dev/vhci).
   desktopCommon =
-    { lib, ... }:
+    { lib, pkgs, ... }:
+    let
+      # bluez' controller emulator (emulator/btvirt), which nixpkgs does not
+      # build: a virtual controller that answers like a real one, through the
+      # kernel's /dev/vhci. Only the test uses it; bluetoothd is the system's.
+      btvirt =
+        (pkgs.bluez.overrideAttrs (old: {
+          pname = "bluez-btvirt";
+          configureFlags = (old.configureFlags or [ ]) ++ [ "--enable-testing" ];
+          doCheck = false;
+          postInstall = (old.postInstall or "") + ''
+            install -Dm755 emulator/btvirt $test/bin/btvirt
+          '';
+        })).test;
+    in
     {
+      environment.systemPackages = [ btvirt ];
       services = {
         displayManager.autoLogin = {
           enable = true;
@@ -163,5 +178,7 @@ rec {
         };
         desktopManager.plasma6.enable = true;
       };
+      # part of Fedora KDE; NixOS' GNOME module enables it, the Plasma one does not
+      networking.networkmanager.enable = true;
     };
 }

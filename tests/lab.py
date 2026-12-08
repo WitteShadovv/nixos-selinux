@@ -603,8 +603,11 @@ def desktop_checks():
     with subtest("apps start, in the session's domain"):
         for proc, launch in apps.items():
             machine.succeed(as_alice(launch) + " >/dev/null 2>&1 &")
-            machine.wait_until_succeeds(f"pgrep -u alice -f {proc}", timeout=600)
-            pid = machine.succeed(f"pgrep -u alice -f {proc} | head -1").strip()
+            # by process name (nixpkgs' wrappers: .konsole-wrapped; the kernel keeps
+            # 15 characters), not command line, which the launching su also matches
+            name = f"pgrep -u alice '^\\.?{proc[:13]}'"
+            machine.wait_until_succeeds(name, timeout=600)
+            pid = machine.succeed(f"{name} | head -1").strip()
             ctx = context_of(pid)
             assert ":unconfined_t:" in ctx, f"{proc} runs as {ctx}"
         # what a session asks the system for (each starts its service)
@@ -620,11 +623,9 @@ def desktop_checks():
         wait_unit_context("cups.service", "cupsd_t")
 
     with subtest("Bluetooth: bluetoothd sees a (virtual) controller"):
-        # opening /dev/vhci creates a controller for as long as it stays open
-        machine.succeed(
-            "bash -c 'exec 3<>/dev/vhci; printf \"\\xff\\x00\" >&3; exec sleep infinity'"
-            " >/dev/null 2>&1 &"
-        )
+        # an emulated controller (bluez' btvirt, through /dev/vhci) that answers
+        # the kernel's commands as a real one would
+        machine.succeed("btvirt -l >/dev/null 2>&1 &")
         machine.wait_until_succeeds("test -e /sys/class/bluetooth/hci0", timeout=60)
         machine.succeed("systemctl start bluetooth.service")
         wait_unit_context("bluetooth.service", "bluetooth_t")
