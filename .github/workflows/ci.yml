@@ -7,10 +7,17 @@ on:
   pull_request: # pull requests from forks
   workflow_dispatch:
   schedule:
-    - cron: "17 4 * * 1" # weekly: catch nixpkgs changes that break the module
+    # daily: catch nixpkgs changes that break the module, and fill the binary cache
+    # for the nixpkgs revisions users have just updated to
+    - cron: "17 4 * * *"
 
 permissions:
   contents: read
+
+# a newer push to the same branch replaces a run still in progress
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
   lint:
@@ -23,16 +30,18 @@ jobs:
       - name: Linters (nixfmt, deadnix, statix, ruff, shellcheck, actionlint)
         run: nix develop --command just lint
 
-  build:
+  # x86_64 and aarch64 are separate jobs, so that the x86_64 VM tests need not wait
+  # for the aarch64 kernel to compile
+  build-x86_64:
     strategy:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     env:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -53,23 +62,30 @@ jobs:
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
             ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy"
 
-  vm-tests:
-    needs: build
+  build-aarch64:
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        runner: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+    steps: *build-steps
+
+  vm-tests-x86_64:
+    needs: build-x86_64
     strategy:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
         test: [enforcing, enforcing-system-trust, desktop, desktop-plasma]
         runner: [ubuntu-24.04]
-        include:
-          # aarch64: boots the same enforcing test, if the runner has KVM
-          - { nixpkgs: unstable, test: enforcing, runner: ubuntu-24.04-arm }
-          - { nixpkgs: "26.11", test: enforcing, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     env:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
       TEST: ${{ matrix.test }}
-    steps:
+    steps: &vm-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -99,3 +115,17 @@ jobs:
           [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST"
+
+  vm-tests-aarch64:
+    needs: build-aarch64
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        test: [enforcing] # boots if the runner has KVM
+        runner: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+      TEST: ${{ matrix.test }}
+    steps: *vm-steps
