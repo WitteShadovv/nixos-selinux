@@ -882,6 +882,16 @@ in
           }) userLogins;
 
           security.lsm = [ "selinux" ];
+          # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
+          # defconfig leaves it out, and nixpkgs does not add it. Without it the
+          # kernel ignores lsm=selinux and the system runs without SELinux.
+          boot.kernelPatches = lib.optional (!pkgs.stdenv.hostPlatform.isx86) {
+            name = "selinux";
+            patch = null;
+            structuredExtraConfig = {
+              SECURITY_SELINUX = lib.kernel.yes;
+            };
+          };
 
           # Denials in /var/log/audit/audit.log (ausearch, audit2allow), as on Fedora;
           # without auditd they only reach the kernel log, rate-limited.
@@ -1013,19 +1023,18 @@ in
             }
           ];
 
-          # The wrapper directory is a tmpfs that systemd mounts after the policy is
-          # loaded; without a context its root is tmpfs_t and every wrapper created
-          # in it inherits that. `rootcontext=` gives it the type the file contexts
-          # name for /run/wrappers when it is mounted. (In nixpkgs: one more entry
-          # in the options of the mount in security/wrappers.)
-          systemd.packages = [
-            (pkgs.writeTextDir "etc/systemd/system/run-wrappers.mount.d/selinux.conf" ''
-              [Mount]
-              Options=nodev,mode=755,size=${config.security.wrapperDirSize},rootcontext=system_u:object_r:${storeType}:s0
-            '')
-          ];
         }
         {
+
+          # The wrapper directory is a tmpfs that systemd mounts after the policy is
+          # loaded; without a context its root is tmpfs_t and every wrapper created
+          # in it inherits that. Label it before the wrappers are created. Not with
+          # `rootcontext=` on the mount: a kernel without SELinux (selinux=0, or one
+          # built without it) refuses that option, and then there are no wrappers,
+          # no sudo and no PAM logins (seen on aarch64, results 28).
+          systemd.services.suid-sgid-wrappers.preStart = lib.mkBefore ''
+            ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true
+          '';
 
           # openresolv keeps its state below /run/resolvconf; have it exist (and be
           # labelled by tmpfiles) before the first client creates it with a generic type.

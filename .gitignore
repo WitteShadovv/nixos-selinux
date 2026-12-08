@@ -10,3 +10,5 @@ __pycache__/
 
 # direnv
 /.direnv/
+/experiments/user-flake/root-key.pub
+/experiments/user-flake/flake.lock
