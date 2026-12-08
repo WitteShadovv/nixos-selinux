@@ -917,7 +917,18 @@ in
             # NixOS keeps CUPS' configuration in /var/lib/cups; /etc/cups is a
             # symlink to it. Without the alias cupsd (cupsd_t) may not write its
             # own configuration and fails to start.
-            pathAliases."/var/lib/cups" = "/etc/cups";
+            pathAliases = {
+              "/var/lib/cups" = "/etc/cups";
+            }
+            # cups-pdf's output and spool: /var/spool/cups-pdf-<instance> on NixOS,
+            # /var/spool/cups-pdf on Fedora, where the package ships it (an alias
+            # also creates the directory at boot); cups_pdf_t may not create it
+            # in /var/spool itself
+            // lib.optionalAttrs config.services.printing.cups-pdf.enable (
+              lib.mapAttrs' (name: _: lib.nameValuePair "/var/spool/cups-pdf-${name}" "/var/spool/cups-pdf") (
+                lib.filterAttrs (_: i: i.enable) config.services.printing.cups-pdf.instances
+              )
+            );
             # cups.service's preStart (init_t) deletes and recreates these on
             # every start, so they need their labels before cupsd runs.
             relabelBeforeStart.cups = [
@@ -925,6 +936,18 @@ in
               "/var/spool/cups"
               "/var/cache/cups"
             ];
+            # NixOS' cups-pdf driver is a shell script at lib/cups/backend/cups-pdf
+            # that runs the setuid wrapper, which runs the real backend. Labelled
+            # by its path, the script would already enter cups_pdf_t, and the real
+            # backend could then not be run from within it. The script is a
+            # launcher; cupsd entering cups_pdf_t at the real backend is what
+            # happens on Fedora.
+            fhsEquivalents = lib.optionals config.services.printing.cups-pdf.enable (
+              map (driver: {
+                path = "${driver}/lib/cups/backend/cups-pdf";
+                fhs = "/usr/libexec/cups-pdf-launcher";
+              }) (lib.filter (d: lib.hasSuffix "-wrapped" (d.name or "")) config.services.printing.drivers)
+            );
           };
         })
         {

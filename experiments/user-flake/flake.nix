@@ -64,6 +64,14 @@
         arm = arm { };
         # the next generation, for `nixos-rebuild switch`: one more confined daemon
         arm-gen2 = arm gen2;
+        # printing to a PDF queue (cups-pdf), as the desktop VM tests do
+        arm-print = arm {
+          imports = [ gen2 ];
+          services.printing = {
+            enable = true;
+            cups-pdf.enable = true;
+          };
+        };
       };
 
       deploy.nodes.arm = {
