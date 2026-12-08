@@ -1,6 +1,16 @@
 {
   description = "SELinux for NixOS: Fedora's targeted policy, unmodified, with labels computed at build time";
 
+  # The binary cache CI fills (systemd, PAM, OpenSSH, coreutils with SELinux, the
+  # aarch64 kernel). Used for builds of this flake itself; machines that import the
+  # module set it in nix.settings (README).
+  nixConfig = {
+    extra-substituters = [ "https://nixos-selinux.cachix.org" ];
+    extra-trusted-public-keys = [
+      "nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA="
+    ];
+  };
+
   inputs = {
     # Tested against nixos-unstable and nixos-26.11 (CI overrides this input).
     # In your flake: inputs.nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";

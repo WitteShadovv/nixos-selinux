@@ -32,6 +32,26 @@ In your flake:
 }
 ```
 
+systemd, PAM, OpenSSH and coreutils are rebuilt with SELinux support (and, on aarch64, the
+kernel). CI builds them for nixos-unstable and nixos-26.11 and pushes them to a binary
+cache; to use it, add to your configuration:
+
+```nix
+nix.settings = {
+  extra-substituters = [ "https://nixos-selinux.cachix.org" ];
+  extra-trusted-public-keys = [
+    "nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA="
+  ];
+};
+```
+
+The setting takes effect after the first rebuild; for that one, pass it on the command
+line: `sudo nixos-rebuild boot --option extra-substituters https://nixos-selinux.cachix.org
+--option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=`.
+The cache has what CI built for the nixpkgs revisions it tested; with a different
+nixpkgs revision (yours, followed) your machine compiles them itself (systemd: 10-30
+minutes; the aarch64 kernel: about an hour).
+
 Then `nixos-rebuild boot` and reboot (the kernel needs SELinux enabled at boot). The first
 boot labels the file systems once (about 20 s for 150,000 files).
 
@@ -53,11 +73,10 @@ module or a known gap (below).
 the entry and add `enforcing=0` to the kernel command line (permissive for this boot),
 or boot the previous generation. Then `ausearch -m avc -ts boot` shows what was denied.
 
-Supported: NixOS 26.11 and unstable on x86_64-linux, where the VM tests run (a server
-system, two store-trust settings, a GNOME desktop). aarch64-linux evaluates but has not
-been booted yet. systemd, PAM, OpenSSH and coreutils
-are rebuilt with SELinux support; until there is a binary cache for them, the first build
-compiles systemd (10-30 minutes). auditd is switched on, as on Fedora. To go back, boot
+Supported: NixOS 26.11 and unstable on x86_64-linux and aarch64-linux. CI runs the VM
+tests (a server system, two store-trust settings, GNOME and KDE Plasma desktops with
+printing and Bluetooth); aarch64 has also been installed on real hardware and deployed
+to with deploy-rs and colmena. auditd is switched on, as on Fedora. To go back, boot
 an older generation; turning SELinux on again later relabels what changed meanwhile.
 
 The options you are most likely to need (all under `security.selinux`):
