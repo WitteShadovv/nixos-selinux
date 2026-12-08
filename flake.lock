@@ -3,35 +3,35 @@
     "container-selinux": {
       "flake": false,
       "locked": {
-        "lastModified": 1788896034,
-        "narHash": "sha256-qs1sYGOwy3G2WXhFlpN/+e08b4dUn1nSGRC6vcA4u4I=",
+        "lastModified": 1788891386,
+        "narHash": "sha256-TN1mRYGYYLLTroZnNkoJvbvUnCB60BZOD+XV6yF5Fyc=",
         "owner": "containers",
         "repo": "container-selinux",
-        "rev": "464dd1655eb2488b3408fc60e160a2148aeabb16",
+        "rev": "4ac019955c8885496ffbd978520c905434d4273e",
         "type": "github"
       },
       "original": {
         "owner": "containers",
+        "ref": "v2.251.0",
         "repo": "container-selinux",
-        "type": "github",
-        "ref": "main"
+        "type": "github"
       }
     },
     "fedora-selinux-policy": {
       "flake": false,
       "locked": {
-        "lastModified": 1796409902,
-        "narHash": "sha256-reR4/LjXdpPwPfSdrdHh+ADxOHPoasPESkpGpudQMiM=",
+        "lastModified": 1796135904,
+        "narHash": "sha256-EE1DTWKtXQS+h0ZISWpcwtpEaB1x8chDkia8iCkPS5E=",
         "owner": "fedora-selinux",
         "repo": "selinux-policy",
-        "rev": "2f55041dfeda22498d1696510de1ac60eb4fb9a1",
+        "rev": "db5fef6de040f4f2ce798b1ac9d1ac20a7f6d290",
         "type": "github"
       },
       "original": {
         "owner": "fedora-selinux",
+        "ref": "v45.27",
         "repo": "selinux-policy",
-        "type": "github",
-        "ref": "rawhide"
+        "type": "github"
       }
     },
     "nixpkgs": {

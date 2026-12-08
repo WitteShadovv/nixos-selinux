@@ -16,15 +16,21 @@
     # In your flake: inputs.nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # Fedora's policy, built unmodified. The lock file pins the commit;
-    # Dependabot proposes newer ones monthly and CI boots them first.
+    # Fedora's policy, built unmodified: a release tag, a version Fedora built
+    # and shipped to rawhide. A weekly workflow (policy-update.yml) moves it to
+    # the newest tag that is a week old, runs all of CI on that, and merges it
+    # if everything passed. The rawhide line, not the branch of the newest
+    # released Fedora: NixOS ships newer userland than that (f44 lacks, for
+    # example, the type kbd's memfd keymaps need), and every such gap would be
+    # a rule to backport and maintain here.
     fedora-selinux-policy = {
-      url = "github:fedora-selinux/selinux-policy/rawhide";
+      url = "github:fedora-selinux/selinux-policy/v45.27";
       flake = false;
     };
-    # Fedora's policy uses interfaces from container-selinux (Source4 of its spec).
+    # Fedora's policy uses interfaces from container-selinux (Source4 of its
+    # spec); a release, not the development branch.
     container-selinux = {
-      url = "github:containers/container-selinux/main";
+      url = "github:containers/container-selinux/v2.251.0";
       flake = false;
     };
   };
@@ -89,6 +95,40 @@
         {
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
+          # The build-time domain check fails the build when a service would
+          # run outside the domain upstream has for it. libvirt-guests is one
+          # the check reports and the module accepts (Fedora runs that script
+          # unconfined as well); without that exception the build must fail.
+          domain-check =
+            let
+              strict = (minimal system).extendModules {
+                modules = [
+                  {
+                    virtualisation.libvirtd.enable = true;
+                    security.selinux.checks.ignoreUnits = lib.mkForce [ ];
+                  }
+                ];
+              };
+              failed = pkgs.testers.testBuildFailure strict.config.security.selinux.domainReport;
+            in
+            pkgs.runCommand "selinux-domain-check" { } ''
+              grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
+              grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
+              touch $out
+            '';
+          # Assertions that must stop an evaluation: SELinux next to AppArmor
+          # (only one of them would run), and a policy type that is not built.
+          assertions =
+            let
+              fails =
+                extra:
+                !(builtins.tryEval
+                  ((minimal system).extendModules { modules = [ extra ]; }).config.system.build.toplevel.drvPath
+                ).success;
+            in
+            assert fails { security.apparmor.enable = true; };
+            assert fails { security.selinux.type = "mls"; };
+            pkgs.runCommand "selinux-assertions" { } "touch $out";
           # Boot enforcing and check what the notes claim (tests/lab.py):
           # daemons in their domains, confined users, switch and rollback,
           # the store optimiser attack, no unexpected denials.

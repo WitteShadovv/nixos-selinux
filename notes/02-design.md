@@ -277,9 +277,14 @@ manifest (tested: 12 labels reset, 3 set, 2 s).
 `nixos-rebuild` starts `<new system>/bin/switch-to-configuration` as a transient unit
 (`systemd-run`). With one tier that works as it is (tested with the exact command line of
 nixos-rebuild-ng). With two tiers PID 1 does not execute it: the program is a file of a
-system that has never been activated. It has to be started through a launcher that is
-installed software, `systemd-run ... env <path>` (tested); until nixos-rebuild does that
-the module sets `NIXOS_REBUILD_NO_SYSTEMD_RUN=1`, which makes it run the program itself.
+system that has never been activated. The unit always has the same name
+(`nixos-rebuild-switch-to-configuration`), and systemd applies drop-ins to transient units
+too: the module's drop-in runs `selinux-pre-switch` first, which reads the unit's
+`ExecStart=`, and labels that system's closure with its own manifest and the running
+system's labeller, which is what its activation would do a moment later. Only who may
+start units gets there, the same who may activate a system. (An earlier version set
+`NIXOS_REBUILD_NO_SYSTEMD_RUN=1` instead; nixos-rebuild reads that where it runs, so sudo
+and `--target-host` lost it.)
 
 ### 3.7 The NixOS add-on policy, in full
 
@@ -389,9 +394,17 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 
 - systemd `withSelinux` (already in the binary cache), linux-pam `withSelinux`, openssh
   `withSelinux`, each through its NixOS package option, so nothing else is rebuilt;
-- still missing in the prototype: SELinux-enabled coreutils/procps in the system path
-  (`ls -Z`, `id -Z`, `ps -Z`; both evaluate with the right overrides, neither was built),
-  dbus-broker with SELinux, `shadow` and `util-linux` flags.
+- the D-Bus buses with SELinux (dbus-broker `-Dselinux=true -Daudit=true`, dbus
+  `-Dselinux=enabled`, through `services.dbus.brokerPackage`/`dbusPackage`): without it
+  the policy's `dbus` class (acquire_svc, send_msg) is never checked, so a good part of
+  what the targeted policy controls on Fedora does not happen; and sudo with
+  `--with-selinux` (`security.sudo.package`), so that a confined administrator's sudo
+  changes role (`Defaults:<user> role=sysadm_r, type=sysadm_t`, as Fedora documents);
+- still missing: SELinux-enabled coreutils/procps in the system path (`ls -Z`, `id -Z`,
+  `ps -Z`; both evaluate with the right overrides, neither was built), `shadow` and
+  `util-linux` flags (login contexts come from pam_selinux either way), and a cron that
+  sets a job's context (vixie cron cannot: a user's crontab runs as system_cronjob_t; the
+  module warns when cron is enabled).
 
 ### 3.11 Build-time check: which domain each service will run in
 
@@ -460,9 +473,11 @@ and nothing is logged).
 
 **What is enforced.** Whatever Fedora's targeted policy enforces for a service it knows,
 with the same domains and the same rules, **provided the service's program got its
-upstream label**. When NixOS installs it somewhere neither the path lookup nor an
-equivalence covers, the service runs unconfined, silently. The build-time check (3.11)
-finds many such cases, not all: of the service matrix, rabbitmq, tomcat and haproxy run
+upstream label** and the userland that asks the policy is there: the D-Bus buses (who may
+own or message which service) and sudo (role changes) are built with SELinux by the
+module; vixie cron, shadow and util-linux are not (3.10). When NixOS installs it somewhere neither the path lookup nor an
+equivalence covers, the service runs unconfined. The build-time check (3.11) fails the
+build on such cases by default (`checks.domains = "error"`), but finds many, not all: of the service matrix, rabbitmq, tomcat and haproxy run
 unconfined although Fedora confines them (section 8).
 
 **Forgery.** A user who can build store paths cannot obtain a privileged type by
@@ -488,8 +503,13 @@ with no error anywhere (`experiments/results/12-*`: nginx). The labeller now ent
 special file into `.links` itself, so the copy becomes a link to the program; the
 automated test mounts the attack and checks that inode, label and domain are unchanged.
 This leans on the layout of `.links`, an internal of Nix, verified here against
-`nix-hash` and against `nix-store --verify --check-contents`. The fix at the right place
-is in Nix (`upstream-proposals/`).
+`nix-hash` and against `nix-store --verify --check-contents`; a Nix that changed it would
+leave the canonical entries unused (the labels stay right, the protection against the
+copy goes). There is no lock between the labeller and the optimiser: `nix-optimise.service`
+is followed by a relabel of the running system, but `auto-optimise-store` links during
+builds, where nothing can be locked, so a race there lasts until labels are next applied
+(boot, switch, `selinux-relabel-store`). The fix at the right place is in Nix
+(`upstream-proposals/`).
 
 **What user-built store content can do.** With one tier it is born `bin_t`, like software
 an administrator installed. A confined daemon made to execute a path of the attacker's
@@ -499,7 +519,10 @@ script that a user added to the store (`COPY ... FROM PROGRAM`) runs it, in
 `postgresql_t`. With two tiers the same statement is refused, while a program of the
 system runs; that is also tested. The price of two tiers: activation relabels the new
 paths of a closure (and hashes them once unless `auto-optimise-store` already has), and
-`nixos-rebuild` needs the launcher of 3.6.
+PID 1 does not execute a never-activated system's `switch-to-configuration`: the module's
+drop-in for nixos-rebuild's transient unit labels the new closure first
+(`selinux-pre-switch`, with the running system's labeller), so `nixos-rebuild` works
+unchanged, locally, through sudo and with `--target-host`.
 
 **Executing and mapping `bin_t`.** The add-on lets every domain execute and `mmap` with
 `PROT_EXEC` any `bin_t` file, because uniform labelling gives libraries that type (on
@@ -607,12 +630,17 @@ host: top-level check of 580 store paths 2-6 ms; steady-state manifest check ~0.
 
 Known defects and limits of the prototype:
 
-- **Two tiers and nixos-rebuild**: needs the launcher (3.6); the prototype sets an
-  environment variable instead.
 - **Two tiers and confined users' cron jobs**: `cronjob_t` may not execute `nix_store_t`.
 - `systemd-run --pipe` from a service's shell (as opposed to a login session) fails:
   PID 1 will not take over that shell's descriptors. Seen only with the test driver.
-- The applier is single-threaded Python.
+- The applier is single-threaded Python. Python stays the language of the tools
+  (decided 2026-12-08, after a neutral comparison): the two that analyse the policy need
+  setools, which has no Rust counterpart; compute-labels runs only at build time, next
+  to setools anyway; the applier costs about 0.1 s per boot, and NixOS systems carry
+  python3 already (nixos-rebuild-ng). A Rust applier (as with switch-to-configuration-ng)
+  becomes worth it if systems without Python are to be supported, or if the first
+  labelling of a large store (millions of files, two tiers with canonical links) is
+  measured to be too slow.
 - Login mappings need static uids.
 
 Not tested at all:
@@ -620,10 +648,11 @@ Not tested at all:
 - **Bare metal**, and stores with millions of files (first-boot labelling scales with
   file count; with two tiers also with bytes). Real machines were tested, but cloud VMs
   (Hetzner, log §24, §26).
-- **Desktops other than GNOME**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
+- **Desktops other than GNOME and Plasma**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
   ran enforcing with no denials observed (log §23, §24); the raw log of that run was not
   kept, so the repository has only the permissive run's log (results `18`) and a summary.
-  KDE, Flatpak and a browser were not run.
+  KDE Plasma has since been tested the same way in CI, and Flatpak on aarch64 (log §29);
+  a browser was not run.
 - **Services Fedora confines that run unconfined here**: rabbitmq, tomcat and haproxy in
   the service matrix (their programs are installed where neither the label lookup nor
   the name lookup finds them). The checker reports them (results `23`), but only

@@ -45,6 +45,14 @@
         uid = 1001;
         initialPassword = "bob";
       };
+
+      # A confined administrator (SELinux staff_u): sudo changes the role.
+      carol = {
+        isNormalUser = true;
+        uid = 1002;
+        initialPassword = "carol";
+        extraGroups = [ "wheel" ];
+      };
     };
   };
 

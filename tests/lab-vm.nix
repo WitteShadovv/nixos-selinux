@@ -5,7 +5,10 @@
 {
   security = {
     selinux.enable = true;
-    selinux.logins.bob = "user_u";
+    selinux.logins = {
+      bob = "user_u";
+      carol = "staff_u";
+    };
 
     # Complete denial logs: audit=1 makes the kernel hold early records until
     # auditd is up instead of pushing them through rate-limited printk.

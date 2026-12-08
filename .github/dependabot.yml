@@ -2,9 +2,9 @@
 # after a release so a broken release has time to be pulled. Merging is manual:
 # CI boots the result first.
 #   - the GitHub Actions in the workflows (pinned by commit)
-#   - flake.lock (nixpkgs; the Fedora policy is pinned by commit in flake.nix
-#     and bumped by hand, since a new policy needs the VM tests and a look at
-#     what changed)
+#   - flake.lock (nixpkgs and container-selinux; the Fedora policy follows
+#     Fedora's release tags through policy-update.yml, which merges by itself
+#     once all of CI passed)
 #   - .pre-commit-config.yaml (the hook revisions)
 version: 2
 updates:

@@ -153,8 +153,9 @@ def denials(exclude, exclude_pairs=()):
 
 # dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Everything
 # else is excluded only for the files the test provokes denials with: bob
-# writing to the probe file, and (two tiers) PostgreSQL and PID 1 refusing to
-# run the program a user built, and PID 1 refusing to start the
+# writing to the probe file, bob messaging systemd-importd, and (two tiers)
+# PostgreSQL and PID 1 refusing to run the program a user built, and PID 1
+# refusing to start the
 # switch-to-configuration of a generation never activated (the switch subtest
 # asserts that refusal; the process is named "(switch-to-con)" at that point).
 # Any other denial of these domains fails the test.
@@ -167,6 +168,9 @@ KNOWN = dict(
         ("postgresql_t", "nix_store_t", USER_TOOL),
         ("init_t", "nix_store_t", USER_TOOL),
         ("init_t", "nix_store_t", "(switch-to-con)"),
+        # bob's D-Bus message the D-Bus subtest provokes (the bus reports it
+        # without the destination's name)
+        ("user_t", "systemd_importd_t", "dbus-broker"),
     ],
 )
 
@@ -250,7 +254,7 @@ def checks():
         machine.succeed(
             "mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519"
             " && cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys"
-            " && for u in alice bob; do mkdir -p /home/$u/.ssh"
+            " && for u in alice bob carol; do mkdir -p /home/$u/.ssh"
             " && cp /root/.ssh/id_ed25519.pub /home/$u/.ssh/authorized_keys"
             " && chown -R $u:users /home/$u/.ssh && chmod 700 /home/$u/.ssh; done"
         )
@@ -281,8 +285,11 @@ def checks():
         )
         assert out.strip() == "piped", out
 
-    with subtest("a setuid wrapper reaches the confined program across the nosuid store"):
-        assert "nosuid" in machine.succeed("findmnt -no OPTIONS /nix/store")
+    with subtest("a setuid wrapper reaches the confined program"):
+        # The store is mounted without nosuid (store.allowSuidMount, the
+        # default), so the transition needs no nosuid_transition rule, which
+        # would hold for every other nosuid mount too.
+        assert "nosuid" not in machine.succeed("findmnt -no OPTIONS /nix/store")
         # Keep a session open in which passwd waits for input, and look at it from
         # outside (the process goes away with its session).
         machine.succeed(f"({SSH} alice@localhost 'sleep 60 | passwd' >/dev/null 2>&1 &) ; sleep 10")
@@ -333,6 +340,40 @@ def checks():
         machine.succeed(f"{SSH} bob@localhost 'systemctl --user show-environment >/dev/null'")
         status, out = machine.execute(f"{SSH} bob@localhost 'busctl --user list 2>&1 | tail -3'")
         print(f"bob: busctl --user list -> {status}: {out}")
+
+    with subtest("a confined administrator's sudo changes the role"):
+        carol = machine.succeed(
+            f"{SSH} carol@localhost \"tr -d '\\0' < /proc/self/attr/current\""
+        ).strip()
+        assert carol.startswith("staff_u:staff_r:staff_t:"), carol
+        # sudo built with SELinux, and the module's Defaults:carol role/type
+        admin = machine.succeed(
+            f"{SSH} carol@localhost \"echo carol | sudo -S -p '' id -Z\""
+        ).strip()
+        assert admin.startswith("staff_u:sysadm_r:sysadm_t:"), admin
+        # ... which is an administrator: it may read what staff_t may not
+        machine.succeed(
+            f"{SSH} carol@localhost \"echo carol | sudo -S -p '' cat /etc/shadow >/dev/null\""
+        )
+
+    with subtest("the D-Bus bus asks the policy who may message whom"):
+        # systemd-importd: a system service whose domain the policy does not let
+        # user_t message (sesearch -A -s user_t -t systemd_importd_t -c dbus)
+        machine.succeed("systemctl start systemd-importd.service")
+        ping = (
+            "busctl --system call org.freedesktop.import1 /org/freedesktop/import1"
+            " org.freedesktop.DBus.Peer Ping"
+        )
+        # alice (unconfined): through the same bus configuration, allowed
+        machine.succeed(f"{SSH} alice@localhost '{ping}'")
+        out = machine.fail(f"{SSH} bob@localhost '{ping} 2>&1'")
+        assert "denied" in out.lower(), out
+        machine.wait_until_succeeds(
+            "grep 'avc:  denied  { send_msg }' /var/log/audit/audit.log"
+            " | grep 'scontext=user_u:user_r:user_t'"
+            " | grep -q 'tcontext=system_u:system_r:systemd_importd_t'",
+            timeout=30,
+        )
 
     with subtest("what a user builds: who may run it"):
         # a program that prints the context it runs in
@@ -442,15 +483,15 @@ def checks():
             " --wait --verbose --output=cat"
         )
         stc = "/run/current-system/specialisation/gen2/bin/switch-to-configuration test"
+        # With two tiers PID 1 does not execute a program of a system that has
+        # never been activated (bin/switch-to-configuration is a file of the
+        # new system itself); the module's drop-in for this unit labels the
+        # new system first (selinux-pre-switch). A transient unit of another
+        # name gets no such help.
         if TWO_TIER:
-            # ... which, with two tiers, does not execute a program of a system
-            # that has never been activated (bin/switch-to-configuration is a
-            # file of the new system itself). nixos-rebuild has to start it
-            # through a launcher that is installed software.
-            machine.fail(f"{rebuild} {stc}")
-            machine.succeed(f"{rebuild} /run/current-system/sw/bin/env {stc}")
-        else:
-            machine.succeed(f"{rebuild} {stc}")
+            other = rebuild.replace("--unit=nixos-rebuild-", "--unit=other-")
+            machine.fail(f"{other} {stc}")
+        machine.succeed(f"{rebuild} {stc}")
         assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("on")
         machine.wait_for_unit("postgresql.service")
@@ -541,6 +582,38 @@ def checks():
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
         print(log)
+
+    with subtest("a boot without SELinux is noticed even without the module's marker"):
+        # As if a generation from before SELinux was turned on were booted: no
+        # SELinux, and none of the module's units (the marker unit masked).
+        # What is written then has no label at all.
+        machine.shutdown()
+        os.environ["QEMU_KERNEL_PARAMS"] = "selinux=0 systemd.mask=selinux-autorelabel-mark.service"
+        try:
+            boot()
+        finally:
+            del os.environ["QEMU_KERNEL_PARAMS"]
+        machine.fail("selinuxenabled")
+        machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
+        machine.succeed("test ! -e /.autorelabel")
+        machine.succeed("journalctl --flush")
+        machine.shutdown()
+        boot()
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        log = machine.succeed("journalctl -b -o cat -u selinux-label -u selinux-relabel")
+        assert "ran without SELinux" in log, log
+        assert "relabelling all file systems" in log, log
+        assert label("/var/lib/rollback-probe/f") == "system_u:object_r:var_lib_t:s0", label(
+            "/var/lib/rollback-probe/f"
+        )
+        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        # and the boot after that is an ordinary one again
+        machine.shutdown()
+        boot()
+        log = machine.succeed("journalctl -b -o cat -u selinux-label -u selinux-relabel")
+        assert "relabelling all file systems" not in log, log
+        unexpected = denials(**KNOWN)
+        assert not unexpected, "\n".join(unexpected[:20])
 
 
 def desktop_checks():

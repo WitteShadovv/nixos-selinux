@@ -147,13 +147,15 @@ def read_manifest(path):
 
 
 def walk(top):
-    """Yield every path below top (not top itself), without following symlinks."""
+    """Yield every path below top (not top itself), without following symlinks.
+    A directory that is gone (the garbage collector got there first) is
+    skipped: what no longer exists needs no label."""
     stack = [top]
     while stack:
         d = stack.pop()
         try:
             it = os.scandir(d)
-        except NotADirectoryError:
+        except (NotADirectoryError, FileNotFoundError):
             continue
         with it:
             for e in it:
@@ -310,7 +312,10 @@ def main():
         stats["store_paths"] += 1
         is_trusted = two_tier and top in trusted
         want = untrusted if two_tier and not is_trusted else default
-        cur = getcon(top)
+        try:
+            cur = getcon(top)
+        except FileNotFoundError:
+            continue  # collected meanwhile
         raise_ = is_trusted and cur is not None and type_of(cur) == untrusted_type
         deep = is_trusted and args.deep
         if not (args.force or cur is None or raise_ or deep):
@@ -324,15 +329,18 @@ def main():
         for p in walk(top):
             if p in manifest:
                 continue
-            if register and is_trusted:
-                # With two tiers every regular file of a trusted path is made
-                # canonical, so that the optimiser can never swap it for an
-                # identical file of the other tier. (A file with more than one
-                # link has been through the optimiser already.)
-                st = os.lstat(p)
-                if stat.S_ISREG(st.st_mode) and st.st_size > 0 and st.st_nlink == 1:
-                    canonicalise(p, st)
-            c = getcon(p)
+            try:
+                if register and is_trusted:
+                    # With two tiers every regular file of a trusted path is made
+                    # canonical, so that the optimiser can never swap it for an
+                    # identical file of the other tier. (A file with more than one
+                    # link has been through the optimiser already.)
+                    st = os.lstat(p)
+                    if stat.S_ISREG(st.st_mode) and st.st_size > 0 and st.st_nlink == 1:
+                        canonicalise(p, st)
+                c = getcon(p)
+            except FileNotFoundError:
+                continue  # collected meanwhile
             # An entry of a trusted path can carry the untrusted label although
             # the path itself is done: it is a hard link to a file that an
             # untrusted path got labelled through.

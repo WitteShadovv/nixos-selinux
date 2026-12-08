@@ -2,10 +2,29 @@
 
 Switch SELinux on in NixOS the way other distributions have it: Fedora's targeted policy,
 unmodified, with the labels for the Nix store computed at build time. Daemons run in the
-domains Fedora gives them; no FUSE, no kernel patch, no policy to write.
+domains Fedora gives them, and the D-Bus buses ask the policy who may talk to whom; no
+FUSE, no kernel patch, no policy to write.
 
-> **Experimental.** Tested in VMs and on cloud machines, not yet on bare metal or by
-> many people over weeks. Try it on a machine you can reinstall, or in a VM first.
+> **Experimental.** Tested in VMs and on cloud machines (x86_64 and aarch64), not yet on
+> bare metal or by many people over weeks. Try it on a machine you can reinstall, or in a
+> VM first.
+
+What differs from Fedora by default, and why (details: `notes/02-design.md` §6):
+
+- **Every store path counts as installed software** (`store.trust = "everything"`): a
+  confined daemon may execute what any user builds into the store wherever Fedora lets it
+  execute programs from `/usr/bin`. `store.trust = "system"` limits that to the closure of
+  activated system generations, Fedora's boundary; it is tested in CI, but not yet the
+  default.
+- **Transitions under NoNewPrivileges are allowed everywhere** (`policy.nnpTransitions`),
+  because NixOS sets `NoNewPrivileges=` on far more units than the policy was written for.
+- **Desktop applications are not confined per application**, as on Fedora: with a
+  confined user (`logins`) they all share that user's domain.
+
+The policy is a Fedora release tag (Fedora's rawhide line, because NixOS ships newer
+software than the latest released Fedora). A weekly workflow moves it to the newest tag
+that is a week old, runs all of CI on it (builds, and the VM tests of a server, GNOME and
+Plasma) and merges it if everything passed; a failure leaves `main` alone.
 
 ## Quick start
 
@@ -74,10 +93,15 @@ the entry and add `enforcing=0` to the kernel command line (permissive for this 
 or boot the previous generation. Then `ausearch -m avc -ts boot` shows what was denied.
 
 Supported: NixOS 26.11 and unstable on x86_64-linux and aarch64-linux. CI runs the VM
-tests (a server system, two store-trust settings, GNOME and KDE Plasma desktops with
-printing and Bluetooth); aarch64 has also been installed on real hardware and deployed
-to with deploy-rs and colmena. auditd is switched on, as on Fedora. To go back, boot
-an older generation; turning SELinux on again later relabels what changed meanwhile.
+tests on x86_64 (a server system, two store-trust settings, GNOME and KDE Plasma desktops
+with printing and Bluetooth). On aarch64 CI only builds: GitHub's arm runners have no KVM.
+aarch64 was installed on a cloud machine instead (Hetzner) and deployed to with deploy-rs
+and colmena. auditd is switched on, as on Fedora.
+
+To go back, boot an older generation. The next boot with SELinux relabels everything if
+a boot in between ran without it: a generation with this module marks that itself, and
+for one from before SELinux was turned on the journal's record of that boot tells (with
+a persistent journal, the default).
 
 The options you are most likely to need (all under `security.selinux`):
 
@@ -88,7 +112,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
-| `checks.domains` | `"warn"` | at build time, warn (or `"error"`) about services that would run unconfined |
+| `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one) |
 
 Known gaps: some services Fedora confines still run unconfined here (rabbitmq, tomcat,
 haproxy; the build-time check names them); confined users who may use Nix can undo much
@@ -103,6 +127,12 @@ ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (or setenforce 1)
 ```
+
+`/etc/selinux` is part of the system generation and read-only, so the usual tools that
+change the installed policy do not work here: `setsebool -P`, `semanage` and
+`audit2allow -M` + `semodule -i`. Their NixOS equivalents: `security.selinux.booleans`,
+`security.selinux.logins`, `security.selinux.policy.extraRules` (policy text, e.g. from
+`audit2allow`; keep it to what you understand) and `security.selinux.policy.extraModules`.
 
 For a lasting workaround set `security.selinux.mode = "permissive"`: everything keeps
 working, and every denial is still logged. Please report what you see with the
@@ -140,8 +170,9 @@ policy unmodified**; daemons run in the domains Fedora gives them; the NixOS-spe
 policy for the base system is 12 rule statements, 8 lines giving the Nix daemon a domain of
 its own, and 15 file-context lines.
 
-Verified in NixOS VM tests, on GNOME, with podman, and on cloud VMs (Hetzner) with six
-different file system layouts; not yet on bare metal or by anyone else. Current status and what is
+Verified in NixOS VM tests, on GNOME and Plasma, with podman, and on cloud VMs (Hetzner,
+x86_64 and aarch64) with six different file system layouts; not yet on bare metal or by
+anyone else. Current status and what is
 left: `notes/03-roadmap.md`; limits: `notes/02-design.md` §8.
 
 ### Where things are
@@ -224,7 +255,7 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 - the same mechanism with the Reference Policy needs far more adaptation (34 denial
   rules at boot against 6).
 
-Not established: bare metal, large stores, desktops other than GNOME, other container
+Not established: bare metal, large stores, desktops other than GNOME and Plasma, other container
 setups (docker booted, libvirt, nixos-container), image-based NixOS, use by anyone over
 weeks, confined users who also use Nix (that currently undoes much of their
 confinement). "No denials" always means "none during these tests".

@@ -349,7 +349,7 @@ def main():
     nolabel = 0
     nfiles = 0
     collapsed = collections.Counter()  # upstream type -> entries folded into the default
-    dump = open(args.dump, "w") if args.dump else None
+    dump = open(args.dump, "w", encoding="utf-8", errors="surrogateescape") if args.dump else None
 
     wrappers = json.load(open(args.wrappers)) if args.wrappers else {}
 
@@ -478,7 +478,7 @@ def main():
         print("   e.g. " + " | ".join(f"{t}:{p}" for p, t in inode_paths[k][:3]))
 
     if args.manifest:
-        with open(args.manifest, "w") as f:
+        with open(args.manifest, "w", encoding="utf-8", errors="surrogateescape") as f:
             for path, mode, ctx in sorted(special):
                 f.write(f"{escape_fc(path)}\t{fc_kind(mode)}\t{ctx}\n")
         print(f"\nmanifest: {args.manifest} ({len(special)} entries)")
