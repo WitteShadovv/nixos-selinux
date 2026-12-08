@@ -9,7 +9,7 @@
 # The next generations are deployed with the usual tools, building on the
 # target; "selinux-arm" is an SSH alias for the machine:
 #   deploy-rs: deploy "path:$PWD#arm"            (generation 2: PostgreSQL)
-#   colmena:   colmena apply --on arm --impure   (generation 3: + a boolean)
+#   colmena:   colmena apply --on arm --impure   (generation 3: + a boolean, Flatpak)
 #
 # Root's SSH key: root-key.pub next to this file (git-ignored), hence path:.
 {
@@ -79,10 +79,20 @@
       colmenaHive = colmena.lib.makeHive {
         meta.nixpkgs = import nixpkgs { system = "x86_64-linux"; };
         arm = {
-          imports = modules {
-            imports = [ gen2 ];
-            security.selinux.booleans.httpd_can_network_connect = true;
-          };
+          imports = modules (
+            { pkgs, ... }:
+            {
+              imports = [ gen2 ];
+              security.selinux.booleans.httpd_can_network_connect = true;
+              # Flatpak on a machine without a desktop: needs a portal all the same
+              services.flatpak.enable = true;
+              xdg.portal = {
+                enable = true;
+                extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+                config.common.default = "*";
+              };
+            }
+          );
           nixpkgs.hostPlatform = "aarch64-linux";
           deployment = {
             targetHost = "selinux-arm";
