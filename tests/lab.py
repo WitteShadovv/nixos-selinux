@@ -582,8 +582,12 @@ def desktop_checks():
             "systemsettings": f"{run} systemsettings",
         }
 
+    # nixpkgs wraps both shells: the process is .gnome-shell-wrapped, whose name
+    # the kernel cuts to 15 characters (.gnome-shell-wr)
+    shell_proc = f"pgrep -u alice -x '\\.?{shell}(-wr.*)?'"
+
     def wait_session():
-        machine.wait_until_succeeds(f"pgrep -u alice -x {shell}", timeout=BOOT_TIMEOUT)
+        machine.wait_until_succeeds(shell_proc, timeout=BOOT_TIMEOUT)
         machine.wait_until_succeeds(ready, timeout=BOOT_TIMEOUT)
 
     with subtest(f"enforcing, and the {DESKTOP} session comes up"):
@@ -592,7 +596,7 @@ def desktop_checks():
         wait_session()
 
     with subtest("the session is unconfined, as on Fedora"):
-        pid = machine.succeed(f"pgrep -u alice -x {shell} | head -1").strip()
+        pid = machine.succeed(f"{shell_proc} | head -1").strip()
         ctx = context_of(pid)
         assert ctx.startswith("unconfined_u:unconfined_r:unconfined_t:"), ctx
 
