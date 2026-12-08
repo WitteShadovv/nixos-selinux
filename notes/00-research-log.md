@@ -1390,3 +1390,86 @@ the whole store, which its README describes; the journal is silent from the swit
 to 93 s) and 2-20× on store-heavy work. SENix is an early prototype whose FUSE layer is
 not yet tuned and which logged 14,736 denials during the run; the numbers describe its
 current state, not what the design can reach.
+
+## 29. Importable flake: aarch64 on real hardware, deploy tools, desktops in CI (2026-12-08)
+
+**aarch64** [verified], results `28`. A Hetzner CAX31 (Ampere Altra, UEFI) installed from
+`experiments/user-flake`, the flake a user would write (`nixos-selinux` from GitHub,
+nixpkgs followed, one line to enable). The first install came up without SELinux and
+refused SSH logins. Two causes: arm64's defconfig lacks `CONFIG_SECURITY_SELINUX` (x86's
+has it; nixpkgs' shared config only adds AppArmor), and the `rootcontext=` option on
+the `/run/wrappers` tmpfs fails on a kernel without SELinux, so no setuid wrappers, so
+`unix_chkpwd` missing, so PAM refuses. The module now builds the kernel with
+`SECURITY_SELINUX` on non-x86 platforms (x86 keeps the stock kernel, hash unchanged) and
+labels the wrappers with `restorecon` again, which degrades gracefully; a unit
+`selinux-inactive` fails visibly when SELinux is configured but the kernel runs without.
+After that: enforcing, the daemons in their Fedora domains, SSH logins
+`unconfined_t`, 0 denials; the first boot labels 216,000 files in 21 s, a reboot finds
+nothing to do (0.6 s).
+
+One label differed from the policy: `/etc/resolv.conf.bak` (`etc_runtime_t`, expected
+`net_conf_t`). openresolv copies resolv.conf there on its first update of a boot; the
+unit now relabels both files after it runs.
+
+**Deploy tools** [verified]. deploy-rs (magic rollback included) and colmena, both
+building on the target, deploy the next generations (PostgreSQL in `postgresql_t`, a
+boolean); the activation labels the new store paths; every check passes before and
+after a reboot. The only constraint found: `nixos-anywhere --build-on remote` refuses
+the target's unsigned derivations; `--phases kexec,disko` and `nixos-install` on the
+target work.
+
+**Flatpak** [verified]. A Flathub runtime installs and runs as a user; bwrap and the
+sandboxed shell run as `unconfined_t`, as on Fedora with the targeted policy (Flatpak is
+not confined there either). `/var/lib/flatpak` is `var_lib_t`, as on Fedora.
+
+**`ls -l` (the open item of §28)** [verified, cause narrowed]. Not the policy:
+enforcing and permissive time the same. Not exec. `ls -l` makes one `llistxattr` per
+file (gnulib's ACL check), and a labelled file answers it with a non-empty list; the
+module's SELinux-aware `ls` adds one `lgetxattr` per file (about +25% on 896
+symlinks). `ls -1`, which skips both, costs what `true` does. So the cost is per-file
+extended-attribute work that any SELinux system pays, Fedora included; where in the
+kernel the remaining factor comes from (inline versus external xattr blocks on ext4,
+say) was not separated.
+
+**Desktops** [verified, CI with KVM]. The desktop test now also covers KDE Plasma
+(SDDM, Wayland, with NetworkManager as on Fedora KDE), printing to a PDF queue
+(cups-pdf) and Bluetooth (bluez' controller emulator `btvirt` through `/dev/vhci`; a
+controller made by opening `/dev/vhci` alone answers nothing). Both desktops pass on
+unstable and 26.11: session, apps, printing, Bluetooth, the service domains, no
+denials across a reboot. Printing found two real gaps:
+
+- NixOS keeps CUPS' configuration in `/var/lib/cups` (`/etc/cups` is a symlink to it)
+  and recreates the spool on every start as `init_t`, so cupsd could write neither and
+  did not start. `/var/lib/cups` is now upstream's `/etc/cups` (`pathAliases`), and
+  the three directories are relabelled before cupsd starts.
+- nixpkgs runs the cups-pdf backend through a shell script at the backend's path,
+  which runs the setuid wrapper, which runs the real backend. Labelled by its path,
+  the script entered `cups_pdf_t` itself, and the real backend could then not be run
+  from within it (`execute_no_trans`; reproduced on the aarch64 machine, with
+  `dontaudit` off). The labeller now treats such *launchers* generically: a shell
+  script that only sets variables and execs one program, whose target (a setuid
+  wrapper resolved to its store program) carries the same type, is plain store
+  content, and the domain is entered at the program, as upstream does. A launcher
+  whose target is generic (makeWrapper's `.foo-wrapped`) keeps its type, since it is
+  then the only place the domain can be entered. Across both desktop closures the
+  rule catches exactly this one script. cups-pdf's output directory,
+  `/var/spool/cups-pdf-<instance>`, is Fedora's `/var/spool/cups-pdf`.
+
+Three failures on the way were the test's, not SELinux': nixpkgs wraps
+`gnome-shell` and `plasmashell` (the process is `.gnome-shell-wr`), so `pgrep -x`
+waited out its hour; `pgrep -f` also matched the `su` that launched an app
+(`initrc_t`); the bare `/dev/vhci` controller above. One harmless denial seen once in the two-tier test, PID 1 failing to
+`getattr` a uevent socket udevd created in the initrd before the policy (and kept in
+PID 1's descriptor store), is now `dontaudit`.
+
+**CI and cache.** GitHub Actions: lint, build on x86_64 and aarch64 for unstable and
+26.11, and the VM tests with KVM [verified: the first fully green run has all 16 jobs].
+GitHub's aarch64 runners have no `/dev/kvm`: there the build runs and the VM test is
+skipped; aarch64 is booted on the Hetzner machine instead. The job logs need a login,
+so failures were reproduced on an x86 Hetzner machine without KVM (slow, but with the
+whole log). What CI builds goes to the binary cache `nixos-selinux.cachix.org`
+(signed by Cachix), which helps users whose nixpkgs revision CI has built; hence a
+daily run. Dependabot updates the Fedora policy inputs, which now follow branches.
+
+Not changed, on purpose: no upstream proposals (the kernel option belongs in nixpkgs'
+shared config) until the module has users.

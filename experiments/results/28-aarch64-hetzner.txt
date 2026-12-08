@@ -1,0 +1,100 @@
+# aarch64 on real hardware: Hetzner Cloud CAX31 (Ampere Altra, 8 vCPU, UEFI), 2026-12-08
+# installed from experiments/user-flake (what a user writes), nixpkgs unstable c555305
+# experiments/user-flake/check.sh after each step; IP addresses removed
+
+## generation 1, nixos-install, first boot (before the resolv.conf.bak fix)
+== aarch64 6.18.66, boot 33679609-0e41-4521-ba8e-7e6d91e8a8a7
+ok    getenforce: Enforcing
+ok    PID 1 system_u:system_r:init_t:s0
+ok    system running
+ok    sshd.service system_u:system_r:sshd_t:s0-s0:c0.c1023
+ok    nginx.service system_u:system_r:httpd_t:s0
+ok    systemd-journald.service system_u:system_r:syslogd_t:s0
+ok    auditd.service system_u:system_r:auditd_t:s0
+ok    ssh login unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023
+ok    /etc/passwd system_u:object_r:passwd_file_t:s0
+ok    ls -Z shows it
+FAIL  labels outside the store as the policy says
+Would relabel /etc/resolv.conf.bak from system_u:object_r:etc_runtime_t:s0 to system_u:object_r:net_conf_t:s0
+curl: (7) Failed to connect to localhost:80 after 3 ms: Could not connect to server
+FAIL  nginx serves
+selinux-apply-labels: store_paths=4690 bulk_paths=4690 bulk_files=216461 specials=8452 special_set=8452 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 links_checked=8452 links_made=8436 links_adopted=16 seconds=21.04
+
+## generation 2, deployed with deploy-rs (PostgreSQL); check.sh before its ausearch fix
+== aarch64 6.18.66, boot 33679609-0e41-4521-ba8e-7e6d91e8a8a7
+ok    getenforce: Enforcing
+ok    PID 1 system_u:system_r:init_t:s0
+ok    system running
+ok    sshd.service system_u:system_r:sshd_t:s0-s0:c0.c1023
+ok    nginx.service system_u:system_r:httpd_t:s0
+ok    systemd-journald.service system_u:system_r:syslogd_t:s0
+ok    auditd.service system_u:system_r:auditd_t:s0
+ok    postgresql.service system_u:system_r:postgresql_t:s0
+ok    ssh login unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023
+ok    /etc/passwd system_u:object_r:passwd_file_t:s0
+ok    ls -Z shows it
+ok    labels outside the store as the policy says
+ok    nginx serves
+selinux-apply-labels: store_paths=4690 bulk_paths=4690 bulk_files=216461 specials=8452 special_set=8452 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 links_checked=8452 links_made=8436 links_adopted=16 seconds=21.04
+
+## generation 3, deployed with colmena (+ boolean httpd_can_network_connect)
+== aarch64 6.18.66, boot 33679609-0e41-4521-ba8e-7e6d91e8a8a7
+ok    getenforce: Enforcing
+ok    PID 1 system_u:system_r:init_t:s0
+ok    system running
+ok    sshd.service system_u:system_r:sshd_t:s0-s0:c0.c1023
+ok    nginx.service system_u:system_r:httpd_t:s0
+ok    systemd-journald.service system_u:system_r:syslogd_t:s0
+ok    auditd.service system_u:system_r:auditd_t:s0
+ok    postgresql.service system_u:system_r:postgresql_t:s0
+ok    ssh login unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023
+ok    /etc/passwd system_u:object_r:passwd_file_t:s0
+ok    ls -Z shows it
+ok    labels outside the store as the policy says
+ok    nginx serves
+selinux-apply-labels: store_paths=4690 bulk_paths=4690 bulk_files=216461 specials=8452 special_set=8452 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 links_checked=8452 links_made=8436 links_adopted=16 seconds=21.04
+ok    no denials this boot
+httpd_can_network_connect --> on
+
+## after a reboot into generation 3
+== aarch64 6.18.66, boot 8ef0d0c5-f498-495b-988e-d3c5403c63f2
+ok    getenforce: Enforcing
+ok    PID 1 system_u:system_r:init_t:s0
+ok    system running
+ok    sshd.service system_u:system_r:sshd_t:s0-s0:c0.c1023
+ok    nginx.service system_u:system_r:httpd_t:s0
+ok    systemd-journald.service system_u:system_r:syslogd_t:s0
+ok    auditd.service system_u:system_r:auditd_t:s0
+ok    postgresql.service system_u:system_r:postgresql_t:s0
+ok    ssh login unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023
+ok    /etc/passwd system_u:object_r:passwd_file_t:s0
+ok    ls -Z shows it
+ok    labels outside the store as the policy says
+ok    nginx serves
+selinux-apply-labels: store_paths=5375 bulk_paths=0 bulk_files=0 specials=8461 special_set=0 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 links_checked=0 links_made=0 links_adopted=0 seconds=0.64
+ok    no denials this boot
+
+## Flatpak (generation 4, colmena): Flathub org.freedesktop.Platform//26.08, as alice
+## (systemd-run --machine=alice@ --user; flatpak run --command=sh ...)
+uid=1001(alice) gid=100(users) groups=100(users)
+unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023
+hi
+app bin dev etc home lib nix proc run sbin sys tmp usr var
+LABEL                               PID TTY          TIME CMD
+unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023 1 ? 00:00:00 bwrap
+unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023 2 ? 00:00:00 sh
+flatpak rc=0
+/var/lib/flatpak: var_lib_t (matchpathcon: var_lib_t, as on Fedora)
+denials: one, of the harness (PID 1 writing a file the test redirected output into)
+
+## ls -l of /run/current-system/sw/bin (896 symlinks) x200, milliseconds
+## "selinux ls" = the module's coreutils-full with SELinux, via the sw/bin symlink;
+## "plain ls" = nixpkgs#coreutils (no SELinux support)
+enforce=1  selinux -l  3726  plain -l  2866  selinux -ln  3376  plain -ln  2611  plain -1   831  true   664
+enforce=1  selinux -l  5440  plain -l  5128  selinux -ln  3172  plain -ln  2693  plain -1   944  true   848
+enforce=0  selinux -l  3590  plain -l  2773  selinux -ln  3339  plain -ln  2744  plain -1   999  true   904
+enforce=0  selinux -l  3679  plain -l  2870  selinux -ln  3413  plain -ln  2700  plain -1   994  true   884
+
+## strace -c, one ls -l of the same directory
+plain:   896 readlinkat, 897 llistxattr, 897 statx
+selinux: 897 lgetxattr, 896 readlinkat, 897 llistxattr, 897 statx

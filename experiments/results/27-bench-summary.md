@@ -25,8 +25,10 @@ Limits, read before quoting:
   logging is unlikely to explain much of the difference, but it was not separated out.
 - SENix's boot time is its documented relabel of the whole store at every boot (the
   journal is silent from the switch to the real root until about 93 s).
-- `ls -l` on our system: 2.6× with a wide spread (2.9 to 5.4 s); not explained. NixOS's
-  `ls` has no SELinux support, so it is not `ls` printing contexts.
+- `ls -l` on our system: 2.6× with a wide spread (2.9 to 5.4 s). NixOS's `ls` had no
+  SELinux support, so it is not `ls` printing contexts. Narrowed later (results `28`,
+  log §29): enforcing and permissive time the same, so it is not the policy; `ls -l`
+  makes one `llistxattr` per file, which a labelled file answers with a non-empty list.
 - Our 26 denials were not broken down before the machine was deleted; every earlier
   boot of this configuration logged about five `dhcpc_hook_t` denials (permissive on
   Fedora too), which five boots would account for.
