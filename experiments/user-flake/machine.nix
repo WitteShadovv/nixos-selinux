@@ -1,5 +1,10 @@
 # A small server: SSH, nginx, one ordinary user. Nothing SELinux-specific.
-{ lib, modulesPath, ... }:
+{
+  lib,
+  pkgs,
+  modulesPath,
+  ...
+}:
 {
   imports = [ "${modulesPath}/profiles/qemu-guest.nix" ];
 
@@ -42,7 +47,11 @@
       enable = true;
       settings.PasswordAuthentication = false;
     };
-    nginx.enable = true;
+    nginx = {
+      enable = true;
+      # a page from the store, served by nginx in httpd_t
+      virtualHosts.localhost.root = pkgs.writeTextDir "index.html" "served under SELinux\n";
+    };
   };
   users.users = {
     root.openssh.authorizedKeys.keys = lib.optionals (builtins.pathExists ./root-key.pub) (

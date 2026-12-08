@@ -1009,6 +1009,15 @@ in
                 "+${pkgs.policycoreutils}/bin/restorecon -R ${lib.escapeShellArgs paths}"
               ];
             }) cfg.relabelBeforeStart)
+            # openresolv's first update of a boot copies the resolv.conf it did
+            # not write to resolv.conf.bak; created by this unit, the copy gets
+            # etc_runtime_t instead of the net_conf_t its name has (Fedora has no
+            # openresolv). Seen on a real machine (results 28).
+            (lib.mkIf config.networking.resolvconf.enable {
+              resolvconf.serviceConfig.ExecStartPost = [
+                "-+${pkgs.policycoreutils}/bin/restorecon /etc/resolv.conf /etc/resolv.conf.bak"
+              ];
+            })
             {
 
               # `nix-store --optimise` replaces files by hard links to one inode per
