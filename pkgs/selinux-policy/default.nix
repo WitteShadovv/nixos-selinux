@@ -48,6 +48,11 @@
   booleans ? { },
   # Extra lines for contexts/files/file_contexts.subs (local path equivalences).
   extraSubs ? "",
+  # Candidate equivalences ("<state path> <FHS path>" per line), each written to
+  # file_contexts.subs only if upstream labels the state path generically and the
+  # FHS path specifically: the distribution keeps there what upstream keeps here.
+  # The rest are listed in $out/.../derived-subs (rejected, with the reason).
+  subsCandidates ? "",
   # contexts/files/file_contexts.local: entries here take precedence over the
   # policy's own (libselinux prefers specs from later input files).
   localFileContexts ? "",
@@ -300,6 +305,33 @@ let
         ${extraSubs}
         EOF
         sed -i 's/^ *//' $fc/file_contexts.subs
+        # derived equivalences, looked up before they can take effect
+        explicit=$(awk 'NF { print $1 }' $fc/file_contexts.subs)
+        type_of() { matchpathcon -m dir -f $fc/file_contexts "$1" | awk '{ split($2, c, ":"); print c[3] }'; }
+        generic=" var_t var_lib_t var_run_t var_spool_t var_log_t var_cache_t "
+        while read -r from to; do
+          [ -n "$from" ] || continue
+          if printf '%s\n' $explicit | grep -q -x -F "$from"; then
+            echo "explicit $from $to" >> $fc/derived-subs
+            continue
+          fi
+          src=$(type_of "$from") dst=$(type_of "$to")
+          case "$generic" in
+            *" $src "*)
+              case "$generic etc_t etc_runtime_t " in
+                *" $dst "*) echo "rejected $from ($src) $to ($dst): nothing specific to gain" >> $fc/derived-subs ;;
+                *)
+                  echo "$from $to" >> $fc/file_contexts.subs
+                  echo "derived $from ($src) $to ($dst)" >> $fc/derived-subs
+                  ;;
+              esac
+              ;;
+            *) echo "rejected $from ($src) $to ($dst): upstream labels the source itself" >> $fc/derived-subs ;;
+          esac
+        done <<'EOF'
+        ${subsCandidates}
+        EOF
+        touch $fc/derived-subs
         cat > $fc/file_contexts.local <<'EOF'
         ${localFileContexts}
         EOF

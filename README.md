@@ -87,11 +87,12 @@ The options you are most likely to need (all under `security.selinux`):
 | `booleans` | `{ }` | Fedora's booleans, e.g. `{ httpd_can_network_connect = true; }` |
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
+| `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"warn"` | at build time, warn (or `"error"`) about services that would run unconfined |
 
 Known gaps: some services Fedora confines still run unconfined here (rabbitmq, tomcat,
 haproxy; the build-time check names them); confined users who may use Nix can undo much
-of their confinement; desktops other than GNOME are untested. Details:
+of their confinement; desktops other than GNOME and Plasma are untested. Details:
 `notes/02-design.md` §6 and §8.
 
 ## When something is denied

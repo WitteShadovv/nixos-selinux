@@ -282,6 +282,22 @@ let
     extraSubs = lib.concatStrings (
       lib.mapAttrsToList (from: to: "${from} ${to}\n") (cfg.pathAliases // cfg.fileAliases)
     );
+    # NixOS declaring "/etc/<x> lives in <state path>" (environment.etc with a
+    # source outside the store, e.g. cups' /etc/cups -> /var/lib/cups): the state
+    # path holds what upstream keeps in /etc/<x>. The policy build keeps the
+    # candidates upstream does not label otherwise (pkgs/selinux-policy).
+    subsCandidates = lib.concatMapStrings (e: "${toString e.source} /etc/${e.target}\n") (
+      lib.filter (
+        e:
+        let
+          s = toString e.source;
+        in
+        # /etc/selinux is the policy itself, built from these: not looked at
+        !lib.hasPrefix "selinux" e.target
+        && !inStore e.source
+        && (lib.hasPrefix "/var/" s || lib.hasPrefix "/run/" s)
+      ) etcEntries
+    );
     inherit (cfg) booleans;
     # Most of /etc is a farm of symlinks into the store. A symlink's own label is
     # only ever checked for `read`, and upstream grants that for etc_t to everyone
@@ -299,6 +315,51 @@ let
 
   etcEntries = lib.filter (e: e.enable) (lib.attrValues config.environment.etc);
   inStore = p: lib.hasPrefix "${builtins.storeDir}/" "${p}";
+
+  # Literal paths below /var, /run and /etc that a setup script names (whatever
+  # it does with them: it is a shell script, its commands are not worth
+  # parsing). A path with a store path in front of it is the store's, a base
+  # directory or one of NixOS's own is nobody's to relabel.
+  setupPaths =
+    script:
+    let
+      found = lib.concatMap (m: if lib.isList m then [ (lib.elemAt m 1) ] else [ ]) (
+        builtins.split "(^|[^A-Za-z0-9._/+@-])(/(var|run|etc)/[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*)" script
+      );
+      paths = lib.unique (map (lib.removeSuffix "/") found);
+      bases = [
+        "/var/lib"
+        "/var/cache"
+        "/var/spool"
+        "/var/log"
+        "/var/db"
+        "/var/empty"
+      ];
+      nixos = [
+        "/run/current-system"
+        "/run/booted-system"
+        "/run/wrappers"
+        "/run/opengl-driver"
+        "/run/opengl-driver-32"
+        "/run/binfmt"
+        "/etc/static"
+      ];
+    in
+    lib.filter (
+      p: !(lib.elem p bases) && !(lib.any (n: p == n || lib.hasPrefix "${n}/" p) nixos)
+    ) paths;
+
+  # restorecon -R for each path whose own context is not the policy's; the
+  # rest (labelled by an earlier start, and what is created below them since
+  # inherits that) is left alone, so a large state directory costs one lookup.
+  relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
+    for p in "$@"; do
+      [ -e "$p" ] || [ -L "$p" ] || continue
+      if [ -n "$(${pkgs.policycoreutils}/bin/restorecon -n -v "$p")" ]; then
+        ${pkgs.policycoreutils}/bin/restorecon -R "$p" || true
+      fi
+    done
+  '';
 
   # "NixOS already knows the FHS name" equivalences, as a list of
   # { path = <store path or path below one>; fhs = <what it is on an FHS system>; }
@@ -521,6 +582,24 @@ let
   pamPackage = config.security.pam.package;
 in
 {
+  # Each service derives its own relabelling from its own setup script (a
+  # definition over all of systemd.services would depend on itself).
+  options.systemd.services = mkOption {
+    type = types.attrsOf (
+      types.submodule (
+        { config, ... }:
+        let
+          paths = setupPaths config.preStart;
+        in
+        {
+          config.serviceConfig.ExecStartPre = lib.mkIf (cfg.enable && cfg.relabelAfterSetup && paths != [ ]) (
+            lib.mkAfter [ "+${relabelSetup} ${lib.escapeShellArgs paths}" ]
+          );
+        }
+      )
+    );
+  };
+
   options.security.selinux = {
     enable = mkEnableOption "SELinux with Fedora's targeted policy";
 
@@ -665,6 +744,20 @@ in
         scripts with plain `mkdir`, so they inherit a generic type. This is the
         hook that puts them right; it goes together with
         {option}`security.selinux.pathAliases`.
+      '';
+    };
+
+    relabelAfterSetup = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Restore the contexts of the paths a service's NixOS setup script
+        (`preStart`) names below /var, /run and /etc, after it ran and before
+        `ExecStart=`: the generic form of
+        {option}`security.selinux.relabelBeforeStart`. A path that already has
+        the context the policy gives it is left alone; one that has not (just
+        created by the script, which runs as the service manager) is relabelled
+        with everything below it.
       '';
     };
 
@@ -925,28 +1018,19 @@ in
         }
         (lib.mkIf config.services.printing.enable {
           security.selinux = {
-            # NixOS keeps CUPS' configuration in /var/lib/cups; /etc/cups is a
-            # symlink to it. Without the alias cupsd (cupsd_t) may not write its
-            # own configuration and fails to start.
-            pathAliases = {
-              "/var/lib/cups" = "/etc/cups";
-            }
+            # /var/lib/cups -> /etc/cups is derived from cups' environment.etc
+            # entry, and the directories its setup script recreates on every
+            # start are relabelled after it (relabelAfterSetup).
+            #
             # cups-pdf's output and spool: /var/spool/cups-pdf-<instance> on NixOS,
             # /var/spool/cups-pdf on Fedora, where the package ships it (an alias
             # also creates the directory at boot); cups_pdf_t may not create it
             # in /var/spool itself
-            // lib.optionalAttrs config.services.printing.cups-pdf.enable (
+            pathAliases = lib.optionalAttrs config.services.printing.cups-pdf.enable (
               lib.mapAttrs' (name: _: lib.nameValuePair "/var/spool/cups-pdf-${name}" "/var/spool/cups-pdf") (
                 lib.filterAttrs (_: i: i.enable) config.services.printing.cups-pdf.instances
               )
             );
-            # cups.service's preStart (init_t) deletes and recreates these on
-            # every start, so they need their labels before cupsd runs.
-            relabelBeforeStart.cups = [
-              "/var/lib/cups"
-              "/var/spool/cups"
-              "/var/cache/cups"
-            ];
           };
         })
         {
