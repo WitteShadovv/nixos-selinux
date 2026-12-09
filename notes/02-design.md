@@ -549,12 +549,23 @@ user Nix access currently undoes most of that user's confinement.** The option e
 because confined users otherwise could not use Nix at all; it should not be read as
 "confined and fully functional".
 
-**An assumption about Nix.** Builders run unconfined, and Nix does not remove a
-`security.selinux` xattr a build sets on its output (it is in Nix's `ignored-acls`). What
-keeps a build from giving its output a privileged label is Nix's seccomp filter, which
-refuses xattr calls in the sandbox (`filter-syscalls`, on by default). With it turned
-off, both tiers' guarantees about user-built content are void; the module refuses to
-build a system with it turned off.
+**Builds labelling their own output.** Builders run in the daemon's domain, which is
+unconfined, and Nix keeps a `security.selinux` xattr a build sets on its output (it is in
+Nix's `ignored-acls`); the labeller leaves an already labelled path alone. Nix's seccomp
+filter (`filter-syscalls`) refuses `setxattr`, `lsetxattr` and `fsetxattr`, but not
+`setxattrat` (Linux 6.13), io_uring, or a creation context the builder writes to
+`/proc/self/attr/fscreate`, which is an ordinary write. Any of these let a user's build give
+its output an entrypoint type or the trusted store type, voiding both tiers (found by an
+independent review, 2026-12-09; the automated test now mounts all three). The policy
+therefore constrains `nix_daemon_t` (`nixos_builds.cil`, CIL because only CIL modules can
+carry constraints): no `relabelto` on any file class, no `setfscreate`, and no domain
+transition except into itself, since the policy would otherwise let it enter
+`container_runtime_t`, also unconfined, by running a container runtime. A constraint holds
+against every allow rule and whatever the system call. The daemon itself never labels
+anything (Nix does not use libselinux). Two cases stay open: builds root runs without the
+daemon (NixOS points only non-root users at it), which run in root's domain, and
+`nixDaemonDomain = false`, where builds run in `unconfined_service_t` (the module warns).
+`filter-syscalls` remains required: it also keeps builds from creating setuid files.
 
 **Labels that can still be lost.** `nix-store --repair-path` rewrites files, which are
 then born with the store's label; the next boot, switch or `selinux-relabel-store` puts

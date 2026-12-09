@@ -252,6 +252,41 @@ let
     + cfg.policy.extraRules
   );
 
+  # Builders run in the Nix daemon's domain, which is unconfined, and Nix keeps
+  # a security.selinux xattr on what a build leaves in its output. Without
+  # these constraints any user could have the daemon build a path whose files
+  # carry a type of the user's choosing (an entrypoint, or the trusted store
+  # type), which voids both store tiers. Nix's seccomp filter refuses only
+  # setxattr and its two siblings, not setxattrat, io_uring or a creation
+  # context written to /proc/self/attr/fscreate (an ordinary write); a
+  # constraint refuses the permission itself, whatever the system call, and
+  # holds against every allow rule (unconfined_domain grants all of these).
+  # The daemon itself never relabels (Nix does not use libselinux). A module
+  # of its own because only CIL modules can carry constraints.
+  nixBuilds = pkgs.writeTextDir "nixos_builds.cil" ''
+    ; no labelling: neither choosing an object's label ...
+    ${lib.concatMapStrings
+      (c: ''
+        (constrain (${c} (relabelto)) (neq t1 nix_daemon_t))
+      '')
+      [
+        "file"
+        "dir"
+        "lnk_file"
+        "chr_file"
+        "blk_file"
+        "sock_file"
+        "fifo_file"
+      ]
+    }
+    ; ... nor the label of what it creates
+    (constrain (process (setfscreate)) (neq t1 nix_daemon_t))
+    ; and no way out into a domain without these constraints (the policy lets
+    ; nix_daemon_t enter container_runtime_t, which is unconfined, by running
+    ; a container runtime)
+    (constrain (process (transition dyntransition)) (or (neq t1 nix_daemon_t) (eq t2 nix_daemon_t)))
+  '';
+
   policy = pkgs.callPackage ../pkgs/selinux-policy {
     src =
       if isFedora then
@@ -266,7 +301,8 @@ let
       te = nixosTe;
       fc = nixosFc;
     };
-    extraLinkModules = cfg.policy.extraModules;
+    extraLinkModules =
+      cfg.policy.extraModules ++ lib.optional nixDomain "${nixBuilds}/nixos_builds.cil";
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
     loginUsers = lib.mapAttrsToList (
@@ -1066,11 +1102,11 @@ in
         {
           assertions = [
             {
-              # Builders run unconfined and Nix keeps a security.selinux xattr on build
-              # outputs; only the sandbox's seccomp filter stops a build from labelling
-              # its own output with a privileged type (design 6).
+              # The policy stops builds from labelling their output (nixBuilds above);
+              # the sandbox's seccomp filter is the second guard for setxattr and the
+              # only one against setuid files (design 6).
               assertion = (config.nix.settings.filter-syscalls or true) != false;
-              message = "security.selinux needs nix.settings.filter-syscalls (the default): without it a build can set SELinux labels on its own output.";
+              message = "security.selinux needs nix.settings.filter-syscalls (the default): it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
             }
             {
               # Both evaluate, but the kernel runs one major LSM: with SELinux
@@ -1373,6 +1409,9 @@ in
             # SELinux, Fedora's, does this; nixpkgs has no module for it).
             lib.optional config.services.cron.enable
               "security.selinux: services.cron (vixie cron) cannot run a user's crontab in the user's SELinux domain; user jobs run as system_cronjob_t. Prefer systemd timers for user jobs."
+            ++
+              lib.optional (config.nix.enable && !nixDomain)
+                "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."
             ++
               lib.optional (!cfg.store.canonicalLinks)
                 "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";

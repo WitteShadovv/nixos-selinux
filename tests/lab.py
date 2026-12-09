@@ -171,6 +171,10 @@ KNOWN = dict(
         # bob's D-Bus message the D-Bus subtest provokes (the bus reports it
         # without the destination's name)
         ("user_t", "systemd_importd_t", "dbus-broker"),
+        # the build that tries to label its own output (creation context,
+        # setxattrat); the process is the builder, python3
+        ("nix_daemon_t", "nix_daemon_t", "python3"),
+        ("nix_daemon_t", "sshd_exec_t", "by-setxattrat"),
     ],
 )
 
@@ -443,6 +447,72 @@ def checks():
         machine.succeed("systemctl restart nginx")
         wait_unit_context("nginx", "httpd_t")
         machine.succeed("nix-store --verify --check-contents")
+
+    with subtest("a build cannot label its own output"):
+        # Builders run in the Nix daemon's domain, which is unconfined, and
+        # Nix keeps a security.selinux xattr on build outputs. Nix's seccomp
+        # filter refuses setxattr and its two siblings, but not the creation
+        # context a process may set for itself in /proc/self/attr/fscreate
+        # (an ordinary write) nor setxattrat (Linux 6.13). The policy has to
+        # refuse them; this build tries all three as an ordinary user.
+        python = machine.succeed(
+            "grep -o '/nix/store/[^/]*-python3-[^/]*' "
+            "/run/current-system/selinux/apply-labels | head -1"
+        ).strip()
+        machine.succeed(
+            "cat > /tmp/forge.nix <<'EOS'\n"
+            "derivation {\n"
+            '  name = "selinux-forge";\n'
+            "  system = builtins.currentSystem;\n"
+            f'  builder = "${{builtins.storePath "{python}"}}/bin/python3";\n'
+            '  ctx = "system_u:object_r:sshd_exec_t:s0";\n'
+            '  args = [ "-I" "-c" (builtins.readFile ./forge.py) ];\n'
+            "}\n"
+            "EOS\n"
+            "cat > /tmp/forge.py <<'EOS'\n"
+            "import ctypes, errno, os\n"
+            "out, ctx = os.environ['out'], os.environ['ctx'].encode()\n"
+            "os.mkdir(out)\n"
+            "res = []\n"
+            "def err(e):\n"
+            "    return errno.errorcode.get(e, str(e))\n"
+            "p = out + '/by-setxattr'\n"
+            "open(p, 'w').close()\n"
+            "try:\n"
+            "    os.setxattr(p, 'security.selinux', ctx)\n"
+            "    res.append('setxattr: set')\n"
+            "except OSError as e:\n"
+            "    res.append('setxattr: ' + err(e.errno))\n"
+            "class XattrArgs(ctypes.Structure):\n"
+            "    _fields_ = [('value', ctypes.c_uint64), ('size', ctypes.c_uint32),\n"
+            "                ('flags', ctypes.c_uint32)]\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "buf = ctypes.create_string_buffer(ctx)\n"
+            "xa = XattrArgs(ctypes.addressof(buf), len(ctx), 0)\n"
+            "p = out + '/by-setxattrat'\n"
+            "open(p, 'w').close()\n"
+            "L = ctypes.c_long\n"
+            "r = libc.syscall(L(463), L(-100), p.encode(), L(0), b'security.selinux',\n"
+            "                 ctypes.byref(xa), L(ctypes.sizeof(xa)))\n"
+            "res.append('setxattrat: ' + ('set' if r == 0 else err(ctypes.get_errno())))\n"
+            "try:\n"
+            "    with open('/proc/self/attr/fscreate', 'wb', buffering=0) as f:\n"
+            "        f.write(ctx)\n"
+            "    res.append('fscreate: set')\n"
+            "except OSError as e:\n"
+            "    res.append('fscreate: ' + err(e.errno))\n"
+            "open(out + '/by-fscreate', 'w').close()\n"
+            "print('\\n'.join(res))\n"
+            "EOS\n"
+            "chmod 644 /tmp/forge.nix /tmp/forge.py"
+        )
+        out = machine.succeed(
+            f"{SSH} alice@localhost 'nix-build /tmp/forge.nix --no-out-link 2>&1'"
+        )
+        print(out)
+        forged = out.strip().splitlines()[-1]
+        for f in ("by-setxattr", "by-setxattrat", "by-fscreate"):
+            assert label(f"{forged}/{f}") == BORN, f"{f}: {label(f'{forged}/{f}')}\n{out}"
 
     with subtest("a console login goes through login(1) into the user's context"):
         # a fresh prompt: boot messages may have scrolled the first one away
