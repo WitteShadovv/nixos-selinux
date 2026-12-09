@@ -1,6 +1,6 @@
 # NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, NEW_PATH_TYPE (the type a
-# store path is born with) and DESKTOP (run the desktop checks instead) are
-# prepended by tests/lib.nix.
+# store path is born with) and DESKTOP (run the desktop checks instead, or with
+# "impermanence" those of a tmpfs root) are prepended by tests/lib.nix.
 #
 # Two ways to use it:
 #  * as an automated check (default): boot and assert the claims made in the
@@ -800,6 +800,48 @@ def checks():
             assert not unexpected, "\n".join(unexpected[:20])
 
 
+def impermanence_checks():
+    """A tmpfs root with impermanence's layout (tests/lib.nix, mkImpermanence):
+    /var/lib/selinux and /var/lib/later are bind mounted out of /persist only
+    after the initrd, where the one-off relabel runs."""
+    installed = "system_u:object_r:bin_t:s0"
+
+    def wanted(path):
+        return machine.succeed(f"matchpathcon -n {path}").strip()
+
+    with subtest("the first boot relabels, and keeps the record where it survives"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert machine.succeed("findmnt -no FSTYPE /").strip() == "tmpfs"
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        print(log)
+        assert "relabelling all file systems" in log, log
+        assert "is on a tmpfs" not in log, log
+        # each persisted directory at the path where it is used, and not again
+        # as part of /persist
+        for d in ("/var/lib/selinux", "/var/lib/later"):
+            assert f"relabelling {d} (from /persist{d})" in log, log
+            assert f"-e /persist{d}" in log, log
+        machine.succeed("test -e /persist/var/lib/selinux/.relabelled")
+        machine.succeed("test -e /var/lib/selinux/.relabelled")
+        for path in ("/var/lib/later/data", "/var/lib/selinux/.relabelled"):
+            assert label(path) == wanted(path), (path, label(path), wanted(path))
+        assert label("/var/lib/later/data") == "system_u:object_r:var_lib_t:s0"
+        true_bin = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
+        assert label(true_bin) == installed, label(true_bin)
+        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+
+    with subtest("the next boot has nothing to relabel"):
+        machine.shutdown()
+        boot()
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "relabelling all file systems" not in log, log
+        assert label("/var/lib/later/data") == "system_u:object_r:var_lib_t:s0"
+        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        unexpected = denials(**KNOWN)
+        assert not unexpected, "\n".join(unexpected[:20])
+
+
 def desktop_checks():
     """A desktop with autologin of alice: GNOME on Wayland with GDM (Fedora
     Workstation) or Plasma 6 on Wayland with SDDM (Fedora KDE); printing to a
@@ -925,7 +967,12 @@ prepare_disk()
 boot()
 
 # (a table, not a branch: the driver's type check sees DESKTOP as a constant)
-SUITES = {"": checks, "gnome": desktop_checks, "plasma": desktop_checks}
+SUITES = {
+    "": checks,
+    "gnome": desktop_checks,
+    "plasma": desktop_checks,
+    "impermanence": impermanence_checks,
+}
 if LAB:
     serve(LAB)
 else:

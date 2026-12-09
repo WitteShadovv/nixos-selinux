@@ -17,9 +17,9 @@ def mountinfo(*mounts):
     )
 
 
-def check(name, mounts, want):
-    got = relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts)))
-    got = {path: excludes for path, excludes, _ in got}
+def check(name, mounts, want, binds=()):
+    got = relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds)
+    got = {path: excludes for path, excludes, *_ in got}
     want = {path: sorted(excludes) for path, excludes in want.items()}
     if got != want:
         print(f"FAIL {name}:\n  got  {got}\n  want {want}")
@@ -121,6 +121,44 @@ check(
     },
 )
 
+# The same machine with impermanence's other persisted directories, which
+# are bind mounted only after the initrd (/var/lib/selinux among them: the
+# relabel's record lives there). Each is walked at its own path, from the
+# persistent volume, and the walk of /persistent leaves them out.
+check(
+    "impermanence: directories bind mounted after the initrd",
+    INITRD
+    + [
+        ("0:30", "/", "/sysroot", "tmpfs"),
+        ("254:0", "/", "/sysroot/persistent", "ext4"),
+        ("254:0", "/nix", "/sysroot/nix", "ext4"),
+        ("254:0", "/nix/store", "/sysroot/nix/store", "ext4"),
+        ("254:0", "/var/log", "/sysroot/var/log", "ext4"),
+    ],
+    {
+        "/": ROOT_EXCLUDES,
+        "/persistent": [
+            "/persistent/nix",
+            "/persistent/nix/store",
+            "/persistent/var/lib/NetworkManager",
+            "/persistent/var/lib/selinux",
+            "/persistent/var/log",
+        ],
+        "/nix": ["/nix/store"],
+        "/var/log": [],
+        "/var/lib/selinux": [],
+        "/var/lib/NetworkManager": [],
+    },
+    binds=[
+        ("/persistent/var/lib/selinux", "/var/lib/selinux"),
+        ("/persistent/var/lib/NetworkManager", "/var/lib/NetworkManager"),
+        # mounted in the initrd already
+        ("/persistent/var/log", "/var/log"),
+        # from a file system the initrd does not mount: nothing to do
+        ("/data/x", "/srv/x"),
+    ],
+)
+
 check(
     "the store's mount over another (NixOS' read-only bind), a mount point with a space",
     INITRD
@@ -150,7 +188,7 @@ check(
         "/var/lib/bound": [],
     },
 )
-detach = dict((p, d) for p, _, d in relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts))))
+detach = dict((p, d) for p, _, d, _ in relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts))))
 d = detach["/"]
 assert set(d) == {"/persist-root/nix/store", "/nix/store", "/persist-root", "/var/lib/bound"}, d
 assert [x.count("/") for x in d] == sorted((x.count("/") for x in d), reverse=True), d

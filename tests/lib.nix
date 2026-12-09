@@ -17,8 +17,14 @@ rec {
     pkgs.callPackage "${nixpkgs}/nixos/lib/make-ext4-fs.nix" {
       storePaths = [ toplevel ];
       volumeLabel = "nixos";
-      # the source of a bind mount (persistentLayout)
-      populateImageCommands = "mkdir -p ./files/persist/var/lib/bound";
+      # the source of a bind mount (persistentLayout); with mkImpermanence the
+      # image is the persistent volume, and these the sources of its bind
+      # mounts (a file of a service's, unlabelled like all of the image)
+      populateImageCommands = ''
+        mkdir -p ./files/persist/var/lib/bound ./files/var/log ./files/var/lib/selinux \
+          ./files/var/lib/later
+        echo data > ./files/var/lib/later/data
+      '';
     };
 
   # What a machine with impermanence looks like to the one-off relabel: the
@@ -79,12 +85,59 @@ rec {
               "gnome"
             else if nodes.machine.services.desktopManager.plasma6.enable then
               "plasma"
+            else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
+              "impermanence"
             else
               ""
           }"
           ${builtins.readFile ./lab.py}
         '';
     };
+
+  # A tmpfs root with impermanence's layout, as on a real machine: the image
+  # is the persistent volume, at /persist; the store and /var/log are bind
+  # mounted out of it in the initrd, /var/lib/selinux (the module's record of
+  # the one-off relabel) and a service's directory only after it, the way
+  # impermanence mounts persisted directories. tests/lab.py:
+  # impermanence_checks.
+  mkImpermanence =
+    name:
+    mkLab name (
+      { lib, ... }:
+      let
+        bind =
+          device: extra:
+          {
+            inherit device;
+            fsType = "none";
+            options = [ "bind" ];
+          }
+          // extra;
+      in
+      {
+        security.selinux.mode = "enforcing";
+        virtualisation.fileSystems = {
+          "/" = lib.mkForce {
+            device = "none";
+            fsType = "tmpfs";
+            options = [
+              "mode=755"
+              "size=1G"
+            ];
+          };
+          "/persist" = {
+            device = "/dev/disk/by-label/nixos";
+            fsType = "ext4";
+            neededForBoot = true;
+            autoResize = true;
+          };
+          "/nix" = bind "/persist/nix" { neededForBoot = true; };
+          "/var/log" = bind "/persist/var/log" { neededForBoot = true; };
+          "/var/lib/selinux" = bind "/persist/var/lib/selinux" { };
+          "/var/lib/later" = bind "/persist/var/lib/later" { };
+        };
+      }
+    );
 
   mkEnforcing =
     name: extraConfig:

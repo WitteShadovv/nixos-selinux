@@ -224,9 +224,13 @@ Stock tools and the unmodified contexts:
   used. A file that refuses its label because it is immutable gets the flag lifted for
   the moment. Files that still cannot be labelled are listed in
   `/var/lib/selinux/relabel-failures` and do not make the pass count as failed; a
-  failure of setfiles itself is retried on the next boots, three times at most. The
-  store labeller in turn treats a store path whose label is neither tier's type as not
-  done, and relabels it;
+  failure of setfiles itself is retried on the next boots, three times at most. Bind
+  mounts the system makes only after the initrd (impermanence's persisted directories)
+  are taken from `fileSystems` and made for their own run, in its mount namespace, so
+  that their files too are labelled where they are used; the record of the pass
+  (`/var/lib/selinux`) is read and written at such a mount's source. The store labeller
+  in turn treats a store path whose label is neither tier's type as not done, and
+  relabels it;
 - every boot: `setfiles` over what activation re-creates before any policy exists, where
   a new file gets no label at all: `/etc`, `/var/lib/nixos`, `/bin/sh`, `/usr/bin/env`,
   and home directories it has just made (recognised by having no label). Forgetting

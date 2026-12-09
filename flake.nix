@@ -143,6 +143,8 @@
           desktop = tests.mkDesktop "enforcing";
           # the same for KDE Plasma 6 with SDDM
           desktop-plasma = tests.mkPlasma "enforcing";
+          # a tmpfs root with impermanence's layout: the one-off relabel
+          impermanence = tests.mkImpermanence "impermanence";
         }
       );
 

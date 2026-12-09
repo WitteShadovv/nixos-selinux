@@ -108,7 +108,11 @@ a persistent journal, the default). That pass walks every file outside the store
 there are, not on the store. Files it cannot label are listed in
 `/var/lib/selinux/relabel-failures`.
 
-With impermanence, persist `/var/lib/selinux` (the record of what has been labelled).
+With impermanence, persist `/var/lib/selinux` (the record of what has been labelled). The
+one-off relabel runs in the initrd, before impermanence's bind mounts exist: it finds
+them in `fileSystems`, keeps its record in the persisted directory, and labels each
+persisted directory at the path where it is used (`/var/lib/NetworkManager`, not
+`/persistent/var/lib/NetworkManager`).
 
 The options you are most likely to need (all under `security.selinux`):
 

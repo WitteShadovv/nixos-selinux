@@ -22,6 +22,7 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 let
@@ -681,8 +682,38 @@ let
     exec ${pkgs.python3}/bin/python3 -I -u ${../tools/relabel.py} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
-      --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr "$@"
+      --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr \
+      --state ${stateDir} \
+      ${
+        lib.concatMapStringsSep " " (
+          fs: lib.escapeShellArg "--bind=${fs.device}=${fs.mountPoint}"
+        ) laterBinds
+      } "$@"
   '';
+
+  # Bind mounts the system makes only after the initrd: with impermanence,
+  # every persisted directory not needed for boot. While the initrd runs,
+  # what will be there is still at the source.
+  laterBinds = lib.filter (
+    fs: lib.elem "bind" fs.options && !utils.fsNeededForBoot fs && lib.hasPrefix "/" (fs.device or "")
+  ) (lib.attrValues config.fileSystems);
+  covers =
+    mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
+  # Where the module's state directory is while the initrd runs: the source
+  # of the bind mount that will cover it, if there is one (impermanence
+  # persisting /var/lib/selinux). The initrd reads and writes the record of
+  # the one-off relabel there, so that it is the one the system sees.
+  stateDir =
+    let
+      over = lib.filter (fs: covers fs.mountPoint "/var/lib/selinux") laterBinds;
+      deepest = lib.foldl' (
+        a: fs: if a == null || lib.stringLength fs.mountPoint > lib.stringLength a.mountPoint then fs else a
+      ) null over;
+    in
+    if deepest == null then
+      "/var/lib/selinux"
+    else
+      deepest.device + lib.removePrefix (lib.removeSuffix "/" deepest.mountPoint) "/var/lib/selinux";
 
   pamPackage = config.security.pam.package;
 in
@@ -1137,10 +1168,13 @@ in
             "!/.autorelabel"
           ];
         };
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${pkgs.coreutils}/bin/touch /.autorelabel";
-        };
+        serviceConfig.Type = "oneshot";
+        # /.autorelabel as Fedora has it; and the record that the relabel is done
+        # goes, for a root that does not keep /.autorelabel (a tmpfs).
+        script = ''
+          touch /.autorelabel
+          rm -f /var/lib/selinux/.relabelled
+        '';
       };
     }
     (lib.mkIf cfg.enable (
@@ -1523,6 +1557,21 @@ in
               lib.optional (config.nix.enable && !nixDomain)
                 "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."
             ++
+              map
+                (
+                  fs:
+                  "security.selinux: ${fs.mountPoint} (holding /var/lib/selinux) is mounted only after the initrd, which keeps the record of the one-off relabel there: the record goes underneath the mount, and every boot relabels everything. Set fileSystems.\"${fs.mountPoint}\".neededForBoot = true."
+                )
+                (
+                  lib.filter (
+                    fs:
+                    covers fs.mountPoint "/var/lib/selinux"
+                    && fs.mountPoint != "/"
+                    && !lib.elem "bind" fs.options
+                    && !utils.fsNeededForBoot fs
+                  ) (lib.attrValues config.fileSystems)
+                )
+            ++
               lib.optional (!cfg.store.canonicalLinks)
                 "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";
 
@@ -1692,11 +1741,19 @@ in
                 closure="$(realpath /nixos-closure)"
                 [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
                 fc=$closure/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
+                # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
+                state=/sysroot${stateDir}
+                mkdir -p "$state"
+                if [ "$(stat -f -c %T "$state")" = tmpfs ]; then
+                  # A tmpfs root, and the directory is not persisted: the record that
+                  # the one-off relabel is done is lost with every reboot.
+                  echo "SELinux: ${stateDir} is on a tmpfs and lost at shutdown, so every boot relabels everything: persist /var/lib/selinux (impermanence: environment.persistence.<path>.directories)" >&2
+                fi
 
                 full=0
-                if [ ! -e /sysroot/var/lib/selinux/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
+                if [ ! -e $state/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
                   full=1
-                elif [ -s /sysroot/var/lib/selinux/boots ] && [ -d /sysroot/var/log/journal ]; then
+                elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ]; then
                   # A boot without SELinux since the last one with it leaves files
                   # without labels. A generation with this module marks that
                   # itself (selinux-autorelabel-mark); one from before SELinux was
@@ -1711,7 +1768,7 @@ in
                     seen=0
                     while read -r id; do
                       [ "$id" = "$prev" ] && seen=1
-                    done < /sysroot/var/lib/selinux/boots
+                    done < $state/boots
                     if [ "$seen" = 0 ]; then
                       echo "the last boot ($prev) ran without SELinux"
                       full=1
@@ -1741,6 +1798,25 @@ in
                       || chroot /sysroot ${setfiles} -F -q "$fc" "$home" || true
                   done
                 fi
+
+                # The mount points of the bind mounts the system makes later. systemd
+                # would create a missing one itself, with the label the file contexts
+                # name, and is not allowed to make some of those (/var/lib/selinux:
+                # semanage_store_t), so that the mount fails, and with it
+                # local-fs.target. On a tmpfs root they are missing on every boot.
+                # Here no policy is loaded yet; a new one is labelled like the rest.
+                for b in ${lib.escapeShellArgs (map (fs: "${fs.device}=${fs.mountPoint}") laterBinds)}; do
+                  src=/sysroot''${b%%=*} target=/sysroot''${b#*=}
+                  [ -e "$target" ] && continue
+                  if [ -d "$src" ]; then
+                    mkdir -p "$target"
+                  elif [ -e "$src" ]; then
+                    mkdir -p "''${target%/*}" && : > "$target"
+                  else
+                    continue
+                  fi
+                  chroot /sysroot ${setfiles} -F -q "$fc" "''${b#*=}" || true
+                done
 
                 # systemd relabels /run right after it has loaded the policy, but it does
                 # not cross mount points, and activation mounts tmpfs instances below /run

@@ -21,6 +21,10 @@ it sees the mounts as they are below /sysroot.
      namespace of its own: setfiles checks for a directory cycle before it
      checks its exclusions, and gives up on the whole walk when a mount below
      shows a directory above (a bind mount of / below /).
+   Bind mounts that the system makes only after the initrd (--bind; with
+   impermanence, every persisted directory but those needed for boot) are
+   made for their run, in its namespace, so that their files too are
+   labelled at the path where they are used.
    A mount of a tree that another mount already shows in full is not run
    twice. Where two mounts show the same files, the deeper directory of the
    file system wins (a bind mount's target, as with impermanence: /var/log,
@@ -60,11 +64,13 @@ NOT_SET = re.compile(PREFIX + r"Could not set context for (.*):  ([^:]*)$")
 
 
 class Mount:
-    def __init__(self, dev, root, path, fstype):
+    def __init__(self, dev, root, path, fstype, source=None):
         self.dev = dev  # major:minor of the file system
         self.root = root  # the directory of that file system that is mounted
         self.path = path  # where (inside the system being booted)
         self.fstype = fstype
+        # a bind mount the system makes later, from this path: not mounted yet
+        self.source = source
 
     def __repr__(self):
         return f"Mount({self.dev} {self.root} at {self.path}, {self.fstype})"
@@ -103,8 +109,10 @@ def parse_mountinfo(text, sysroot="/sysroot"):
     return list(found.values())
 
 
-def plan(mounts, store="/nix/store"):
-    """[(path, [excludes])]: what to walk, and what each walk leaves out."""
+def plan(mounts, store="/nix/store", binds=()):
+    """[(path, [excludes], [to detach], bind source or None)]: what to walk,
+    what each walk leaves out, and how. binds: (source, target) of bind
+    mounts that are made later."""
     # The store's file system and directory there: the mount it is on (the
     # deepest that contains it).
     on = max(
@@ -121,6 +129,24 @@ def plan(mounts, store="/nix/store"):
         return under(m.path, store) or any(
             m.dev == dev and under(m.root, root) for dev, root in stores
         )
+
+    # The later bind mounts, as the mounts they will be.
+    later = []
+    for source, target in binds:
+        if any(m.path == target for m in mounts):
+            continue  # mounted already
+        src = max(
+            (m for m in mounts if under(source, m.path)),
+            key=lambda m: len(m.path),
+            default=None,
+        )
+        # the source on a file system the initrd has not mounted (it then
+        # looks like a directory of the root, a tmpfs one even): not here yet
+        if src is None or src.fstype not in LABELLED:
+            continue
+        rest = source[len(src.path) :] if src.path != "/" else source
+        later.append(Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source))
+    mounts = mounts + later
 
     walks = []
     for m in mounts:
@@ -144,7 +170,8 @@ def plan(mounts, store="/nix/store"):
             # cross into it
             if o.path != w.path and under(o.path, w.path):
                 excludes.append(o.path)
-                detach.append(o.path)
+                if o.source is None:
+                    detach.append(o.path)
         # where other trees of this file system (walked themselves, or the
         # store) lie inside this one
         inner = [(o.dev, o.root) for o in walks if o is not w] + stores
@@ -153,15 +180,16 @@ def plan(mounts, store="/nix/store"):
                 excludes.append(join(w.path, root[len(w.root) :] if w.root != "/" else root))
         # deepest first
         detach = sorted(set(detach), key=lambda d: -d.count("/"))
-        result.append((w.path, sorted(set(excludes)), detach))
+        result.append((w.path, sorted(set(excludes)), detach, w.source))
     return result
 
 
-def detached(paths):
+def detached(paths, bind=None):
     """For the child about to run setfiles: a mount namespace of its own,
-    private (so that nothing below propagates back), without these mounts."""
+    private (so that nothing below propagates back), without these mounts,
+    and with the bind mount bind = (source, target) made."""
     libc = ctypes.CDLL(None, use_errno=True)
-    ms_rec, ms_private, mnt_detach = 0x4000, 0x40000, 2
+    ms_bind, ms_rec, ms_private, mnt_detach = 0x1000, 0x4000, 0x40000, 2
 
     def call(r):
         if r != 0:
@@ -173,6 +201,9 @@ def detached(paths):
         call(libc.mount(None, b"/", None, ms_rec | ms_private, None))
         for p in paths:
             call(libc.umount2(os.fsencode(p), mnt_detach))
+        if bind:
+            source, target = (os.fsencode(x) for x in bind)
+            call(libc.mount(source, target, None, ms_bind, None))
 
     return prepare
 
@@ -182,9 +213,11 @@ def lsattr_immutable(lsattr, path):
     return r.returncode == 0 and "i" in r.stdout.split(" ", 1)[0]
 
 
-def setfiles(args, fc, path, excludes, threads, detach=()):
+def setfiles(args, fc, path, excludes, threads, detach=(), bind=None):
     def cmd(excludes):
-        c = [args.setfiles, "-F", "-q", "-T", str(threads)]
+        # -A: no table of every file labelled (only good for warnings about
+        # hard links with conflicting labels), which takes memory by the file
+        c = [args.setfiles, "-F", "-q", "-A", "-T", str(threads)]
         for e in excludes:
             c += ["-e", e]
         return c + [fc, path]
@@ -194,8 +227,13 @@ def setfiles(args, fc, path, excludes, threads, detach=()):
         # what lies below a detached mount is not there to exclude (setfiles
         # would warn)
         there = [e for e in excludes if not any(e != d and under(e, d) for d in detach)]
-        r = subprocess.run(cmd(there), preexec_fn=detached(detach) if detach else None, **run)
+        prepare = detached(detach, bind) if detach or bind else None
+        r = subprocess.run(cmd(there), preexec_fn=prepare, **run)
     except subprocess.SubprocessError as e:
+        if bind:
+            # without its mount, the walk would label something else
+            print(f"  cannot bind {bind[0]} to {bind[1]}: {e}", file=sys.stderr)
+            return 1, [f"cannot bind {bind[0]} to {bind[1]}"]
         # the exclusions alone, then
         print(f"  cannot detach {' '.join(detach)}: {e}", file=sys.stderr)
         r = subprocess.run(cmd(excludes), **run)
@@ -218,15 +256,32 @@ def main():
     ap.add_argument("--setfiles", required=True)
     ap.add_argument("--lsattr", required=True)
     ap.add_argument("--chattr", required=True)
-    ap.add_argument("--state", default="/var/lib/selinux")
+    ap.add_argument(
+        "--state",
+        default="/var/lib/selinux",
+        help="where the state directory is while the initrd runs",
+    )
+    ap.add_argument(
+        "--bind",
+        action="append",
+        default=[],
+        metavar="SOURCE=TARGET",
+        help="a bind mount the system makes after the initrd",
+    )
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
     ap.add_argument("--plan", action="store_true", help="print the plan and stop")
     args = ap.parse_args()
 
-    walks = plan(parse_mountinfo(sys.stdin.read(), args.sysroot))
+    binds = [tuple(b.split("=", 1)) for b in args.bind]
+    walks = plan(parse_mountinfo(sys.stdin.read(), args.sysroot), binds=binds)
     if args.plan:
-        for path, excludes, detach in walks:
-            print(path, *(f"-e {e}" for e in excludes), *(f"-d {d}" for d in detach))
+        for path, excludes, detach, source in walks:
+            print(
+                path,
+                *([f"(from {source})"] if source else []),
+                *(f"-e {e}" for e in excludes),
+                *(f"-d {d}" for d in detach),
+            )
         return 0
 
     t0 = time.time()
@@ -242,12 +297,28 @@ def main():
 
     went_through = True
     failed = []
-    for path, excludes, detach in walks:
+    for path, excludes, detach, source in walks:
         # (setfiles warns about one that does not exist: a deleted bind source)
         excludes = [e for e in excludes if os.path.lexists(e)]
+        bind = None
+        if source:
+            if not os.path.lexists(source):
+                continue
+            bind = (source, path)
+            # what the mount goes on (on a tmpfs root, often not there yet)
+            if not os.path.lexists(path):
+                if os.path.isdir(source):
+                    os.makedirs(path, exist_ok=True)
+                else:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    open(path, "a").close()
         t = time.time()
-        print(f"relabelling {path}" + "".join(f" -e {e}" for e in excludes))
-        code, lines = setfiles(args, args.file_contexts, path, excludes, threads, detach)
+        print(
+            f"relabelling {path}"
+            + (f" (from {source})" if source else "")
+            + "".join(f" -e {e}" for e in excludes)
+        )
+        code, lines = setfiles(args, args.file_contexts, path, excludes, threads, detach, bind)
         print(f"  {path}: {time.time() - t:.0f} s")
         if code != 0 and (not lines or not all(PER_FILE.match(x) for x in lines)):
             went_through = False
@@ -256,13 +327,15 @@ def main():
             if not m:
                 continue
             p, why = m.groups()
-            if why == "Operation not permitted" and lsattr_immutable(args.lsattr, p):
+            # where that file is outside the run's own mounts
+            real = source + p[len(path) :] if source else p
+            if why == "Operation not permitted" and lsattr_immutable(args.lsattr, real):
                 # immutable refuses a label too; lift the flag for the moment
-                if subprocess.run([args.chattr, "-i", p]).returncode == 0:
+                if subprocess.run([args.chattr, "-i", real]).returncode == 0:
                     try:
-                        code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach)
+                        code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind)
                     finally:
-                        subprocess.run([args.chattr, "+i", p])
+                        subprocess.run([args.chattr, "+i", real])
                     if code == 0:
                         print(f"  {p}: immutable, labelled with the flag lifted")
                         continue
