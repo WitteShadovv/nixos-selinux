@@ -161,6 +161,7 @@
             statix
             ruff
             python3
+            attr # getfattr, for just test-applier
             shellcheck
             actionlint
             zizmor

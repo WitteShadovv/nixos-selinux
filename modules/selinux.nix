@@ -116,10 +116,20 @@ let
       # files the upstream policy was written against. The service manager
       # entering the service's own domain is not a privilege gain.
       ${
-        if cfg.policy.nnpTransitions == "all" then
-          "allow domain domain:process2 nnp_transition;"
-        else
-          "allow { init_t initrc_t } domain:process2 nnp_transition;"
+        {
+          all = "allow domain domain:process2 nnp_transition;";
+          # Login users' processes keep NNP's meaning: what a sandboxed
+          # application (bubblewrap, a browser's sandbox) starts stays in its
+          # domain.
+          services = ''
+            gen_require(`
+            	attribute userdomain;
+            ')
+            allow { domain -userdomain } domain:process2 nnp_transition;
+          '';
+          init = "allow { init_t initrc_t } domain:process2 nnp_transition;";
+        }
+        .${cfg.policy.nnpTransitions}
       }
     ''
     + lib.optionalString (!isFedora) ''
@@ -140,13 +150,16 @@ let
       # configuration directories, which are store paths here).
       allow domain ${storeType}:dir watch;
     ''
-    + lib.optionalString twoTier ''
+    + ''
 
       ########################################
       # Two tiers of store content. ${storeType} is installed software: the
       # closure of every system generation that was activated on this machine.
       # nix_store_t is the rest of the store, which any user of the Nix daemon
-      # can fill with whatever he likes; a new store path is born with it.
+      # can fill with whatever they like; with two tiers a new store path is
+      # born with it. Declared with one tier too, so that store content a
+      # two-tier generation labelled never carries a type the policy does not
+      # know (the labeller raises it to ${storeType} there).
       type nix_store_t;
       files_type(nix_store_t)
 
@@ -154,6 +167,8 @@ let
       allow domain nix_store_t:dir list_dir_perms;
       allow domain nix_store_t:file { read_file_perms map };
       allow domain nix_store_t:lnk_file read_lnk_file_perms;
+    ''
+    + lib.optionalString twoTier ''
 
       # Running it is for domains that are not confined with respect to files
       # (they may execute any file type already), and for login users, under
@@ -738,23 +753,31 @@ in
       nnpTransitions = mkOption {
         type = types.enum [
           "init"
+          "services"
           "all"
         ];
-        default = "all";
+        default = "services";
         description = ''
           Which domain transitions may happen under NoNewPrivileges.
 
           `init`: only those made by the service manager when it starts a unit
           (what the Reference Policy does). A helper started by a unit that sets
-          `NoNewPrivileges=` then silently stays in the daemon's domain.
+          `NoNewPrivileges=` stays in the daemon's domain (the kernel logs the
+          refused transition), where it often lacks what the helper's own
+          domain would allow.
 
-          `all`: every transition the policy allows at all. NoNewPrivileges is
-          inherited by everything below a unit, and NixOS sets it on many units
-          the upstream policy never saw it on, so this is what makes the
-          upstream domain structure apply unchanged. The cost: a process that
-          sets NNP and a seccomp filter on itself can still enter another
-          SELinux domain by executing that domain's entrypoint (setuid bits and
-          file capabilities stay ignored under NNP).
+          `services` (the default): every transition the policy allows, except
+          from login users' domains. NoNewPrivileges is inherited by everything
+          below a unit, and NixOS sets it on many units the upstream policy never
+          saw it on, so this is what makes the upstream domain structure apply
+          unchanged to services. A login user's process under NNP (a sandboxed
+          application: bubblewrap, a browser's sandbox) keeps NNP's meaning and
+          stays in its domain.
+
+          `all`: every transition the policy allows, for login users too. The
+          cost: a process that sets NNP and a seccomp filter on itself can still
+          enter another SELinux domain by executing that domain's entrypoint
+          (setuid bits and file capabilities stay ignored under NNP).
         '';
       };
       disableDontaudit = mkOption {
@@ -975,6 +998,14 @@ in
           confined with respect to files, by the service manager on an
           administrator's behalf and by login users. Activation then relabels
           the new paths of the closure.
+
+          Changing this takes effect for the whole store at the next boot: on
+          the first boot with `system`, every path outside the booted closure
+          that carried the installed type is lowered to `nix_store_t` (paths
+          of other generations are raised again when one of them is
+          activated); booting `everything` raises all of `nix_store_t`.
+          `everything` stays the default while `system` is newer and less
+          widely tested.
         '';
       };
       canonicalLinks = mkOption {
@@ -999,10 +1030,16 @@ in
         default = true;
         description = ''
           Mount the store without `nosuid`, so that domain transitions on
-          executing a program from it work as they do from `/usr`.
+          executing a program from it work as they do from `/usr`. The initrd
+          clears the flag once NixOS has mounted the store, leaving every other
+          option ({option}`boot.nixStoreMountOpts`) as it is; the unit
+          `selinux-store-suid` fails if the store is nosuid all the same.
 
           Nix registers no store file setuid, setgid or with file capabilities,
-          so the flag protects nothing there. Turned off, the policy allows
+          so the flag protects nothing there. (A build without the sandbox
+          writes its output in the store while it runs and could make it setuid
+          to its build user meanwhile; nothing beyond that build is at stake.)
+          Turned off, the policy allows
           `nosuid_transition` instead, for every domain: SELinux checks that
           per process, not per mount, so it then also applies to every other
           nosuid mount, such as removable media.
@@ -1211,15 +1248,75 @@ in
           );
 
         }
-        {
-          boot.nixStoreMountOpts = lib.mkIf cfg.store.allowSuidMount (
-            lib.mkForce [
-              "x-initrd.mount"
-              "ro"
-              "nodev"
-            ]
-          );
-        }
+        (lib.mkIf cfg.store.allowSuidMount {
+          # NixOS only ever adds the options of boot.nixStoreMountOpts that the
+          # store's mount lacks, so leaving nosuid out of that list does not
+          # help when /nix underneath is nosuid already (a file system of its
+          # own, a ZFS dataset with setuid=off), and replacing the list would
+          # override what other modules put there (the Nix daemon's: no `ro`
+          # when it does not run as root). Instead, once NixOS has mounted the
+          # store, clear just that flag on its top mount.
+          boot.initrd.systemd.services.selinux-store-suid = {
+            description = "SELinux: mount the Nix store without nosuid";
+            unitConfig.DefaultDependencies = false;
+            # initrd-nixos-activation applies boot.nixStoreMountOpts
+            after = [ "initrd-nixos-activation.service" ];
+            before = [
+              "initrd-switch-root.service"
+              "shutdown.target"
+            ];
+            conflicts = [ "shutdown.target" ];
+            wantedBy = [ "initrd-switch-root.service" ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              StandardOutput = "journal+console";
+            };
+            # the initrd has mount, but neither findmnt nor grep
+            script = ''
+              export PATH=/bin
+              store=/sysroot/nix/store
+              # options of the store's top mount, or of the mount it lies on
+              top= opts= best=0
+              while read -r -a f; do
+                mp=''${f[4]}
+                if [ "$mp" = "$store" ]; then
+                  top=1 opts=''${f[5]}
+                elif [ -z "$top" ] && [ "''${store#"$mp"/}" != "$store" ] && [ ''${#mp} -gt "$best" ]; then
+                  best=''${#mp} opts=''${f[5]}
+                fi
+              done < /proc/self/mountinfo
+              case ",$opts," in
+                *,nosuid,*) ;;
+                *) exit 0 ;;
+              esac
+              [ -n "$top" ] || mount --bind "$store" "$store"
+              mount -o remount,bind,suid "$store"
+              echo "SELinux: /nix/store mounted without nosuid"
+            '';
+          };
+
+          # Fails (the system shows as degraded) if the store is nosuid all
+          # the same, e.g. with nixos-init, which this module does not support:
+          # programs in the store would then not enter their domains.
+          systemd.services.selinux-store-suid = {
+            description = "Check that the Nix store is mounted without nosuid";
+            wantedBy = [ "multi-user.target" ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              ExecStart = pkgs.writeShellScript "selinux-store-suid" ''
+                opts=$(${pkgs.util-linux}/bin/findmnt -n -o OPTIONS --target /nix/store)
+                case ",$opts," in
+                  *,nosuid,*)
+                    echo "<2>/nix/store is mounted nosuid: programs in the store do not enter their SELinux domains (security.selinux.store.allowSuidMount)"
+                    exit 1
+                    ;;
+                esac
+              '';
+            };
+          };
+        })
         (lib.mkIf config.services.printing.enable {
           security.selinux = {
             # /var/lib/cups -> /etc/cups is derived from cups' environment.etc
@@ -1557,7 +1654,9 @@ in
                   echo "$closure has no SELinux labels - skipping"
                   exit 0
                 fi
-                chroot /sysroot "$closure/selinux/apply-labels" "$closure"
+                # Before anything of the store runs, so a change to two tiers may
+                # lower what one tier labelled as installed software.
+                chroot /sysroot "$closure/selinux/apply-labels" "$closure" ${lib.optionalString twoTier "--allow-lower"}
               '';
             };
 

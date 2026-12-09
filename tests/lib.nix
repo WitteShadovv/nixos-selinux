@@ -66,28 +66,40 @@ rec {
   mkEnforcing =
     name: extraConfig:
     mkLab name (
-      { lib, pkgs, ... }:
+      {
+        config,
+        lib,
+        pkgs,
+        ...
+      }:
       {
         imports = [ extraConfig ];
         security.selinux.mode = "enforcing";
-        specialisation = {
-          # A second generation in the same image, to test switch and rollback:
-          # one more upstream-confined daemon, one more package, a policy change.
-          gen2.configuration = {
-            services.postgresql.enable = true;
-            environment.systemPackages = [ pkgs.hello ];
-            security.selinux.booleans.httpd_can_network_connect = true;
-          };
-          # Same system, policy linked without dontaudit rules: shows what
-          # enforcing mode denies silently.
-          nodontaudit.configuration = {
-            security.selinux.policy.disableDontaudit = true;
-          };
-          # Same system, permissive: switching to it and back sets the mode.
-          permissive.configuration = {
-            security.selinux.mode = lib.mkForce "permissive";
-          };
-        };
+        specialisation = lib.mkMerge [
+          # With two tiers: the same system with one, to boot and back (a change
+          # of the store's trust relabels the store at the next boot).
+          (lib.mkIf (config.security.selinux.store.trust == "system") {
+            onetier.configuration.security.selinux.store.trust = lib.mkForce "everything";
+          })
+          {
+            # A second generation in the same image, to test switch and rollback:
+            # one more upstream-confined daemon, one more package, a policy change.
+            gen2.configuration = {
+              services.postgresql.enable = true;
+              environment.systemPackages = [ pkgs.hello ];
+              security.selinux.booleans.httpd_can_network_connect = true;
+            };
+            # Same system, policy linked without dontaudit rules: shows what
+            # enforcing mode denies silently.
+            nodontaudit.configuration = {
+              security.selinux.policy.disableDontaudit = true;
+            };
+            # Same system, permissive: switching to it and back sets the mode.
+            permissive.configuration = {
+              security.selinux.mode = lib.mkForce "permissive";
+            };
+          }
+        ];
       }
     );
 

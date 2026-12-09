@@ -16,8 +16,9 @@ What differs from Fedora by default, and why (details: `notes/02-design.md` §6)
   execute programs from `/usr/bin`. `store.trust = "system"` limits that to the closure of
   activated system generations, Fedora's boundary; it is tested in CI, but not yet the
   default.
-- **Transitions under NoNewPrivileges are allowed everywhere** (`policy.nnpTransitions`),
-  because NixOS sets `NoNewPrivileges=` on far more units than the policy was written for.
+- **Transitions under NoNewPrivileges are allowed for everything but login users**
+  (`policy.nnpTransitions`), because NixOS sets `NoNewPrivileges=` on far more units than
+  the policy was written for; a sandboxed application of a user stays in its domain.
 - **Desktop applications are not confined per application**, as on Fedora: with a
   confined user (`logins`) they all share that user's domain.
 
@@ -245,7 +246,7 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
   flags those that would silently run unconfined. It currently reports rabbitmq,
   tomcat and haproxy, which Fedora confines and this prototype does not yet; it cannot
   catch every such case (`notes/02-design.md` §8);
-- ssh, sudo, su, passwd (reaching `passwd_t` across the nosuid store), cron, nginx and
+- ssh, sudo, su, passwd (reaching `passwd_t` from the store), cron, nginx and
   unprivileged `nix-build` work under enforcement;
 - switch to a generation with another confined service and back;
 - GNOME enforcing with no denials observed (summary only, see design §8); podman with

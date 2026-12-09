@@ -34,8 +34,8 @@ actions-lint:
     actionlint
     zizmor --offline .github/workflows
 
-# Lint, then evaluate every output of the flake (no VM tests built).
-check: lint
+# Lint, test the labeller, then evaluate every output of the flake (no VM tests built).
+check: lint test-applier
     nix flake check --no-build
 
 # Build the policy and a whole system with SELinux (no VM).
@@ -45,3 +45,8 @@ build:
 # Run one VM test: enforcing, enforcing-system-trust or desktop. Needs KVM.
 test name="enforcing":
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).{{ name }}
+
+# Logic test of the labeller's tier transitions (no root, no SELinux: a user
+# namespace's tmpfs takes security.* xattrs).
+test-applier:
+    unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py

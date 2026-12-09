@@ -18,7 +18,13 @@ What it does, in order:
    paths listed as trusted (the closure of the system being activated) are
    raised to the default context here, recursively, the first time a system
    that contains them is activated. Nothing is ever lowered again: a path that
-   an activated system contained stays trusted.
+   an activated system contained stays trusted. The exception is a change of
+   mode: on the first boot with two tiers after one without (recorded in
+   --tiers-state; only with --allow-lower, which the initrd passes: a live
+   switch would lower the programs of the system still running), every path
+   outside the trusted ones that carries the default is lowered to the
+   untrusted context. With one tier, a path with the untrusted type is raised
+   to the default (it was labelled under two tiers).
 2. Stale specials: files that an earlier run gave a non-default label, and that
    the current manifest no longer mentions, are reset to the default. Without
    this a rollback to a policy that lacks a type would leave files with a
@@ -186,6 +192,22 @@ def main():
         metavar="PATH",
         help="two tiers: one more trusted top-level store path",
     )
+    ap.add_argument(
+        "--untrusted-type",
+        default="nix_store_t",
+        help="the untrusted tier's type, also known with one tier (where it is raised)",
+    )
+    ap.add_argument(
+        "--tiers-state",
+        default="/nix/var/nix/selinux/tiers",
+        help="record of the tier mode of the last run ('one' or 'two')",
+    )
+    ap.add_argument(
+        "--allow-lower",
+        action="store_true",
+        help="two tiers: lower what one tier labelled as installed software, if the "
+        "mode changed (at boot, before anything of the store runs)",
+    )
     ap.add_argument("--store", default="/nix/store")
     ap.add_argument(
         "--state",
@@ -238,7 +260,19 @@ def main():
 
     two_tier = args.untrusted_context is not None
     untrusted = args.untrusted_context
-    untrusted_type = type_of(untrusted)
+    untrusted_type = type_of(untrusted) if two_tier else args.untrusted_type
+    default_type = type_of(default)
+    # Entering two tiers: what one tier labelled as installed software is
+    # lowered once, unless the closure being activated contains it.
+    previous_mode = None
+    if os.path.exists(args.tiers_state):
+        with open(args.tiers_state, encoding="utf-8") as f:
+            previous_mode = f.read().strip() or None
+    lower = two_tier and previous_mode != "two" and args.allow_lower
+    # the mode is recorded once what it implies is done
+    record_mode = "two" if two_tier and (lower or previous_mode == "two") else None
+    if not two_tier:
+        record_mode = "one"
     trusted = set(args.trust)
     if two_tier and args.trusted_paths:
         with open(args.trusted_paths, encoding="utf-8", errors="surrogateescape") as f:
@@ -255,8 +289,9 @@ def main():
         hardlink_conflicts=0,
         empty_skipped=0,
     )
+    stats.update(raised_paths=0, lowered_paths=0, deep_paths=0)
     if two_tier:
-        stats.update(trusted=len(trusted), raised_paths=0, deep_paths=0)
+        stats.update(trusted=len(trusted))
 
     def set_label(path, ctx):
         if args.verbose:
@@ -316,16 +351,20 @@ def main():
             cur = getcon(top)
         except FileNotFoundError:
             continue  # collected meanwhile
-        raise_ = is_trusted and cur is not None and type_of(cur) == untrusted_type
+        # trusted (all paths are, with one tier) but labelled untrusted
+        raise_ = (is_trusted or not two_tier) and cur is not None and type_of(cur) == untrusted_type
+        lower_ = lower and not is_trusted and cur is not None and type_of(cur) == default_type
         deep = is_trusted and args.deep
-        if not (args.force or cur is None or raise_ or deep):
+        if not (args.force or cur is None or raise_ or lower_ or deep):
             continue
-        if args.force or cur is None or raise_:
+        if args.force or cur is None or raise_ or lower_:
             stats["bulk_paths"] += 1
         else:
             stats["deep_paths"] += 1
         if raise_:
             stats["raised_paths"] += 1
+        if lower_:
+            stats["lowered_paths"] += 1
         for p in walk(top):
             if p in manifest:
                 continue
@@ -339,6 +378,14 @@ def main():
                     if stat.S_ISREG(st.st_mode) and st.st_size > 0 and st.st_nlink == 1:
                         canonicalise(p, st)
                 c = getcon(p)
+                # Lowering leaves a file with more than one link alone: it may
+                # be the same inode as a trusted path's file (the optimiser),
+                # whose label must stay; its contents are that file's anyway.
+                if lower_:
+                    lst = os.lstat(p)
+                    shared = not stat.S_ISDIR(lst.st_mode) and lst.st_nlink > 1
+                else:
+                    shared = False
             except FileNotFoundError:
                 continue  # collected meanwhile
             # An entry of a trusted path can carry the untrusted label although
@@ -347,7 +394,8 @@ def main():
             if (
                 c is None
                 or (args.force and c != want)
-                or (is_trusted and type_of(c) == untrusted_type)
+                or ((is_trusted or not two_tier) and type_of(c) == untrusted_type)
+                or (lower_ and not shared and type_of(c) == default_type)
             ):
                 set_label(p, want)
                 stats["bulk_files"] += 1
@@ -439,6 +487,8 @@ def main():
 
     if not args.dry_run:
         write_state(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(manifest.items())))
+        if record_mode is not None:
+            write_state(args.tiers_state, record_mode + "\n")
 
     stats["seconds"] = round(time.time() - t0, 2)
     print("selinux-apply-labels: " + " ".join(f"{k}={v}" for k, v in stats.items()))

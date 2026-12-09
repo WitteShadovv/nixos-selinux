@@ -293,7 +293,12 @@ def checks():
         # The store is mounted without nosuid (store.allowSuidMount, the
         # default), so the transition needs no nosuid_transition rule, which
         # would hold for every other nosuid mount too.
-        assert "nosuid" not in machine.succeed("findmnt -no OPTIONS /nix/store")
+        opts = machine.succeed("findmnt -no OPTIONS /nix/store")
+        assert "nosuid" not in opts, opts
+        # NixOS' own store options apply unchanged: still read-only and nodev
+        assert ",".join(sorted({"ro", "nodev"} & set(opts.strip().split(",")))) == "nodev,ro", opts
+        # the run-time check saw the same
+        machine.succeed("systemctl is-active --quiet selinux-store-suid.service")
         # Keep a session open in which passwd waits for input, and look at it from
         # outside (the process goes away with its session).
         machine.succeed(f"({SSH} alice@localhost 'sleep 60 | passwd' >/dev/null 2>&1 &) ; sleep 10")
@@ -684,6 +689,58 @@ def checks():
         assert "relabelling all file systems" not in log, log
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
+
+    if TWO_TIER:
+        with subtest("changing the store's trust relabels the store at the next boot"):
+            # A path alice adds is untrusted; booting a one-tier generation
+            # (the specialisation onetier) raises it, and booting two tiers
+            # again lowers it, while the system's own closure stays trusted.
+            # Last, because the lowering also takes the other specialisations'
+            # own paths (they are raised again when one of them is activated).
+            mine = machine.succeed(
+                f"{SSH} alice@localhost 'echo tiers > /tmp/tiers-probe"
+                " && nix-store --add /tmp/tiers-probe'"
+            ).strip()
+            assert label(mine) == BORN, label(mine)
+            onetier = machine.succeed("readlink -f /run/booted-system/specialisation/onetier")
+            machine.shutdown()
+            os.environ["QEMU_KERNEL_PARAMS"] = f"init={onetier.strip()}/init"
+            try:
+                boot()
+            finally:
+                del os.environ["QEMU_KERNEL_PARAMS"]
+            log = machine.succeed(
+                "journalctl -b -o cat -u selinux-label | grep selinux-apply-labels"
+            )
+            print(log)
+            raised = re.search(r"raised_paths=(\d+)", log)
+            assert raised and int(raised.group(1)) > 0, log
+            installed = "system_u:object_r:bin_t:s0"
+            assert label(mine) == installed, label(mine)
+            assert label("/nix/store") == installed, label("/nix/store")
+            machine.wait_until_succeeds(
+                'test "$(systemctl is-system-running)" = running', timeout=600
+            )
+
+            machine.shutdown()
+            boot()
+            log = machine.succeed(
+                "journalctl -b -o cat -u selinux-label | grep selinux-apply-labels"
+            )
+            print(log)
+            lowered = re.search(r"lowered_paths=(\d+)", log)
+            assert lowered and int(lowered.group(1)) > 0, log
+            assert label(mine) == BORN, label(mine)
+            assert label("/nix/store") == BORN, label("/nix/store")
+            coreutils = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
+            assert label(coreutils) == installed, label(coreutils)
+            machine.wait_until_succeeds(
+                'test "$(systemctl is-system-running)" = running', timeout=600
+            )
+            for unit, domain in expected.items():
+                wait_unit_context(unit, domain)
+            unexpected = denials(**KNOWN)
+            assert not unexpected, "\n".join(unexpected[:20])
 
 
 def desktop_checks():

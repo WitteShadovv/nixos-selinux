@@ -291,10 +291,9 @@ and `--target-host` lost it.)
 For the Fedora flavour, uniform labelling, one tier:
 
 ```
-# the store is mounted nosuid, and every program lives there
-allow domain domain:process2 nosuid_transition;
 # NixOS units set NoNewPrivileges= far more often than upstream's
-allow domain domain:process2 nnp_transition;
+# (policy.nnpTransitions = "services"; login users' domains excluded)
+allow { domain -userdomain } domain:process2 nnp_transition;
 # uniform labelling: libraries carry the store type
 allow domain bin_t:file { execute map };
 allow domain bin_t:dir watch;
@@ -331,19 +330,23 @@ File contexts: `/nix`, `/nix/store`, `/nix/store/.+` (`<<none>>`), `/nix/var` an
 subtrees, `/usr/bin/nix-daemon`, `/run/current-system`, `/run/booted-system`,
 `/run/wrappers`, `/run/resolvconf`, `/run/nixos/network`; plus the `/etc` symlink line.
 
-The first two rules deserve a word, because they are blanket rules:
+The first rule and the store mount deserve a word:
 
-- `nosuid_transition` only ever matters together with an ordinary `process transition`
-  rule, which is still required. Since *every* executable on NixOS is on the nosuid
-  store, the check carries no information here; allowing it restores what the same
-  policy means on a distribution with programs on a suid-capable `/usr`. The alternative
-  (drop `nosuid` from the store mount) is an option in the prototype.
-- `nnp_transition` likewise needs the ordinary transition rule. NoNewPrivileges is
-  inherited by everything below a unit; without this, a helper started by a hardened
-  unit silently stays in the daemon's domain (observed: dhcpcd's hook). The Reference
-  Policy grants it for transitions out of `init_t` only; Fedora grants it per daemon.
-  The option `policy.nnpTransitions = "init"` gives the narrower form. See 6 for what
-  the broad form gives up.
+- NixOS mounts the store `nosuid`, and every program lives there, so a transition on
+  exec would need `nosuid_transition` everywhere. Instead the store is mounted without
+  `nosuid` (`store.allowSuidMount`, the default): the initrd clears that one flag once
+  NixOS has mounted the store, leaving the other options as they are, and the unit
+  `selinux-store-suid` fails if the store is nosuid all the same. Nix registers no store
+  file setuid, setgid or with capabilities, so the flag protected nothing there. Turning
+  the option off brings back `allow domain domain:process2 nosuid_transition;`, which
+  then holds for every nosuid mount.
+- `nnp_transition` needs the ordinary transition rule too. NoNewPrivileges is inherited
+  by everything below a unit; without this, a helper started by a hardened unit stays in
+  the daemon's domain (observed: dhcpcd's hook; the refusal is logged). The Reference
+  Policy grants it for transitions out of `init_t` only (`nnpTransitions = "init"`);
+  Fedora grants it per daemon. The default leaves out login users' domains, where NNP is
+  what a sandboxed application (bubblewrap, a browser) relies on; `"all"` includes
+  them. See 6.
 
 ### 3.8 How a NixOS service module adapts its service
 
@@ -435,7 +438,7 @@ two is a potential denial. The differences found, by kind:
 | 4 | how packages are built | SQLite with directory sync (`login` and `lastlog`); nginx scratch directories in `/tmp`; nsncd for nscd; `nix-daemon` a link to `nix` | one rule; covered by 2; one equivalence each |
 | 5 | names that collide with upstream's named type transitions | `/run/nixos/network` becomes `dnsmasq_var_run_t` (upstream: a directory called "network" created in `/run`) | one file context plus tmpfiles line, so the directory exists before a script creates it |
 | 6 | how the policy tooling is configured | `semanage.conf` (`ignoredirs`), per-user contexts from the password database | Red Hat's configuration; `nss_wrapper` at build time |
-| 7 | Nix itself | nosuid store; the optimiser's hard links; who may put content into the store; the daemon | one rule; canonical links; two tiers; a domain for the daemon |
+| 7 | Nix itself | nosuid store; the optimiser's hard links; who may put content into the store; the daemon | store mounted without nosuid; canonical links; two tiers; a domain for the daemon |
 | 8 | when files come into being | activation runs in the initrd, before any policy, on every boot (`/etc`, `/bin/sh`, `/usr/bin/env`, new home directories); setup scripts `mkdir` state at run time | a relabelling pass after activation; tmpfiles; and an audit to check that the list is complete |
 
 Kinds 1, 6, 7 and 8 are solved once. Kinds 2 to 5 recur per service, are small each
@@ -466,7 +469,7 @@ and nothing is logged).
 | canonical links from the labeller | wait for a change in Nix; or only re-label after the optimiser | the attack works today; re-labelling afterwards leaves a window | log §18 |
 | label in the initrd, load policy in stage 2 | load the policy in the initrd before activation | needs the policy in the initrd or a custom loader; activation then runs under policy and still needs fixing up. Standard systemd path is simpler and identical to Fedora's | log §3, §9 |
 | unit scripts as init scripts (`initrc_exec_t`) | leave them `bin_t` | daemon started through a script stays unconfined, silently (`atd`) | log §13, §16 |
-| `nosuid_transition` rule | drop `nosuid` from the store | keeps the existing hardening; one rule | log §10 (`passwd_t` observed) |
+| drop `nosuid` from the store (initrd remount) | `nosuid_transition` rule | the rule would hold for every nosuid mount; the flag protects nothing in the store (no setuid files there) | log §10 (`passwd_t` observed) |
 | per-user contexts by the real libsemanage | expand `homedir_template` by hand | same code as every other distribution; found a second defect on the way (`/build`) | log §17 |
 
 ## 6. Security analysis
@@ -531,11 +534,16 @@ too, so a confined domain may load user-supplied code as a library, where on Fed
 `lib_t` is only what root installed. Two tiers narrow this to the system closure. Keeping
 a separate library type would be the stricter alternative.
 
-**`nnp_transition` for all transitions.** A process that sets NoNewPrivileges and a
-seccomp filter on itself can still enter another SELinux domain by executing its
-entrypoint; setuid bits and file capabilities remain ignored. The domains reachable are
-exactly those the policy already lets that process reach without NNP. `"init"` avoids
-this at the cost of helpers below hardened units staying in the parent's domain.
+**`nnp_transition` for services.** A service process under NoNewPrivileges can still
+enter another SELinux domain by executing its entrypoint; setuid bits and file
+capabilities remain ignored. The domains reachable are exactly those the policy already
+lets that process reach without NNP. Login users' domains are left out, so what a
+sandboxed application starts stays in its domain. `"init"` would close it for services
+too, at the cost of helpers below hardened units staying in the parent's domain.
+
+**A suid-capable store.** With `sandbox = false` a build writes its output in the store
+while it runs, as its build user, and could make it setuid to that user meanwhile; Nix
+clears the bits when it registers the path. Nothing beyond that build user is at stake.
 
 **The Nix daemon and builds are unconfined** (`nix_daemon_t` is declared the way
 upstream declares `unconfined_service_t`). The gain so far is a name: the policy can say
@@ -606,7 +614,7 @@ in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 | 3 | label audit | outside the store nothing is labelled differently from what the contexts say (one known socket excepted) |
 | 4 | labels | sshd `sshd_exec_t`, `/etc/shadow` `shadow_t`, wrappers `bin_t`; a new path and a fake `bin/sshd` are born with the store's label; `nix-store --verify --check-contents` |
 | 5 | logins | ssh as a user and as root -> `unconfined_t`; `systemd --user` in `unconfined_t`; sudo; `systemd-run --pipe` over ssh |
-| 6 | setuid wrapper | `passwd` reaches `passwd_t` across the nosuid store and changes the password |
+| 6 | setuid wrapper | `passwd` reaches `passwd_t` from the store (mounted without nosuid) and changes the password |
 | 7 | confined user | `user_u` login is `user_t`, cannot read `/etc/shadow` or sudo; home and session-bus socket carry `user_u`; `systemctl --user` works; `nix-store --add` works, daemon is `nix_daemon_t` |
 | 8 | what a user builds | who may run it: its builder, a confined user, PID 1 (one tier) or PID 1 only through a launcher (two tiers) |
 | 9 | optimiser attack | planted copy + `nix-store --optimise`: inode, label and domain of nginx unchanged |
