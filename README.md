@@ -25,7 +25,8 @@ What differs from Fedora by default, and why (details: `notes/02-design.md` §6)
 The policy is a Fedora release tag (Fedora's rawhide line, because NixOS ships newer
 software than the latest released Fedora). A weekly workflow moves it to the newest tag
 that is a week old, runs all of CI on it (builds, and the VM tests of a server, GNOME and
-Plasma) and merges it if everything passed; a failure leaves `main` alone.
+Plasma) and opens a pull request with the result and what changes in the compiled policy
+(`sediff`); it is merged by hand, after a look at the new rules.
 
 ## Quick start
 

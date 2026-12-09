@@ -7,7 +7,7 @@ on:
   pull_request: # pull requests from forks
   workflow_dispatch:
   # the weekly policy update (policy-update.yml) runs all of this on the commit
-  # it proposes, and merges it only if every job passed
+  # it proposes, before it opens a pull request for it
   workflow_call:
     inputs:
       ref:
@@ -41,6 +41,13 @@ jobs:
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: Linters (nixfmt, deadnix, statix, ruff, shellcheck, actionlint)
         run: nix develop --command just lint
+      - name: The labeller's handling of a change of the store's trust
+        run: |
+          # The test needs an unprivileged user namespace (a tmpfs there takes
+          # security.* xattrs); Ubuntu 24.04 keeps those from programs without
+          # an AppArmor profile, such as anything from the Nix store.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          nix develop --command just test-applier
 
   # x86_64 and aarch64 are separate jobs, so that the x86_64 VM tests need not wait
   # for the aarch64 kernel to compile

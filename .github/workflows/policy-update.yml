@@ -1,8 +1,13 @@
 # Weekly: move the Fedora policy to Fedora's newest release tag, test it with
-# all of CI (ci.yml, every build and VM test), and merge it into main only if
-# every job passed. A failed run leaves main alone and shows up as a failed
-# workflow (GitHub notifies the repository's owner); the branch policy-update
-# keeps the proposed commit for a look.
+# all of CI (ci.yml, every build and VM test), and open a pull request from the
+# branch policy-update with what changes in the compiled policy (sediff) and
+# whether CI passed. Nothing reaches main without a person merging it: a
+# passing test suite says the machines still boot and the tested services
+# still work, not that a new rule grants nothing it should not.
+#
+# Needs the repository setting "Allow GitHub Actions to create and approve
+# pull requests". A pull request opened with the workflow's token starts no
+# workflows itself; the test job here is its CI.
 #
 # Release tags, not the rawhide branch: a tag is a version Fedora built and
 # shipped (to rawhide), after its own checks; a branch head is any commit. A tag
@@ -29,6 +34,7 @@ jobs:
     outputs:
       sha: ${{ steps.bump.outputs.sha }}
       tag: ${{ steps.bump.outputs.tag }}
+      previous: ${{ steps.bump.outputs.previous }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -61,12 +67,13 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -q -am "flake: Fedora policy $current -> $latest" \
-            -m "Proposed by the weekly policy update; merged only if all of CI passes."
+            -m "Proposed by the weekly policy update."
           git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" \
             HEAD:refs/heads/policy-update
           {
             echo "sha=$(git rev-parse HEAD)"
             echo "tag=$latest"
+            echo "previous=$current"
           } >> "$GITHUB_OUTPUT"
 
   test:
@@ -79,28 +86,99 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-  merge:
+  pull-request:
     needs: [propose, test]
-    if: needs.propose.outputs.sha != ''
+    # also when CI failed: the pull request says so
+    if: always() && needs.propose.outputs.sha != ''
     runs-on: ubuntu-24.04
     permissions:
-      contents: write # fast-forward main
+      contents: read
+      pull-requests: write # open or update the pull request
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.propose.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Fast-forward main to the tested commit
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: Open or update the pull request, with the policy's changes
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.propose.outputs.sha }}
           TAG: ${{ needs.propose.outputs.tag }}
+          PREVIOUS: ${{ needs.propose.outputs.previous }}
+          RESULT: ${{ needs.test.result }}
         run: |
           set -euo pipefail
-          # Only a fast-forward: if main moved while CI ran, the tested commit is
-          # not what main would become; next week's run starts from the new main.
-          remote="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"
-          git push "$remote" "$SHA:refs/heads/main"
-          git push "$remote" --delete policy-update
-          echo "main now has the Fedora policy $TAG" >> "$GITHUB_STEP_SUMMARY"
+          # the compiled policy of a commit (from the binary cache, mostly)
+          policy() {
+            local out
+            out=$(nix build --accept-flake-config --no-link --print-out-paths \
+              "git+file://$PWD?rev=$1#packages.x86_64-linux.policy")
+            ls "$out"/etc/selinux/targeted/policy/policy.*
+          }
+          old=$(policy "$(git rev-parse "$SHA^")")
+          new=$(policy "$SHA")
+          setools=$(nix build --inputs-from . nixpkgs#setools --no-link --print-out-paths | head -n 1)
+          # sediff for everything but the type enforcement rules: comparing those
+          # expands every attribute and takes more memory than is sensible here.
+          # Those rules are compared as written in the policy instead (attributes
+          # unexpanded), which is also how a person reads them.
+          "$setools/bin/sediff" --stats --class --type --attribute --role --user --bool \
+            --role_allow --role_trans --constrain --polcap --property --default \
+            --typebounds --genfscon --portcon --fs_use --initialsid --netifcon --nodecon \
+            "$old" "$new" > "$RUNNER_TEMP/stats"
+          "$setools/bin/sediff" --class --type --attribute --role --user --bool \
+            --role_allow --role_trans --constrain --polcap --property --default \
+            --typebounds --genfscon --portcon --fs_use --initialsid --netifcon --nodecon \
+            "$old" "$new" > "$RUNNER_TEMP/sediff"
+          rules() {
+            "$setools/bin/sesearch" --allow --auditallow --dontaudit --allowxperm \
+              --dontauditxperm --type_trans --type_change --type_member "$1" | sort -u
+          }
+          rules "$old" > "$RUNNER_TEMP/rules.old"
+          rules "$new" > "$RUNNER_TEMP/rules.new"
+          diff -U0 "$RUNNER_TEMP/rules.old" "$RUNNER_TEMP/rules.new" \
+            | grep '^[-+][^-+]' > "$RUNNER_TEMP/rules" || true
+          echo "Type enforcement rules: $(grep -c '^+' "$RUNNER_TEMP/rules" || true) added," \
+            "$(grep -c '^-' "$RUNNER_TEMP/rules" || true) removed (as written)" >> "$RUNNER_TEMP/stats"
+          # A pull request's text is at most 65536 characters.
+          { cat "$RUNNER_TEMP/rules"; echo; cat "$RUNNER_TEMP/sediff"; } > "$RUNNER_TEMP/diff"
+          if [ "$RESULT" = success ]; then
+            verdict="All of CI passed on this commit."
+          else
+            verdict="**CI did not pass on this commit** (test job: $RESULT); see the run below."
+          fi
+          {
+            echo "The weekly policy update: Fedora's policy $PREVIOUS -> $TAG ($SHA)."
+            echo
+            echo "$verdict Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "Review the rules below before merging: CI shows that the tested"
+            echo "services still work, not that nothing new is allowed."
+            echo
+            echo '### What changes in the compiled policy'
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/stats"
+            echo '```'
+            echo
+            echo '<details><summary>The rules (added +, removed -), then the other components (sediff)</summary>'
+            echo
+            echo '```'
+            head -c 50000 "$RUNNER_TEMP/diff"
+            [ "$(wc -c < "$RUNNER_TEMP/diff")" -le 50000 ] || printf '\n[... cut off]\n'
+            echo '```'
+            echo
+            echo '</details>'
+          } > "$RUNNER_TEMP/body"
+          cat "$RUNNER_TEMP/body" >> "$GITHUB_STEP_SUMMARY"
+          title="flake: Fedora policy $PREVIOUS -> $TAG"
+          # one pull request for the branch: last week's, if still open, is updated
+          number=$(gh pr list --head policy-update --state open --json number --jq '.[0].number')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body"
+          else
+            gh pr create --base main --head policy-update --title "$title" \
+              --body-file "$RUNNER_TEMP/body"
+          fi
