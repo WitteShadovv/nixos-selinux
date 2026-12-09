@@ -226,7 +226,7 @@ Stock tools and the unmodified contexts:
   `/var/lib/selinux/relabel-failures` and do not make the pass count as failed; a
   failure of setfiles itself is retried on the next boots, three times at most. Bind
   mounts the system makes only after the initrd (impermanence's persisted directories)
-  are taken from `fileSystems` and made for their own run, in its mount namespace, so
+  are taken from `fileSystems` and `systemd.mounts` and made for their own run, in its mount namespace, so
   that their files too are labelled where they are used; the record of the pass
   (`/var/lib/selinux`) is read and written at such a mount's source. The store labeller
   in turn treats a store path whose label is neither tier's type as not done, and

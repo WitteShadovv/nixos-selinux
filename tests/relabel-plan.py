@@ -140,6 +140,7 @@ check(
         "/persistent": [
             "/persistent/nix",
             "/persistent/nix/store",
+            "/persistent/run/NetworkManager",
             "/persistent/var/lib/NetworkManager",
             "/persistent/var/lib/selinux",
             "/persistent/var/log",
@@ -148,10 +149,13 @@ check(
         "/var/log": [],
         "/var/lib/selinux": [],
         "/var/lib/NetworkManager": [],
+        # below /run, which the initrd's own walk leaves out
+        "/run/NetworkManager": [],
     },
     binds=[
         ("/persistent/var/lib/selinux", "/var/lib/selinux"),
         ("/persistent/var/lib/NetworkManager", "/var/lib/NetworkManager"),
+        ("/persistent/run/NetworkManager", "/run/NetworkManager"),
         # mounted in the initrd already
         ("/persistent/var/log", "/var/log"),
         # from a file system the initrd does not mount: nothing to do

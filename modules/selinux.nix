@@ -685,18 +685,41 @@ let
       --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr \
       --state ${stateDir} \
       ${
-        lib.concatMapStringsSep " " (
-          fs: lib.escapeShellArg "--bind=${fs.device}=${fs.mountPoint}"
-        ) laterBinds
+        lib.concatMapStringsSep " " (b: lib.escapeShellArg "--bind=${b.what}=${b.where}") laterBinds
       } "$@"
   '';
 
   # Bind mounts the system makes only after the initrd: with impermanence,
   # every persisted directory not needed for boot. While the initrd runs,
-  # what will be there is still at the source.
-  laterBinds = lib.filter (
-    fs: lib.elem "bind" fs.options && !utils.fsNeededForBoot fs && lib.hasPrefix "/" (fs.device or "")
-  ) (lib.attrValues config.fileSystems);
+  # what will be there is still at the source. From fileSystems, and from
+  # systemd.mounts, where impermanence declares them (some in both); one
+  # that the initrd has mounted after all is left alone by the relabel.
+  laterBinds =
+    let
+      norm = p: if p == "/" then p else lib.removeSuffix "/" p;
+      fromFileSystems =
+        map
+          (fs: {
+            what = fs.device;
+            where = fs.mountPoint;
+          })
+          (
+            lib.filter (fs: lib.elem "bind" fs.options && !utils.fsNeededForBoot fs) (
+              lib.attrValues config.fileSystems
+            )
+          );
+      fromUnits = map (m: { inherit (m) what where; }) (
+        lib.filter (
+          m: lib.elem "bind" (lib.splitString "," (toString (m.options or "")))
+        ) config.systemd.mounts
+      );
+      binds = map (b: {
+        what = norm b.what;
+        where = norm b.where;
+      }) (lib.filter (b: lib.hasPrefix "/" (toString b.what)) (fromFileSystems ++ fromUnits));
+    in
+    # one per mount point
+    lib.attrValues (lib.listToAttrs (map (b: lib.nameValuePair b.where b) binds));
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
   # Where the module's state directory is while the initrd runs: the source
@@ -705,15 +728,15 @@ let
   # the one-off relabel there, so that it is the one the system sees.
   stateDir =
     let
-      over = lib.filter (fs: covers fs.mountPoint "/var/lib/selinux") laterBinds;
+      over = lib.filter (b: covers b.where "/var/lib/selinux") laterBinds;
       deepest = lib.foldl' (
-        a: fs: if a == null || lib.stringLength fs.mountPoint > lib.stringLength a.mountPoint then fs else a
+        a: b: if a == null || lib.stringLength b.where > lib.stringLength a.where then b else a
       ) null over;
     in
     if deepest == null then
       "/var/lib/selinux"
     else
-      deepest.device + lib.removePrefix (lib.removeSuffix "/" deepest.mountPoint) "/var/lib/selinux";
+      deepest.what + lib.removePrefix deepest.where "/var/lib/selinux";
 
   pamPackage = config.security.pam.package;
 in
@@ -1805,7 +1828,7 @@ in
                 # semanage_store_t), so that the mount fails, and with it
                 # local-fs.target. On a tmpfs root they are missing on every boot.
                 # Here no policy is loaded yet; a new one is labelled like the rest.
-                for b in ${lib.escapeShellArgs (map (fs: "${fs.device}=${fs.mountPoint}") laterBinds)}; do
+                for b in ${lib.escapeShellArgs (map (b: "${b.what}=${b.where}") laterBinds)}; do
                   src=/sysroot''${b%%=*} target=/sysroot''${b#*=}
                   [ -e "$target" ] && continue
                   if [ -d "$src" ]; then

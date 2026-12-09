@@ -802,8 +802,9 @@ def checks():
 
 def impermanence_checks():
     """A tmpfs root with impermanence's layout (tests/lib.nix, mkImpermanence):
-    /var/lib/selinux and /var/lib/later are bind mounted out of /persist only
-    after the initrd, where the one-off relabel runs."""
+    /var/lib/selinux, /var/lib/later and /run/later are bind mounted out of
+    /persist by mount units only after the initrd, where the one-off relabel
+    runs."""
     installed = "system_u:object_r:bin_t:s0"
 
     def wanted(path):
@@ -818,12 +819,12 @@ def impermanence_checks():
         assert "is on a tmpfs" not in log, log
         # each persisted directory at the path where it is used, and not again
         # as part of /persist
-        for d in ("/var/lib/selinux", "/var/lib/later"):
+        for d in ("/var/lib/selinux", "/var/lib/later", "/run/later"):
             assert f"relabelling {d} (from /persist{d})" in log, log
             assert f"-e /persist{d}" in log, log
         machine.succeed("test -e /persist/var/lib/selinux/.relabelled")
         machine.succeed("test -e /var/lib/selinux/.relabelled")
-        for path in ("/var/lib/later/data", "/var/lib/selinux/.relabelled"):
+        for path in ("/var/lib/later/data", "/var/lib/selinux/.relabelled", "/run/later/data"):
             assert label(path) == wanted(path), (path, label(path), wanted(path))
         assert label("/var/lib/later/data") == "system_u:object_r:var_lib_t:s0"
         true_bin = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()

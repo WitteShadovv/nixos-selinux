@@ -22,8 +22,9 @@ rec {
       # mounts (a file of a service's, unlabelled like all of the image)
       populateImageCommands = ''
         mkdir -p ./files/persist/var/lib/bound ./files/var/log ./files/var/lib/selinux \
-          ./files/var/lib/later
+          ./files/var/lib/later ./files/run/later
         echo data > ./files/var/lib/later/data
+        echo data > ./files/run/later/data
       '';
     };
 
@@ -97,9 +98,9 @@ rec {
   # A tmpfs root with impermanence's layout, as on a real machine: the image
   # is the persistent volume, at /persist; the store and /var/log are bind
   # mounted out of it in the initrd, /var/lib/selinux (the module's record of
-  # the one-off relabel) and a service's directory only after it, the way
-  # impermanence mounts persisted directories. tests/lab.py:
-  # impermanence_checks.
+  # the one-off relabel), a service's directory and one below /run only after
+  # it, as mount units the way impermanence declares persisted directories
+  # (not in fileSystems). tests/lab.py: impermanence_checks.
   mkImpermanence =
     name:
     mkLab name (
@@ -133,9 +134,24 @@ rec {
           };
           "/nix" = bind "/persist/nix" { neededForBoot = true; };
           "/var/log" = bind "/persist/var/log" { neededForBoot = true; };
-          "/var/lib/selinux" = bind "/persist/var/lib/selinux" { };
-          "/var/lib/later" = bind "/persist/var/lib/later" { };
         };
+        # what impermanence generates (a trailing slash included)
+        systemd.mounts =
+          map
+            (where: {
+              what = "/persist${where}/";
+              inherit where;
+              type = "none";
+              options = "bind,x-gvfs-hide";
+              unitConfig.DefaultDependencies = false;
+              before = [ "local-fs.target" ];
+              wantedBy = [ "local-fs.target" ];
+            })
+            [
+              "/var/lib/selinux"
+              "/var/lib/later"
+              "/run/later"
+            ];
       }
     );
 

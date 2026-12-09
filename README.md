@@ -108,9 +108,14 @@ a persistent journal, the default). That pass walks every file outside the store
 there are, not on the store. Files it cannot label are listed in
 `/var/lib/selinux/relabel-failures`.
 
+The boot that does this pass runs it in the initrd, before anything else starts. On a
+machine with an encrypted disk, whatever uses the passphrase systemd caches after
+unlocking it (for about two and a half minutes) misses it on that boot: GDM's autologin
+then cannot unlock the GNOME login keyring, which asks for its password once.
+
 With impermanence, persist `/var/lib/selinux` (the record of what has been labelled). The
 one-off relabel runs in the initrd, before impermanence's bind mounts exist: it finds
-them in `fileSystems`, keeps its record in the persisted directory, and labels each
+them in `fileSystems` and `systemd.mounts`, keeps its record in the persisted directory, and labels each
 persisted directory at the path where it is used (`/var/lib/NetworkManager`, not
 `/persistent/var/lib/NetworkManager`).
 

@@ -152,7 +152,11 @@ def plan(mounts, store="/nix/store", binds=()):
     for m in mounts:
         if m.fstype not in LABELLED and not (m.fstype == "tmpfs" and m.path == "/"):
             continue
-        if is_store(m) or any(under(m.path, e) for e in BASE_EXCLUDES):
+        if is_store(m):
+            continue
+        # (a later bind mount onto /run is labelled where it will be: systemd
+        # relabels /run, but does not cross into mounts)
+        if m.source is None and any(under(m.path, e) for e in BASE_EXCLUDES):
             continue
         # the same tree mounted twice: walked once
         if any(w.dev == m.dev and w.root == m.root for w in walks):
