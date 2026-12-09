@@ -675,6 +675,15 @@ let
   setfiles = "${pkgs.policycoreutils}/bin/setfiles";
   fileContexts = "/etc/selinux/${cfg.type}/contexts/files/file_contexts";
 
+  # The one-off relabel of everything outside the store, with this
+  # generation's file contexts; reads the initrd's mountinfo on stdin.
+  relabel = pkgs.writeShellScript "selinux-relabel" ''
+    exec ${pkgs.python3}/bin/python3 -I -u ${../tools/relabel.py} \
+      --file-contexts ${policyRoot}/contexts/files/file_contexts \
+      --setfiles ${setfiles} \
+      --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr "$@"
+  '';
+
   pamPackage = config.security.pam.package;
 in
 {
@@ -1542,9 +1551,8 @@ in
             pkgs.checkpolicy
             pkgs.semodule-utils
             pkgs.setools
-            # lsattr/chattr: the one-off relabel lifts the immutable flag of
-            # /var/empty with them, from the system closure (they are not there by
-            # default unless the root file system is ext*)
+            # lsattr/chattr: what the one-off relabel lifts the immutable flag
+            # with, for anyone who wants to look at the files it lists
             pkgs.e2fsprogs
           ]
           # ls -Z, id -Z, stat %C, cp --preserve=context: NixOS's coreutils are built
@@ -1575,6 +1583,7 @@ in
             mkdir -p $out/selinux
             ln -s ${labels} $out/selinux/labels
             ln -s ${applyLabels} $out/selinux/apply-labels
+            ln -s ${relabel} $out/selinux/relabel
             ln -s ${policy} $out/selinux/policy
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
@@ -1713,63 +1722,12 @@ in
                   # First boot with SELinux, or explicitly requested: everything, like
                   # other distributions' autorelabel.
                   echo "relabelling all file systems (one-off)..."
-                  # The marker is created first, so that it gets labelled like
-                  # everything else, and renamed when the pass is through.
-                  mkdir -p /sysroot/var/lib/selinux
-                  : > /sysroot/var/lib/selinux/.relabelling
-                  # An installation that ran without SELinux has /var/empty marked
-                  # immutable (NixOS' tmpfiles rule), and an immutable inode refuses a
-                  # new label too. Lift the flag for the pass. (A fresh image never
-                  # ran tmpfiles, which is why only enabling SELinux later shows it.)
-                  immutable=()
-                  for p in /var/empty; do
-                    # (only shell builtins and the system's own programs here)
-                    attrs=$(chroot /sysroot ${pkgs.e2fsprogs}/bin/lsattr -d "$p" 2>/dev/null) || continue
-                    case "''${attrs%% *}" in
-                      *i*) chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr -i "$p" && immutable+=("$p") ;;
-                    esac
-                  done
-                  # setfiles does not descend into other file systems, so name every
-                  # mounted one that stores labels (a separate /nix, /home or /var,
-                  # a btrfs subvolume), as fixfiles does elsewhere. The store itself
-                  # belongs to the labeller.
-                  mounts=()
-                  while read -r -a f; do
-                    mp=''${f[4]}
-                    fs=
-                    for ((i = 6; i < ''${#f[@]} - 1; i++)); do
-                      if [ "''${f[i]}" = "-" ]; then fs=''${f[i+1]}; break; fi
-                    done
-                    case "$mp" in /sysroot | /sysroot/*) ;; *) continue ;; esac
-                    case "$fs" in
-                      ext2 | ext3 | ext4 | xfs | btrfs | f2fs | bcachefs | zfs | jfs) ;;
-                      # A tmpfs root ("impermanence"): activation has just filled it,
-                      # unlabelled, and the marker below does not survive the reboot,
-                      # so this pass runs on every boot - as it must.
-                      tmpfs) [ "$mp" = /sysroot ] || continue ;;
-                      *) continue ;;
-                    esac
-                    rel=''${mp#/sysroot}
-                    rel=''${rel:-/}
-                    case "$rel" in /nix/store | /nix/store/*) continue ;; esac
-                    case " ''${mounts[*]} " in *" $rel "*) ;; *) mounts+=("$rel") ;; esac
-                  done < /proc/self/mountinfo
-                  echo "file systems: ''${mounts[*]:-/}"
-                  relabel_ok=1
-                  chroot /sysroot ${setfiles} -F -q \
-                    -e /nix/store -e /proc -e /sys -e /dev -e /run \
-                    "$fc" "''${mounts[@]:-/}" || relabel_ok=0
-                  for p in "''${immutable[@]}"; do
-                    chroot /sysroot ${pkgs.e2fsprogs}/bin/chattr +i "$p" || true
-                  done
-                  if [ "$relabel_ok" = 1 ]; then
-                    mv /sysroot/var/lib/selinux/.relabelling /sysroot/var/lib/selinux/.relabelled
-                    rm -f /sysroot/.autorelabel
-                  else
-                    # Not marked done: the next boot tries again. The boot goes on;
-                    # what setfiles could not label shows up as denials.
-                    echo "SELinux: the one-off relabel failed; it will run again on the next boot" >&2
-                  fi
+                  # Which file systems, what each walk leaves out (the store, also
+                  # through the directory a bind mount of it comes from), immutable
+                  # files, and when the pass counts as done: tools/relabel.py.
+                  # (A failure does not stop the boot: what is not labelled shows up
+                  # as denials.)
+                  chroot /sysroot "$closure/selinux/relabel" < /proc/self/mountinfo || true
                 else
                   # Every boot: what activation (re)writes. It does so here, in the
                   # initrd, so whatever it creates has no label at all. /bin/sh and

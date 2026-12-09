@@ -289,7 +289,7 @@ def main():
         hardlink_conflicts=0,
         empty_skipped=0,
     )
-    stats.update(raised_paths=0, lowered_paths=0, deep_paths=0)
+    stats.update(raised_paths=0, lowered_paths=0, repaired_paths=0, deep_paths=0)
     if two_tier:
         stats.update(trusted=len(trusted))
 
@@ -354,10 +354,21 @@ def main():
         # trusted (all paths are, with one tier) but labelled untrusted
         raise_ = (is_trusted or not two_tier) and cur is not None and type_of(cur) == untrusted_type
         lower_ = lower and not is_trusted and cur is not None and type_of(cur) == default_type
+        # Neither tier's type: something else has labelled the path (a relabel
+        # of the file system through another way to the store, by file
+        # contexts that know nothing of it: default_t). Its contents are
+        # suspect as well.
+        repair = (
+            cur is not None
+            and top not in manifest
+            and type_of(cur) not in (default_type, untrusted_type)
+        )
         deep = is_trusted and args.deep
-        if not (args.force or cur is None or raise_ or lower_ or deep):
+        if not (args.force or cur is None or raise_ or lower_ or repair or deep):
             continue
-        if args.force or cur is None or raise_ or lower_:
+        if repair:
+            stats["repaired_paths"] += 1
+        if args.force or cur is None or raise_ or lower_ or repair:
             stats["bulk_paths"] += 1
         else:
             stats["deep_paths"] += 1
@@ -395,6 +406,7 @@ def main():
                 c is None
                 or (args.force and c != want)
                 or ((is_trusted or not two_tier) and type_of(c) == untrusted_type)
+                or (repair and type_of(c) not in (default_type, untrusted_type))
                 or (lower_ and not shared and type_of(c) == default_type)
             ):
                 set_label(p, want)

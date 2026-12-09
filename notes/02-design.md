@@ -214,7 +214,19 @@ It runs in three places, always the same code:
 Stock tools and the unmodified contexts:
 
 - first boot (or `/.autorelabel`): `setfiles` over all filesystems except the store, from
-  the initrd after activation has run;
+  the initrd after activation has run (`tools/relabel.py`). One run per file system
+  tree, planned from mountinfo's device and root: setfiles stops only where the device
+  number changes, and a bind mount of the same file system has the same one. So each run
+  leaves out the store wherever it can be reached (also through the directory a store
+  bind mount comes from: an impermanence setup's `/persistent/nix/store`, which a walk
+  of `/persistent` would otherwise label `default_t`), and the directories other mounts
+  of the same file system come from, which are labelled at the path where they are
+  used. A file that refuses its label because it is immutable gets the flag lifted for
+  the moment. Files that still cannot be labelled are listed in
+  `/var/lib/selinux/relabel-failures` and do not make the pass count as failed; a
+  failure of setfiles itself is retried on the next boots, three times at most. The
+  store labeller in turn treats a store path whose label is neither tier's type as not
+  done, and relabels it;
 - every boot: `setfiles` over what activation re-creates before any policy exists, where
   a new file gets no label at all: `/etc`, `/var/lib/nixos`, `/bin/sh`, `/usr/bin/env`,
   and home directories it has just made (recognised by having no label). Forgetting

@@ -103,7 +103,12 @@ and colmena. auditd is switched on, as on Fedora.
 To go back, boot an older generation. The next boot with SELinux relabels everything if
 a boot in between ran without it: a generation with this module marks that itself, and
 for one from before SELinux was turned on the journal's record of that boot tells (with
-a persistent journal, the default).
+a persistent journal, the default). That pass walks every file outside the store, once
+(the first boot with SELinux does the same): what it costs depends on how many files
+there are, not on the store. Files it cannot label are listed in
+`/var/lib/selinux/relabel-failures`.
+
+With impermanence, persist `/var/lib/selinux` (the record of what has been labelled).
 
 The options you are most likely to need (all under `security.selinux`):
 

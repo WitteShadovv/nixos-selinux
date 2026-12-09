@@ -78,4 +78,25 @@ want "$S"/bbb-user bin_t
 want "$S"/bbb-user/bin/hello bin_t
 want "$S" bin_t
 mode one
+
+echo "== a relabel that walked the store through another path: repaired"
+D=system_u:object_r:default_t:s0
+for f in "$S"/bbb-user "$S"/bbb-user/bin "$S"/bbb-user/bin/hello "$S"/aaa-sys/bin/tool; do
+  setfattr -h -n security.selinux -v "$D" "$f"
+done
+out=$(run)
+echo "$out"
+case "$out" in
+  *" repaired_paths=1 "*) ;; # bbb-user; aaa-sys' top was not touched
+  *)
+    echo "FAIL: not repaired once"
+    exit 1
+    ;;
+esac
+want "$S"/bbb-user bin_t
+want "$S"/bbb-user/bin bin_t
+want "$S"/bbb-user/bin/hello bin_t
+# a top that looks done is not walked: what lies below it stays (the relabel
+# that damages a store labels the top as well)
+want "$S"/aaa-sys/bin/tool default_t
 echo "OK"

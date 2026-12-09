@@ -690,6 +690,63 @@ def checks():
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
 
+    if not TWO_TIER:
+        with subtest("the one-off relabel gets through a machine with impermanence"):
+            # tests/lib.nix (persistentLayout): /persist-root shows the root file
+            # system, the store included, a second time, and /var/lib/bound is
+            # bind mounted out of /persist. An immutable directory there (a stray
+            # /var/empty under a persistent volume) is labelled with the flag
+            # lifted; an append-only file cannot be labelled at all, which must
+            # not make the next boot do the whole pass again.
+            installed = "system_u:object_r:bin_t:s0"
+            true_bin = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
+
+            def wanted(path):
+                return machine.succeed(f"matchpathcon -n {path}").strip()
+
+            machine.succeed(
+                "touch /var/lib/bound/probe && chcon -t tmp_t /var/lib/bound/probe",
+                "mkdir -p /persist/var/empty && chcon -t tmp_t /persist/var/empty",
+                "chattr +i /persist/var/empty",
+                "touch /persist/append-only && chcon -t tmp_t /persist/append-only",
+                "chattr +a /persist/append-only",
+                "touch /.autorelabel",
+            )
+            machine.shutdown()
+            boot()
+            log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+            print(log)
+            assert "relabelling all file systems" in log, log
+            # the same tree twice is walked once, and never the store
+            assert "relabelling /persist-root" not in log, log
+            assert "-e /persist/var/lib/bound" in log, log
+            assert "/persist/var/empty: immutable, labelled with the flag lifted" in log, log
+            assert "1 files could not be labelled" in log, log
+            machine.succeed("test -e /var/lib/selinux/.relabelled", "test ! -e /.autorelabel")
+            failures = machine.succeed("cat /var/lib/selinux/relabel-failures")
+            assert failures.startswith("/persist/append-only: "), failures
+            for path in ("/persist/var/empty", "/var/lib/bound/probe"):
+                assert label(path) == wanted(path), (path, label(path), wanted(path))
+            assert label("/var/lib/bound/probe") == "system_u:object_r:var_lib_t:s0"
+            flags = machine.succeed("lsattr -d /persist/var/empty").split()[0]
+            assert "i" in flags, flags
+            assert label("/persist/append-only") == "system_u:object_r:tmp_t:s0"
+            assert label(true_bin) == installed, label(true_bin)
+            machine.wait_until_succeeds(
+                'test "$(systemctl is-system-running)" = running', timeout=600
+            )
+
+            machine.shutdown()
+            boot()
+            log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+            assert "relabelling all file systems" not in log, log
+            machine.succeed(
+                "chattr -i /persist/var/empty && chattr -a /persist/append-only",
+                "rm -rf /persist/var/empty /persist/append-only /var/lib/bound/probe",
+            )
+            unexpected = denials(**KNOWN)
+            assert not unexpected, "\n".join(unexpected[:20])
+
     if TWO_TIER:
         with subtest("changing the store's trust relabels the store at the next boot"):
             # A path alice adds is untrusted; booting a one-tier generation

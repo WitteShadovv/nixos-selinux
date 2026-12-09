@@ -17,7 +17,30 @@ rec {
     pkgs.callPackage "${nixpkgs}/nixos/lib/make-ext4-fs.nix" {
       storePaths = [ toplevel ];
       volumeLabel = "nixos";
+      # the source of a bind mount (persistentLayout)
+      populateImageCommands = "mkdir -p ./files/persist/var/lib/bound";
     };
+
+  # What a machine with impermanence looks like to the one-off relabel: the
+  # file system that holds the store is mounted a second time, whole
+  # (/persistent, there), and directories are bind mounted out of it. All of
+  # it mounted in the initrd, where the relabel runs.
+  persistentLayout = {
+    virtualisation.fileSystems = {
+      "/persist-root" = {
+        device = "/";
+        fsType = "none";
+        options = [ "bind" ];
+        neededForBoot = true;
+      };
+      "/var/lib/bound" = {
+        device = "/persist/var/lib/bound";
+        fsType = "none";
+        options = [ "bind" ];
+        neededForBoot = true;
+      };
+    };
+  };
 
   mkLab =
     name: extraConfig:
@@ -73,7 +96,10 @@ rec {
         ...
       }:
       {
-        imports = [ extraConfig ];
+        imports = [
+          extraConfig
+          persistentLayout
+        ];
         security.selinux.mode = "enforcing";
         specialisation = lib.mkMerge [
           # With two tiers: the same system with one, to boot and back (a change

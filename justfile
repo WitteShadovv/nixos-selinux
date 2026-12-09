@@ -46,7 +46,8 @@ build:
 test name="enforcing":
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).{{ name }}
 
-# Logic test of the labeller's tier transitions (no root, no SELinux: a user
-# namespace's tmpfs takes security.* xattrs).
+# Logic tests of the store labeller (no root, no SELinux: a user namespace's
+# tmpfs takes security.* xattrs) and of the one-off relabel's plan.
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
+    python3 -I tests/relabel-plan.py tools/relabel.py
