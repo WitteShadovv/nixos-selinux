@@ -1397,6 +1397,10 @@ in
             ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
             # see the file context entry for this directory
             ++ [ "d /run/nixos/network 0755 root root -" ]
+            # The Nix daemon creates its build-log directory with the first build,
+            # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
+            # Created by tmpfiles it is labelled, and the logs inherit that.
+            ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
             # A relocated state directory should exist, labelled, before the service's
             # own setup script gets to `mkdir` it with an inherited generic type.
             # tmpfiles looks the label up (through the alias); "-" leaves mode and
