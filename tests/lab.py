@@ -601,6 +601,15 @@ def checks():
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
+    with subtest("the man page cache is built (rsync and mandb from one script)"):
+        machine.wait_until_succeeds(
+            "systemctl show -p ActiveExitTimestampMonotonic --value mandb | grep -vqx 0",
+            timeout=600,
+        )
+        assert machine.succeed("systemctl show -p Result --value mandb").strip() == "success"
+        machine.succeed('test -n "$(ls /var/cache/man/nixos-mandb)"')
+        machine.succeed("man -w ls")
+
     with subtest("no denials other than the known ones"):
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])

@@ -426,6 +426,16 @@ let
     exit 0
   '';
 
+  # Services whose script is a program of its own, not an init script: it
+  # runs in the generic service domain, with no onward transitions. For a
+  # script that does what no single domain of Fedora's does, where entering
+  # each program's domain would break it.
+  # - mandb (documentation.man.cache.generateAtRuntime): rsync copies the man
+  #   pages into /var/cache/man (rsync_t may not write there), mandb reads the
+  #   configuration the script writes to /run/mandb (mandb_t may not). Fedora
+  #   runs mandb alone, from cron.
+  programScripts = [ "mandb" ];
+
   # "NixOS already knows the FHS name" equivalences, as a list of
   # { path = <store path or path below one>; fhs = <what it is on an FHS system>; }
   equivalences =
@@ -450,10 +460,14 @@ let
     # transitions, and the daemon would silently stay unconfined.
     ++ lib.concatLists (
       lib.mapAttrsToList (
-        _: svc:
+        name: svc:
         map (script: {
           path = "${script}";
-          fhs = "/etc/rc.d/init.d/${baseNameOf "${script}"}";
+          fhs =
+            if lib.elem name programScripts then
+              "/usr/libexec/${baseNameOf "${script}"}"
+            else
+              "/etc/rc.d/init.d/${baseNameOf "${script}"}";
         }) (lib.toList (svc.jobScripts or [ ]))
       ) (lib.filterAttrs (_: svc: svc.enable or true) config.systemd.services)
     )
@@ -1410,7 +1424,10 @@ in
 
           # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
           # unconfined there and virsh inherits that. Same behaviour, not a loss.
-          security.selinux.checks.ignoreUnits = lib.optional config.virtualisation.libvirtd.enable "libvirt-guests.service";
+          security.selinux.checks.ignoreUnits =
+            lib.optional config.virtualisation.libvirtd.enable "libvirt-guests.service"
+            # unconfined on purpose (programScripts)
+            ++ map (n: "${n}.service") (lib.filter (n: config.systemd.services ? ${n}) programScripts);
 
           # Layout quirks of individual packages, stated once where the quirk lives.
           security.selinux.fhsEquivalents = [

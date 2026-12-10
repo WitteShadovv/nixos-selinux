@@ -111,9 +111,21 @@ rec {
     testScript = ''
       machine.wait_for_unit("multi-user.target")
       machine.succeed("test ! -e /sys/fs/selinux/enforce")
-      machine.succeed("/run/current-system/specialisation/selinux/bin/switch-to-configuration test")
-      print(machine.succeed("systemctl list-units --failed --no-legend"))
-      assert machine.succeed("systemctl list-units --failed --no-legend").strip() == ""
+      # The module's systemd is another build (with SELinux), so the switch
+      # restarts every unit, the test's root shell (backdoor.service) among
+      # them: the switch runs on its own, and the driver reconnects.
+      machine.succeed(
+          "systemd-run --unit=first-switch --collect sh -c "
+          "'/run/current-system/specialisation/selinux/bin/switch-to-configuration test;"
+          " echo $? > /run/first-switch-status'"
+      )
+      machine.connected = False
+      machine.connect()
+      machine.wait_until_succeeds("test -s /run/first-switch-status", timeout=1800)
+      failed = machine.succeed("systemctl list-units --failed --no-legend")
+      status = machine.succeed("cat /run/first-switch-status").strip()
+      assert status == "0", f"switch exited {status}; failed units: {failed}"
+      assert failed.strip() == "", failed
       out = machine.succeed("journalctl -b -o cat -u selinux-inactive -u selinux-store-suid")
       assert "SELinux is active from the next boot on" in out, out
     '';
@@ -194,6 +206,16 @@ rec {
           persistentLayout
         ];
         security.selinux.mode = "enforcing";
+        # NixOS' man page cache, built by a service at boot (rsync and mandb in
+        # one script); the man pages only, not the NixOS manual
+        documentation = {
+          enable = lib.mkForce true;
+          man.enable = lib.mkForce true;
+          man.cache.generateAtRuntime = true;
+          nixos.enable = false;
+          info.enable = false;
+          doc.enable = false;
+        };
         specialisation = lib.mkMerge [
           # With two tiers: the same system with one, to boot and back (a change
           # of the store's trust relabels the store at the next boot).
