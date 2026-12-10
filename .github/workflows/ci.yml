@@ -100,7 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
-        test: [enforcing, enforcing-system-trust, desktop, desktop-plasma]
+        test: [enforcing, enforcing-system-trust, impermanence, first-switch, desktop, desktop-plasma]
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     env:
