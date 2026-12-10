@@ -1372,6 +1372,12 @@ in
               Type = "oneshot";
               RemainAfterExit = true;
               ExecStart = pkgs.writeShellScript "selinux-store-suid" ''
+                # A switch from a boot without SELinux (the first install): it
+                # comes with the next boot. Not a failure, or the switch fails.
+                if [ ! -e /run/booted-system/selinux/apply-labels ]; then
+                  echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
+                  exit 0
+                fi
                 opts=$(${pkgs.util-linux}/bin/findmnt -n -o OPTIONS --target /nix/store)
                 case ",$opts," in
                   *,nosuid,*)
@@ -1912,6 +1918,12 @@ in
             serviceConfig = {
               Type = "oneshot";
               ExecStart = pkgs.writeShellScript "selinux-inactive" ''
+                # A switch from a boot without SELinux (the first install): it
+                # comes with the next boot. Not a failure, or the switch fails.
+                if [ ! -e /run/booted-system/selinux/apply-labels ]; then
+                  echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
+                  exit 0
+                fi
                 echo "<2>SELinux is enabled in the configuration, but the kernel runs without it (built without SELinux, or booted with selinux=0)"
                 exit 1
               '';

@@ -95,6 +95,30 @@ rec {
         '';
     };
 
+  # The first install: a system booted without SELinux switches to one with
+  # it (switch-to-configuration test, which nixos-rebuild switch and nh run
+  # first). SELinux comes with the next boot; until then the module's checks
+  # must not fail the switch (nh then refuses to add the boot entry).
+  firstSwitch = pkgs.testers.runNixOSTest {
+    name = "selinux-first-switch";
+    nodes.machine = {
+      imports = [ module ];
+      specialisation.selinux.configuration.security.selinux = {
+        enable = true;
+        mode = "permissive";
+      };
+    };
+    testScript = ''
+      machine.wait_for_unit("multi-user.target")
+      machine.succeed("test ! -e /sys/fs/selinux/enforce")
+      machine.succeed("/run/current-system/specialisation/selinux/bin/switch-to-configuration test")
+      print(machine.succeed("systemctl list-units --failed --no-legend"))
+      assert machine.succeed("systemctl list-units --failed --no-legend").strip() == ""
+      out = machine.succeed("journalctl -b -o cat -u selinux-inactive -u selinux-store-suid")
+      assert "SELinux is active from the next boot on" in out, out
+    '';
+  };
+
   # A tmpfs root with impermanence's layout, as on a real machine: the image
   # is the persistent volume, at /persist; the store and /var/log are bind
   # mounted out of it in the initrd, /var/lib/selinux (the module's record of

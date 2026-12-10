@@ -145,6 +145,8 @@
           desktop-plasma = tests.mkPlasma "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel
           impermanence = tests.mkImpermanence "impermanence";
+          # a live switch from a system without SELinux to one with it
+          first-switch = tests.firstSwitch;
         }
       );
 
