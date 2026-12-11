@@ -108,6 +108,11 @@ a persistent journal, the default). That pass walks every file outside the store
 there are, not on the store. Files it cannot label are listed in
 `/var/lib/selinux/relabel-failures`.
 
+So do not try SELinux out in a specialisation (a second boot entry next to the one
+without it): every boot of the entry with SELinux that follows a boot of the other one
+relabels everything again. Turn it on in the configuration you boot, in permissive mode
+(above); to be rid of it again, boot a generation without it.
+
 The boot that does this pass runs it in the initrd, before anything else starts. On a
 machine with an encrypted disk, whatever uses the passphrase systemd caches after
 unlocking it (for about two and a half minutes) misses it on that boot: GDM's autologin
