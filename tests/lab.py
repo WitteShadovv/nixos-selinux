@@ -624,6 +624,31 @@ def checks():
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
+    with subtest("a change of the file contexts relabels what it touches, on a switch"):
+        # As if the last pass had applied an older policy with a spec of its
+        # own for /srv/fc-probe: the switch walks that directory (customizable
+        # types stay, like fixfiles -C), and nothing else.
+        machine.succeed(
+            "mkdir -p /srv/fc-probe/sub /srv/fc-other"
+            " && touch /srv/fc-probe/f /srv/fc-probe/sub/keep /srv/fc-other/g"
+            " && chcon -t tmp_t /srv/fc-probe/f /srv/fc-other/g"
+            " && chcon -t httpd_sys_content_t /srv/fc-probe/sub/keep"
+        )
+        applied = "/var/lib/selinux/applied/file_contexts"
+        machine.succeed(f"test -s {applied}")
+        machine.succeed(
+            f"printf '/srv/fc-probe(/.*)?\\tsystem_u:object_r:tmp_t:s0\\n' >> {applied}"
+        )
+        out = machine.succeed("/run/current-system/bin/switch-to-configuration test 2>&1")
+        assert "file contexts changed: relabelling /srv/fc-probe" in out, out
+        assert machine.succeed("restorecon -n -v /srv/fc-probe/f").strip() == ""
+        assert label("/srv/fc-probe/sub/keep").split(":")[2] == "httpd_sys_content_t"
+        assert label("/srv/fc-other/g").split(":")[2] == "tmp_t"
+        machine.succeed(f"! grep -q fc-probe {applied}")
+        out = machine.succeed("/run/current-system/bin/switch-to-configuration test 2>&1")
+        assert "file contexts unchanged" in out, out
+        machine.succeed("rm -rf /srv/fc-probe /srv/fc-other")
+
     with subtest("the man page cache is built (rsync and mandb from one script)"):
         machine.wait_until_succeeds(
             "systemctl show -p ActiveExitTimestampMonotonic --value mandb | grep -vqx 0",
@@ -674,9 +699,25 @@ def checks():
         assert not unexpected, "\n".join(unexpected[:20])
 
     with subtest("a second boot has nothing to relabel"):
+        # ... but what a change of the file contexts touches (nixos-rebuild
+        # boot): as if the last pass had applied a spec for /srv/fc-boot
+        machine.succeed(
+            "mkdir -p /srv/fc-boot && touch /srv/fc-boot/f && chcon -t tmp_t /srv/fc-boot/f"
+        )
+        machine.succeed(
+            "printf '/srv/fc-boot(/.*)?\\tsystem_u:object_r:tmp_t:s0\\n'"
+            " >> /var/lib/selinux/applied/file_contexts"
+        )
         machine.shutdown()
         boot()
         assert machine.succeed("getenforce").strip() == "Enforcing"
+        relabel_log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "file contexts changed: relabelling /srv/fc-boot" in relabel_log, relabel_log
+        assert "relabelling all file systems" not in relabel_log, relabel_log
+        assert machine.succeed("restorecon -n -v /srv/fc-boot/f").strip() == ""
+        machine.succeed("rm -rf /srv/fc-boot")
+        # what the relabel wrote in the initrd, after its walk, is labelled too
+        label_audit("/var/lib/selinux")
         assert context_of(1) == "system_u:system_r:init_t:s0"
         log = machine.succeed("journalctl -b -o cat -u selinux-label | grep selinux-apply-labels")
         assert "bulk_paths=0 " in log and "special_set=0 " in log and "links_checked=0 " in log, log

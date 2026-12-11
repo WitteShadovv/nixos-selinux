@@ -244,4 +244,94 @@ with tempfile.TemporaryDirectory() as top:
     runs = relabel.split("/var/lib/x", [], cpus=4, source=top)
     assert ("/var/lib/x/a", ["/var/lib/x/a/1", "/var/lib/x/a/2"]) in runs, runs
 print("ok   a walk split into runs side by side")
+
+# What a change of the file contexts makes the next pass walk (--since).
+for regex, root in (
+    ("/var/lib/rpm(/.*)?", "/var/lib/rpm"),
+    ("/usr/lib/systemd/system/[^/]*\\.service", "/usr/lib/systemd/system"),
+    ("/etc/passwd", "/etc/passwd"),
+    ("/etc/ssh/ssh_host.*_key", "/etc/ssh"),
+    ("/var/lib/\\.foo(/.*)?", "/var/lib/.foo"),
+    ("/(.*/)?\\.ssh(/.*)?", "/"),
+    ("/home/[^/]+/\\.ssh(/.*)?", "/home"),
+    ("/dev/[^/]*tty[^/]*", "/dev"),
+    ("/usr/s?bin/foo", "/usr"),
+    ("/var/run/\\d+", "/var/run"),
+    ("relative", None),
+):
+    got = relabel.spec_root(regex)
+    assert got == root, (regex, got, root)
+print("ok   the directory a file contexts spec can match below")
+
+OLD = """/var/lib/rpm(/.*)?\tsystem_u:object_r:rpm_var_lib_t:s0
+/srv/web(/.*)?\tsystem_u:object_r:httpd_sys_content_t:s0
+/etc/foo\t--\tsystem_u:object_r:etc_t:s0
+/opt/x(/.*)?\tsystem_u:object_r:usr_t:s0
+"""
+NEW = """/var/lib/rpm(/.*)?\tsystem_u:object_r:rpm_var_lib_t:s0
+/srv/web(/.*)?\tsystem_u:object_r:httpd_sys_rw_content_t:s0
+/etc/foo\t--\tsystem_u:object_r:etc_t:s0
+/var/lib/newd(/.*)?\tsystem_u:object_r:newd_var_lib_t:s0
+/(.*/)?\\.ssh(/.*)?\tsystem_u:object_r:ssh_home_t:s0
+"""
+
+
+def roots(old, new):
+    return relabel.changed_roots(old, new)
+
+
+r, broad = roots({"file_contexts": OLD}, {"file_contexts": NEW})
+# changed context, added, removed; the anywhere-spec is broad, the unchanged stay
+assert r == ["/opt/x", "/srv/web", "/var/lib/newd"], r
+assert broad == ["/(.*/)?\\.ssh(/.*)?"], broad
+# nothing changed
+assert roots({"file_contexts": OLD}, {"file_contexts": OLD}) == ([], [])
+# the same spec in .local counts too; a file type of its own is another spec
+r, _ = roots(
+    {"file_contexts": OLD},
+    {"file_contexts": OLD, "file_contexts.local": "/etc/.*\t-l\tsystem_u:object_r:etc_t:s0\n"},
+)
+assert r == ["/etc"], r
+# an alias: its files take the labels of the directory it stands for
+subs = "/persist/srv /srv\n"
+r, _ = roots(
+    {"file_contexts": OLD, "file_contexts.subs": subs},
+    {"file_contexts": NEW, "file_contexts.subs": subs},
+)
+assert "/persist/srv/web" in r and "/srv/web" in r, r
+# a new alias: both of its paths
+r, _ = roots(
+    {"file_contexts": OLD},
+    {"file_contexts": OLD, "file_contexts.subs_dist": "/data /var/lib/mysql\n"},
+)
+assert r == ["/data", "/var/lib/mysql"], r
+# nested roots: the outer one
+r, _ = roots({"file_contexts": ""}, {"file_contexts": "/srv/a(/.*)?\tx_t\n/srv/a/b(/.*)?\ty_t\n"})
+assert r == ["/srv/a"], r
+# too many directories: a full pass is asked for instead
+many = "".join(f"/srv/d{i}(/.*)?\tx_t\n" for i in range(relabel.MAX_ROOTS + 1))
+r, broad = roots({"file_contexts": ""}, {"file_contexts": many})
+assert r == [] and broad and "directories" in broad[0], (r, broad)
+print("ok   a change of the file contexts: what it touches")
+
+# where each changed directory is walked: within the walk that holds it
+walks = [
+    (
+        "/",
+        ["/dev", "/nix/store", "/persist/var/lib/bound", "/proc", "/run", "/sys", "/var/lib/bound"],
+        [],
+        None,
+    ),
+    ("/var/lib/bound", [], [], "/persist/var/lib/bound"),
+    ("/home", [], [], None),
+]
+runs = relabel.since_runs(walks, ["/var/lib/bound/x", "/srv/web", "/var/lib", "/nix/store/abc"])
+got = sorted((w[0], d, tuple(ex)) for w, d, ex in runs)
+assert got == [
+    ("/", "/srv/web", ()),
+    ("/", "/var/lib", ("/var/lib/bound",)),
+    ("/var/lib/bound", "/var/lib/bound", ()),
+    ("/var/lib/bound", "/var/lib/bound/x", ()),
+], got
+print("ok   ... each walked where it is used (bind mounts, the store left out)")
 print("OK")

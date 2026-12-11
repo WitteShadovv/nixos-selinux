@@ -44,6 +44,17 @@ it sees the mounts as they are below /sysroot.
    /var/lib/selinux/relabel-failures and show up as denials, which is far
    better than repeating the whole pass on every boot. When setfiles itself
    failed, the next boot tries again, three times at most.
+
+With --since (every other boot, and a live switch): relabel only what a
+change of the file contexts touches, as Fedora's fixfiles -C does after a
+policy update. A copy of the contexts the last pass applied is kept in
+/var/lib/selinux/applied; the specs that differ name the directories to
+walk (the regex up to its first metacharacter), plus their aliases
+(file_contexts.subs), plus bind mounts that are new. Those runs keep
+customizable types (no -F), like fixfiles -C. A change that can match
+anywhere or below a whole tree such as /home is not walked at boot: it is
+noted in /var/lib/selinux/relabel-pending, and every login says so until
+a full pass (touch /.autorelabel) has caught up.
 """
 
 import argparse
@@ -51,6 +62,7 @@ import concurrent.futures
 import ctypes
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -67,6 +79,18 @@ SPLIT_DEPTH = 3
 RUNS_PER_CPU = 8
 MAX_RUNS = 1024
 MAX_SUBDIRS = 200
+# what the --since pass compares (contexts/files/<name>), and keeps in applied/
+CONTEXT_FILES = (
+    "file_contexts",
+    "file_contexts.homedirs",
+    "file_contexts.local",
+    "file_contexts.subs",
+    "file_contexts.subs_dist",
+)
+# a changed spec below one of these, or more roots than MAX_ROOTS, is too
+# broad to walk on its own (a stall of minutes at boot): a full pass is asked for
+BROAD = {"/", "/home", "/var", "/var/lib", "/nix", "/srv", "/mnt", "/media", "/opt"}
+MAX_ROOTS = 50
 # setfiles' messages about one file (or harmless); anything else means it
 # did not go through. They start with the program's path.
 PREFIX = r"^(?:\S*setfiles: )?"
@@ -118,7 +142,7 @@ def parse_mountinfo(text, sysroot="/sysroot"):
         path = unescape(f[4])
         if not under(path, sysroot):
             continue
-        rel = path[len(sysroot) :] or "/"
+        rel = path if sysroot == "/" else path[len(sysroot) :] or "/"
         found.pop(rel, None)  # a later mount on the same point hides the earlier
         found[rel] = Mount(f[2], unescape(f[3]), rel, f[sep + 1])
     return list(found.values())
@@ -265,6 +289,141 @@ def split(path, excludes, cpus, source=None):
     return result
 
 
+METACHARS = set(".*+?[]()|^${}")
+
+
+def spec_root(regex):
+    """The directory below which a file contexts regex can match: its
+    literal prefix, cut back to a whole path component. None for a regex
+    that matches nothing absolute."""
+    prefix, i, stop = "", 0, None
+    while i < len(regex):
+        c = regex[i]
+        if c == "\\":
+            nxt = regex[i + 1 : i + 2]
+            if not nxt or nxt.isalnum():  # \d, \s, \w...: a class
+                stop = c
+                break
+            prefix += nxt
+            i += 2
+            continue
+        if c in METACHARS:
+            stop = c
+            break
+        prefix += c
+        i += 1
+    if not prefix.startswith("/"):
+        return None
+    if stop is None:
+        return prefix  # an exact path
+    # "x(/.*)?" and "x/...": x is a whole component; otherwise its directory
+    if prefix.endswith("/"):
+        return prefix.rstrip("/") or "/"
+    if stop == "(" and regex[i + 1 : i + 2] == "/":
+        return prefix
+    return prefix.rsplit("/", 1)[0] or "/"
+
+
+def parse_specs(text):
+    """{(regex, file type): context} of file_contexts text"""
+    specs = {}
+    for line in text.splitlines():
+        f = line.split()
+        if not f or f[0].startswith("#"):
+            continue
+        if len(f) == 2:
+            specs[(f[0], "")] = f[1]
+        elif len(f) >= 3:
+            specs[(f[0], f[1])] = f[2]
+    return specs
+
+
+def parse_subs(text):
+    """[(alias, original)] of file_contexts.subs text"""
+    subs = []
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) == 2 and not f[0].startswith("#"):
+            subs.append((f[0], f[1]))
+    return subs
+
+
+def read_contexts(directory):
+    """{name: text} of the context files there (missing ones empty)"""
+    out = {}
+    for name in CONTEXT_FILES:
+        try:
+            with open(
+                os.path.join(directory, name), encoding="utf-8", errors="surrogateescape"
+            ) as f:
+                out[name] = f.read()
+        except FileNotFoundError:
+            out[name] = ""
+    return out
+
+
+def changed_roots(old, new):
+    """(roots, broad specs): the directories whose labels a change from the
+    old context files to the new ones can affect, and the changed specs
+    that are too broad to walk on their own"""
+    roots, broad = set(), []
+    for name in ("file_contexts", "file_contexts.homedirs", "file_contexts.local"):
+        a, b = parse_specs(old.get(name, "")), parse_specs(new.get(name, ""))
+        for key in set(a) | set(b):
+            if a.get(key) == b.get(key):
+                continue
+            r = spec_root(key[0])
+            if r is None:
+                continue
+            if r in BROAD:
+                broad.append(key[0])
+            else:
+                roots.add(r)
+    old_subs = set(
+        parse_subs(
+            old.get("file_contexts.subs", "") + "\n" + old.get("file_contexts.subs_dist", "")
+        )
+    )
+    new_subs = set(
+        parse_subs(
+            new.get("file_contexts.subs", "") + "\n" + new.get("file_contexts.subs_dist", "")
+        )
+    )
+    # a changed alias: both of its paths
+    for alias, orig in old_subs ^ new_subs:
+        for r in (alias, orig):
+            (broad.append(r) if r in BROAD else roots.add(r))
+    # an alias of a changed directory: its files take that directory's labels
+    for alias, orig in new_subs:
+        for r in list(roots):
+            if under(r, orig):
+                roots.add(join(alias, r[len(orig) :] or "/") if orig != "/" else alias + r)
+            elif under(orig, r):
+                roots.add(alias)
+    # the outermost only
+    roots = {r for r in roots if not any(o != r and under(r, o) for o in roots)}
+    if len(roots) > MAX_ROOTS:
+        broad.append(f"({len(roots)} directories)")
+        roots = set()
+    return sorted(roots), broad
+
+
+def since_runs(walks, roots):
+    """[(walk, directory, excludes)]: each root walked within the walk that
+    holds it (the deepest; with its bind mount, store exclusion and detached
+    mounts), and walks that lie wholly below a root"""
+    runs = []
+    for r in roots:
+        holders = [w for w in walks if under(r, w[0]) and not any(under(r, e) for e in w[1])]
+        if holders:
+            w = max(holders, key=lambda w: len(w[0]))
+            runs.append((w, r, [e for e in w[1] if under(e, r) and e != r]))
+        for w in walks:
+            if w[0] != r and under(w[0], r):
+                runs.append((w, w[0], w[1]))
+    return runs
+
+
 def detached(paths, bind=None):
     """For the child about to run setfiles: a mount namespace of its own,
     private (so that nothing below propagates back), without these mounts,
@@ -294,11 +453,12 @@ def lsattr_immutable(lsattr, path):
     return r.returncode == 0 and "i" in r.stdout.split(" ", 1)[0]
 
 
-def setfiles(args, fc, path, excludes, threads, detach=(), bind=None):
+def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True):
     def cmd(excludes):
         # -A: no table of every file labelled (only good for warnings about
-        # hard links with conflicting labels), which takes memory by the file
-        c = [args.setfiles, "-F", "-q", "-A", "-T", str(threads)]
+        # hard links with conflicting labels), which takes memory by the file.
+        # Without -F (force): customizable types stay, like fixfiles -C.
+        c = [args.setfiles, *(["-F"] if force else []), "-q", "-A", "-T", str(threads)]
         for e in excludes:
             c += ["-e", e]
         return c + [fc, path]
@@ -351,6 +511,11 @@ def main():
     )
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
     ap.add_argument("--plan", action="store_true", help="print the plan and stop")
+    ap.add_argument(
+        "--since",
+        action="store_true",
+        help="relabel only what changed since the contexts the last pass applied",
+    )
     args = ap.parse_args()
 
     binds = [tuple(b.split("=", 1)) for b in args.bind]
@@ -367,32 +532,23 @@ def main():
 
     t0 = time.time()
     os.makedirs(args.state, exist_ok=True)
+    # (setfiles' own count reads /sys, which the chroot lacks)
+    cpus = len(os.sched_getaffinity(0))
+    if args.since:
+        return since(args, walks, binds, cpus)
+
     marker = os.path.join(args.state, ".relabelling")
     attempts_file = os.path.join(args.state, ".relabel-attempts")
-    failures_file = os.path.join(args.state, "relabel-failures")
     # Created first, so that it gets labelled like everything else; renamed
     # when the pass is through.
     write(marker, "")
-    # (setfiles' own count reads /sys, which the chroot lacks)
-    cpus = len(os.sched_getaffinity(0))
 
-    went_through = True
-    failed = []
-    runs = []  # (walk, directory, excludes)
-    for path, excludes, detach, source in walks:
-        # (setfiles warns about one that does not exist: a deleted bind source)
-        excludes = [e for e in excludes if os.path.lexists(e)]
-        if source:
-            if not os.path.lexists(source):
-                continue
-            # what the mount goes on (on a tmpfs root, often not there yet)
-            if not os.path.lexists(path):
-                if os.path.isdir(source):
-                    os.makedirs(path, exist_ok=True)
-                else:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    open(path, "a").close()
-        walk = (path, excludes, detach, source)
+    runs = []
+    for walk in walks:
+        walk = prepare(walk)
+        if walk is None:
+            continue
+        path, excludes, _, source = walk
         parts = split(path, excludes, cpus, source)
         print(
             f"relabelling {path}"
@@ -400,20 +556,78 @@ def main():
             + "".join(f" -e {e}" for e in excludes)
             + (f", in {len(parts)} runs" if len(parts) > 1 else "")
         )
-        runs += [(walk, d, ex) for d, ex in parts]
+        runs += [(walk, d, ex, True) for d, ex in parts]
+    went_through = execute(args, runs, cpus)
+
+    attempts = 0
+    if os.path.exists(attempts_file):
+        with open(attempts_file) as f:
+            attempts = int(f.read().strip() or 0)
+    attempts += 1
+    if went_through or attempts >= ATTEMPTS:
+        if not went_through:
+            print(
+                f"SELinux: the one-off relabel failed {attempts} times; not trying again"
+                " (touch /.autorelabel to)",
+                file=sys.stderr,
+            )
+        os.replace(marker, os.path.join(args.state, ".relabelled"))
+        # what later passes compare with; nothing is pending any more
+        record(args, binds)
+        for done in (attempts_file, "/.autorelabel", os.path.join(args.state, "relabel-pending")):
+            if os.path.exists(done):
+                os.unlink(done)
+        label_state(args)
+        print(f"relabelled in {time.time() - t0:.0f} s")
+        return 0
+    write(attempts_file, f"{attempts}\n")
+    label_state(args)
+    print(
+        "SELinux: the one-off relabel failed; it will run again on the next boot",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def prepare(walk):
+    """The walk with its excludes that exist, and the mount point of a bind
+    mount not made yet created; None if its source is gone."""
+    path, excludes, detach, source = walk
+    # (setfiles warns about one that does not exist: a deleted bind source)
+    excludes = [e for e in excludes if os.path.lexists(e)]
+    if source:
+        if not os.path.lexists(source):
+            return None
+        # what the mount goes on (on a tmpfs root, often not there yet)
+        if not os.path.lexists(path):
+            if os.path.isdir(source):
+                os.makedirs(path, exist_ok=True)
+            else:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "a").close()
+    return (path, excludes, detach, source)
+
+
+def execute(args, runs, cpus, full=True):
+    """Run setfiles for each (walk, directory, excludes, force), side by
+    side; list the files it could not label (a full pass replaces the list,
+    another adds to it). Whether it went through."""
+    failures_file = os.path.join(args.state, "relabel-failures")
 
     def run(r):
-        (path, _, detach, source), d, excludes = r
+        (path, _, detach, source), d, excludes, force = r
         bind = (source, path) if source else None
         t = time.time()
-        code, lines = setfiles(args, args.file_contexts, d, excludes, 1, detach, bind)
+        code, lines = setfiles(args, args.file_contexts, d, excludes, 1, detach, bind, force)
         return code, lines, t, time.time()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=cpus) as pool:
         results = list(pool.map(run, runs))
 
+    went_through = True
+    failed = []
     spent = {}
-    for ((path, excludes, detach, source), _, _), (code, lines, t, t1) in zip(
+    for ((path, excludes, detach, source), _, _, force), (code, lines, t, t1) in zip(
         runs, results, strict=True
     ):
         a, b = spent.get(path, (t, t1))
@@ -432,7 +646,9 @@ def main():
                 # immutable refuses a label too; lift the flag for the moment
                 if subprocess.run([args.chattr, "-i", real]).returncode == 0:
                     try:
-                        code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind)
+                        code, _ = setfiles(
+                            args, args.file_contexts, p, excludes, 1, detach, bind, force
+                        )
                     finally:
                         subprocess.run([args.chattr, "+i", real])
                     if code == 0:
@@ -443,38 +659,120 @@ def main():
         print(f"  {path}: {b - a:.0f} s")
 
     if failed:
-        write(failures_file, "".join(f + "\n" for f in failed))
+        if not full and os.path.exists(failures_file):
+            with open(failures_file, encoding="utf-8", errors="surrogateescape") as f:
+                failed = [x for x in f.read().split("\n") if x] + failed
+        write(failures_file, "".join(f + "\n" for f in dict.fromkeys(failed)))
         print(
             f"SELinux: {len(failed)} files could not be labelled (listed in {failures_file})",
             file=sys.stderr,
         )
-    elif os.path.exists(failures_file):
+    elif full and os.path.exists(failures_file):
         os.unlink(failures_file)
+    return went_through
 
-    attempts = 0
-    if os.path.exists(attempts_file):
-        with open(attempts_file) as f:
-            attempts = int(f.read().strip() or 0)
-    attempts += 1
-    if went_through or attempts >= ATTEMPTS:
-        if not went_through:
-            print(
-                f"SELinux: the one-off relabel failed {attempts} times; not trying again"
-                " (touch /.autorelabel to)",
-                file=sys.stderr,
-            )
-        os.replace(marker, os.path.join(args.state, ".relabelled"))
-        for done in (attempts_file, "/.autorelabel"):
-            if os.path.exists(done):
-                os.unlink(done)
-        print(f"relabelled in {time.time() - t0:.0f} s")
+
+def label_state(args):
+    """What this pass wrote after its walk (the record, the lists) was
+    created without a policy, so without a label: give it that of the state
+    directory, which is what the file contexts say for all of it."""
+    try:
+        ctx = os.getxattr(args.state, "security.selinux")
+    except OSError:
+        return
+    for top, dirs, files in os.walk(args.state):
+        for name in dirs + files:
+            p = os.path.join(top, name)
+            try:
+                os.getxattr(p, "security.selinux", follow_symlinks=False)
+            except OSError:
+                try:
+                    os.setxattr(p, "security.selinux", ctx, follow_symlinks=False)
+                except OSError:
+                    pass
+
+
+def record(args, binds):
+    """Keep a copy of the context files (and the later bind mounts) this
+    pass applied, for the next --since to compare with; a copy, as the store
+    path of this generation's policy may be collected."""
+    applied = os.path.join(args.state, "applied")
+    tmp = applied + ".tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    fc_dir = os.path.dirname(args.file_contexts)
+    for name, text in read_contexts(fc_dir).items():
+        write(os.path.join(tmp, name), text)
+    write(os.path.join(tmp, "binds"), "".join(f"{a}={b}\n" for a, b in binds))
+    old = applied + ".old"
+    shutil.rmtree(old, ignore_errors=True)
+    if os.path.exists(applied):
+        os.rename(applied, old)
+    os.rename(tmp, applied)
+    shutil.rmtree(old, ignore_errors=True)
+    os.sync()
+
+
+def since(args, walks, binds, cpus):
+    """Relabel what changed since the contexts the last pass applied."""
+    t0 = time.time()
+    applied = os.path.join(args.state, "applied")
+    pending = os.path.join(args.state, "relabel-pending")
+    if not os.path.isdir(applied):
+        # an installation from before this was kept: the last full pass is
+        # taken as having applied what is in use now
+        record(args, binds)
+        label_state(args)
+        print("SELinux: recorded the file contexts in use, for later changes")
         return 0
-    write(attempts_file, f"{attempts}\n")
-    print(
-        "SELinux: the one-off relabel failed; it will run again on the next boot",
-        file=sys.stderr,
-    )
-    return 1
+    old = read_contexts(applied)
+    new = read_contexts(os.path.dirname(args.file_contexts))
+    roots, broad = changed_roots(old, new)
+    try:
+        with open(os.path.join(applied, "binds")) as f:
+            old_binds = {tuple(x.split("=", 1)) for x in f.read().split("\n") if "=" in x}
+    except FileNotFoundError:
+        old_binds = set()
+    new_sources = {a for a, b in binds if (a, b) not in old_binds}
+    if not roots and not broad and not new_sources:
+        print("file contexts unchanged")
+        return 0
+
+    runs = []
+    prepared = [w for w in (prepare(w) for w in walks) if w is not None]
+    if roots:
+        print(f"file contexts changed: relabelling {' '.join(roots)}")
+        for walk, d, excludes in since_runs(prepared, roots):
+            path, _, _, source = walk
+            if os.path.lexists(source + d[len(path) :] if source else d):
+                runs.append((walk, d, excludes, False))
+    for walk in prepared:
+        path, excludes, _, source = walk
+        if source in new_sources:
+            # never labelled where it is used: all of it
+            print(f"a new bind mount: relabelling {path} (from {source})")
+            runs += [(walk, d, ex, True) for d, ex in split(path, excludes, cpus, source)]
+    went_through = execute(args, runs, cpus, full=False)
+
+    if broad:
+        known = []
+        if os.path.exists(pending):
+            with open(pending) as f:
+                known = f.read().split("\n")
+        write(pending, "".join(f"{x}\n" for x in dict.fromkeys(known + broad) if x))
+        print(
+            "SELinux: the file contexts changed for "
+            + ", ".join(broad[:5])
+            + (f" and {len(broad) - 5} more" if len(broad) > 5 else "")
+            + ", which can match too much to relabel at every switch or boot:"
+            " to apply it, touch /.autorelabel and reboot",
+            file=sys.stderr,
+        )
+    if went_through:
+        record(args, binds)
+    label_state(args)
+    print(f"relabelled what changed in {time.time() - t0:.0f} s")
+    return 0
 
 
 if __name__ == "__main__":

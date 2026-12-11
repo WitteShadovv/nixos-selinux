@@ -1839,6 +1839,10 @@ in
                   # initrd, so whatever it creates has no label at all. /bin/sh and
                   # /usr/bin/env are replaced on every boot.
                   chroot /sysroot ${setfiles} -F -q "$fc" /etc /var/lib/nixos /bin /usr/bin || true
+                  # What a change of the file contexts touches (a policy update,
+                  # pathAliases, extraFileContexts; nixos-rebuild boot), and bind
+                  # mounts that are new: tools/relabel.py --since.
+                  chroot /sysroot "$closure/selinux/relabel" --since < /proc/self/mountinfo || true
                   # Home directories it has just created (a user added in this
                   # generation): the directory has no label yet, so it is new and empty.
                   for home in ${lib.escapeShellArgs homeDirs}; do
@@ -1919,6 +1923,8 @@ in
                     # generation declares.
                     ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
                     ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
+                    # what a change of the file contexts touches (tools/relabel.py --since)
+                    $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || echo "SELinux: relabelling what the new file contexts change failed" >&2
                     # a home directory activation has just created (not its contents)
                     ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
                     ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
@@ -1959,6 +1965,9 @@ in
             };
           };
           environment.extraInit = ''
+            if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
+              echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: touch /.autorelabel and reboot" >&2
+            fi
             if [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
             elif [ "$(cat /sys/fs/selinux/enforce)" != ${if cfg.mode == "enforcing" then "1" else "0"} ]; then
