@@ -24,7 +24,7 @@
     # example, the type kbd's memfd keymaps need), and every such gap would be
     # a rule to backport and maintain here.
     fedora-selinux-policy = {
-      url = "github:fedora-selinux/selinux-policy/v45.27";
+      url = "github:fedora-selinux/selinux-policy/v2026";
       flake = false;
     };
     # Fedora's policy uses interfaces from container-selinux (Source4 of its
