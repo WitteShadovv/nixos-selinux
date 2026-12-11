@@ -732,8 +732,11 @@ let
         where = norm b.where;
       }) (lib.filter (b: lib.hasPrefix "/" (toString b.what)) (fromFileSystems ++ fromUnits));
     in
-    # one per mount point
-    lib.attrValues (lib.listToAttrs (map (b: lib.nameValuePair b.where b) binds));
+    # one per mount point; a directory bound onto itself (to make it a mount
+    # point of its own) shows nothing new
+    lib.attrValues (
+      lib.listToAttrs (map (b: lib.nameValuePair b.where b) (lib.filter (b: b.what != b.where) binds))
+    );
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
   # Where the module's state directory is while the initrd runs: the source
