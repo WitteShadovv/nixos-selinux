@@ -1909,19 +1909,28 @@ in
                   # then fix up what activation wrote and label the new closure. The
                   # store is mounted read-only here, so work in a private mount
                   # namespace like the Nix daemon does.
-                  ${pkgs.policycoreutils}/bin/load_policy || echo "SELinux: loading the new policy failed" >&2
-                  # A reload keeps the running boolean values; make them what this
-                  # generation declares.
-                  ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
-                  ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
-                  # a home directory activation has just created (not its contents)
-                  ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
-                  ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
-                  # The mode this generation declares, once its labels are in place
-                  # (at boot the kernel reads it from /etc/selinux/config).
-                  echo ${
-                    if cfg.mode == "enforcing" then "1" else "0"
-                  } > /sys/fs/selinux/enforce || echo "SELinux: setting the mode failed" >&2
+                  # Everything else only with the new policy loaded: booleans, labels
+                  # and the mode set against the old one would be wrong, and the
+                  # switch would still report success. A failed snippet fails the
+                  # switch (nixos-rebuild, nh: no boot entry for it either), the
+                  # other snippets still run.
+                  if ${pkgs.policycoreutils}/bin/load_policy; then
+                    # A reload keeps the running boolean values; make them what this
+                    # generation declares.
+                    ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
+                    ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
+                    # a home directory activation has just created (not its contents)
+                    ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
+                    ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                    # The mode this generation declares, once its labels are in place
+                    # (at boot the kernel reads it from /etc/selinux/config).
+                    echo ${
+                      if cfg.mode == "enforcing" then "1" else "0"
+                    } > /sys/fs/selinux/enforce || echo "SELinux: setting the mode failed" >&2
+                  else
+                    echo "SELinux: the new policy did not load; booleans, labels and mode left as they were" >&2
+                    false
+                  fi
                 fi
               '';
           };

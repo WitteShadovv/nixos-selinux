@@ -601,6 +601,29 @@ def checks():
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
+    with subtest("a switch whose policy does not load changes nothing and fails"):
+        # load_policy refuses (a policy too new for the running kernel, say):
+        # the switch to the permissive generation must not flip the mode, and
+        # must say so with its exit status.
+        perm = "/run/current-system/specialisation/permissive"
+        activate = machine.succeed(f"cat {perm}/activate")
+        m = re.search(r"(/nix/store/[^ ;]*/bin/load_policy)", activate)
+        assert m, "no load_policy in the activation script"
+        lp = m.group(1)
+        machine.succeed(f"mount --bind /run/current-system/sw/bin/false {lp}")
+        try:
+            launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+            machine.fail(f"{rebuild} {launcher}{perm}/bin/switch-to-configuration test")
+            log = machine.succeed(
+                "journalctl -o cat -u nixos-rebuild-switch-to-configuration | tail -50"
+            )
+            assert "the new policy did not load" in log, log
+            assert machine.succeed("getenforce").strip() == "Enforcing"
+        finally:
+            machine.succeed(f"umount {lp}")
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+
     with subtest("the man page cache is built (rsync and mandb from one script)"):
         machine.wait_until_succeeds(
             "systemctl show -p ActiveExitTimestampMonotonic --value mandb | grep -vqx 0",
