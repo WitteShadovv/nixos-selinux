@@ -211,6 +211,18 @@ assert m and m.groups() == ("/a b:  c", "Operation not permitted"), m and m.grou
 for line in (f"{SF}: Directory cycle on /persist-root.", "Error obtaining file context handle"):
     assert not relabel.PER_FILE.match(line), line
 print("ok   setfiles' messages: about one file, or not")
+# mountinfo's escapes: space, tab, newline, backslash
+m = relabel.parse_mountinfo(
+    mountinfo(
+        ("8:1", "/", "/sysroot", "ext4"),
+        ("8:1", "/a\\040b\\011c\\012d\\134e", "/sysroot/x\\040y", "ext4"),
+    )
+)
+assert [(x.root, x.path) for x in m] == [("/", "/"), ("/a b\tc\nd\\e", "/x y")], m
+# a live system (--sysroot /): every mount, at its own path
+m = relabel.parse_mountinfo(mountinfo(("8:1", "/", "/", "ext4"), ("8:2", "/", "/home", "xfs")), "/")
+assert [x.path for x in m] == ["/", "/home"], m
+print("ok   mountinfo: escapes, and a live system")
 
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.

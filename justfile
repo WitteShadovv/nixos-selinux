@@ -51,3 +51,4 @@ test name="enforcing":
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
     python3 -I tests/relabel-plan.py tools/relabel.py
+    python3 -I tests/relabel-split-props.py tools/relabel.py
