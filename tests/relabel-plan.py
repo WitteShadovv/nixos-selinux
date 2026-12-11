@@ -233,7 +233,7 @@ with tempfile.TemporaryDirectory() as top:
     for i in range(relabel.MAX_SUBDIRS + 1):
         os.makedirs(f"{top}/many/{i}")
     os.symlink("a", f"{top}/link")
-    runs = relabel.split(top, [f"{top}/c/skip"], cpus=4)
+    runs = relabel.split(top, [f"{top}/c/skip"], cpus=8)
     got = {d[len(top) :] or "/": [e[len(top) :] for e in ex] for d, ex in runs}
     want = {
         "/": ["/a", "/b", "/c", "/many"],
@@ -250,6 +250,11 @@ with tempfile.TemporaryDirectory() as top:
     assert got == want, got
     # the runs that hold a whole tree come first
     assert {d for d, _ in runs[-4:]} == {f"{top}{d}" for d in ("", "/a", "/a/1", "/c")}, runs
+    # fewer CPUs: it stops at about two runs per CPU, the directories with the
+    # most subdirectories first
+    few = relabel.split(top, [f"{top}/c/skip"], cpus=4)
+    assert len(few) == 4 * relabel.RUNS_PER_CPU, few
+    assert f"{top}/a/1" in [d for d, _ in few], few
     # one CPU: one run, as before
     assert relabel.split(top, [f"{top}/c/skip"], cpus=1) == [(top, [f"{top}/c/skip"])]
     # a bind mount not made yet: listed at its source, named at its target

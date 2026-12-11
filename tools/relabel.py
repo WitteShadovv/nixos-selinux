@@ -29,13 +29,14 @@ it sees the mounts as they are below /sysroot.
    twice. Where two mounts show the same files, the deeper directory of the
    file system wins (a bind mount's target, as with impermanence: /var/log,
    not /persistent/var/log).
-2. Split each walk into the directories of its first levels, each run by a
-   setfiles of its own that leaves out the subdirectories that are runs too,
-   and run them side by side, one per CPU. setfiles walks a tree one
-   directory after the other whatever its thread count (-T only spreads the
-   labelling), and the walk is what takes the time: on a laptop with 12
-   CPUs a home directory took 825 s in one run with 12 threads, 432 s in 12
-   runs with one thread each.
+2. Split each walk into about two runs per CPU, directories of its first
+   levels (the ones with the most subdirectories first), each run by a
+   setfiles of its own that leaves out the subdirectories that are runs too;
+   run them side by side, one per CPU, with two threads each. setfiles walks
+   a tree one directory after the other whatever its thread count (-T only
+   spreads the labelling): where the walk is the work (a slow disk), runs
+   side by side help, where labelling is (a fast one), threads do.
+   Measurements at RUNS_PER_CPU.
    A file that refuses its label because it is immutable
    (chattr +i: NixOS' /var/empty, also a stray copy below a persistent volume)
    gets the flag lifted for the moment.
@@ -72,11 +73,17 @@ LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "bcachefs", "zfs", "
 # never walked
 BASE_EXCLUDES = ("/proc", "/sys", "/dev", "/run")
 ATTEMPTS = 3
-# the split: how deep, how many runs at most (CPUs times RUNS_PER_CPU, and a
-# cap), and a directory with more subdirectories than this stays in one run
-# (each is an exclusion, checked against every file)
+# the split: how deep, how many runs (CPUs times RUNS_PER_CPU; a cap), and a
+# directory with more subdirectories than this stays in one run (each is an
+# exclusion, checked against every file). Each run labels with THREADS
+# threads. Measured (cold cache): a laptop's home directory, whose walk is
+# slow (LUKS), 825 s in one run with 12 threads, 432 s in 12 runs; a cloud
+# machine (8 CPUs, NVMe, 400,000 files), where labelling is the work, 14.2 s
+# in one run with one thread, 10.0 s with 8, 14.3 s in 413 runs with one
+# (each setfiles takes 33 ms to start), 8.1 s in 12 runs with 2.
 SPLIT_DEPTH = 3
-RUNS_PER_CPU = 8
+RUNS_PER_CPU = 2
+THREADS = 2
 MAX_RUNS = 1024
 MAX_SUBDIRS = 200
 # what the --since pass compares (contexts/files/<name>), and keeps in applied/
@@ -272,6 +279,8 @@ def split(path, excludes, cpus, source=None):
         listed.sort(key=lambda x: -len(x[1] or ()))
         frontier = []
         for d, subs in listed:
+            if len(runs) >= want:
+                break
             if not subs or len(runs) + len(subs) > MAX_RUNS:
                 continue
             children[d] = subs
@@ -618,7 +627,7 @@ def execute(args, runs, cpus, full=True):
         (path, _, detach, source), d, excludes, force = r
         bind = (source, path) if source else None
         t = time.time()
-        code, lines = setfiles(args, args.file_contexts, d, excludes, 1, detach, bind, force)
+        code, lines = setfiles(args, args.file_contexts, d, excludes, THREADS, detach, bind, force)
         return code, lines, t, time.time()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=cpus) as pool:
