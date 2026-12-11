@@ -29,7 +29,14 @@ it sees the mounts as they are below /sysroot.
    twice. Where two mounts show the same files, the deeper directory of the
    file system wins (a bind mount's target, as with impermanence: /var/log,
    not /persistent/var/log).
-2. Run setfiles. A file that refuses its label because it is immutable
+2. Split each walk into the directories of its first levels, each run by a
+   setfiles of its own that leaves out the subdirectories that are runs too,
+   and run them side by side, one per CPU. setfiles walks a tree one
+   directory after the other whatever its thread count (-T only spreads the
+   labelling), and the walk is what takes the time: on a laptop with 12
+   CPUs a home directory took 825 s in one run with 12 threads, 432 s in 12
+   runs with one thread each.
+   A file that refuses its label because it is immutable
    (chattr +i: NixOS' /var/empty, also a stray copy below a persistent volume)
    gets the flag lifted for the moment.
 3. Mark the pass done (/var/lib/selinux/.relabelled) when setfiles went
@@ -40,6 +47,7 @@ it sees the mounts as they are below /sysroot.
 """
 
 import argparse
+import concurrent.futures
 import ctypes
 import os
 import re
@@ -52,6 +60,13 @@ LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "bcachefs", "zfs", "
 # never walked
 BASE_EXCLUDES = ("/proc", "/sys", "/dev", "/run")
 ATTEMPTS = 3
+# the split: how deep, how many runs at most (CPUs times RUNS_PER_CPU, and a
+# cap), and a directory with more subdirectories than this stays in one run
+# (each is an exclusion, checked against every file)
+SPLIT_DEPTH = 3
+RUNS_PER_CPU = 8
+MAX_RUNS = 1024
+MAX_SUBDIRS = 200
 # setfiles' messages about one file (or harmless); anything else means it
 # did not go through. They start with the program's path.
 PREFIX = r"^(?:\S*setfiles: )?"
@@ -188,6 +203,68 @@ def plan(mounts, store="/nix/store", binds=()):
     return result
 
 
+def split(path, excludes, cpus, source=None):
+    """[(directory, [excludes])]: the walk of path as runs of their own, the
+    directories of its first levels; each leaves out the excludes below it
+    and the subdirectories that are runs themselves. source: where the files
+    of path are seen now (a bind mount that is not made yet)."""
+
+    def seen(p):
+        return source + p[len(path) :] if source else p
+
+    try:
+        dev = os.lstat(seen(path)).st_dev
+    except OSError:
+        return [(path, excludes)]
+
+    def subdirs(d):
+        """d's subdirectories that are walked (on the same file system: setfiles
+        does not cross into another), or None for too many"""
+        found = []
+        try:
+            with os.scandir(seen(d)) as it:
+                for e in it:
+                    if not e.is_dir(follow_symlinks=False):
+                        continue
+                    sub = join(d, "/" + e.name)
+                    if any(under(sub, x) for x in excludes):
+                        continue
+                    if e.stat(follow_symlinks=False).st_dev != dev:
+                        continue
+                    found.append(sub)
+                    if len(found) > MAX_SUBDIRS:
+                        return None
+        except OSError:
+            return None
+        return sorted(found)
+
+    want = min(cpus * RUNS_PER_CPU, MAX_RUNS)
+    runs, children, frontier = [path], {}, [path]
+    for _ in range(SPLIT_DEPTH):
+        if len(runs) >= want or cpus < 2:
+            break
+        listed = [(d, subdirs(d)) for d in frontier]
+        # the directories with the most subdirectories first, while there is room
+        listed.sort(key=lambda x: -len(x[1] or ()))
+        frontier = []
+        for d, subs in listed:
+            if not subs or len(runs) + len(subs) > MAX_RUNS:
+                continue
+            children[d] = subs
+            runs += subs
+            frontier += subs
+
+    result = []
+    for d in runs:
+        subs = children.get(d, [])
+        own = [x for x in excludes if x != d and under(x, d) and not any(under(x, c) for c in subs)]
+        result.append((d, sorted(own + subs)))
+    # those that hold a whole tree first (the last level, and directories
+    # left whole), then those that hold their own files only
+    result.sort(key=lambda r: r[0] in children)
+    return result
+
+
 def detached(paths, bind=None):
     """For the child about to run setfiles: a mount namespace of its own,
     private (so that nothing below propagates back), without these mounts,
@@ -297,18 +374,17 @@ def main():
     # when the pass is through.
     write(marker, "")
     # (setfiles' own count reads /sys, which the chroot lacks)
-    threads = len(os.sched_getaffinity(0))
+    cpus = len(os.sched_getaffinity(0))
 
     went_through = True
     failed = []
+    runs = []  # (walk, directory, excludes)
     for path, excludes, detach, source in walks:
         # (setfiles warns about one that does not exist: a deleted bind source)
         excludes = [e for e in excludes if os.path.lexists(e)]
-        bind = None
         if source:
             if not os.path.lexists(source):
                 continue
-            bind = (source, path)
             # what the mount goes on (on a tmpfs root, often not there yet)
             if not os.path.lexists(path):
                 if os.path.isdir(source):
@@ -316,16 +392,35 @@ def main():
                 else:
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     open(path, "a").close()
-        t = time.time()
+        walk = (path, excludes, detach, source)
+        parts = split(path, excludes, cpus, source)
         print(
             f"relabelling {path}"
             + (f" (from {source})" if source else "")
             + "".join(f" -e {e}" for e in excludes)
+            + (f", in {len(parts)} runs" if len(parts) > 1 else "")
         )
-        code, lines = setfiles(args, args.file_contexts, path, excludes, threads, detach, bind)
-        print(f"  {path}: {time.time() - t:.0f} s")
+        runs += [(walk, d, ex) for d, ex in parts]
+
+    def run(r):
+        (path, _, detach, source), d, excludes = r
+        bind = (source, path) if source else None
+        t = time.time()
+        code, lines = setfiles(args, args.file_contexts, d, excludes, 1, detach, bind)
+        return code, lines, t, time.time()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=cpus) as pool:
+        results = list(pool.map(run, runs))
+
+    spent = {}
+    for ((path, excludes, detach, source), _, _), (code, lines, t, t1) in zip(
+        runs, results, strict=True
+    ):
+        a, b = spent.get(path, (t, t1))
+        spent[path] = (min(a, t), max(b, t1))
         if code != 0 and (not lines or not all(PER_FILE.match(x) for x in lines)):
             went_through = False
+        bind = (source, path) if source else None
         for line in lines:
             m = NOT_SET.match(line)
             if not m:
@@ -344,6 +439,8 @@ def main():
                         print(f"  {p}: immutable, labelled with the flag lifted")
                         continue
             failed.append(f"{p}: {why}")
+    for path, (a, b) in spent.items():
+        print(f"  {path}: {b - a:.0f} s")
 
     if failed:
         write(failures_file, "".join(f + "\n" for f in failed))

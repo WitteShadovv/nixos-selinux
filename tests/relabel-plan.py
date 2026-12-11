@@ -2,7 +2,9 @@
 python3 -I tests/relabel-plan.py tools/relabel.py   (just test-applier)"""
 
 import importlib.util
+import os
 import sys
+import tempfile
 
 spec = importlib.util.spec_from_file_location("relabel", sys.argv[1])
 relabel = importlib.util.module_from_spec(spec)
@@ -209,4 +211,37 @@ assert m and m.groups() == ("/a b:  c", "Operation not permitted"), m and m.grou
 for line in (f"{SF}: Directory cycle on /persist-root.", "Error obtaining file context handle"):
     assert not relabel.PER_FILE.match(line), line
 print("ok   setfiles' messages: about one file, or not")
+
+# The split of a walk into runs side by side: every directory in exactly
+# one run, the excludes kept, nothing left out twice.
+
+with tempfile.TemporaryDirectory() as top:
+    for d in ("a/1/x/deep", "a/2", "b", "c/skip/in", "c/keep", "many"):
+        os.makedirs(f"{top}/{d}")
+    for i in range(relabel.MAX_SUBDIRS + 1):
+        os.makedirs(f"{top}/many/{i}")
+    os.symlink("a", f"{top}/link")
+    runs = relabel.split(top, [f"{top}/c/skip"], cpus=4)
+    got = {d[len(top) :] or "/": [e[len(top) :] for e in ex] for d, ex in runs}
+    want = {
+        "/": ["/a", "/b", "/c", "/many"],
+        "/a": ["/a/1", "/a/2"],
+        "/a/1": ["/a/1/x"],
+        "/a/1/x": [],
+        "/a/2": [],
+        "/b": [],
+        "/c": ["/c/keep", "/c/skip"],
+        "/c/keep": [],
+        # too many subdirectories: one run
+        "/many": [],
+    }
+    assert got == want, got
+    # the runs that hold a whole tree come first
+    assert {d for d, _ in runs[-4:]} == {f"{top}{d}" for d in ("", "/a", "/a/1", "/c")}, runs
+    # one CPU: one run, as before
+    assert relabel.split(top, [f"{top}/c/skip"], cpus=1) == [(top, [f"{top}/c/skip"])]
+    # a bind mount not made yet: listed at its source, named at its target
+    runs = relabel.split("/var/lib/x", [], cpus=4, source=top)
+    assert ("/var/lib/x/a", ["/var/lib/x/a/1", "/var/lib/x/a/2"]) in runs, runs
+print("ok   a walk split into runs side by side")
 print("OK")

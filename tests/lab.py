@@ -687,6 +687,10 @@ def checks():
         log = machine.succeed("journalctl -b -o cat -u selinux-label -u selinux-relabel")
         assert "ran without SELinux" in log, log
         assert "relabelling all file systems" in log, log
+        # split into runs side by side (2 CPUs), and the file the boot without
+        # SELinux wrote, three levels down (a run of its own), labelled
+        walk = [x for x in log.splitlines() if x.startswith("relabelling / ")]
+        assert walk and walk[0].endswith(" runs"), log
         assert label("/var/lib/rollback-probe/f") == "system_u:object_r:var_lib_t:s0", label(
             "/var/lib/rollback-probe/f"
         )
