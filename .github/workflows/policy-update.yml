@@ -36,10 +36,10 @@ jobs:
       tag: ${{ steps.bump.outputs.tag }}
       previous: ${{ steps.bump.outputs.previous }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Find a newer release tag and update flake.nix and flake.lock
         id: bump
         env:
@@ -95,12 +95,12 @@ jobs:
       contents: read
       pull-requests: write # open or update the pull request
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.propose.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - name: Open or update the pull request, with the policy's changes
         env:
           GH_TOKEN: ${{ github.token }}
