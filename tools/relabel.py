@@ -402,9 +402,15 @@ def changed_roots(old, new):
     for alias, orig in old_subs ^ new_subs:
         for r in (alias, orig):
             (broad.append(r) if r in BROAD else roots.add(r))
-    # an alias of a changed directory: its files take that directory's labels
-    for alias, orig in new_subs:
-        for r in list(roots):
+    # an alias of a changed directory: its files take that directory's labels.
+    # Once, from the directories the specs name (an alias of an alias is in
+    # the list itself); not for an alias with a wildcard (Fedora's aliases of
+    # / for systemd-sysext images, /etc/extensions/* and others): it names no
+    # directory there is.
+    for r in list(roots):
+        for alias, orig in new_subs:
+            if any(c in alias for c in "*?["):
+                continue
             if under(r, orig):
                 roots.add(join(alias, r[len(orig) :] or "/") if orig != "/" else alias + r)
             elif under(orig, r):

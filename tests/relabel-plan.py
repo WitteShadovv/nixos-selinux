@@ -322,6 +322,19 @@ r, _ = roots(
     {"file_contexts": OLD, "file_contexts.subs_dist": "/data /var/lib/mysql\n"},
 )
 assert r == ["/data", "/var/lib/mysql"], r
+# Fedora's aliases of / for systemd-sysext images (with a wildcard) name no
+# directory; an alias of / without one does, once (not an alias of an alias)
+fedora_subs = "/etc/extensions/* /\n/run/extensions/* /\n/var/lib/extensions/* /\n/var/srv /srv\n"
+r, broad = roots(
+    {"file_contexts": OLD, "file_contexts.subs_dist": fedora_subs},
+    {"file_contexts": NEW, "file_contexts.subs_dist": fedora_subs},
+)
+assert r == ["/opt/x", "/srv/web", "/var/lib/newd", "/var/srv/web"], r
+r, _ = roots(
+    {"file_contexts": "", "file_contexts.subs": "/mnt/sysimage /\n"},
+    {"file_contexts": "/srv/a(/.*)?\tx_t\n", "file_contexts.subs": "/mnt/sysimage /\n"},
+)
+assert r == ["/mnt/sysimage/srv/a", "/srv/a"], r
 # nested roots: the outer one
 r, _ = roots({"file_contexts": ""}, {"file_contexts": "/srv/a(/.*)?\tx_t\n/srv/a/b(/.*)?\ty_t\n"})
 assert r == ["/srv/a"], r
