@@ -1473,3 +1473,76 @@ daily run. Dependabot updates the Fedora policy inputs, which now follow branche
 
 Not changed, on purpose: no upstream proposals (the kernel option belongs in nixpkgs'
 shared config) until the module has users.
+
+## 30. Who reads `~/.nix-profile` as `system_dbusd_t`, and the `jaq` denial (2026-12-12)
+
+**What was seen** [verified by the owner, gaming PC, GNOME, permissive]: `system_dbusd_t`
+denied `read` on a user's `~/.nix-profile` (`user_home_t`, `lnk_file`), and `jaq` in
+`initrc_t` denied `map` on a pipe. Odd, because the session bus runs as
+`unconfined_dbusd_t` and the system bus never looks at homes.
+
+**Sources read** [verified]. dbus-broker's launcher (`src/launch/launcher.c`) reads
+`XDG_DATA_DIRS` only for `<standard_session_servicedirs/>`, the session scope; the system
+scope uses fixed directories, not the environment. nixpkgs' `makeDBusConf` strips the
+standard directories from `system.conf` and keeps them in `session.conf` ("because it
+includes XDG dirs and therefore user Nix profile"). So the reader is a *session* bus that
+runs in the system bus' domain. Fedora's policy has `dbusd_exec_t` lead to
+`system_dbusd_t` from `init_t` and `initrc_t` (and to `unconfined_dbusd_t` from
+`unconfined_t`). The owner's configuration uses Home Manager as a NixOS module:
+`home-manager-<user>.service` is a system unit with `User=<user>` whose `ExecStart=` is a
+one-file shell script (`hm-setup-env`, a login shell, so `XDG_DATA_DIRS` holds
+`$HOME/.nix-profile/share`). The module labels such a script as an init script
+(`compute-labels.py`, `unit_start_scripts`), so it runs as `initrc_t`. Its dconf step runs
+`dbus-run-session dbus-daemon … dconf load` when no session runs yet (boot), and that
+`dbus-daemon --session` enters `system_dbusd_t`. Its herdr settings merge runs
+`jaq --slurpfile x <(…)`, and jaq tries to `mmap` the `/dev/fd/63` pipe.
+
+**Reproduced** [verified, desktop VM test, `item8-desktop-4`]. The GNOME test gives
+alice a `~/.nix-profile` with `nix-env --set` (gnome-text-editor, which has
+`share/dbus-1/services` and `share/applications`) and runs a stand-in for Home Manager's
+unit (`home-activation-alice`, `tests/lib.nix`: the same kind of `ExecStart=` script, the
+same dbus-run-session and jaq calls):
+
+- The script runs as `initrc_t`; the bus it starts is `system_dbusd_t`.
+- Enforcing: **`dconf load` fails** ("Timeout was reached", while activating
+  `ca.desrt.dconf`); the bus logs "Cannot set up inotify for
+  `/home/alice/.local/share/dbus-1/services`: Permission denied". No AVC at all for the
+  bus: `dontaudit application_domain_type non_security_file_type:dir { getattr open
+  search }` hides that it may not enter the home. jaq: `map` denied on its own pipe
+  (`initrc_t` → `initrc_t`, `fifo_file`, `mmap` returns `EACCES`); jaq then reads the pipe
+  and succeeds.
+- Permissive (as on the owner's machine): the silent directory denial lets the bus pass,
+  and the next step is audited, exactly what the owner saw:
+  `comm=dbus-daemon exe=…/dbus-1.16.4/bin/dbus-daemon syscall=openat
+  name=/home/alice/.nix-profile/share/dbus-1/services`, `avc: denied { read }` on
+  `.nix-profile` (`user_home_t`, `lnk_file`) and on `profile` in
+  `~/.local/state/nix/profiles` (`gconf_home_t`, `lnk_file`); dconf load works. jaq:
+  `mmap` returns `ENODEV`, as without SELinux (a pipe cannot be mapped).
+- The same steps in alice's user manager (`systemd-run --user`, which is what
+  `home-manager.startAsUserService = true` does): `unconfined_t`, the session's own bus,
+  dconf and jaq work, no denial. The test asserts this.
+- alice's GNOME session with the profile (D-Bus activation, `ReloadConfig` and a reload
+  of both buses, a reboot): no denial. The session bus (`unconfined_dbusd_t`) reads
+  `~/.nix-profile` freely.
+
+**Verdict.**
+- The `~/.nix-profile` denial is a symptom, not the problem: a per-user session bus
+  started from a system unit lands in `system_dbusd_t`, which may not enter homes at all.
+  A label on `.nix-profile` would not help (the bus may not even search the home, and
+  the chain continues through `~/.local/state`); no label fix exists. In enforcing mode
+  the real effect is that Home Manager's dconf settings fail to load at boot (Home
+  Manager runs its activation with `set -eu`, so the rest of that activation would stop
+  there too [unverified: not run with Home Manager itself]).
+- The fix is configuration, in the user's flake, not here:
+  `home-manager.startAsUserService = true`. Documented in the README ("When something
+  is denied"). Keeping the module's init-script rule but exempting units with a
+  non-root `User=` was considered and not done: such a script would then run as
+  `unconfined_service_t`, and daemons it starts would no longer enter their domains;
+  exempting Home Manager by unit name is per-application configuration.
+- jaq: harmless. A pipe cannot be mapped (`ENODEV` without the denial); jaq falls back to
+  reading it. It also disappears with `startAsUserService`.
+
+**For the owner** [open]: on the gaming PC, to confirm it is the same,
+`sudo ausearch -m avc,syscall -i -c dbus-daemon` and `sudo ausearch -m avc,syscall -i -c jaq`
+(the PROCTITLE should read `dbus-daemon --nofork --print-address 4 --session` and
+`jaq … --slurpfile … /dev/fd/63`), and `systemctl status home-manager-<user>.service`.

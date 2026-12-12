@@ -279,6 +279,37 @@ rec {
       };
       hardware.bluetooth.enable = true;
       boot.kernelModules = [ "hci_vhci" ];
+      # What home-manager's NixOS module runs for each user at boot
+      # (home-manager-<user>.service): a system unit as the user, whose
+      # ExecStart is a login-shell script (hm-setup-env); the activation loads
+      # dconf settings through a session bus of its own (dbus-run-session)
+      # when no session runs yet, and merges settings files with jaq, which
+      # reads process substitutions. Started only by the test; the same steps
+      # also run in alice's user manager, as home-manager.startAsUserService
+      # does it.
+      environment.etc."home-activation-steps".text = ''
+        echo "domain: $(tr -d '\0' < /proc/self/attr/current)"
+        echo "XDG_DATA_DIRS=$XDG_DATA_DIRS"
+        if [[ -v DBUS_SESSION_BUS_ADDRESS ]]; then
+          bus=""
+        else
+          bus="${pkgs.dbus}/bin/dbus-run-session --dbus-daemon=${pkgs.dbus}/bin/dbus-daemon"
+        fi
+        $bus ${pkgs.dconf}/bin/dconf load / < ${pkgs.writeText "dconf.ini" ''
+          [org/gnome/desktop/interface]
+          clock-show-seconds=true
+        ''} && echo "dconf load: ok" || echo "dconf load: exit $?"
+        ${lib.getExe pkgs.jaq} -n -c '$a' --slurpfile a <(printf '{"a": 1}') \
+          && echo "jaq: ok" || echo "jaq: exit $?"
+      '';
+      systemd.services.home-activation-alice.serviceConfig = {
+        Type = "oneshot";
+        User = "alice";
+        ExecStart = pkgs.writeScript "hm-setup-env" ''
+          #! ${pkgs.runtimeShell} -el
+          source /etc/home-activation-steps
+        '';
+      };
       xdg = {
         # minimal.nix switches these off; a desktop needs them
         autostart.enable = lib.mkForce true;

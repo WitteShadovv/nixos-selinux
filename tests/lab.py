@@ -1038,13 +1038,87 @@ def desktop_checks():
             wait_unit_context(unit, domain)
         print("checked:", sorted(domains))
 
+    def home_activation():
+        """Runs the stand-in for home-manager-alice.service (tests/lib.nix) and
+        returns what it printed."""
+        cursor = machine.succeed("journalctl -n 0 --show-cursor | sed -n 's/^-- cursor: //p'")
+        machine.succeed("systemctl start home-activation-alice.service")
+        out = machine.succeed(
+            f"journalctl -o cat -u home-activation-alice.service --after-cursor='{cursor.strip()}'"
+        )
+        print(out)
+        return out
+
+    # The research record of notes/00-research-log.md §30: who reads a user's
+    # ~/.nix-profile as system_dbusd_t (seen on a permissive desktop with
+    # home-manager), and what that costs in enforcing mode.
+    with subtest("alice's ~/.nix-profile, and home-manager's activation"):
+        # a package of the closure with a D-Bus service and a desktop entry, set
+        # as alice's profile; nix-env makes ~/.nix-profile, whose share/ NixOS
+        # puts in XDG_DATA_DIRS
+        pkg = machine.succeed(
+            "dirname $(dirname $(readlink -f"
+            " $(command -v gnome-text-editor || command -v dolphin)))"
+        ).strip()
+        machine.succeed(f"test -d {pkg}/share/dbus-1/services -a -d {pkg}/share/applications")
+        machine.succeed(f"su - alice -c 'nix-env --set {pkg}'")
+        print(machine.succeed("ls -laZ /home/alice/.nix-profile /home/alice/.local/state/nix"))
+        # In alice's user manager (home-manager.startAsUserService) the steps run
+        # in the session's domain and use the session's bus: everything works.
+        out = machine.succeed(
+            as_alice(
+                "systemd-run --user --wait --pipe --quiet"
+                " /run/current-system/sw/bin/bash -l /etc/home-activation-steps"
+            )
+        )
+        print(out)
+        assert ":unconfined_t:" in out and "dconf load: ok" in out and "jaq: ok" in out, out
+        # As a system unit (home-manager's default) the script is an init script
+        # (initrc_t), and the bus it starts is a system_dbusd_t: in enforcing
+        # mode that bus can enter no home (dontaudit), so dconf load fails.
+        before = set(denials(exclude=[]))
+        home_activation()
+        # Permissive, as on the desktop where the denials were seen: the bus now
+        # passes the home and is denied (but allowed) the ~/.nix-profile link.
+        machine.succeed("setenforce 0")
+        home_activation()
+        machine.succeed("setenforce 1")
+        # printed with their SYSCALL records (comm, exe, syscall), not asserted
+        recorded = set(denials(exclude=[])) - before
+        events = machine.succeed("ausearch -i -m avc,user_avc 2>/dev/null || true").split("----")
+        seen = [e.strip() for e in events if any(t in e for t in ("initrc_t", "system_dbusd_t"))]
+        print(f"{len(recorded)} denial(s) of the two runs; the events:")
+        print("\n----\n".join(seen))
+
     with subtest("no denials, also after a reboot"):
-        unexpected = denials(**KNOWN)
+        unexpected = [line for line in denials(**KNOWN) if line not in recorded]
         assert not unexpected, "\n".join(unexpected[:20])
         machine.shutdown()
         boot()
         wait_session()
-        unexpected = denials(**KNOWN)
+        # the session with the profile: D-Bus activation, and both buses
+        # reading their service directories again (as a switch does)
+        machine.succeed(as_alice(apps[next(iter(apps))]) + " >/dev/null 2>&1 &")
+        machine.succeed(
+            as_alice(
+                "gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus"
+                " -m org.freedesktop.DBus.ListActivatableNames"
+            )
+        )
+        machine.succeed(
+            "busctl call org.freedesktop.DBus /org/freedesktop/DBus"
+            " org.freedesktop.DBus ReloadConfig"
+        )
+        machine.succeed(
+            as_alice(
+                "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus"
+                " org.freedesktop.DBus ReloadConfig"
+            )
+        )
+        machine.succeed("systemctl reload dbus-broker.service")
+        machine.succeed(as_alice("systemctl --user reload dbus-broker.service"))
+        time.sleep(10)
+        unexpected = [line for line in denials(**KNOWN) if line not in recorded]
         assert not unexpected, "\n".join(unexpected[:20])
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
