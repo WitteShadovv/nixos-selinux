@@ -61,11 +61,14 @@ a full pass (touch /.autorelabel) has caught up.
 import argparse
 import concurrent.futures
 import ctypes
+import json
 import os
 import re
+import resource
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 # file systems that store labels; a tmpfs only as the root (impermanence)
@@ -73,6 +76,8 @@ LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "bcachefs", "zfs", "
 # never walked
 BASE_EXCLUDES = ("/proc", "/sys", "/dev", "/run")
 ATTEMPTS = 3
+# seconds between progress lines of a long pass
+PROGRESS = 15
 # the split: how deep, how many runs (CPUs times RUNS_PER_CPU; a cap), and a
 # directory with more subdirectories than this stays in one run (each is an
 # exclusion, checked against every file). Each run labels with THREADS
@@ -499,11 +504,20 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
     return r.returncode, lines
 
 
-def write(path, text):
+def write(path, text, sync=False):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text)
+        if sync:
+            f.flush()
+            os.fsync(f.fileno())
     os.replace(tmp, path)
+    if sync:
+        fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def main():
@@ -526,6 +540,12 @@ def main():
     )
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
     ap.add_argument("--plan", action="store_true", help="print the plan and stop")
+    ap.add_argument(
+        "--memory-stat-fd",
+        type=int,
+        help="an open descriptor of the unit's cgroup memory.stat (the chroot has no /sys)",
+    )
+    ap.add_argument("--memory-peak-fd", type=int, help="... and of its memory.peak")
     ap.add_argument(
         "--since",
         action="store_true",
@@ -554,6 +574,16 @@ def main():
 
     marker = os.path.join(args.state, ".relabelling")
     attempts_file = os.path.join(args.state, ".relabel-attempts")
+    gave_up = os.path.join(args.state, "relabel-gave-up")
+    # Counted before the walk: a boot that dies in the middle of it counts
+    # too, or it would be tried again and again.
+    attempts = 0
+    if os.path.exists(attempts_file):
+        with open(attempts_file) as f:
+            attempts = int(f.read().strip() or 0)
+    if attempts >= ATTEMPTS:
+        return give_up(args, binds, attempts, marker, attempts_file, gave_up, t0)
+    write(attempts_file, f"{attempts + 1}\n", sync=True)
     # Created first, so that it gets labelled like everything else; renamed
     # when the pass is through.
     write(marker, "")
@@ -573,35 +603,75 @@ def main():
         )
         runs += [(walk, d, ex, True) for d, ex in parts]
     went_through = execute(args, runs, cpus)
-
-    attempts = 0
-    if os.path.exists(attempts_file):
-        with open(attempts_file) as f:
-            attempts = int(f.read().strip() or 0)
-    attempts += 1
-    if went_through or attempts >= ATTEMPTS:
-        if not went_through:
-            print(
-                f"SELinux: the one-off relabel failed {attempts} times; not trying again"
-                " (touch /.autorelabel to)",
-                file=sys.stderr,
-            )
+    report(args, runs, cpus, went_through, attempts + 1, t0)
+    if went_through:
+        # the labels on disk before the record that says they are there
+        os.sync()
         os.replace(marker, os.path.join(args.state, ".relabelled"))
         # what later passes compare with; nothing is pending any more
         record(args, binds)
-        for done in (attempts_file, "/.autorelabel", os.path.join(args.state, "relabel-pending")):
+        for done in (
+            attempts_file,
+            gave_up,
+            "/.autorelabel",
+            os.path.join(args.state, "relabel-pending"),
+        ):
             if os.path.exists(done):
                 os.unlink(done)
         label_state(args)
         print(f"relabelled in {time.time() - t0:.0f} s")
         return 0
-    write(attempts_file, f"{attempts}\n")
     label_state(args)
+    if attempts + 1 >= ATTEMPTS:
+        return give_up(args, binds, attempts + 1, marker, attempts_file, gave_up, t0)
     print(
         "SELinux: the one-off relabel failed; it will run again on the next boot",
         file=sys.stderr,
     )
     return 1
+
+
+def give_up(args, binds, attempts, marker, attempts_file, gave_up, t0):
+    """After ATTEMPTS passes that failed or never finished: stop trying (each
+    holds up a boot for minutes), and say so until a full pass is asked for."""
+    msg = (
+        f"SELinux: the one-off relabel failed or did not finish {attempts} times;"
+        " not trying again (touch /.autorelabel and reboot to)"
+    )
+    print(msg, file=sys.stderr)
+    write(gave_up, msg + "\n")
+    if os.path.exists(marker):
+        os.replace(marker, os.path.join(args.state, ".relabelled"))
+    else:
+        write(os.path.join(args.state, ".relabelled"), "")
+    record(args, binds)
+    for done in (attempts_file, "/.autorelabel"):
+        if os.path.exists(done):
+            os.unlink(done)
+    label_state(args)
+    return 0
+
+
+def report(args, runs, cpus, went_through, attempt, t0):
+    """relabel-report.json: what the last full pass did and took"""
+    walks = {}
+    for (path, _, _, _), _, _, _ in runs:
+        walks[path] = walks.get(path, 0) + 1
+    m = memory(args)
+    rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss << 10
+    data = {
+        "seconds": round(time.time() - t0, 1),
+        "went_through": went_through,
+        "attempt": attempt,
+        "cpus": cpus,
+        "threads_per_run": THREADS,
+        "runs": len(runs),
+        "walks": walks,
+        "largest_setfiles_rss": rss,
+        "cgroup_memory": m,
+    }
+    print(f"relabel: largest setfiles {rss >> 20} MiB; cgroup {mib(m)}")
+    write(os.path.join(args.state, "relabel-report.json"), json.dumps(data, indent=1) + "\n")
 
 
 def prepare(walk):
@@ -623,21 +693,75 @@ def prepare(walk):
     return (path, excludes, detach, source)
 
 
+def memory(args):
+    """{name: bytes} of the relabel's cgroup: memory.stat's anon, file and
+    slab, and memory.peak, read through the descriptors the unit opened
+    before the chroot (which has no /sys); {} without them."""
+    out = {}
+    for fd, names in ((args.memory_stat_fd, ("anon", "file", "slab")), (args.memory_peak_fd, None)):
+        if fd is None:
+            continue
+        try:
+            text = os.pread(fd, 65536, 0).decode()
+        except OSError:
+            continue
+        if names is None:
+            if text.strip().isdigit():
+                out["peak"] = int(text)
+            continue
+        for line in text.splitlines():
+            k, _, v = line.partition(" ")
+            if k in names and v.strip().isdigit():
+                out[k] = int(v)
+    return out
+
+
+def mib(m):
+    return " ".join(f"{k}={v >> 20} MiB" for k, v in m.items())
+
+
 def execute(args, runs, cpus, full=True):
     """Run setfiles for each (walk, directory, excludes, force), side by
     side; list the files it could not label (a full pass replaces the list,
     another adds to it). Whether it went through."""
     failures_file = os.path.join(args.state, "relabel-failures")
 
+    running, done = {}, [0]
+    lock = threading.Lock()
+
     def run(r):
         (path, _, detach, source), d, excludes, force = r
         bind = (source, path) if source else None
         t = time.time()
+        with lock:
+            running[d] = t
         code, lines = setfiles(args, args.file_contexts, d, excludes, THREADS, detach, bind, force)
+        with lock:
+            del running[d]
+            done[0] += 1
         return code, lines, t, time.time()
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=cpus) as pool:
-        results = list(pool.map(run, runs))
+    # a line now and then, so that a long pass shows it is getting on
+    t0, stop = time.time(), threading.Event()
+
+    def progress():
+        while not stop.wait(PROGRESS):
+            with lock:
+                oldest = sorted(running, key=running.get)[:3]
+                n = done[0]
+            print(
+                f"relabel: {n}/{len(runs)} runs done, {time.time() - t0:.0f} s,"
+                f" still running {' '.join(oldest)} {mib(memory(args))}",
+                flush=True,
+            )
+
+    ticker = threading.Thread(target=progress, daemon=True)
+    ticker.start()
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=cpus) as pool:
+            results = list(pool.map(run, runs))
+    finally:
+        stop.set()
 
     went_through = True
     failed = []

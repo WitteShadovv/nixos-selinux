@@ -1833,7 +1833,19 @@ in
                   # files, and when the pass counts as done: tools/relabel.py.
                   # (A failure does not stop the boot: what is not labelled shows up
                   # as denials.)
-                  chroot /sysroot "$closure/selinux/relabel" < /proc/self/mountinfo || true
+                  # its cgroup's memory, for the log (the chroot has no /sys)
+                  mem=()
+                  IFS=: read -r _ _ cg < /proc/self/cgroup
+                  if [ -r "/sys/fs/cgroup$cg/memory.stat" ]; then
+                    exec 3< "/sys/fs/cgroup$cg/memory.stat"
+                    mem+=(--memory-stat-fd 3)
+                  fi
+                  if [ -r "/sys/fs/cgroup$cg/memory.peak" ]; then
+                    exec 4< "/sys/fs/cgroup$cg/memory.peak"
+                    mem+=(--memory-peak-fd 4)
+                  fi
+                  chroot /sysroot "$closure/selinux/relabel" "''${mem[@]}" < /proc/self/mountinfo || true
+                  exec 3<&- 4<&-
                 else
                   # Every boot: what activation (re)writes. It does so here, in the
                   # initrd, so whatever it creates has no label at all. /bin/sh and
@@ -1971,6 +1983,9 @@ in
           environment.extraInit = ''
             if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
               echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: touch /.autorelabel and reboot" >&2
+            fi
+            if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-gave-up ]; then
+              echo "WARNING: the SELinux relabel of all file systems failed repeatedly and was given up (/var/lib/selinux/relabel-gave-up); files may lack labels: touch /.autorelabel and reboot to try again" >&2
             fi
             if [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
