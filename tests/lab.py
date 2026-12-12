@@ -1388,8 +1388,8 @@ def desktop_checks():
         machine.succeed(as_alice(apps[next(iter(apps))]) + " >/dev/null 2>&1 &")
         machine.succeed(
             as_alice(
-                "gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus"
-                " -m org.freedesktop.DBus.ListActivatableNames"
+                "busctl --user call org.freedesktop.DBus /org/freedesktop/DBus"
+                " org.freedesktop.DBus ListActivatableNames"
             )
         )
         machine.succeed(
