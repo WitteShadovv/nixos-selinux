@@ -84,6 +84,17 @@
       packages = forAllSystems (pkgs: rec {
         policy = (minimal pkgs.stdenv.hostPlatform.system).config.security.selinux.policy.package;
         default = policy;
+        # policy-diff OLD NEW: what a policy update changes on machines, as
+        # markdown (the weekly policy-update pull request; tools/policy-diff.py)
+        policy-diff = pkgs.writeShellApplication {
+          name = "policy-diff";
+          runtimeInputs = [ pkgs.python3 ];
+          # the whole tools directory: policy-diff.py loads relabel.py next to it
+          text = ''
+            PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
+              exec python3 ${./tools}/policy-diff.py "$@"
+          '';
+        };
       });
 
       checks = forAllSystems (
