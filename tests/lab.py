@@ -1374,6 +1374,21 @@ def desktop_checks():
         print(f"{len(recorded)} denial(s) of the two runs; the events:")
         print("\n----\n".join(seen))
 
+    # chrony's NetworkManager dispatcher script (in Fedora's domain for it,
+    # NetworkManager_dispatcher_chronyc_t) was once denied dac_override at
+    # boot, depending on when it ran; here it runs on purpose, with chronyd
+    # up, for a record of what it does (printed, not asserted yet).
+    with subtest("chrony's dispatcher script on network changes (record)"):
+        since = audit_offset()
+        if machine.execute("systemctl is-active chronyd")[0] == 0:
+            for _ in range(3):
+                machine.succeed("nmcli networking off && sleep 3 && nmcli networking on && sleep 8")
+        found = [line for line in denials(exclude=[], since=since) if "_dispatcher_" in line]
+        print(f"{len(found)} denial(s) of the dispatcher scripts")
+        if found:
+            print(explain(found))
+        recorded |= set(found)
+
     with subtest("what timers start runs, and is denied nothing"):
         exercise_timers()
 
