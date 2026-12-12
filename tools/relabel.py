@@ -403,10 +403,13 @@ def changed_roots(old, new):
             new.get("file_contexts.subs", "") + "\n" + new.get("file_contexts.subs_dist", "")
         )
     )
-    # a changed alias: both of its paths
-    for alias, orig in old_subs ^ new_subs:
-        for r in (alias, orig):
-            (broad.append(r) if r in BROAD else roots.add(r))
+    # a changed alias: the files below the alias take other labels (those of
+    # the directory it stands for, or their own again); the directory it
+    # stands for keeps its own (Fedora's /var/named/chroot/var = /var must not
+    # make /var a root). Not an alias with a wildcard: it names no directory.
+    for alias, _orig in old_subs ^ new_subs:
+        if not any(c in alias for c in "*?["):
+            (broad.append(alias) if alias in BROAD else roots.add(alias))
     # an alias of a changed directory: its files take that directory's labels.
     # Once, from the directories the specs name (an alias of an alias is in
     # the list itself); not for an alias with a wildcard (Fedora's aliases of

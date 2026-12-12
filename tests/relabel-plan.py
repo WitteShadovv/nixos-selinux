@@ -316,12 +316,17 @@ r, _ = roots(
     {"file_contexts": NEW, "file_contexts.subs": subs},
 )
 assert "/persist/srv/web" in r and "/srv/web" in r, r
-# a new alias: both of its paths
-r, _ = roots(
-    {"file_contexts": OLD},
-    {"file_contexts": OLD, "file_contexts.subs_dist": "/data /var/lib/mysql\n"},
+# a new alias: the files below it, not the directory it stands for (whose
+# labels do not change: Fedora's /var/named/chroot/var = /var is no reason to
+# relabel /var); a removed one the same
+r, broad = roots(
+    {"file_contexts": OLD, "file_contexts.subs_dist": "/old/srv /srv\n"},
+    {
+        "file_contexts": OLD,
+        "file_contexts.subs_dist": "/data /var/lib/mysql\n/var/named/chroot/var /var\n",
+    },
 )
-assert r == ["/data", "/var/lib/mysql"], r
+assert r == ["/data", "/old/srv", "/var/named/chroot/var"] and not broad, (r, broad)
 # Fedora's aliases of / for systemd-sysext images (with a wildcard) name no
 # directory; an alias of / without one does, once (not an alias of an alias)
 fedora_subs = "/etc/extensions/* /\n/run/extensions/* /\n/var/lib/extensions/* /\n/var/srv /srv\n"
