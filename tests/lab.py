@@ -619,6 +619,8 @@ def checks():
             )
             assert "the new policy did not load" in log, log
             assert machine.succeed("getenforce").strip() == "Enforcing"
+            # what activation wrote to /etc is labelled all the same
+            label_audit("/etc")
         finally:
             machine.succeed(f"umount {lp}")
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")

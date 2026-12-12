@@ -1934,7 +1934,11 @@ in
                       if cfg.mode == "enforcing" then "1" else "0"
                     } > /sys/fs/selinux/enforce || echo "SELinux: setting the mode failed" >&2
                   else
-                    echo "SELinux: the new policy did not load; booleans, labels and mode left as they were" >&2
+                    echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
+                    # What activation has just written to /etc carries the label it
+                    # inherited (a symlink below /etc/selinux: selinux_config_t,
+                    # which programs may not read as a link): label it anyway.
+                    ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || true
                     false
                   fi
                 fi
