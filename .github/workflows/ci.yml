@@ -81,7 +81,8 @@ jobs:
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
             ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy" \
-            ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.assertions"
+            ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.domain-templates" \
+            ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions"
 
   build-aarch64:
     strategy:
