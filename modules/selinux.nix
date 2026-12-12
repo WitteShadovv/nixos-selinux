@@ -1430,6 +1430,32 @@ in
             );
           };
         })
+        # updatedb runs in locate_t, which may write its database only in
+        # Fedora's directory for it (locate_var_lib_t), not in /var/cache, NixOS'
+        # default: it creates the new database next to the old one. Keep it
+        # where Fedora does; locate is built with the same path. The directory
+        # has to exist for the unit's ReadWritePaths=, and tmpfiles labels it.
+        (
+          let
+            name = lib.getName config.services.locate.package;
+            dir = "/var/lib/${name}";
+          in
+          lib.mkIf
+            (
+              config.services.locate.enable
+              && lib.elem name [
+                "plocate"
+                "mlocate"
+              ]
+            )
+            {
+              services.locate.output = lib.mkDefault "${dir}/${name}.db";
+              systemd.tmpfiles.rules = [ "d ${dir} 0755 root root -" ];
+              warnings =
+                lib.optional (dirOf config.services.locate.output != dir)
+                  "security.selinux: services.locate.output is outside ${dir}, where updatedb (locate_t) may not write: the locate database is not updated.";
+            }
+        )
         {
 
           # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
