@@ -216,6 +216,10 @@ rec {
           info.enable = false;
           doc.enable = false;
         };
+        # timers a real machine has (lab.py: exercise_timers runs what they start)
+        services.logrotate.enable = true;
+        services.locate.enable = true;
+        nix.optimise.automatic = true;
         specialisation = lib.mkMerge [
           # With two tiers: the same system with one, to boot and back (a change
           # of the store's trust relabels the store at the next boot).
@@ -277,6 +281,11 @@ rec {
           cups-pdf.enable = true;
         };
       };
+      # timers a real machine has (lab.py: exercise_timers runs what they
+      # start); not the store optimiser, which would hash all of a desktop's
+      # store without KVM (the enforcing test runs it)
+      services.logrotate.enable = true;
+      services.locate.enable = true;
       hardware.bluetooth.enable = true;
       boot.kernelModules = [ "hci_vhci" ];
       # What home-manager's NixOS module runs for each user at boot

@@ -122,12 +122,21 @@ def label_audit(paths):
     assert not differing, "\n".join(differing[:20])
 
 
-def denials(exclude, exclude_pairs=()):
+def audit_offset():
+    """Where the audit log ends now (it survives reboots, and denials() reads
+    all of it): denials(since=...) then reads only what came after."""
+    return int(machine.succeed("stat -c %s /var/log/audit/audit.log").strip())
+
+
+def denials(exclude, exclude_pairs=(), since=0):
     """AVC denials in the audit log whose source type is not in `exclude` and
     that do not match an entry (source type, target type, name) of
     `exclude_pairs`: a denial the test provokes on purpose, recognised by the
-    name of the file it provokes it with."""
-    out = machine.succeed("grep 'avc:  denied' /var/log/audit/audit.log || true")
+    name of the file it provokes it with. With `since`, only those logged
+    after that byte offset (audit_offset)."""
+    out = machine.succeed(
+        f"tail -c +{since + 1} /var/log/audit/audit.log | grep -a 'avc:  denied' || true"
+    )
     found = []
     # split on newlines only: auditd appends its enriched fields after a 0x1d
     # byte, which str.splitlines() would treat as a line break
@@ -177,6 +186,62 @@ KNOWN = dict(
         ("nix_daemon_t", "sshd_exec_t", "by-setxattrat"),
     ],
 )
+
+
+# What timers start on a real machine hours after boot, which a test that lasts
+# minutes never sees (NixOS' man page cache was denied on a real machine, not in
+# a test). Only units that are safe to run at any time: none that deletes what
+# the user keeps, upgrades, reboots or reaches the network.
+TIMER_ALLOW = {
+    "fstrim.service",
+    "logrotate.service",
+    "man-db.service",
+    "mandb.service",
+    "nix-optimise.service",
+    "systemd-tmpfiles-clean.service",
+    "update-locatedb.service",
+}
+# Never, whatever ALLOW says: garbage collection deletes generations,
+# nixos-upgrade switches the system, fwupd-refresh reaches the network,
+# selinux-autorelabel-mark asks for a relabel at the next boot.
+TIMER_NEVER = {
+    "nix-gc.service",
+    "nixos-upgrade.service",
+    "fwupd-refresh.service",
+    "selinux-autorelabel-mark.service",
+}
+
+
+def exercise_timers(allow=frozenset(TIMER_ALLOW), timeout=1800):
+    """Run the units the machine's timers start, those in `allow`, one at a
+    time, and fail on one that does not succeed or is denied anything not in
+    KNOWN. Lists the timers whose units are not run."""
+    # columns: next and last run (dates, or "-"), the timer, the unit it
+    # activates; the unit comes from the timer itself all the same
+    out = machine.succeed("systemctl list-timers --all --no-legend")
+    timers = sorted({w for line in out.splitlines() for w in line.split()[-2:-1]})
+    assert all(t.endswith(".timer") for t in timers), out
+    exercised, skipped = [], []
+    for timer in timers:
+        unit = machine.succeed(f"systemctl show -p Unit --value {timer}").strip()
+        if unit in TIMER_NEVER or unit not in allow:
+            skipped.append(f"{timer} -> {unit}")
+            continue
+        start = audit_offset()
+        status, log = machine.execute(f"timeout {timeout} systemctl start --wait {unit} 2>&1")
+        result = machine.succeed(f"systemctl show -p Result --value {unit}").strip()
+        unexpected = denials(**KNOWN, since=start)
+        if status != 0 or result != "success":
+            log += machine.succeed(f"journalctl -b -o cat -n 30 -u {unit} || true")
+        assert status == 0 and result == "success", (
+            f"{unit} (from {timer}): exit {status}, Result={result}\n{log}\n"
+            + "\n".join(unexpected[:20])
+        )
+        assert not unexpected, f"{unit} (from {timer}) was denied:\n" + "\n".join(unexpected[:20])
+        exercised.append(unit)
+    print("timers exercised:", exercised)
+    print("timers not exercised:", skipped)
+    return exercised
 
 
 def psql_run_program(program):
@@ -666,6 +731,12 @@ def checks():
         assert status == 0, out
         assert "MISMATCH" not in out, out
 
+    with subtest("what timers start runs, and is denied nothing"):
+        exercised = exercise_timers()
+        # the database updatedb wrote (where Fedora keeps it) is the one locate reads
+        assert "update-locatedb.service" in exercised, exercised
+        machine.succeed("su - alice -c 'locate -l 1 -b -r ^passwd$'")
+
     with subtest("no denials other than the known ones"):
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
@@ -1089,6 +1160,9 @@ def desktop_checks():
         seen = [e.strip() for e in events if any(t in e for t in ("initrc_t", "system_dbusd_t"))]
         print(f"{len(recorded)} denial(s) of the two runs; the events:")
         print("\n----\n".join(seen))
+
+    with subtest("what timers start runs, and is denied nothing"):
+        exercise_timers()
 
     with subtest("no denials, also after a reboot"):
         unexpected = [line for line in denials(**KNOWN) if line not in recorded]
