@@ -629,12 +629,12 @@ def checks():
     with subtest("a change of the file contexts relabels what it touches, on a switch"):
         # As if the last pass had applied an older policy with a spec of its
         # own for /srv/fc-probe: the switch walks that directory (customizable
-        # types stay, like fixfiles -C), and nothing else.
+        # types stay, like fixfiles -C: container_file_t is one), and nothing else.
         machine.succeed(
             "mkdir -p /srv/fc-probe/sub /srv/fc-other"
             " && touch /srv/fc-probe/f /srv/fc-probe/sub/keep /srv/fc-other/g"
             " && chcon -t tmp_t /srv/fc-probe/f /srv/fc-other/g"
-            " && chcon -t httpd_sys_content_t /srv/fc-probe/sub/keep"
+            " && chcon -t container_file_t /srv/fc-probe/sub/keep"
         )
         applied = "/var/lib/selinux/applied/file_contexts"
         machine.succeed(f"test -s {applied}")
@@ -644,7 +644,7 @@ def checks():
         out = machine.succeed("/run/current-system/bin/switch-to-configuration test 2>&1")
         assert "file contexts changed: relabelling /srv/fc-probe" in out, out
         assert machine.succeed("restorecon -n -v /srv/fc-probe/f").strip() == ""
-        assert label("/srv/fc-probe/sub/keep").split(":")[2] == "httpd_sys_content_t"
+        assert label("/srv/fc-probe/sub/keep").split(":")[2] == "container_file_t"
         assert label("/srv/fc-other/g").split(":")[2] == "tmp_t"
         machine.succeed(f"! grep -q fc-probe {applied}")
         out = machine.succeed("/run/current-system/bin/switch-to-configuration test 2>&1")
