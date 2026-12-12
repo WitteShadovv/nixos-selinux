@@ -248,6 +248,20 @@ def denials(exclude, exclude_pairs=(), since=0):
     return found
 
 
+def explain(lines):
+    """Denials as the assertion message: each with its whole audit event
+    (SYSCALL, PATH, PROCTITLE: which program, which call, which file), which
+    the AVC line alone does not say."""
+    out = []
+    for line in lines[:20]:
+        out.append(line)
+        m = re.search(r"msg=audit\([0-9.]+:([0-9]+)\)", line)
+        if m:
+            event = machine.succeed(f"ausearch -i -a {m.group(1)} 2>/dev/null || true").strip()
+            out.append("  " + event.replace("\n", "\n  "))
+    return "\n".join(out)
+
+
 # dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Everything
 # else is excluded only for the files the test provokes denials with: bob
 # writing to the probe file, bob messaging systemd-importd, and (two tiers)
@@ -322,10 +336,9 @@ def exercise_timers(allow=frozenset(TIMER_ALLOW), timeout=1800):
         if status != 0 or result != "success":
             log += machine.succeed(f"journalctl -b -o cat -n 30 -u {unit} || true")
         assert status == 0 and result == "success", (
-            f"{unit} (from {timer}): exit {status}, Result={result}\n{log}\n"
-            + "\n".join(unexpected[:20])
+            f"{unit} (from {timer}): exit {status}, Result={result}\n{log}\n" + explain(unexpected)
         )
-        assert not unexpected, f"{unit} (from {timer}) was denied:\n" + "\n".join(unexpected[:20])
+        assert not unexpected, f"{unit} (from {timer}) was denied:\n" + explain(unexpected)
         exercised.append(unit)
     print("timers exercised:", exercised)
     print("timers not exercised:", skipped)
@@ -890,7 +903,7 @@ def checks():
 
     with subtest("no denials other than the known ones"):
         unexpected = denials(**KNOWN)
-        assert not unexpected, "\n".join(unexpected[:20])
+        assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
         # for the record: what bob was denied
         bobs = set()
@@ -926,7 +939,7 @@ def checks():
             ctx = unit_context(unit)
             assert f":{domain}:" in ctx, f"{unit} runs as {ctx}, expected {domain}"
         unexpected = denials(**KNOWN)
-        assert not unexpected, "\n".join(unexpected[:20])
+        assert not unexpected, explain(unexpected)
 
     with subtest("a second boot has nothing to relabel"):
         # ... but what a change of the file contexts touches (nixos-rebuild
@@ -958,7 +971,7 @@ def checks():
         label_audit("/bin /usr /etc /nix/var /boot")
         # the audit log survives reboots: this covers both shutdowns as well
         unexpected = denials(**KNOWN)
-        assert not unexpected, "\n".join(unexpected[:20])
+        assert not unexpected, explain(unexpected)
         print(log)
 
     with subtest("a boot without SELinux is noticed even without the module's marker"):
@@ -1038,7 +1051,7 @@ def checks():
         log = machine.succeed("journalctl -b -o cat -u selinux-label -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
         unexpected = denials(**KNOWN)
-        assert not unexpected, "\n".join(unexpected[:20])
+        assert not unexpected, explain(unexpected)
 
     if not TWO_TIER:
         with subtest("the one-off relabel gets through a machine with impermanence"):
@@ -1095,7 +1108,7 @@ def checks():
                 "rm -rf /persist/var/empty /persist/append-only /var/lib/bound/probe",
             )
             unexpected = denials(**KNOWN)
-            assert not unexpected, "\n".join(unexpected[:20])
+            assert not unexpected, explain(unexpected)
 
     if TWO_TIER:
         with subtest("changing the store's trust relabels the store at the next boot"):
@@ -1147,7 +1160,7 @@ def checks():
             for unit, domain in expected.items():
                 wait_unit_context(unit, domain)
             unexpected = denials(**KNOWN)
-            assert not unexpected, "\n".join(unexpected[:20])
+            assert not unexpected, explain(unexpected)
 
     with subtest("after all these boots, nothing outside the store is without a label"):
         unlabeled_scan()
@@ -1193,7 +1206,7 @@ def impermanence_checks():
         assert label("/var/lib/later/data") == "system_u:object_r:var_lib_t:s0"
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
         unexpected = denials(**KNOWN)
-        assert not unexpected, "\n".join(unexpected[:20])
+        assert not unexpected, explain(unexpected)
 
     with subtest("nothing outside the store is without a label"):
         unlabeled_scan()
@@ -1366,7 +1379,7 @@ def desktop_checks():
 
     with subtest("no denials, also after a reboot"):
         unexpected = [line for line in denials(**KNOWN) if line not in recorded]
-        assert not unexpected, "\n".join(unexpected[:20])
+        assert not unexpected, explain(unexpected)
         machine.shutdown()
         boot()
         wait_session()
@@ -1393,7 +1406,7 @@ def desktop_checks():
         machine.succeed(as_alice("systemctl --user reload dbus-broker.service"))
         time.sleep(10)
         unexpected = [line for line in denials(**KNOWN) if line not in recorded]
-        assert not unexpected, "\n".join(unexpected[:20])
+        assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
 
