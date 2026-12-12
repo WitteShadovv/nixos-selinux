@@ -141,6 +141,6 @@ with tempfile.TemporaryDirectory() as top:
     check(
         "an added alias",
         got,
-        ["1 aliases added", "- `/srv/www` = `/var/www`", "- `/srv/www`\n", "- `/var/www`\n"],
-        ["Too broad"],
+        ["1 aliases added", "- `/srv/www` = `/var/www`", "- `/srv/www`\n"],
+        ["Too broad", "- `/var/www`\n"],
     )
