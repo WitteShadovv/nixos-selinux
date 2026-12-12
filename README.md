@@ -106,7 +106,18 @@ for one from before SELinux was turned on the journal's record of that boot tell
 a persistent journal, the default). That pass walks every file outside the store, once
 (the first boot with SELinux does the same): what it costs depends on how many files
 there are, not on the store. Files it cannot label are listed in
-`/var/lib/selinux/relabel-failures`.
+`/var/lib/selinux/relabel-failures`; how long it took and how much memory it needed is in
+`/var/lib/selinux/relabel-report.json`. A pass that does not finish (the machine runs out
+of memory or loses power) is counted: after three passes that failed or never finished it
+gives up, writes `/var/lib/selinux/relabel-gave-up`, and root's shells warn until a pass
+asked for with `touch /.autorelabel` goes through.
+
+When a policy update changes the file contexts, each switch and boot relabels what the
+change touches (the directories the changed specs can match) and nothing else. A change
+that can match too much (`/`, `/home`, `/var` and the like, or more than 50 directories)
+is not applied by itself: the switch says so, and so do root's shells (from
+`/var/lib/selinux/relabel-pending`) until
+`touch /.autorelabel` and a reboot apply it.
 
 So do not try SELinux out in a specialisation (a second boot entry next to the one
 without it): every boot of the entry with SELinux that follows a boot of the other one
