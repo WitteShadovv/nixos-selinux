@@ -660,6 +660,12 @@ def checks():
         machine.succeed('test -n "$(ls /var/cache/man/nixos-mandb)"')
         machine.succeed("man -w ls")
 
+    with subtest("services run in the domains the build predicted (selinux-audit)"):
+        status, out = machine.execute("selinux-audit")
+        print(out)
+        assert status == 0, out
+        assert "MISMATCH" not in out, out
+
     with subtest("no denials other than the known ones"):
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
