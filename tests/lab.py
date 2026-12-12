@@ -1383,6 +1383,13 @@ def desktop_checks():
         if machine.execute("systemctl is-active chronyd")[0] == 0:
             for _ in range(3):
                 machine.succeed("nmcli networking off && sleep 3 && nmcli networking on && sleep 8")
+        # once permissive: past the capability, the socket it connects to is
+        # checked (and logged) by name
+        if machine.execute("systemctl is-active chronyd")[0] == 0:
+            machine.succeed("setenforce 0")
+            machine.succeed("nmcli networking off && sleep 3 && nmcli networking on && sleep 8")
+            machine.succeed("setenforce 1")
+        print(machine.succeed("ls -laZ /run/chrony /run/nscd /run/systemd/userdb 2>&1 || true"))
         found = [line for line in denials(exclude=[], since=since) if "_dispatcher_" in line]
         print(f"{len(found)} denial(s) of the dispatcher scripts")
         if found:
