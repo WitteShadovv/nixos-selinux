@@ -814,6 +814,12 @@ def checks():
         print(out)
         assert status == 0, out
         assert "MISMATCH" not in out, out
+        # a template's instance is predicted under the name systemd gives it
+        # (getty.target wants autovt@tty1, an alias): the audit compares it
+        machine.succeed("test -d /sys/fs/cgroup/system.slice/system-getty.slice/getty@tty1.service")
+        machine.succeed(
+            "grep -q '\"getty@tty1.service\"' /run/current-system/selinux/domains/report.json"
+        )
 
     with subtest("what timers start runs, and is denied nothing"):
         exercised = exercise_timers()
