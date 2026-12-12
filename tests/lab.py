@@ -1374,27 +1374,19 @@ def desktop_checks():
         print(f"{len(recorded)} denial(s) of the two runs; the events:")
         print("\n----\n".join(seen))
 
-    # chrony's NetworkManager dispatcher script (in Fedora's domain for it,
-    # NetworkManager_dispatcher_chronyc_t) was once denied dac_override at
-    # boot, depending on when it ran; here it runs on purpose, with chronyd
-    # up, for a record of what it does (printed, not asserted yet).
-    with subtest("chrony's dispatcher script on network changes (record)"):
+    # NetworkManager's dispatcher scripts look a user up while nsncd restarts
+    # (NixOS restarts it on every network change); chrony's runs as root in
+    # Fedora's domain for it, which has no dac_override, and was denied the
+    # socket nsncd had bound but not yet opened to all (modules/selinux.nix:
+    # UMask for nscd). Three network changes, none of them denied.
+    with subtest("network changes: the dispatcher scripts reach nsncd"):
         since = audit_offset()
-        if machine.execute("systemctl is-active chronyd")[0] == 0:
-            for _ in range(3):
-                machine.succeed("nmcli networking off && sleep 3 && nmcli networking on && sleep 8")
-        # once permissive: past the capability, the socket it connects to is
-        # checked (and logged) by name
-        if machine.execute("systemctl is-active chronyd")[0] == 0:
-            machine.succeed("setenforce 0")
+        machine.succeed("systemctl is-active chronyd")
+        assert machine.succeed("systemctl show -p UMask --value nscd").strip() == "0000"
+        for _ in range(3):
             machine.succeed("nmcli networking off && sleep 3 && nmcli networking on && sleep 8")
-            machine.succeed("setenforce 1")
-        print(machine.succeed("ls -laZ /run/chrony /run/nscd /run/systemd/userdb 2>&1 || true"))
         found = [line for line in denials(exclude=[], since=since) if "_dispatcher_" in line]
-        print(f"{len(found)} denial(s) of the dispatcher scripts")
-        if found:
-            print(explain(found))
-        recorded |= set(found)
+        assert not found, explain(found)
 
     with subtest("what timers start runs, and is denied nothing"):
         exercise_timers()

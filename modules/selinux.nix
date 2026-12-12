@@ -1468,6 +1468,16 @@ in
                   "security.selinux: services.locate.output is outside ${dir}, where updatedb (locate_t) may not write: the locate database is not updated.";
             }
         )
+        # nsncd binds its socket and only then makes it 0777: in between it is
+        # 0755 and owned by nscd, and a root client in a confined domain (one
+        # without dac_override, as Fedora's policy has most) is denied, and
+        # logged; glibc then reads /etc/passwd itself. NixOS restarts nsncd on
+        # every network change, just when NetworkManager's dispatcher scripts
+        # (chrony's: NetworkManager_dispatcher_chronyc_t) look a user up. With
+        # no umask the socket is 0777 from the start; nsncd creates no other file.
+        (lib.mkIf (config.services.nscd.enable && config.services.nscd.enableNsncd) {
+          systemd.services.nscd.serviceConfig.UMask = lib.mkDefault "0000";
+        })
         {
 
           # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
