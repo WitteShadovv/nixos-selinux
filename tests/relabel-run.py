@@ -5,7 +5,9 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 - after ATTEMPTS passes that failed it gives up, and says so
 - after ATTEMPTS passes that never finished it gives up without walking
 - a pass that went through: the record, the copy of the contexts, the report
-  (with the cgroup's memory, read through descriptors)"""
+  (with the cgroup's memory, read through descriptors)
+- immutable files whose names hold a newline or bytes that are not UTF-8 are
+  labelled with the flag lifted, and the pass goes through"""
 
 import json
 import os
@@ -34,6 +36,14 @@ with tempfile.TemporaryDirectory() as tmp:
             "  fail) echo 'Error obtaining file context handle' >&2; exit 1 ;;\n"
             # only ever the relabel itself (never what runs the test)
             "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
+            # immutable files refuse their label in the walk of the whole tree
+            # (the last argument); labelling one alone goes through
+            '  odd) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
+            "    printf 'Could not set context for %s/odd\\nname:  Operation not permitted\\n'"
+            ' "$last" >&2\n'
+            "    printf 'Could not set context for %s/bad\\377:  Operation not permitted\\n'"
+            ' "$last" >&2\n'
+            "    exit 1 ;;\n"
             "esac\n"
             "exit 0\n"
         )
@@ -43,9 +53,22 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(stat, "w") as f:
         f.write("anon 1048576\nfile 2097152\nslab 3145728\nshmem 0\n")
 
-    def run(state, mode, fds=False):
+    # lsattr prints the name as it is, whatever bytes it holds; chattr keeps
+    # a log of its calls
+    lsattr = os.path.join(tmp, "lsattr")
+    with open(lsattr, "w") as f:
+        f.write("#!/bin/sh\nprintf -- '----i---------e------- %s\\n' \"$2\"\n")
+    os.chmod(lsattr, 0o755)
+    chattr = os.path.join(tmp, "chattr")
+    chattr_log = os.path.join(tmp, "chattr.log")
+    with open(chattr, "w") as f:
+        f.write(f'#!/bin/sh\nprintf \'%s %s\\0\' "$1" "$2" >> {chattr_log}\n')
+    os.chmod(chattr, 0o755)
+
+    def run(state, mode, fds=False, odd=False):
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
-        cmd += ["--lsattr", true, "--chattr", true, "--state", state]
+        cmd += ["--lsattr", lsattr if odd else true, "--chattr", chattr if odd else true]
+        cmd += ["--state", state]
         kw = {}
         if fds:
             fd = os.open(stat, os.O_RDONLY)
@@ -56,7 +79,9 @@ with tempfile.TemporaryDirectory() as tmp:
             input=mountinfo,
             capture_output=True,
             text=True,
-            env={"FAKE": mode, "PATH": os.environ["PATH"]},
+            # it prints file names as they are
+            errors="surrogateescape",
+            env={"FAKE": mode, "TREE": tree, "PATH": os.environ["PATH"]},
             **kw,
         )
         return r
@@ -109,4 +134,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(state, "ok").returncode == 0
     assert not has(state, "relabel-gave-up")
     print("ok   after three passes that never finished it gives up without walking")
+
+    # immutable files with odd names: the flag lifted, labelled, set again
+    state = os.path.join(tmp, "s4")
+    r = run(state, "odd", odd=True)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    assert has(state, ".relabelled") and not has(state, "relabel-failures"), os.listdir(state)
+    assert r.stdout.count("immutable, labelled with the flag lifted") == 2, r.stdout
+    with open(chattr_log, "rb") as f:
+        calls = [x for x in f.read().split(b"\0") if x]
+    t = os.fsencode(tree)
+    for name in (b"odd\nname", b"bad\xff"):
+        assert calls.count(b"-i " + t + b"/" + name) == 1, calls
+        assert calls.count(b"+i " + t + b"/" + name) == 1, calls
+    print("ok   immutable files with a newline or bytes not UTF-8 in the name are labelled")
 print("OK")

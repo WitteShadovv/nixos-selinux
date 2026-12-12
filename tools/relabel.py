@@ -111,7 +111,28 @@ PER_FILE = re.compile(
     r"|open\(|Could not set digest on |Path name too long|conflicting specifications for "
     r"|treating conflicting specifications|\s+from: |Can't stat exclude path )"
 )
-NOT_SET = re.compile(PREFIX + r"Could not set context for (.*):  ([^:]*)$")
+# (re.S: a file name can hold a newline, see messages())
+NOT_SET = re.compile(PREFIX + r"Could not set context for (.*):  ([^:\n]*)$", re.S)
+NOT_SET_START = re.compile(PREFIX + r"Could not set context for ")
+
+
+def messages(text):
+    """setfiles' stderr, one entry per message. It prints file names as they
+    are: a name with a newline in it continues the message on the next line,
+    up to the line that ends it with the reason."""
+    out, pending = [], []
+    for line in text.split("\n"):
+        if pending:
+            pending.append(line)
+            if NOT_SET.match("\n".join(pending)):
+                out.append("\n".join(pending))
+                pending = []
+        elif NOT_SET_START.match(line) and not NOT_SET.match(line):
+            pending = [line]
+        elif line.strip():
+            out.append(line)
+    # never ended: lines that are not understood (the pass did not go through)
+    return out + [x for x in pending if x.strip()]
 
 
 class Mount:
@@ -472,8 +493,9 @@ def detached(paths, bind=None):
 
 
 def lsattr_immutable(lsattr, path):
-    r = subprocess.run([lsattr, "-d", path], capture_output=True, text=True)
-    return r.returncode == 0 and "i" in r.stdout.split(" ", 1)[0]
+    # bytes: lsattr prints the name as it is, which need not be UTF-8
+    r = subprocess.run([lsattr, "-d", path], capture_output=True)
+    return r.returncode == 0 and b"i" in r.stdout.split(b" ", 1)[0]
 
 
 def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True):
@@ -501,7 +523,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         # the exclusions alone, then
         print(f"  cannot detach {' '.join(detach)}: {e}", file=sys.stderr)
         r = subprocess.run(cmd(excludes), **run)
-    lines = [line for line in r.stderr.splitlines() if line.strip()]
+    lines = messages(r.stderr)
     for line in lines:
         print(line, file=sys.stderr)
     return r.returncode, lines
@@ -796,7 +818,9 @@ def execute(args, runs, cpus, full=True):
                     if code == 0:
                         print(f"  {p}: immutable, labelled with the flag lifted")
                         continue
-            failed.append(f"{p}: {why}")
+            # one line per file in the list
+            shown = p.replace("\n", "\\n")
+            failed.append(f"{shown}: {why}")
     for path, (a, b) in spent.items():
         print(f"  {path}: {b - a:.0f} s")
 
