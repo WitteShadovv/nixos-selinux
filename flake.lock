@@ -20,16 +20,16 @@
     "fedora-selinux-policy": {
       "flake": false,
       "locked": {
-        "lastModified": 1796135904,
-        "narHash": "sha256-EE1DTWKtXQS+h0ZISWpcwtpEaB1x8chDkia8iCkPS5E=",
+        "lastModified": 1767787764,
+        "narHash": "sha256-XSrdUYBikOrSPs1vw36eIUQuSgaUGcCxwHfkLZymoIw=",
         "owner": "fedora-selinux",
         "repo": "selinux-policy",
-        "rev": "db5fef6de040f4f2ce798b1ac9d1ac20a7f6d290",
+        "rev": "e4c76cdace32f477b9c10d82f769bf891c126445",
         "type": "github"
       },
       "original": {
         "owner": "fedora-selinux",
-        "ref": "v45.27",
+        "ref": "v2026",
         "repo": "selinux-policy",
         "type": "github"
       }
