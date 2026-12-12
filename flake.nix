@@ -116,6 +116,22 @@
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               touch $out
             '';
+          # A package that ships a program named passwd gets shadow's passwd_exec_t
+          # by its name; the labels' collisions.tsv must name it next to shadow.
+          collisions =
+            let
+              fake = pkgs.writeShellScriptBin "passwd" "echo not the real passwd";
+              labels =
+                ((minimal system).extendModules {
+                  modules = [ { environment.systemPackages = [ fake ]; } ];
+                }).config.security.selinux.labels;
+            in
+            pkgs.runCommand "selinux-collisions" { } ''
+              cat ${labels}/collisions.tsv
+              grep -P '^passwd_exec_t\tpasswd\tCOLLISION\t${fake}/bin/passwd$' ${labels}/collisions.tsv
+              grep -P '^passwd_exec_t\tshadow\tCOLLISION\t/nix/store/[^\t]*/bin/passwd$' ${labels}/collisions.tsv
+              touch $out
+            '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
           assertions =

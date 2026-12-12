@@ -146,6 +146,12 @@ The options you are most likely to need (all under `security.selinux`):
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one) |
 
+Store files get their type from their name, so any package that ships a program called
+`passwd`, `su`, `mount`, `sshd`, ... gets that program's privileged type.
+`$toplevel/selinux/labels/collisions.tsv` lists every store file that got such a type
+(those programs' exec types and the `*shadow*` types) and marks `COLLISION` where packages
+of different names got the same one. It is a report; nothing fails on it.
+
 Known gaps: some services Fedora confines still run unconfined here (rabbitmq, tomcat,
 haproxy; the build-time check names them); confined users who may use Nix can undo much
 of their confinement; desktops other than GNOME and Plasma are untested. Details:

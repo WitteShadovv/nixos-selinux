@@ -567,6 +567,7 @@ let
           --keep-types $out/keep-types \
           --manifest-tsv $out/manifest.tsv \
           --stats $out/stats.txt \
+          --collisions $out/collisions.tsv \
           --top 400 > /dev/null
         head -8 $out/stats.txt
       '';
