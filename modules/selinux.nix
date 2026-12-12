@@ -665,6 +665,12 @@ let
       "$toplevel" "$@"
   '';
 
+  # The domains services really run in, against domainReport's prediction
+  # (tools/selinux-audit.py); a command for people, no service.
+  auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
+    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-audit.py} "$@"
+  '';
+
   # selinux-pre-switch: the closure of the system whose switch-to-configuration
   # the transient unit is about to run, labelled with its own manifest by the
   # running system's labeller (this system's own would make the system depend
@@ -1644,6 +1650,7 @@ in
         {
           environment.systemPackages = [
             relabelStore
+            auditTool
             pkgs.policycoreutils
             pkgs.libselinux
             pkgs.checkpolicy

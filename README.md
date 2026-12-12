@@ -143,6 +143,7 @@ of their confinement; desktops other than GNOME and Plasma are untested. Details
 ## When something is denied
 
 ```sh
+sudo selinux-audit                         # services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched

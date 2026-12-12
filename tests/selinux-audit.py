@@ -1,0 +1,146 @@
+"""What tools/selinux-audit.py reports, on fake /proc and /sys trees:
+python3 -I tests/selinux-audit.py tools/selinux-audit.py   (just test-applier)"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+TOOL = sys.argv[1]
+
+
+def ctx(t):
+    return f"system_u:system_r:{t}:s0"
+
+
+def fake(root, procs, prediction):
+    """procs: {cgroup path below system.slice: [(pid, domain, exe), ...]}"""
+    os.makedirs(os.path.join(root, "proc"))
+    for cg, members in procs.items():
+        d = os.path.join(root, "sys/fs/cgroup/system.slice", cg)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "cgroup.procs"), "w") as f:
+            f.write("".join(f"{pid}\n" for pid, _, _ in members))
+        for pid, dom, exe in members:
+            p = os.path.join(root, "proc", str(pid))
+            os.makedirs(os.path.join(p, "attr"))
+            with open(os.path.join(p, "attr", "current"), "w") as f:
+                f.write(ctx(dom) + "\0")
+            if exe:
+                os.symlink(exe, os.path.join(p, "exe"))
+            with open(os.path.join(p, "comm"), "w") as f:
+                f.write(os.path.basename(exe or "zombie") + "\n")
+    rep = os.path.join(root, "run/current-system/selinux/domains")
+    os.makedirs(rep)
+    with open(os.path.join(rep, "report.json"), "w") as f:
+        json.dump(
+            {
+                u: {"domain": d, "program": "/nix/store/x", "chain": []}
+                for u, d in prediction.items()
+            },
+            f,
+        )
+
+
+def run(root, *extra):
+    r = subprocess.run(
+        [sys.executable, "-I", TOOL, "--root", root, *extra],
+        capture_output=True,
+        text=True,
+    )
+    return r.returncode, r.stdout
+
+
+def check(name, procs, prediction, want_lines, want_status):
+    with tempfile.TemporaryDirectory() as root:
+        fake(root, procs, prediction)
+        status, out = run(root)
+        got = out.splitlines()
+        jstatus, jout = run(root, "--json")
+        kinds = [f["kind"] for f in json.loads(jout)]
+    want_kinds = [w.split()[0] for w in want_lines]
+    if got != want_lines or status != want_status or jstatus != want_status or kinds != want_kinds:
+        print(f"FAIL {name}:\n  got  {status} {got} {kinds}\n  want {want_status} {want_lines}")
+        sys.exit(1)
+    print(f"ok   {name}")
+
+
+NGINX = "/nix/store/aaaa-nginx/bin/nginx"
+SSHD = "/nix/store/bbbb-openssh/bin/sshd"
+
+check(
+    "everything where predicted: no output",
+    {
+        "nginx.service": [(10, "httpd_t", NGINX), (11, "httpd_t", NGINX)],
+        "sshd.service": [(20, "sshd_t", SSHD)],
+    },
+    {"nginx.service": "httpd_t", "sshd.service": "sshd_t"},
+    [],
+    0,
+)
+
+check(
+    "a confined daemon that lost its label",
+    {
+        "nginx.service": [(10, "unconfined_service_t", NGINX), (11, "unconfined_service_t", NGINX)],
+        "sshd.service": [(20, "sshd_t", SSHD)],
+    },
+    {"nginx.service": "httpd_t", "sshd.service": "sshd_t"},
+    [f"MISMATCH nginx.service: predicted httpd_t, runs as unconfined_service_t ({NGINX})"],
+    1,
+)
+
+check(
+    "one process in the predicted domain is enough (helpers transition elsewhere)",
+    {"postfix.service": [(30, "postfix_master_t", "/m"), (31, "postfix_pickup_t", "/p")]},
+    {"postfix.service": "postfix_master_t"},
+    [],
+    0,
+)
+
+check(
+    "a script-run daemon left in initrc_t, an unconfined service, units without prediction",
+    {
+        "foo.service": [(40, "initrc_t", "/nix/store/cccc-foo/bin/food")],
+        "bar.service": [(50, "unconfined_service_t", "/nix/store/dddd-bar/bin/bar")],
+        "getty@tty1.service": [(60, "getty_t", "/nix/store/eeee-agetty")],
+        "gone.service": [],
+    },
+    {"foo.service": "initrc_t", "bar.service": "unconfined_service_t"},
+    [
+        "UNCONFINED bar.service",
+        "INITRC foo.service: /nix/store/cccc-foo/bin/food in initrc_t",
+    ],
+    0,
+)
+
+check(
+    "nested slices and sub-cgroups; a predicted 'unresolved' is no mismatch",
+    {
+        "app.slice/web.service": [(70, "unconfined_service_t", "/w")],
+        "app.slice/db.service/payload": [(80, "postgresql_t", "/pg")],
+        "x.service": [(90, "unconfined_service_t", "/x")],
+    },
+    {"web.service": "httpd_t", "db.service": "postgresql_t", "x.service": "unresolved"},
+    [
+        "MISMATCH web.service: predicted httpd_t, runs as unconfined_service_t (/w)",
+        "UNCONFINED x.service",
+    ],
+    1,
+)
+
+check(
+    "an unreadable exe falls back to the command name",
+    {"nginx.service": [(10, "init_t", None)]},
+    {"nginx.service": "httpd_t"},
+    ["MISMATCH nginx.service: predicted httpd_t, runs as init_t ([zombie])"],
+    1,
+)
+
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
+    os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
+    status, out = run(root)
+    assert (status, out) == (0, "UNCONFINED a.service\n"), (status, out)
+    print("ok   no report: units are audited without a prediction")
