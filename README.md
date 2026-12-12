@@ -162,10 +162,21 @@ of their confinement; desktops other than GNOME and Plasma are untested. Details
 ```sh
 sudo selinux-audit                         # services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
+sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (or setenforce 1)
 ```
+
+`selinux-why` groups identical denials and prints, for each, only what it checked: the
+file's label against the one the file contexts (in the store: the label manifest) give
+it, with the `restorecon` that would fix it; the booleans that would allow exactly that
+access, with their values now; and otherwise that no label or boolean allows it. It
+reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for stdin),
+and `--json` prints the same as JSON. It makes no guesses: a path it cannot find or a
+type the policy does not have, it says it could not check. Denials the policy's
+`dontaudit` rules hide are not logged at all; `security.selinux.policy.disableDontaudit
+= true` shows them.
 
 `/etc/selinux` is part of the system generation and read-only, so the usual tools that
 change the installed policy do not work here: `setsebool -P`, `semanage` and

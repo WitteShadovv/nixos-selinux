@@ -48,8 +48,8 @@ test name="enforcing":
 
 # Logic tests of the store labeller (no root, no SELinux: a user namespace's
 # tmpfs takes security.* xattrs), of the one-off relabel's plan, and of
-# selinux-audit on fake /proc and /sys trees, and of policy-diff on fake
-# policy packages.
+# selinux-audit on fake /proc and /sys trees, of policy-diff on fake policy
+# packages, and of selinux-why with a fake policy and fake files.
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
     python3 -I tests/relabel-plan.py tools/relabel.py
@@ -57,3 +57,4 @@ test-applier:
     python3 -I tests/relabel-run.py tools/relabel.py
     python3 -I tests/selinux-audit.py tools/selinux-audit.py
     python3 -I tests/policy-diff.py tools/policy-diff.py
+    python3 -I tests/selinux-why.py tools/selinux-why.py

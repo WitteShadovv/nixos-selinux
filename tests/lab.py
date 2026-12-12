@@ -8,6 +8,7 @@
 #  * as a lab (SELINUX_LAB=<dir> in the environment): boot, then serve shell
 #    commands dropped into <dir>/cmd/ until <dir>/quit appears. This keeps one
 #    VM alive across many experiments, which matters without KVM.
+import json
 import os
 import re
 import subprocess
@@ -826,6 +827,66 @@ def checks():
         # the database updatedb wrote (where Fedora keeps it) is the one locate reads
         assert "update-locatedb.service" in exercised, exercised
         machine.succeed("su - alice -c 'locate -l 1 -b -r ^passwd$'")
+
+    with subtest("selinux-why: what a label or a boolean has to do with a denial"):
+
+        def why(args=""):
+            out = machine.succeed(f"selinux-why --json {args}")
+            return json.loads(out)
+
+        def probe_denial(results):
+            found = [
+                r
+                for r in results
+                if (r["source"], r["target"], r["class"]) == ("user_t", "etc_t", "file")
+                and "append" in r["perms"]
+                and (r["path"] == f"/etc/{PROBE}" or r["name"] == PROBE)
+            ]
+            assert len(found) == 1, json.dumps(results, indent=1)
+            return found[0]
+
+        # this boot's denials (selinux-why runs ausearch). bob appending to
+        # the probe file: found (by its inode: auditd writes no PATH records
+        # without syscall rules), labelled as the file contexts say, and no
+        # boolean allows it
+        results = why()
+        r = probe_denial(results)
+        assert r["path"] == f"/etc/{PROBE}", r
+        assert r["label"]["current"] == "system_u:object_r:etc_t:s0", r
+        assert "relabel_to" not in r["label"], r
+        assert r["booleans"] == [] and r["verdict"] == ["policy"], r
+        # bob's D-Bus message: no file, no boolean
+        bus = [
+            r
+            for r in results
+            if (r["source"], r["target"], r["class"]) == ("user_t", "systemd_importd_t", "dbus")
+        ]
+        assert bus and bus[0]["verdict"] == ["policy"], bus
+        # The same denial, read from a file, now that the probe file has lost
+        # its label: restorecon (which would not help bob). With it, a denial
+        # a boolean of the loaded policy allows.
+        machine.succeed(
+            f"ausearch -m avc -ts boot --raw | grep 'name=\"{PROBE}\"' > /tmp/why.log;"
+            " echo 'type=AVC msg=audit(1765530000.100:1): avc:  denied  { name_connect } for"
+            ' pid=4 comm="nginx" dest=5432 scontext=system_u:system_r:httpd_t:s0'
+            " tcontext=system_u:object_r:postgresql_port_t:s0 tclass=tcp_socket"
+            " permissive=0' >> /tmp/why.log"
+        )
+        machine.succeed(f"chcon -t tmp_t /etc/{PROBE}")
+        print(machine.succeed("selinux-why /tmp/why.log"))
+        results = why("/tmp/why.log")
+        machine.succeed(f"restorecon /etc/{PROBE}")
+        r = probe_denial(results)
+        assert r["label"]["relabel_to"] == "system_u:object_r:etc_t:s0", r
+        assert r["label"]["fix"] == f"restorecon -v /etc/{PROBE}", r
+        assert r["label"]["allowed_after"] is False and r["verdict"] == ["relabel"], r
+        (r,) = [r for r in results if r["source"] == "httpd_t"]
+        fixes = [sorted(f) for f in r["booleans"]]
+        assert ["httpd_can_network_connect_db"] in fixes, r
+        assert r["booleans"][fixes.index(["httpd_can_network_connect_db"])] == {
+            "httpd_can_network_connect_db": {"set": True, "now": False}
+        }, r
+        assert r["verdict"] == ["boolean"], r
 
     with subtest("no denials other than the known ones"):
         unexpected = denials(**KNOWN)

@@ -672,6 +672,18 @@ let
     exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-audit.py} "$@"
   '';
 
+  # What a label, a boolean or the policy has to do with a denial
+  # (tools/selinux-why.py); setools from its own store path (-I ignores
+  # PYTHONPATH), the tools by store path so that it works without them on PATH.
+  whyTool = pkgs.writeShellScriptBin "selinux-why" ''
+    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-why.py} \
+      --setools ${pkgs.setools}/${pkgs.python3.sitePackages} \
+      --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
+      --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
+      --restorecon ${pkgs.policycoreutils}/bin/restorecon \
+      "$@"
+  '';
+
   # selinux-pre-switch: the closure of the system whose switch-to-configuration
   # the transient unit is about to run, labelled with its own manifest by the
   # running system's labeller (this system's own would make the system depend
@@ -1678,6 +1690,7 @@ in
           environment.systemPackages = [
             relabelStore
             auditTool
+            whyTool
             pkgs.policycoreutils
             pkgs.libselinux
             pkgs.checkpolicy
