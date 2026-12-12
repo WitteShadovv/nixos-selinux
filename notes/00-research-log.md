@@ -1546,3 +1546,36 @@ same dbus-run-session and jaq calls):
 `sudo ausearch -m avc,syscall -i -c dbus-daemon` and `sudo ausearch -m avc,syscall -i -c jaq`
 (the PROCTITLE should read `dbus-daemon --nofork --print-address 4 --session` and
 `jaq … --slurpfile … /dev/fd/63`), and `systemctl status home-manager-<user>.service`.
+
+## 31. Timers, odd files, a race at nsncd's socket: what the 2026-12-12 tests found (2026-12-12)
+
+Seven additions were tested together (timers' units run in the VM tests, odd files
+through the full relabel, template units in the prediction, a collisions report,
+`selinux-why`, `policy-diff`, the `~/.nix-profile` record of §30). Four real defects
+came out; each is fixed with a test.
+
+- **update-locatedb failed every night in enforcing mode.** NixOS writes the database to
+  `/var/cache/locatedb`; updatedb (`locate_t`) creates the new one in `/var/cache`
+  (`var_t`), which it may not write. Found by running the timers' units. The database
+  now defaults to Fedora's place, `/var/lib/<plocate|mlocate>/` (`locate_var_lib_t`).
+- **The full relabel died on an immutable file whose name is not UTF-8**
+  (`UnicodeDecodeError` reading lsattr), and counted a file with a newline in its name as
+  failed (setfiles splits that message over two lines). The pass would have started
+  again on every boot until it gave up. Found by the odd tree. Fixed in tools/relabel.py.
+- **A changed alias in file_contexts.subs relabelled the directory it stands for.**
+  Fedora added `/var/named/chroot/var = /var`; `/var` counted as too broad, and every
+  machine would have been told to `touch /.autorelabel` at that policy update. Found by
+  policy-diff on the previous update. Only the files below the alias change labels now.
+- **chrony's NetworkManager dispatcher script was denied `dac_override`**, once in five
+  desktop runs. The audit event (`ausearch -a`): `connect()` from the script's own shell,
+  i.e. glibc's NSS client reaching nsncd. nsncd binds its socket and only then makes it
+  0777; in between it is 0755 and owned by `nscd`, and a root client in a domain
+  without `dac_override` (Fedora's `NetworkManager_dispatcher_chronyc_t`) is refused;
+  glibc then reads `/etc/passwd` itself, so nothing broke but the log. NixOS restarts
+  nsncd on every network change, just when the dispatcher scripts run (seen in the
+  journal: three restarts for three `nmcli networking off/on`). Fix: `UMask=0000` for
+  nscd.service (nsncd creates no other file). Upstream fix [not filed; no upstream PRs
+  yet]: nsncd could set its umask before `bind`.
+
+Also seen: a failed test's denial now shows its whole audit event (SYSCALL, PATH,
+PROCTITLE), which is how the last one was found.
