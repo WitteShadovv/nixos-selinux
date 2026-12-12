@@ -128,6 +128,93 @@ def audit_offset():
     return int(machine.succeed("stat -c %s /var/log/audit/audit.log").strip())
 
 
+def vm_python():
+    """A Python on the VM (the system has none on its PATH): the one the
+    module's store labeller runs with."""
+    return machine.succeed(
+        "grep -o '/nix/store/[^/]*-python3-[^/]*' "
+        "/run/current-system/selinux/apply-labels | head -1"
+    ).strip()
+
+
+# Walks every file system that stores labels (not the store, which the module
+# labels itself, nor /proc, /sys, /dev, /run or anything else without labels
+# on disk), each directory once (/persist-root and impermanence's /persist
+# show the same trees again), and lists what has no label: unlabeled_t (a
+# label the policy does not know) or file_t (none at all).
+UNLABELED_SCAN = r"""
+import os, sys
+LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "zfs"}
+PRUNE = ("/nix", "/proc", "/sys", "/dev", "/run")
+fstype = {}
+with open("/proc/self/mountinfo") as f:
+    for line in f:
+        a, b = line.split(" - ", 1)
+        point = a.split()[4]
+        for esc, ch in (("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")):
+            point = point.replace(esc, ch)
+        fstype[os.fsencode(point)] = b.split()[0]
+seen = set()
+for p in PRUNE + ("/nix/store",):
+    try:
+        st = os.stat(p)
+        seen.add((st.st_dev, st.st_ino))
+    except OSError:
+        pass
+found, files = [], 0
+
+def check(path):
+    global files
+    files += 1
+    try:
+        ctx = os.getxattr(path, "security.selinux", follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        found.append((e.strerror, path))
+        return
+    ctx = ctx.rstrip(b"\0").decode()
+    t = ctx.split(":")[2] if ctx.count(":") >= 3 else ctx
+    if t in ("unlabeled_t", "file_t"):
+        found.append((ctx, path))
+
+def walk(d):
+    try:
+        st = os.stat(d, follow_symlinks=False)
+    except OSError:
+        return
+    key = (st.st_dev, st.st_ino)
+    if key in seen or fstype.get(d, "ext4") not in LABELLED:
+        return
+    seen.add(key)
+    check(d)
+    try:
+        entries = list(os.scandir(d))
+    except OSError as e:
+        found.append((e.strerror, d))
+        return
+    for e in entries:
+        if e.is_dir(follow_symlinks=False):
+            walk(e.path)
+        else:
+            check(e.path)
+
+sys.setrecursionlimit(100000)
+walk(b"/")
+for ctx, path in found[:50]:
+    print("UNLABELED", ctx, repr(path))
+print(f"scanned {files} files, {len(found)} without a label")
+"""
+
+
+def unlabeled_scan():
+    machine.succeed(f"cat > /tmp/unlabeled-scan.py <<'EOS'\n{UNLABELED_SCAN}EOS")
+    out = machine.succeed(f"{vm_python()}/bin/python3 -I /tmp/unlabeled-scan.py")
+    machine.succeed("rm /tmp/unlabeled-scan.py")
+    print(out)
+    assert "UNLABELED" not in out and " 0 without a label" in out, out
+
+
 def denials(exclude, exclude_pairs=(), since=0):
     """AVC denials in the audit log whose source type is not in `exclude` and
     that do not match an entry (source type, target type, name) of
@@ -525,10 +612,7 @@ def checks():
         # context a process may set for itself in /proc/self/attr/fscreate
         # (an ordinary write) nor setxattrat (Linux 6.13). The policy has to
         # refuse them; this build tries all three as an ordinary user.
-        python = machine.succeed(
-            "grep -o '/nix/store/[^/]*-python3-[^/]*' "
-            "/run/current-system/selinux/apply-labels | head -1"
-        ).strip()
+        python = vm_python()
         machine.succeed(
             "cat > /tmp/forge.nix <<'EOS'\n"
             "derivation {\n"
@@ -822,12 +906,32 @@ def checks():
             del os.environ["QEMU_KERNEL_PARAMS"]
         machine.fail("selinuxenabled")
         machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
+        # What a real home holds, unlabelled: names with a newline and with
+        # bytes that are not UTF-8, a FIFO, a socket, a file hard linked from
+        # another directory, immutable files (one with an odd name too), and
+        # the link nix-env makes.
+        odd = "/home/alice/odd-tree"
+        had_profile = machine.execute("test -L /home/alice/.nix-profile")[0] == 0
+        machine.succeed(
+            f"mkdir -p {odd}/a {odd}/b",
+            f"echo x > {odd}/$'new\\nline' && echo x > {odd}/$'not-utf8-\\xff'",
+            f"mkfifo {odd}/fifo",
+            f"{vm_python()}/bin/python3 -I -c 'import socket;"
+            f' socket.socket(socket.AF_UNIX).bind("{odd}/socket")\'',
+            f"echo x > {odd}/a/linked && ln {odd}/a/linked {odd}/b/linked",
+            f"echo x > {odd}/immutable && echo x > {odd}/$'immutable\\n\\xff'",
+            "ln -sfn /nix/var/nix/profiles/per-user/alice/profile /home/alice/.nix-profile",
+            f"chown -R alice:users {odd} && chown -h alice:users /home/alice/.nix-profile",
+            f"chattr +i {odd}/immutable {odd}/$'immutable\\n\\xff'",
+            f"test -S {odd}/socket && test -p {odd}/fifo",
+        )
         machine.succeed("test ! -e /.autorelabel")
         machine.succeed("journalctl --flush")
         machine.shutdown()
         boot()
         assert machine.succeed("getenforce").strip() == "Enforcing"
-        log = machine.succeed("journalctl -b -o cat -u selinux-label -u selinux-relabel")
+        # -a: also the lines that name the odd files (not UTF-8: "blob data")
+        log = machine.succeed("journalctl -b -a -o cat -u selinux-label -u selinux-relabel")
         assert "ran without SELinux" in log, log
         assert "relabelling all file systems" in log, log
         # split into runs side by side (2 CPUs), and the file the boot without
@@ -836,6 +940,29 @@ def checks():
         assert walk and walk[0].endswith(" runs"), log
         assert label("/var/lib/rollback-probe/f") == "system_u:object_r:var_lib_t:s0", label(
             "/var/lib/rollback-probe/f"
+        )
+        # the odd tree: all of it labelled, the immutable files with the flag
+        # lifted and set again, nothing left over
+        print(machine.succeed(f"ls -laZb {odd} {odd}/a {odd}/b /home/alice/.nix-profile"))
+        assert f"{odd}/immutable: immutable, labelled with the flag lifted" in log, log
+        assert log.count("immutable, labelled with the flag lifted") >= 2, log
+        machine.succeed("test ! -e /var/lib/selinux/relabel-failures")
+        label_audit("/home")
+        wanted = machine.succeed(f"matchpathcon -n {odd}/immutable").strip()
+        assert ":user_home_t:" in wanted, wanted
+        assert label(f"{odd}/immutable") == wanted, (label(f"{odd}/immutable"), wanted)
+        flags = machine.succeed(
+            f"for f in {odd}/immutable*; do lsattr -d \"$f\" | head -1 | cut -d' ' -f1; done"
+        ).split()
+        assert len(flags) == 2 and all("i" in x for x in flags), flags
+        odd_label = machine.succeed(
+            f"getfattr -h --only-values -n security.selinux {odd}/$'immutable\\n\\xff'"
+            " | tr -d '\\0'"
+        ).strip()
+        assert odd_label == wanted, (odd_label, wanted)
+        machine.succeed(
+            f"chattr -i {odd}/immutable {odd}/$'immutable\\n\\xff' && rm -rf {odd}",
+            *([] if had_profile else ["rm /home/alice/.nix-profile"]),
         )
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
         # and the boot after that is an ordinary one again
@@ -955,6 +1082,9 @@ def checks():
             unexpected = denials(**KNOWN)
             assert not unexpected, "\n".join(unexpected[:20])
 
+    with subtest("after all these boots, nothing outside the store is without a label"):
+        unlabeled_scan()
+
 
 def impermanence_checks():
     """A tmpfs root with impermanence's layout (tests/lib.nix, mkImpermanence):
@@ -997,6 +1127,9 @@ def impermanence_checks():
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
         unexpected = denials(**KNOWN)
         assert not unexpected, "\n".join(unexpected[:20])
+
+    with subtest("nothing outside the store is without a label"):
+        unlabeled_scan()
 
 
 def desktop_checks():
