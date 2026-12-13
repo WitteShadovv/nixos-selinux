@@ -164,8 +164,8 @@ Store files get their type from their name, so any package that ships a program 
 (those programs' exec types and the `*shadow*` types) and marks `COLLISION` where packages
 of different names got the same one. It is a report; nothing fails on it.
 
-Known gaps: some services Fedora confines still run unconfined here (rabbitmq, tomcat,
-haproxy; the build-time check names them); confined users who may use Nix can undo much
+Known gaps: some services Fedora confines still run unconfined here (rabbitmq, tomcat;
+the build-time check names them); confined users who may use Nix can undo much
 of their confinement; desktops other than GNOME and Plasma are untested. Details:
 `notes/02-design.md` §6 and §8.
 
@@ -315,9 +315,10 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
   multi-user with no failed units;
 - 25 services exercised; those Fedora has policy for land in Fedora's domains. A
   build-time check predicts the domain of each service (204 units of ~75 modules) and
-  flags those that would silently run unconfined. It currently reports rabbitmq,
-  tomcat and haproxy, which Fedora confines and this prototype does not yet; it cannot
-  catch every such case (`notes/02-design.md` §8);
+  flags those that would silently run unconfined. It currently reports rabbitmq and
+  tomcat, which Fedora confines and this prototype does not yet; it cannot catch every
+  such case (`notes/02-design.md` §8). haproxy, which it cannot resolve (NixOS starts
+  it through a symlink in `/run`), runs in `haproxy_t` (VM test);
 - ssh, sudo, su, passwd (reaching `passwd_t` from the store), cron, nginx and
   unprivileged `nix-build` work under enforcement;
 - switch to a generation with another confined service and back;
