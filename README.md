@@ -142,6 +142,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing |
 | `booleans` | `{ }` | Fedora's booleans, e.g. `{ httpd_can_network_connect = true; }` |
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
+| `nixForConfinedLogins` | `true` | `false`: the Nix daemon refuses those users (through it they could have anything run unconfined) |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one) |
@@ -154,7 +155,8 @@ of different names got the same one. It is a report; nothing fails on it.
 
 Known gaps: some services Fedora confines still run unconfined here (rabbitmq, tomcat;
 the build-time check names them); confined users who may use Nix can undo much
-of their confinement; desktops other than GNOME and Plasma are untested. Details:
+of their confinement (`nixForConfinedLogins = false` takes Nix away from them);
+desktops other than GNOME and Plasma are untested. Details:
 `notes/02-design.md` §6 and §8.
 
 ## When something is denied
@@ -319,5 +321,5 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 
 Not established: bare metal, large stores, desktops other than GNOME and Plasma, other container
 setups (docker booted, libvirt, nixos-container), image-based NixOS, use by anyone over
-weeks, confined users who also use Nix (that currently undoes much of their
-confinement). "No denials" always means "none during these tests".
+weeks, confined users who also use Nix (that undoes much of their confinement, unless
+`nixForConfinedLogins = false` keeps them out of Nix). "No denials" always means "none during these tests".
