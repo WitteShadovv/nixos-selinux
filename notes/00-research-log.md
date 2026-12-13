@@ -1579,3 +1579,42 @@ came out; each is fixed with a test.
 
 Also seen: a failed test's denial now shows its whole audit event (SYSCALL, PATH,
 PROCTITLE), which is how the last one was found.
+
+## 32. Keeping confined logins out of Nix (2026-12-13)
+
+**The gap** (design §6): the Nix daemon and its builds are unconfined (`nix_daemon_t`), so
+a login mapped to a confined SELinux user (`user_u`, `staff_u`) who may use the daemon can
+have anything run outside their confinement. Closing it with policy would mean confining
+the daemon and its builders, the one substantial piece of policy NixOS would have to write
+and maintain itself (roadmap C5). The configuration route (roadmap D5): keep those users
+away from the daemon.
+
+**What Nix offers** [verified, nixpkgs `nixos/modules/config/nix.nix`, Nix's daemon]:
+`allowed-users` and `trusted-users` are allow lists only (names, `@group`, `*`); there is
+no "everyone but". Other NixOS modules add to them (nix-serve:
+`extra-allowed-users = [ "nix-serve" ]`).
+
+**The option** `security.selinux.nixForConfinedLogins` (default `true`, i.e. as before).
+With `false` the module sets `nix.settings.allowed-users` to every user declared in
+`users.users` except the confined logins: a declared user is one if pam_selinux would map
+them to anything but `unconfined_u` (own entry in `logins`, else a `%group` of theirs, a
+confined one winning, else `__default__`), counting only normal users and explicit
+mappings (system users run as their unit says; root always keeps Nix). Users declared
+nowhere (imperatively created, `DynamicUser=`) are refused too: they cannot be told
+apart. The build fails if any setting lets a confined login in after all: `*`, the name
+or a group of theirs in `allowed-users`, `trusted-users` or their `extra-` variants
+(trusted users are always allowed in). Check `assertions` covers the computed list and
+three such leaks; the message for one:
+`security.selinux.nixForConfinedLogins = false, but nix.settings lets the confined login
+bob use the Nix daemon after all: ...`.
+
+**Tested** [verified, VM test `enforcing-system-trust`, which now runs with it]: bob
+(`user_u`) and carol (`staff_u`) cannot `nix-store --add`; the daemon logs `user 'bob' is
+not allowed to connect to the Nix daemon` (Nix refuses; no SELinux denial involved);
+alice (unconfined) still adds and builds (the "what a user builds" subtest), bob still runs
+what alice built. Passed on the first run with it (`.lab` log `d5-system-trust-2`); the
+daemon's journal: `error: while processing connection: user 'bob' is not allowed to
+connect to the Nix daemon`, the same for carol.
+
+Not the default: it takes Nix away from those users, which is a lot of friction while the
+module is new; whoever maps users to confined SELinux users can decide that with one line.
