@@ -20,9 +20,11 @@
 }:
 {
   config,
+  options,
   lib,
   pkgs,
   utils,
+  modulesPath,
   ...
 }:
 let
@@ -396,6 +398,13 @@ let
     # every symlink below /etc generic while regular files keep their types.
     localFileContexts = ''
       /etc/.*	-l	system_u:object_r:etc_t:s0
+    ''
+    # NixOS' /etc overlay mounts its image below /run (at boot, and anew at
+    # every switch): read-only, its entries labelled as /etc on purpose. Left
+    # alone, like the store, so that a restorecon of /run does not try (and
+    # fail) to give them /run's labels.
+    + lib.optionalString config.system.etc.overlay.enable ''
+      /run/nixos-etc-metadata(\.[^/]+)?(/.*)?	<<none>>
     '';
   };
 
@@ -811,6 +820,69 @@ let
       deepest.what + lib.removePrefix deepest.where "/var/lib/selinux";
 
   pamPackage = config.security.pam.package;
+
+  # --- the /etc overlay (system.etc.overlay) --------------------------------
+
+  etcOverlay = config.system.etc.overlay;
+  # With a mutable overlay, what is written to /etc lands in the upper
+  # directory, next to the overlay's work directory (NixOS' own paths,
+  # nixos/modules/system/etc/etc-activation.nix).
+  etcRw = "/.rw-etc";
+  etcUpper = "${etcRw}/upper";
+  # What of /etc every boot labels after activation (selinux-relabel): /etc,
+  # or with the overlay only the upper directory, where activation's files
+  # are, never through the overlay (see etcMetadataImage); and the work
+  # directory, whose own work/ each mount of the overlay makes anew (in the
+  # initrd: without a label).
+  etcRelabel = if !etcOverlay.enable then [ "/etc" ] else lib.optional etcOverlay.mutable etcRw;
+
+  # NixOS' own image of /etc (nixos/modules/system/etc/etc.nix), from the
+  # definitions of system.build: the one below must be the same, but for the
+  # labels.
+  nixosEtcImages = map (d: d.value.etcMetadataImage) (
+    lib.filter (
+      d: lib.hasSuffix "/nixos/modules/system/etc/etc.nix" (toString d.file) && d.value ? etcMetadataImage
+    ) options.system.build.definitionsWithLocations
+  );
+
+  # The lower layer of the /etc overlay: an erofs image of /etc's entries,
+  # built from a composefs dump. NixOS builds it without labels, so that every
+  # file of /etc would be file_t, and the image is read-only. Labelling
+  # through the overlay instead (setfiles -F /etc, as without it) would copy
+  # every file up into the upper directory, a symlink whole: it would then
+  # hide what later generations bring there, for good. So the labels go into
+  # the image, each entry the one its /etc path has (tools/label-etc-image.py),
+  # between NixOS' own steps, which are repeated here. Not by taking NixOS'
+  # image apart afterwards: composefs-info prints the dump of an image with
+  # its payloads (the data layer's paths) mangled. If nixpkgs changes its
+  # steps, the image without labels is no longer the same as NixOS' own, and
+  # the build stops here.
+  etcMetadataImage =
+    pkgs.runCommandLocal "etc-metadata.erofs"
+      {
+        nativeBuildInputs = with pkgs.buildPackages; [
+          composefs
+          erofs-utils
+          python3
+        ];
+        etcJson = pkgs.writeText "etc-json" (builtins.toJSON etcEntries);
+        dumpScript = /. + modulesPath + "/system/etc/build-composefs-dump.py";
+        nixosImage = lib.head nixosEtcImages;
+      }
+      ''
+        python3 -P $dumpScript $etcJson > dump
+        mkcomposefs --from-file dump plain.erofs
+        if ! cmp -s plain.erofs $nixosImage; then
+          echo "selinux: NixOS builds its /etc image ($nixosImage) other than this module, which repeats its steps to add the labels (modules/selinux.nix: etcMetadataImage): nixpkgs' nixos/modules/system/etc/etc.nix has changed, and the module has to follow." >&2
+          exit 1
+        fi
+        python3 -I ${../tools/label-etc-image.py} \
+          --libselinux ${pkgs.buildPackages.libselinux.out}/lib/libselinux.so.1 \
+          --file-contexts ${policyRoot}/contexts/files/file_contexts \
+          < dump > labelled
+        mkcomposefs --from-file labelled $out
+        fsck.erofs $out
+      '';
 in
 {
   # Each service derives its own relabelling from its own setup script (a
@@ -1572,6 +1644,22 @@ in
         (lib.mkIf config.services.haproxy.enable {
           security.selinux.fileAliases."/run/haproxy" = "/run";
         })
+        # NixOS' /etc overlay: the image with labels (etcMetadataImage above).
+        (lib.mkIf etcOverlay.enable {
+          system.build.etcMetadataImage = lib.mkForce etcMetadataImage;
+          assertions = [
+            {
+              assertion = lib.length nixosEtcImages == 1 && lib.isDerivation (lib.head nixosEtcImages);
+              message = "security.selinux: NixOS' /etc image (system.build.etcMetadataImage of nixos/modules/system/etc/etc.nix) is not where the module looks for it, to compare with its own image with labels: nixpkgs has changed, and the module has to follow.";
+            }
+          ];
+        })
+        # The upper directory holds what is written to /etc: each of its files
+        # has the label of its /etc path (and its root is the overlay's root,
+        # /etc), in every relabel. NixOS creates it: a lookup alias only.
+        (lib.mkIf (etcOverlay.enable && etcOverlay.mutable) {
+          security.selinux.fileAliases.${etcUpper} = "/etc";
+        })
         # userborn writes the password files as a program of its own, without
         # SELinux: every run puts new files in place (renamed over the old
         # ones), which get their directory's type (etc_t, var_lib_t), not
@@ -1601,6 +1689,12 @@ in
             );
           }
         ))
+        # systemd-sysusers labels what it writes as the /etc file it is, also
+        # below another root: with an immutable /etc, the files /etc links to
+        # in /var/lib/nixos/etc. The relabels have to agree.
+        (lib.mkIf (config.systemd.sysusers.enable && etcOverlay.enable && !etcOverlay.mutable) {
+          security.selinux.fileAliases."/var/lib/nixos/etc" = "/etc";
+        })
         {
 
           # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
@@ -2029,8 +2123,8 @@ in
                 else
                   # Every boot: what activation (re)writes. It does so here, in the
                   # initrd, so whatever it creates has no label at all. /bin/sh and
-                  # /usr/bin/env are replaced on every boot.
-                  chroot /sysroot ${setfiles} -F -q "$fc" /etc /var/lib/nixos /bin /usr/bin || true
+                  # /usr/bin/env are replaced on every boot. (/etc: etcRelabel.)
+                  chroot /sysroot ${setfiles} -F -q "$fc" ${lib.escapeShellArgs etcRelabel} /var/lib/nixos /bin /usr/bin || true
                   # What a change of the file contexts touches (a policy update,
                   # pathAliases, extraFileContexts; nixos-rebuild boot), and bind
                   # mounts that are new: tools/relabel.py --since.
@@ -2075,6 +2169,9 @@ in
                     # it right after loading the policy, before any service runs, and
                     # does not descend into /nix or other mounts.
                     /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
+                    # the /etc overlay's image: read-only, labelled as /etc (also
+                    # seen through /sysroot/run, which is /run bind mounted)
+                    /run/nixos-etc-metadata | /sysroot/run/nixos-etc-metadata) ;;
                     /sysroot/run/?*) echo "''${target#/sysroot}" ;;
                     /run/systemd/*) ;;
                     /run/?*) echo "$target" ;;
@@ -2114,6 +2211,10 @@ in
                     # A reload keeps the running boolean values; make them what this
                     # generation declares.
                     ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
+                    # With the /etc overlay, activation has mounted the new image, whose
+                    # entries have their labels already: this labels the upper
+                    # directory's files, through the overlay (which keeps their labels
+                    # in memory), and copies nothing up.
                     ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
                     # what a change of the file contexts touches (tools/relabel.py --since)
                     $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || echo "SELinux: relabelling what the new file contexts change failed" >&2
