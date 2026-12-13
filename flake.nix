@@ -242,6 +242,14 @@
             assert lets { nix.settings.trusted-users = [ "@wheel" ]; };
             assert lets { nix.settings.extra-allowed-users = [ "dave" ]; };
             pkgs.runCommand "selinux-assertions" { } "touch $out";
+          # nixpkgs' perlless profile, the usual base of an image-based system:
+          # an /etc overlay, userborn, and a system build that fails if a
+          # store path of the closure is named after perl. What SELinux adds
+          # must not bring perl in.
+          perlless =
+            ((minimal system).extendModules {
+              modules = [ "${nixpkgs}/nixos/modules/profiles/perlless.nix" ];
+            }).config.system.build.toplevel;
           # Boot enforcing and check what the notes claim (tests/lab.py):
           # daemons in their domains, confined users, switch and rollback,
           # the store optimiser attack, no unexpected denials.
