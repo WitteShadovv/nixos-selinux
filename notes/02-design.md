@@ -692,7 +692,9 @@ Not tested at all:
   the service matrix (their programs are installed where neither the label lookup nor
   the name lookup finds them). The checker reports them (results `23`), but only
   because their unit names match a policy domain; a service whose name does not would
-  still slip through, and template units (`*@.service`) are not checked at all.
+  still slip through. Template units (`*@.service`) are checked through the instances
+  the configuration names (check `domain-templates`); a template none of whose
+  instances is named is not.
 - **A real `nixos-rebuild switch`** (the test runs its `systemd-run` command line, not
   the tool: the VM has no nixpkgs to evaluate).
 - **Containers**: podman is verified enforcing (`container_t`, per-container MCS, `:Z`,
