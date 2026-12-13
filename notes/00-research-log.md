@@ -1850,6 +1850,17 @@ take an equivalence between two programs that do different things and aliases fo
 layout NixOS' tomcat module owns: upkeep whenever that module changes. The build-time
 check keeps reporting it (UPSTREAM-POLICY).
 
+**The service matrix**, rebuilt for this [verified]: 216 services (template units by
+the instances the system names), 3 warnings: tomcat (UPSTREAM-POLICY), haproxy and
+`lvm-devices-import` (UNRESOLVED, as before); rabbitmq is no longer reported. The
+rebuild first failed: `checks.domains = "warn"`, which the matrix uses, had not
+evaluated since the root flake (2026-12-08). In that mode the activation script named
+the domain report's store path, the report is computed from the labels, and the labels
+from everything the activation script refers to: infinite recursion (Determinate Nix's
+parallel evaluator hung on it instead, for over an hour). The script now reads the
+report through the link the system has to it (`$systemConfig/selinux/domains`), and the
+check `domain-check` builds a system in that mode; the matrix is not in CI.
+
 ## 36. Home Manager's activation: the units of login users are not init scripts (2026-12-13)
 
 **What was seen** [verified by the owner, NixOS 26.11, enforcing, Home Manager as a
