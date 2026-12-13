@@ -20,7 +20,9 @@ it sees the mounts as they are below /sysroot.
      run or is the store. Those are also detached for the run, in a mount
      namespace of its own: setfiles checks for a directory cycle before it
      checks its exclusions, and gives up on the whole walk when a mount below
-     shows a directory above (a bind mount of / below /).
+     shows a directory above (a bind mount of / below /);
+   - every other file system below it that is not walked itself (/boot,
+     NixOS' /etc overlay, whose upper directory is walked where it lies).
    Bind mounts that the system makes only after the initrd (--bind; with
    impermanence, every persisted directory but those needed for boot) are
    made for their run, in its namespace, so that their files too are
@@ -240,14 +242,24 @@ def plan(mounts, store="/nix/store", binds=()):
         excludes = [e for e in (*BASE_EXCLUDES, store) if under(e, w.path) and e != w.path]
         detach = []
         for o in mounts:
-            if o is w or o.dev != w.dev:
+            if o is w or o.path == w.path or not under(o.path, w.path):
+                continue
+            if o.dev != w.dev:
+                # another file system below this one that is not walked itself
+                # (/boot, NixOS' /etc overlay): setfiles stops there, but a
+                # --since root below it would be walked through it, and through
+                # the overlay that copies every file whose label differs up
+                # into the upper directory, where it hides what later
+                # generations bring
+                if not any(o is x for x in walks) and not is_store(o):
+                    if not any(under(o.path, e) for e in excludes):
+                        excludes.append(o.path)
                 continue
             # another mount of this file system below this one: setfiles would
             # cross into it
-            if o.path != w.path and under(o.path, w.path):
-                excludes.append(o.path)
-                if o.source is None:
-                    detach.append(o.path)
+            excludes.append(o.path)
+            if o.source is None:
+                detach.append(o.path)
         # where other trees of this file system (walked themselves, or the
         # store) lie inside this one
         inner = [(o.dev, o.root) for o in walks if o is not w] + stores
