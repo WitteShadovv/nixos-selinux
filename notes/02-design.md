@@ -442,6 +442,56 @@ in the domain observed under enforcement; with the unit-script rule of 3.2 undon
 flags atd and seven others (log §22). It found one case nobody had noticed: the firewall
 (see 8).
 
+### 3.12 NixOS' `/etc` overlay, and nixos-init
+
+With `system.etc.overlay.enable`, `/etc` is an overlay whose lower layer is an erofs
+image of `/etc`'s entries (composefs: metadata only, a larger file's data stays in the
+store); a mutable `/etc` writes to `/.rw-etc/upper`. NixOS builds the image without
+labels, so that every entry would be `file_t`, and it is read-only. Labelling through
+the overlay, as `setfiles -F /etc` does without it, would copy every entry up into the
+upper directory, a link into the store whole, where it would hide for good what later
+generations bring.
+
+So the module builds the image itself, with the labels in it: NixOS' own steps
+(`build-composefs-dump.py`, `mkcomposefs`) and one between them that gives each entry
+of the dump the `security.selinux` its `/etc` path has, looked up with the entry's file
+type (`tools/label-etc-image.py`, through libselinux). It replaces
+`system.build.etcMetadataImage`, which the bootspec hands to the initrd and a switch
+mounts. The same derivation also builds the image without labels and compares it with
+NixOS' own: if nixpkgs changes its steps, the build stops and says so, instead of the
+two drifting apart unnoticed. (Taking NixOS' image apart instead does not work:
+`composefs-info dump` prints the payloads, the data's paths, mangled.)
+
+The upper directory is labelled as `/etc` (alias `/.rw-etc/upper` = `/etc`), and never
+through the overlay: the initrd labels `/.rw-etc` directly on every boot, and
+`tools/relabel.py` leaves `/etc` (another file system that is not walked itself) out of
+the root file system's walk, which reaches the upper directory where it lies. A switch
+mounts the new generation's image and then runs `setfiles -F /etc` as without the
+overlay: every entry of the image has its label already, so that labels what was
+written to the upper directory and copies nothing up (asserted by the VM tests: no link
+into the store, no metadata copy in the upper directory, after switches and a reboot).
+The image is mounted below `/run`, read-only and labelled as `/etc`: systemd's relabel
+of `/run` does not cross into it, `relabel-extra.d` leaves it out, and its paths are
+`<<none>>` in `file_contexts.local`, so that `restorecon -R /run` leaves it alone too,
+as it does the store.
+
+Users: userborn, in its unit's domain (`unconfined_service_t`), writes `passwd`, `group`
+and `shadow` as `etc_t`; a `restorecon` of its files right after it gives them
+`passwd_file_t` and `shadow_t` (with or without the overlay). With an immutable `/etc`
+userborn keeps them in `/var/lib/nixos` and systemd-sysusers in `/var/lib/nixos/etc`;
+aliases label them as their `/etc` paths.
+
+nixos-init activates in the initrd's `initrd-switch-root.service`, in the very process
+that then switches root, and NixOS' activation scripts do not run at boot. There is no
+unit after activation to label what it made, and no `/nixos-closure`. The initrd units
+find the system the way nixos-init does (the last `init=` of the kernel command line,
+resolved inside `/sysroot`) and run before it; `/bin` and `/usr`, where nixos-init makes
+`/bin/sh` and `/usr/bin/env` anew on every boot, are listed for systemd to label right
+after it has loaded the policy (`relabel-extra.d`). nixos-init also applies
+`boot.nixStoreMountOpts` in that process, after which nothing can clear `nosuid`: the
+module hands it the list without `nosuid` (its bootspec extension). Activation scripts
+still run at a switch, so the live switch of 3.6 is the same.
+
 ## 4. Where NixOS differs from Fedora, and what each difference cost
 
 Reusing a policy written for another distribution means every difference between the
@@ -652,6 +702,12 @@ in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 | 13 | older generation | boot it after the newer one was active: labels reset, booleans, domains, no denials (shutdown included) |
 | 14 | steady state | second boot writes nothing; what activation re-created is labelled (audit of `/bin`, `/usr`, `/etc`, `/nix/var`); no denials |
 
+NixOS' `/etc` overlay and nixos-init have VM tests of their own (3.12, log §33):
+`etc-overlay` runs the groups above on a mutable overlay, then a switch and a reboot;
+`etc-overlay-immutable` and `nixos-init` (the same system, booted by nixos-init) check
+the overlay's labels, the daemons' domains, a switch and back, and a reboot, without
+denials.
+
 **By hand, in lab VMs** (raw logs in `experiments/results/`):
 
 | Claim | How | Where |
@@ -689,6 +745,14 @@ Known defects and limits of the prototype:
   labelling of a large store (millions of files, two tiers with canonical links) is
   measured to be too slow.
 - Login mappings need static uids.
+- **NixOS' `/etc` overlay** (3.12): on an immutable `/etc` nothing can write to
+  `/etc/ssh`, so sshd's host keys have to be kept elsewhere (`services.openssh.hostKeys`)
+  with `/etc/ssh`'s labels (`pathAliases`). A switch mounts `/etc` anew, and overlayfs
+  checks each access to its layers also against the context of whoever mounted it: the
+  switch has to run where nixos-rebuild runs it, in a domain that is not confined (a
+  confined administrator running `switch-to-configuration` directly was not tested).
+  The module builds the overlay's image by NixOS' steps: when nixpkgs changes them, the
+  build stops until the module follows.
 
 Not tested at all:
 
@@ -718,8 +782,12 @@ Not tested at all:
 - **File systems**: ext4, XFS, btrfs subvolumes, separate `/nix`, ZFS and a tmpfs root
   are verified on a real machine (log §26). bcachefs, erofs/squashfs images and
   9p/virtiofs are not.
-- **`system.etc.overlay`, `system.nixos-init`, `image.repart`** (the image-based track):
-  not supported by the prototype. They want labels baked into the image (see 10).
+- **`image.repart`** and other image-based systems: not supported. They want the labels
+  baked into the image (see 10). `system.etc.overlay` and `system.nixos-init` are
+  supported and tested (3.12, log §33), but not with systemd-sysusers in place of
+  userborn: it is set up the same way, but creates no normal users, and the test system
+  has some. Nor userborn's static mode (its files then are in the image, labelled with
+  it), nor nixos-init on a mutable `/etc`.
 - **Enabling SELinux on an existing installation** worked on a fresh-ish server (log §24,
   results `19-*`) and on one with a fully optimised store (log §28, results `26`); a
   long-lived system has more state lying around.
@@ -767,9 +835,9 @@ non-SELinux generation stay unlabelled when the user boots back.
 ## 10. Ideas recorded but not pursued
 
 - **Image-based NixOS**: feed the same manifest to the image writer
-  (`mkfs.erofs --file-contexts`, or xattrs in the composefs dump NixOS already generates
-  for the `/etc` overlay). Labels then cost nothing at boot and hard links are
-  irrelevant. With an `/etc` overlay there are no `/etc` symlinks to special-case.
+  (`mkfs.erofs --file-contexts`, or xattrs in a composefs dump, as is done for the
+  `/etc` overlay's image now, 3.12). Labels then cost nothing at boot and hard links
+  are irrelevant.
 - **`defcontext=` for a separate `/nix` filesystem**: files without an xattr are then the
   default type and the first-boot bulk pass disappears.
 - **Build-time policy checks**: the domain-chain part is implemented (3.11). Still an

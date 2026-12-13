@@ -135,6 +135,25 @@ them in `fileSystems` and `systemd.mounts`, keeps its record in the persisted di
 persisted directory at the path where it is used (`/var/lib/NetworkManager`, not
 `/persistent/var/lib/NetworkManager`).
 
+NixOS' `/etc` overlay (`system.etc.overlay.enable`, mutable or immutable) and nixos-init
+(`system.nixos-init.enable`) work too (VM tests `etc-overlay`, `etc-overlay-immutable`,
+`nixos-init`). The module builds the overlay's image itself, with the labels in it, by
+NixOS' own steps; should nixpkgs change those, the build stops and says so. What is
+written to a mutable `/etc` is labelled as `/etc`, and so are userborn's files. On an
+immutable `/etc` sshd cannot create its host keys in `/etc/ssh`; keep them elsewhere,
+labelled like `/etc/ssh`:
+
+```nix
+services.openssh.hostKeys = [
+  { type = "ed25519"; path = "/var/lib/ssh/ssh_host_ed25519_key"; }
+];
+security.selinux.pathAliases."/var/lib/ssh" = "/etc/ssh";
+```
+
+systemd-sysusers in place of userborn is set up the same way, but not tested. Switch as
+nixos-rebuild does (it runs the switch through systemd): the switch mounts `/etc` anew,
+and the overlay checks every access also against whoever mounted it.
+
 The options you are most likely to need (all under `security.selinux`):
 
 | Option | Default | What |
