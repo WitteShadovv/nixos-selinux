@@ -2503,10 +2503,13 @@ in
               "specialfs"
             ];
             text =
+              # The report through the system's own link to it (systemBuilderCommands):
+              # it is computed from the labels, which are computed from what this
+              # script refers to (labelRoots), so naming its store path here is a loop.
               lib.optionalString (cfg.checks.domains == "warn") ''
-                if [ -s ${domainReport}/problems ]; then
+                if [ -s "$systemConfig/selinux/domains/problems" ]; then
                   echo "warning: SELinux: these services would not run as the upstream policy intends:" >&2
-                  sed 's/^/  /' ${domainReport}/problems >&2
+                  sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
                 fi
               ''
               + ''

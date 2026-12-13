@@ -110,6 +110,9 @@
           # run outside the domain upstream has for it. libvirt-guests is one
           # the check reports and the module accepts (Fedora runs that script
           # unconfined as well); without that exception the build must fail.
+          # With checks.domains = "warn" the same system builds, and its activation
+          # prints the report it links (once a loop: the report depends on the
+          # labels, which depend on what the activation script refers to).
           domain-check =
             let
               strict = (minimal system).extendModules {
@@ -121,10 +124,16 @@
                 ];
               };
               failed = pkgs.testers.testBuildFailure strict.config.security.selinux.domainReport;
+              warned =
+                (strict.extendModules {
+                  modules = [ { security.selinux.checks.domains = "warn"; } ];
+                }).config.system.build.toplevel;
             in
             pkgs.runCommand "selinux-domain-check" { } ''
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
+              grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
+              grep -q 'selinux/domains/problems' ${warned}/activate
               touch $out
             '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t
