@@ -55,8 +55,26 @@ check(
         ("8:2", "/", "/sysroot/home", "xfs"),
         ("8:3", "/", "/sysroot/boot", "vfat"),
     ],
-    {"/": ROOT_EXCLUDES, "/home": []},
+    # /boot stores no labels: setfiles stops there anyway, and a --since
+    # root below it is not walked through it either
+    {"/": ROOT_EXCLUDES + ["/boot"], "/home": []},
 )
+
+# NixOS' /etc overlay (system.etc.overlay): its image is labelled when it is
+# built, and the walk of / goes through the upper directory where it lies
+# (/.rw-etc/upper, an alias of /etc), never through the overlay, which would
+# copy every file whose label differs up into the upper directory.
+overlay = INITRD + [
+    ("8:1", "/", "/sysroot", "ext4"),
+    ("8:1", "/nix/store", "/sysroot/nix/store", "ext4"),
+    ("0:40", "/", "/sysroot/etc", "overlay"),
+    ("0:41", "/", "/sysroot/etc/machine-id", "tmpfs"),
+]
+check("the /etc overlay", overlay, {"/": ROOT_EXCLUDES + ["/etc"]})
+walks = relabel.plan(relabel.parse_mountinfo(mountinfo(*overlay)))
+runs = relabel.since_runs(walks, ["/etc/ssh", "/.rw-etc/upper/ssh"])
+assert [(w[0], d) for w, d, _ in runs] == [("/", "/.rw-etc/upper/ssh")], runs
+print("ok   ... and a changed directory below /etc only in the upper directory")
 
 check(
     "separate /nix",
