@@ -1,7 +1,9 @@
 # NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, NEW_PATH_TYPE (the type a
 # store path is born with), CONFINED_NIX (security.selinux.nixForConfinedLogins)
 # and DESKTOP (run the desktop checks instead, or with "impermanence" those of a
-# tmpfs root) are prepended by tests/lib.nix.
+# tmpfs root, with "etc-overlay" and "etc-overlay-immutable" those of NixOS'
+# /etc overlay, with "nixos-init" those of nixos-init) are prepended by
+# tests/lib.nix.
 #
 # Two ways to use it:
 #  * as an automated check (default): boot and assert the claims made in the
@@ -141,12 +143,13 @@ def vm_python():
 
 # Walks every file system that stores labels (not the store, which the module
 # labels itself, nor /proc, /sys, /dev, /run or anything else without labels
-# on disk), each directory once (/persist-root and impermanence's /persist
-# show the same trees again), and lists what has no label: unlabeled_t (a
-# label the policy does not know) or file_t (none at all).
+# on disk; the /etc overlay, whose layers do), each directory once
+# (/persist-root and impermanence's /persist show the same trees again), and
+# lists what has no label: unlabeled_t (a label the policy does not know) or
+# file_t (none at all).
 UNLABELED_SCAN = r"""
 import os, sys
-LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "zfs"}
+LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "zfs", "overlay"}
 PRUNE = ("/nix", "/proc", "/sys", "/dev", "/run")
 fstype = {}
 with open("/proc/self/mountinfo") as f:
@@ -344,6 +347,15 @@ def exercise_timers(allow=frozenset(TIMER_ALLOW), timeout=1800):
     print("timers exercised:", exercised)
     print("timers not exercised:", skipped)
     return exercised
+
+
+# A switch the way nixos-rebuild starts it: as a transient unit, by PID 1.
+REBUILD = (
+    "systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER -E NIXOS_NO_CHECK --collect"
+    " --no-ask-password --quiet --service-type=exec"
+    " --unit=nixos-rebuild-switch-to-configuration"
+    " --wait --verbose --output=cat"
+)
 
 
 def psql_run_program(program):
@@ -733,13 +745,7 @@ def checks():
         # been activated: nothing special, and with two tiers not even trusted
         assert label(postgres) == BORN, label(postgres)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
-        # the way nixos-rebuild starts it: as a transient unit, by PID 1
-        rebuild = (
-            "systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER -E NIXOS_NO_CHECK --collect"
-            " --no-ask-password --quiet --service-type=exec"
-            " --unit=nixos-rebuild-switch-to-configuration"
-            " --wait --verbose --output=cat"
-        )
+        rebuild = REBUILD
         stc = "/run/current-system/specialisation/gen2/bin/switch-to-configuration test"
         # With two tiers PID 1 does not execute a program of a system that has
         # never been activated (bin/switch-to-configuration is a file of the
@@ -1232,6 +1238,216 @@ def impermanence_checks():
         unlabeled_scan()
 
 
+def etc_image(system):
+    """The /etc image a system generation mounts (its bootspec)."""
+    spec = machine.succeed(f"cat {system}/boot.json")
+    m = re.search(r'"etc_metadata_image":\s*"([^"]+)"', spec)
+    assert m, spec
+    return m.group(1)
+
+
+def etc_lower():
+    """Where the image that the /etc overlay shows is mounted, and its file."""
+    opts = machine.succeed("findmnt -n -o OPTIONS /etc").strip()
+    m = re.search(r"lowerdir=([^:,]+)::", opts)
+    assert m, opts
+    # a loop device (the initrd), or the file itself (erofs mounts a file
+    # directly; at a switch)
+    source = machine.succeed(f"findmnt -n -o SOURCE {m.group(1)}").strip()
+    if source.startswith("/dev/loop"):
+        source = machine.succeed(f"losetup -n -O BACK-FILE {source}").strip()
+    return m.group(1), source
+
+
+def etc_overlay_state(mutable, system="/run/current-system"):
+    """What NixOS' /etc overlay must look like at any time (tests/lib.nix:
+    etcOverlayCommon): the image of the running generation, labelled; every
+    file as the file contexts say, also what was written to /etc; userborn's
+    files with their types; nothing of the image copied up."""
+    opts = machine.succeed("findmnt -n -o FSTYPE,OPTIONS /etc").split()
+    assert opts[0] == "overlay", opts
+    assert ("rw" if mutable else "ro") in opts[1].split(","), opts
+    point, image = etc_lower()
+    assert image == etc_image(system), (image, etc_image(system))
+    # and no other overlay of an image (one left over from before a switch
+    # would show an older /etc, and use the same upper directory)
+    overlays = machine.succeed(
+        "findmnt -n -t overlay -o TARGET,OPTIONS | awk '/nixos-etc-metadata/ { print $1 }'"
+    ).split()
+    assert overlays == ["/etc"], overlays
+    etc = "system_u:object_r:etc_t:s0"
+    assert label(point) == etc, label(point)
+    assert label("/etc") == etc, label("/etc")
+    # what a label depends on: the kind of entry (a link, a regular file),
+    # whatever has the data (the image itself, the data layer)
+    assert label("/etc/localtime") == "system_u:object_r:locale_t:s0", label("/etc/localtime")
+    assert label("/etc/hostname") == "system_u:object_r:hostname_etc_t:s0", label("/etc/hostname")
+    assert label("/etc/selinux-lab-big") == etc, label("/etc/selinux-lab-big")
+    assert machine.succeed("wc -c < /etc/selinux-lab-big").strip() == "5000"
+    label_audit("/etc /var/lib/nixos" + (" /.rw-etc" if mutable else ""))
+    # nothing tried to relabel the image (read-only: systemd logs every entry
+    # it fails to fix after loading the policy)
+    out = machine.succeed(
+        "journalctl -b -o cat | grep 'context of /run/nixos-etc-metadata' || true"
+    )
+    assert out.strip() == "", out[:2000]
+    # userborn's files, where they are (immutable: in /var/lib/nixos, linked
+    # or, subuid and subgid, bind mounted)
+    for f, t in (
+        ("passwd", "passwd_file_t"),
+        ("group", "passwd_file_t"),
+        ("shadow", "shadow_t"),
+        ("subuid", "etc_t"),
+        ("subgid", "etc_t"),
+    ):
+        real = machine.succeed(f"readlink -f /etc/{f}").strip()
+        if f.startswith("sub") and machine.execute(f"test -e {real}")[0] != 0:
+            continue
+        assert label(real) == f"system_u:object_r:{t}:s0", (f, real, label(real))
+    if mutable:
+        # Nothing of the image in the upper directory: a link into the store
+        # there would hide for good what later generations bring, a copy of
+        # a file's metadata (trusted.overlay.metacopy) its mode and label.
+        # (getfattr fails for every file without the attribute)
+        out = machine.succeed(
+            "find /.rw-etc/upper -type l -lname '/nix/store/*' -printf 'link %p\\n';"
+            " { find /.rw-etc/upper -type f -exec getfattr -h --absolute-names"
+            " -n trusted.overlay.metacopy {} + 2>/dev/null || true; }"
+            " | sed -n 's/^# file: /metacopy /p'"
+        )
+        assert out.strip() == "", out
+        print(machine.succeed("find /.rw-etc/upper -printf '%y %p\\n' | sort -k2"))
+
+
+def etc_overlay_switch(mutable, system, then=None):
+    """Switch to another generation the way nixos-rebuild does, and back:
+    each time /etc shows that generation's image and nothing else changes
+    (etc_overlay_state). then: what else to look at in the other one."""
+    start = audit_offset()
+    before, _ = etc_lower()
+    machine.succeed(f"{REBUILD} {system}/bin/switch-to-configuration test")
+    point, _ = etc_lower()
+    assert point != before, (point, before)
+    etc_overlay_state(mutable, system)
+    if then:
+        then()
+    machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+    etc_overlay_state(mutable)
+    unexpected = denials(**KNOWN, since=start)
+    assert not unexpected, explain(unexpected)
+
+
+def etc_overlay_checks():
+    """NixOS' /etc overlay, mutable, with userborn (tests/lib.nix,
+    mkEtcOverlay): the whole enforcing test on it, and what is particular to
+    the overlay before and after."""
+    with subtest("/etc is an overlay of an image that carries the labels"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        etc_overlay_state(True)
+
+    checks()
+
+    with subtest("a switch mounts the other generation's image, and copies nothing up"):
+        gen2 = machine.succeed("readlink -f /run/current-system/specialisation/gen2").strip()
+        etc_overlay_switch(True, gen2)
+        # a confined user reads a file whose data is in the data layer
+        out = machine.succeed(f"{SSH} bob@localhost 'wc -c < /etc/selinux-lab-big'")
+        assert out.strip() == "5000", out
+
+    with subtest("... and a reboot after it, too"):
+        machine.shutdown()
+        boot()
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        etc_overlay_state(True)
+        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+        unlabeled_scan()
+
+
+def etc_overlay_immutable_checks():
+    """NixOS' /etc overlay, immutable, with userborn (tests/lib.nix,
+    mkEtcOverlayImmutable)."""
+    expected = {
+        "sshd": "sshd_t",
+        "nginx": "httpd_t",
+        "chronyd": "chronyd_t",
+        "cron": "crond_t",
+        "dbus-broker": "system_dbusd_t",
+        "systemd-journald": "syslogd_t",
+        "systemd-logind": "systemd_logind_t",
+        "systemd-udevd": "udev_t",
+        "systemd-networkd": "systemd_networkd_t",
+        "systemd-resolved": "systemd_resolved_t",
+        "nscd": "nscd_t",
+        "auditd": "auditd_t",
+    }
+
+    def domains():
+        for unit, domain in expected.items():
+            wait_unit_context(unit, domain)
+        assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
+
+    with subtest("enforcing, /etc an overlay of an image that carries the labels"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
+        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        etc_overlay_state(False)
+        # sshd's host key, generated outside /etc (tests/lib.nix)
+        key = "/var/lib/ssh/ssh_host_ed25519_key"
+        assert label(key) == "system_u:object_r:sshd_key_t:s0", label(key)
+        label_audit("/var/lib/ssh")
+
+    with subtest("daemons run in the domains the upstream policy has for them"):
+        domains()
+
+    with subtest("a switch mounts the other generation's image, users and labels included"):
+        gen2 = machine.succeed("readlink -f /run/current-system/specialisation/gen2").strip()
+
+        def in_gen2():
+            machine.succeed("grep -qx gen2 /etc/selinux-lab-gen2", "getent passwd dave")
+            assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("on")
+
+        etc_overlay_switch(False, gen2, in_gen2)
+        # back: userborn does not delete a user, it locks the account
+        entry = machine.succeed("getent shadow dave").strip()
+        assert entry.split(":")[1].startswith("!"), entry
+        domains()
+
+    with subtest("a reboot keeps it so, and has nothing to relabel"):
+        machine.shutdown()
+        boot()
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "relabelling all file systems" not in log, log
+        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        etc_overlay_state(False)
+        domains()
+
+    with subtest("no denials, and nothing without a label"):
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        unlabeled_scan()
+
+
+def nixos_init_checks():
+    """nixos-init in place of NixOS' activation at boot, on the immutable
+    /etc overlay (tests/lib.nix, mkNixosInit): what nixos-init makes, and
+    the store's mount, then everything the immutable overlay's test looks at,
+    a switch and a reboot (another boot through nixos-init) included."""
+    with subtest("nixos-init booted the system: the store without nosuid, its links labelled"):
+        log = machine.succeed("journalctl -b -o cat -u initrd-switch-root.service")
+        assert "Initializing NixOS" in log, log
+        opts = machine.succeed("findmnt -n -o OPTIONS --target /nix/store").strip()
+        assert "nosuid" not in opts.split(","), opts
+        assert label("/bin/sh") == "system_u:object_r:bin_t:s0", label("/bin/sh")
+        assert label("/usr/bin/env") == "system_u:object_r:bin_t:s0", label("/usr/bin/env")
+        label_audit("/bin /usr")
+
+    etc_overlay_immutable_checks()
+
+
 def desktop_checks():
     """A desktop with autologin of alice: GNOME on Wayland with GDM (Fedora
     Workstation) or Plasma 6 on Wayland with SDDM (Fedora KDE); printing to a
@@ -1453,6 +1669,9 @@ SUITES = {
     "gnome": desktop_checks,
     "plasma": desktop_checks,
     "impermanence": impermanence_checks,
+    "etc-overlay": etc_overlay_checks,
+    "etc-overlay-immutable": etc_overlay_immutable_checks,
+    "nixos-init": nixos_init_checks,
 }
 if LAB:
     serve(LAB)

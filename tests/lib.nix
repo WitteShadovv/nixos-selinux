@@ -90,6 +90,10 @@ rec {
               "plasma"
             else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
               "impermanence"
+            else if nodes.machine.system.nixos-init.enable then
+              "nixos-init"
+            else if nodes.machine.system.etc.overlay.enable then
+              (if nodes.machine.system.etc.overlay.mutable then "etc-overlay" else "etc-overlay-immutable")
             else
               ""
           }"
@@ -269,6 +273,103 @@ rec {
             };
           }
         ];
+      }
+    );
+
+  # NixOS' /etc overlay (system.etc.overlay), with userborn (an immutable /etc
+  # needs it or systemd-sysusers, which creates no normal users). The image
+  # holds an entry of each kind whose label depends on it: a link of a type
+  # of its own (/etc/localtime: locale_t), a regular file inlined into the
+  # image (/etc/hostname: hostname_etc_t; NixOS links it), and one whose data
+  # is in the data layer (larger than what is inlined). tests/lab.py:
+  # etc_overlay_state.
+  etcOverlayCommon =
+    { lib, ... }:
+    {
+      system.etc.overlay.enable = true;
+      services.userborn.enable = true;
+      time.timeZone = "UTC";
+      environment.etc = {
+        hostname.mode = "0644";
+        "selinux-lab-big" = {
+          text = lib.strings.replicate 5000 "a";
+          mode = "0644";
+        };
+      };
+    };
+
+  # A mutable overlay: the whole enforcing test on it (tests/lab.py:
+  # etc_overlay_checks). /persist-root (persistentLayout), a bind mount of /,
+  # does not share mounts with / here: it would get an /etc overlay of its
+  # own, and keep it after a switch, which replaces the overlay at /etc only;
+  # two overlays on one upper directory, which overlayfs leaves undefined.
+  mkEtcOverlay =
+    name:
+    mkEnforcing name (
+      { lib, ... }:
+      {
+        imports = [ etcOverlayCommon ];
+        virtualisation.fileSystems."/persist-root".options = lib.mkForce [
+          "bind"
+          "private"
+        ];
+      }
+    );
+
+  # An immutable one, the way NixOS' own tests of it set the rest up: no
+  # mutable users, systemd-resolved (resolvconf writes /etc/resolv.conf).
+  # sshd's host keys cannot be generated in /etc/ssh; elsewhere, they need
+  # its labels (the notes). A second generation to switch to: a new entry,
+  # a policy change and a new user. tests/lab.py: etc_overlay_immutable_checks.
+  mkEtcOverlayImmutable = name: mkLab name etcOverlayImmutable;
+  etcOverlayImmutable =
+    { ... }:
+    {
+      imports = [ etcOverlayCommon ];
+      security.selinux.mode = "enforcing";
+      system.etc.overlay.mutable = false;
+      users.mutableUsers = false;
+      # the test logs in through its own shell
+      users.allowNoPasswordLogin = true;
+      networking.useNetworkd = true;
+      services.resolved.enable = true;
+      services.openssh.hostKeys = [
+        {
+          type = "ed25519";
+          path = "/var/lib/ssh/ssh_host_ed25519_key";
+        }
+      ];
+      security.selinux.pathAliases."/var/lib/ssh" = "/etc/ssh";
+      specialisation.gen2.configuration = {
+        environment.etc."selinux-lab-gen2".text = "gen2\n";
+        security.selinux.booleans.httpd_can_network_connect = true;
+        users.users.dave = {
+          isNormalUser = true;
+          uid = 1003;
+        };
+      };
+    };
+
+  # nixos-init (system.nixos-init) in place of NixOS' activation at boot, on
+  # the immutable overlay (it needs the overlay, and userborn or sysusers).
+  # It refuses boot.postBootCommands, with which lab-vm.nix registers the
+  # image's store paths: a unit does that here. tests/lab.py: nixos_init_checks.
+  mkNixosInit =
+    name:
+    mkLab name (
+      { lib, pkgs, ... }:
+      {
+        imports = [ etcOverlayImmutable ];
+        system.nixos-init.enable = true;
+        boot.postBootCommands = lib.mkForce "";
+        systemd.services.nix-path-registration = {
+          description = "Register the store paths of the test's image";
+          wantedBy = [ "multi-user.target" ];
+          before = [ "nix-daemon.service" ];
+          unitConfig.ConditionPathExists = "/nix-path-registration";
+          serviceConfig.Type = "oneshot";
+          script = "${pkgs.nix}/bin/nix-store --load-db < /nix-path-registration && rm /nix-path-registration";
+        };
       }
     );
 

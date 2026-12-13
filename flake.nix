@@ -261,6 +261,12 @@
           desktop-plasma = tests.mkPlasma "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel
           impermanence = tests.mkImpermanence "impermanence";
+          # NixOS' /etc overlay with userborn: mutable (the enforcing test on
+          # it), and immutable
+          etc-overlay = tests.mkEtcOverlay "etc-overlay";
+          etc-overlay-immutable = tests.mkEtcOverlayImmutable "etc-overlay-immutable";
+          # nixos-init in place of activation at boot, on the immutable overlay
+          nixos-init = tests.mkNixosInit "nixos-init";
           # a live switch from a system without SELinux to one with it
           first-switch = tests.firstSwitch;
         }
