@@ -46,6 +46,42 @@ let
   # login mappings that name a user (not `__default__`, not a `%group`)
   userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
 
+  # The groups a declared user is in, as Nix's `@group` entries and seusers'
+  # `%group` mappings see them.
+  groupsOf =
+    name: user:
+    [ user.group ]
+    ++ user.extraGroups
+    ++ lib.attrNames (lib.filterAttrs (_: g: lib.elem name g.members) config.users.groups);
+  # Whether pam_selinux gives a declared user a confined SELinux user: their
+  # own mapping, else that of a group of theirs (a confined one wins), else
+  # __default__. Only logins: system users run as what their unit says, and
+  # root keeps Nix whatever it is mapped to (nixos-rebuild needs it).
+  confinedLogin =
+    name: user:
+    let
+      byGroup = lib.filter (s: s != null) (map (g: cfg.logins."%${g}" or null) (groupsOf name user));
+      seuser =
+        cfg.logins.${name} or (
+          if byGroup == [ ] then
+            cfg.logins.__default__ or "unconfined_u"
+          else
+            lib.findFirst (s: s != "unconfined_u") "unconfined_u" byGroup
+        );
+    in
+    name != "root" && (cfg.logins ? ${name} || user.isNormalUser) && seuser != "unconfined_u";
+  confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
+  # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
+  admits =
+    entries: name: user:
+    lib.any (
+      e:
+      e == "*"
+      || e == name
+      || (lib.hasPrefix "@" e && lib.elem (lib.removePrefix "@" e) (groupsOf name user))
+    ) entries;
+  nixUserList = key: lib.toList (config.nix.settings.${key} or [ ]);
+
   nixosFc = pkgs.writeText "nixos.fc" ''
     # NixOS specific file contexts. Only upstream types are used.
 
@@ -1008,6 +1044,32 @@ in
       '';
     };
 
+    nixForConfinedLogins = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Whether logins mapped to a confined SELinux user (by
+        {option}`security.selinux.logins`: their own entry, a `%group` of
+        theirs or `__default__`; anything but `unconfined_u`) may use the Nix
+        daemon.
+
+        The daemon and its builds are not confined, so such a user who may
+        use it can have anything run outside their confinement: with `true`,
+        the default, nothing is taken away when SELinux is enabled, but those
+        users are confined only as long as they do not use Nix.
+
+        With `false` the daemon refuses them: {option}`nix.settings.allowed-users`
+        is set to every other user declared in {option}`users.users` (Nix has
+        no way to say "everyone but"), so users that are not declared there
+        (created imperatively, or `DynamicUser=` services) are refused too.
+        Confined users can still run what is in the store; they cannot add,
+        build or fetch store paths. Root and system users keep the daemon. The
+        build fails if another setting lets a confined login in after all
+        (`*`, their name or a group of theirs in `allowed-users` or
+        `trusted-users`, or the `extra-` variants of these).
+      '';
+    };
+
     fhsEquivalents = mkOption {
       type = types.listOf (
         types.submodule {
@@ -1351,6 +1413,28 @@ in
           );
 
         }
+        (lib.mkIf (!cfg.nixForConfinedLogins && config.nix.enable) {
+          # The daemon only knows lists of who may connect, so everyone else
+          # is named. Merged with what other modules add (nix-serve, hydra);
+          # the assertion below catches an entry that lets a confined login in.
+          nix.settings.allowed-users = lib.filter (name: !lib.elem name confinedLogins) (
+            lib.attrNames config.users.users
+          );
+          assertions = map (name: {
+            assertion =
+              let
+                user = config.users.users.${name};
+                lists = map nixUserList [
+                  "allowed-users"
+                  "extra-allowed-users"
+                  "trusted-users"
+                  "extra-trusted-users"
+                ];
+              in
+              !lib.any (list: admits list name user) lists;
+            message = "security.selinux.nixForConfinedLogins = false, but nix.settings lets the confined login ${name} use the Nix daemon after all: `*`, \"${name}\" or a group of theirs is in allowed-users or trusted-users (or their extra- variants).";
+          }) confinedLogins;
+        })
         (lib.mkIf cfg.store.allowSuidMount {
           # NixOS only ever adds the options of boot.nixStoreMountOpts that the
           # store's mount lacks, so leaving nosuid out of that list does not

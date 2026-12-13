@@ -1,6 +1,7 @@
 # NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, NEW_PATH_TYPE (the type a
-# store path is born with) and DESKTOP (run the desktop checks instead, or with
-# "impermanence" those of a tmpfs root) are prepended by tests/lib.nix.
+# store path is born with), CONFINED_NIX (security.selinux.nixForConfinedLogins)
+# and DESKTOP (run the desktop checks instead, or with "impermanence" those of a
+# tmpfs root) are prepended by tests/lib.nix.
 #
 # Two ways to use it:
 #  * as an automated check (default): boot and assert the claims made in the
@@ -488,12 +489,27 @@ def checks():
         ).strip()
         assert bob == "user_u:user_r:user_t:s0", bob
         machine.succeed(f"{SSH} bob@localhost 'ls /nix/store >/dev/null && bash -c true'")
-        # ... including the Nix daemon, which has a domain of its own so that
-        # the policy can say who may talk to it
-        added = machine.succeed(
-            f"{SSH} bob@localhost 'echo bobs-data > f && nix-store --add f'"
-        ).strip()
-        assert label(added) == BORN, label(added)
+        if CONFINED_NIX:
+            # ... including the Nix daemon, which has a domain of its own so
+            # that the policy can say who may talk to it
+            added = machine.succeed(
+                f"{SSH} bob@localhost 'echo bobs-data > f && nix-store --add f'"
+            ).strip()
+            assert label(added) == BORN, label(added)
+        else:
+            # nixForConfinedLogins = false: the daemon refuses the confined
+            # logins (nix.settings.allowed-users; the policy is not involved),
+            # an unconfined one (alice, below) and root still use it
+            for user in ("bob", "carol"):
+                status, out = machine.execute(
+                    f"{SSH} {user}@localhost 'echo data > f && nix-store --add f 2>&1'"
+                )
+                assert status != 0, f"{user} added to the store: {out}"
+                machine.wait_until_succeeds(
+                    "journalctl -b -u nix-daemon -o cat"
+                    f" | grep -q \"user '{user}' is not allowed to connect\"",
+                    timeout=60,
+                )
         wait_unit_context("nix-daemon", "nix_daemon_t")
         # Something ordinary file permissions allow and only the policy forbids:
         # appending to a world-writable file of a system type. (Reading
