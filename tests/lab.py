@@ -1592,6 +1592,16 @@ def desktop_checks():
         )
         machine.succeed(as_alice("bluetoothctl power on"))
 
+    if DESKTOP == "gnome":
+        with subtest("user units a package installs in share/systemd/user are unit files"):
+            # tools/compute-labels.py: fhs_path. Fedora installs them in
+            # /usr/lib/systemd/user, gnome-session's as xdm_unit_file_t, which
+            # GDM's greeter (xdm_t) and a confined login (staff_t) may start;
+            # bin_t they may not, and the session never came up for staff_u.
+            target = machine.succeed("readlink -f /etc/systemd/user/gnome-session@.target").strip()
+            assert "/share/systemd/user/" in target, target
+            assert label(target) == "system_u:object_r:xdm_unit_file_t:s0", label(target)
+
     with subtest("desktop services run in the domains Fedora's policy has for them"):
         domains = {
             "display-manager.service": "xdm_t",
