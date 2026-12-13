@@ -1,9 +1,10 @@
 # NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, NEW_PATH_TYPE (the type a
-# store path is born with), CONFINED_NIX (security.selinux.nixForConfinedLogins)
-# and DESKTOP (run the desktop checks instead, or with "impermanence" those of a
-# tmpfs root, with "etc-overlay" and "etc-overlay-immutable" those of NixOS'
-# /etc overlay, with "nixos-init" those of nixos-init) are prepended by
-# tests/lib.nix.
+# store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
+# (security.selinux.nixForConfinedLogins) and DESKTOP (run the desktop checks
+# instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
+# and "etc-overlay-immutable" those of NixOS' /etc overlay, with "nixos-init"
+# those of nixos-init, with "image" those of an image-based system) are
+# prepended by tests/lib.nix.
 #
 # Two ways to use it:
 #  * as an automated check (default): boot and assert the claims made in the
@@ -32,9 +33,13 @@ SSH = "ssh -n -o StrictHostKeyChecking=no -o BatchMode=yes"
 def prepare_disk():
     os.makedirs(machine.state_dir, exist_ok=True)
     disk = os.path.join(machine.state_dir, os.path.basename(DISK_NAME))
+    # A root file system grows into 10G; an image (mkImage) keeps its size,
+    # which is where its partition table ends. (a table: see SUITES)
+    size = {"image": ""}.get(DESKTOP, "10G")
     if not os.path.exists(disk):
         subprocess.run(
-            [QEMU_IMG, "create", "-f", "qcow2", "-b", ROOT_IMAGE, "-F", "raw", disk, "10G"],
+            [QEMU_IMG, "create", "-f", "qcow2", "-b", ROOT_IMAGE, "-F", "raw", disk]
+            + ([size] if size else []),
             check=True,
         )
 
@@ -382,6 +387,24 @@ def psql_run_program(program):
     return "su - postgres -s /bin/sh -c 'psql -q -v ON_ERROR_STOP=1 -At -f /tmp/stmt.sql'"
 
 
+# The daemons of the test system (tests/test-system.nix, lab-vm.nix; haproxy
+# only with mkEnforcing), and the domains the upstream policy has for them.
+DAEMONS = {
+    "sshd": "sshd_t",
+    "nginx": "httpd_t",
+    "chronyd": "chronyd_t",
+    "cron": "crond_t",
+    "dbus-broker": "system_dbusd_t",
+    "systemd-journald": "syslogd_t",
+    "systemd-logind": "systemd_logind_t",
+    "systemd-udevd": "udev_t",
+    "nscd": "nscd_t",
+    "auditd": "auditd_t",
+    # started through /run/haproxy/haproxy, a symlink into the store
+    "haproxy": "haproxy_t",
+}
+
+
 def checks():
     with subtest("enforcing, and PID 1 left kernel_t"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -400,20 +423,7 @@ def checks():
         assert ":init_t:" in out, out
 
     with subtest("daemons run in the domains the upstream policy has for them"):
-        expected = {
-            "sshd": "sshd_t",
-            "nginx": "httpd_t",
-            "chronyd": "chronyd_t",
-            "cron": "crond_t",
-            "dbus-broker": "system_dbusd_t",
-            "systemd-journald": "syslogd_t",
-            "systemd-logind": "systemd_logind_t",
-            "systemd-udevd": "udev_t",
-            "nscd": "nscd_t",
-            "auditd": "auditd_t",
-            # started through /run/haproxy/haproxy, a symlink into the store
-            "haproxy": "haproxy_t",
-        }
+        expected = DAEMONS
         for unit, domain in expected.items():
             ctx = unit_context(unit)
             assert f":{domain}:" in ctx, f"{unit} runs as {ctx}, expected {domain}"
@@ -1668,6 +1678,191 @@ def desktop_checks():
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
 
+# Every entry of a store image, against the label the labeller would give it
+# on a running system: the manifest's (the system's init, a copy of systemd's
+# program, gets systemd's; an empty file keeps the default), the store
+# default for everything else, and for /nix/store itself the type new store
+# paths are born with.
+STORE_SCAN = r"""
+import os, stat, sys
+manifest_path, toplevel, systemd, default, born = sys.argv[1:6]
+manifest = {}
+with open(manifest_path, encoding="utf-8", errors="surrogateescape") as f:
+    for line in f:
+        line = line.rstrip("\n")
+        if line and not line.startswith("#"):
+            ctx, p = line.split("\t", 1)
+            manifest[p] = ctx
+if systemd in manifest:
+    manifest[toplevel + "/init"] = manifest[systemd]
+
+def label(p):
+    try:
+        ctx = os.getxattr(p, "security.selinux", follow_symlinks=False)
+    except OSError as e:
+        return "<" + e.strerror + ">"
+    return ctx.rstrip(b"\0").decode()
+
+wrong, entries, special = [], 0, 0
+
+def check(p, want):
+    global entries
+    entries += 1
+    got = label(p)
+    if got != want:
+        wrong.append((p, got, want))
+
+check("/nix/store", born)
+stack = [os.path.join("/nix/store", e) for e in os.listdir("/nix/store")]
+while stack:
+    p = stack.pop()
+    st = os.lstat(p)
+    want = manifest.get(p)
+    if want is None or (stat.S_ISREG(st.st_mode) and st.st_size == 0):
+        want = default
+    else:
+        special += 1
+    check(p, want)
+    if stat.S_ISDIR(st.st_mode):
+        stack.extend(os.path.join(p, e) for e in os.listdir(p))
+for p, got, want in wrong[:30]:
+    print("WRONG", repr(p), got, "expected", want)
+print(f"scanned {entries} store entries, {special} labelled by the manifest, {len(wrong)} wrong")
+"""
+
+
+def store_scan():
+    machine.succeed(f"cat > /tmp/store-scan.py <<'EOS'\n{STORE_SCAN}EOS")
+    systemd = machine.succeed("readlink -f /run/current-system/systemd").strip()
+    toplevel = machine.succeed("readlink -f /run/current-system").strip()
+    out = machine.succeed(
+        f"{vm_python()}/bin/python3 -I /tmp/store-scan.py"
+        f" {toplevel}/selinux/labels/manifest.tsv {toplevel} {systemd}/lib/systemd/systemd"
+        f" system_u:object_r:{STORE_TYPE}:s0 {BORN}"
+    )
+    machine.succeed("rm /tmp/store-scan.py")
+    print(out)
+    assert "WRONG" not in out and " 0 wrong" in out, out
+
+
+def image_checks():
+    """An image-based system (tests/lib.nix, mkImage and mkImageVerity): the
+    store is an erofs image that got its labels when it was built, and
+    nothing labels it while the system runs."""
+    verity = (
+        machine.succeed("df --output=source /nix/store | tail -n1").strip() == "/dev/mapper/usr"
+    )
+    expected = {
+        unit: domain
+        for unit, domain in DAEMONS.items()
+        if machine.succeed(f"systemctl show -p LoadState --value {unit}").strip() == "loaded"
+    }
+
+    def store_untouched():
+        """Nothing tried to label the store this boot, and the image had labels."""
+        log = machine.succeed("journalctl -b -o cat")
+        for line in (
+            "label the Nix store",
+            "selinux-apply-labels",
+            "the store image carries no labels",
+        ):
+            assert line not in log, f"{line!r} in this boot's journal"
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "Read-only file system" not in log, log
+        relabel_failures()
+
+    def running():
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
+        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        for unit, domain in expected.items():
+            wait_unit_context(unit, domain)
+        assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
+        sshd = machine.succeed("readlink -f /run/current-system/sw/bin/sshd").strip()
+        assert label(sshd) == "system_u:object_r:sshd_exec_t:s0", label(sshd)
+        init = label("/run/current-system/init")
+        assert init == "system_u:object_r:init_exec_t:s0", init
+        store_untouched()
+
+    with subtest("enforcing, from a read-only erofs store that nothing labels"):
+        # the store's mounts, the top one (NixOS' own options on it) last
+        mounts = machine.succeed("findmnt -no FSTYPE,OPTIONS --target /nix/store").splitlines()
+        fstype, opts = mounts[-1].split()
+        flags = opts.split(",")
+        assert fstype == "erofs" and "ro" in flags and "nosuid" not in flags, mounts
+        if verity:
+            # the device-mapper target systemd-veritysetup set up for usrhash=
+            machine.succeed("grep -q '^CRYPT-VERITY-' /sys/block/dm-*/dm/uuid")
+        running()
+        # the store's labeller is not even installed, nor run by the optimiser
+        machine.fail("test -e /run/current-system/sw/bin/selinux-relabel-store")
+        machine.fail("systemctl cat nix-optimise.service 2>/dev/null | grep -q relabel-store")
+        # the empty root of the image was labelled by the one-off relabel; a
+        # tmpfs root (verity) is relabelled on every boot, with nothing to
+        # persist and nothing to warn of
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        print(log)
+        assert "relabelling all file systems" in log and "is on a tmpfs" not in log, log
+
+    with subtest("the store carries the labels of the manifest, from the image's build"):
+        coreutils = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
+        assert label(coreutils) == f"system_u:object_r:{STORE_TYPE}:s0", label(coreutils)
+        assert label("/nix/store") == BORN, label("/nix/store")
+        store_scan()
+
+    with subtest("outside the store, everything carries the label the file contexts give it"):
+        # The verity store's /usr is the image: its root is /usr, its nix and
+        # nix/store are looked up as /nix and /nix/store (the alias /usr/nix =
+        # /nix). Not walked: below that is the store, scanned above.
+        if verity:
+            label_audit("/bin /etc /var /run /root /home /nix/var")
+            out = machine.succeed("restorecon -n -v /usr /usr/nix /usr/nix/store /nix /nix/store")
+            assert label("/usr") == "system_u:object_r:usr_t:s0", label("/usr")
+        else:
+            label_audit("/bin /usr /etc /var /run /root /home /nix/var")
+            out = machine.succeed("restorecon -n -v /nix /nix/store")
+        assert out.strip() == "", out
+        unlabeled_scan()
+
+    with subtest("logins get the context the policy maps the user to"):
+        machine.succeed(
+            "mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519"
+            " && for u in alice bob; do mkdir -p /home/$u/.ssh"
+            " && cp /root/.ssh/id_ed25519.pub /home/$u/.ssh/authorized_keys"
+            " && chown -R $u:users /home/$u/.ssh && chmod 700 /home/$u/.ssh; done"
+        )
+        alice = machine.succeed(f"{SSH} alice@localhost \"tr -d '\\0' < /proc/self/attr/current\"")
+        assert alice.strip() == "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023", alice
+        bob = machine.succeed(f"{SSH} bob@localhost \"tr -d '\\0' < /proc/self/attr/current\"")
+        assert bob.strip() == "user_u:user_r:user_t:s0", bob
+        machine.succeed(f"{SSH} bob@localhost 'ls /nix/store >/dev/null && bash -c true'")
+
+    with subtest("services run in the domains the build predicted (selinux-audit)"):
+        status, out = machine.execute("selinux-audit")
+        print(out)
+        assert status == 0 and "MISMATCH" not in out, out
+
+    with subtest("what timers start runs, and is denied nothing"):
+        exercise_timers()
+
+    with subtest("no denials, no failed units"):
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+    with subtest("the next boot: nothing to label in the store, nothing denied"):
+        machine.shutdown()
+        boot()
+        running()
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        print(log)
+        # a tmpfs root (verity) is relabelled on every boot: it is new
+        assert verity or "relabelling all file systems" not in log, log
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+
 prepare_disk()
 boot()
 
@@ -1680,6 +1875,7 @@ SUITES = {
     "etc-overlay": etc_overlay_checks,
     "etc-overlay-immutable": etc_overlay_immutable_checks,
     "nixos-init": nixos_init_checks,
+    "image": image_checks,
 }
 if LAB:
     serve(LAB)

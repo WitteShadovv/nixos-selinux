@@ -69,16 +69,18 @@ rec {
       testScript =
         { nodes, ... }:
         let
-          image = mkRootImage nodes.machine.system.build.toplevel;
+          inherit (nodes.machine.security.selinux) store;
+          # an image-based system boots the image it builds (mkImage)
+          image =
+            if store.readOnlyImage then
+              "${nodes.machine.system.build.image}/${nodes.machine.image.filePath}"
+            else
+              mkRootImage nodes.machine.system.build.toplevel;
         in
         ''
           ROOT_IMAGE = "${image}"
-          NEW_PATH_TYPE = "${
-            if nodes.machine.security.selinux.store.trust == "system" then
-              "nix_store_t"
-            else
-              nodes.machine.security.selinux.store.defaultType
-          }"
+          NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else store.defaultType}"
+          STORE_TYPE = "${store.defaultType}"
           # security.selinux.nixForConfinedLogins
           CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
           QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
@@ -88,6 +90,8 @@ rec {
               "gnome"
             else if nodes.machine.services.desktopManager.plasma6.enable then
               "plasma"
+            else if store.readOnlyImage then
+              "image"
             else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
               "impermanence"
             else if nodes.machine.system.nixos-init.enable then
@@ -194,6 +198,115 @@ rec {
               "/var/lib/later"
               "/run/later"
             ];
+      }
+    );
+
+  # An image-based system, built by nixpkgs' image.repart as in its
+  # appliance-repart-image test: an ESP with systemd-boot and the UKI, the
+  # store an erofs partition of its own, labelled while the image is built,
+  # and an empty ext4 root that the first boot fills. Nothing writes to the
+  # store. tests/lab.py: image_checks.
+  mkImage =
+    name:
+    mkLab name (
+      { config, lib, ... }:
+      let
+        efiArch = config.nixpkgs.hostPlatform.efiArch;
+      in
+      {
+        imports = [ "${nixpkgs}/nixos/modules/image/repart.nix" ];
+        security.selinux.mode = "enforcing";
+        virtualisation = {
+          directBoot.enable = false;
+          useEFIBoot = true;
+          # the VM's own root and store, not the test framework's
+          fileSystems = lib.mkVMOverride { };
+        };
+        boot.loader.grub.enable = false;
+        fileSystems = {
+          "/" = {
+            device = "/dev/disk/by-partlabel/root";
+            fsType = "ext4";
+          };
+          "/nix/store" = {
+            device = "/dev/disk/by-partlabel/nix-store";
+            fsType = "erofs";
+          };
+        };
+        image.repart = {
+          enable = true;
+          name = "selinux-image";
+          partitions = {
+            "10-esp" = {
+              contents = {
+                "/EFI/BOOT/BOOT${lib.toUpper efiArch}.EFI".source =
+                  "${config.systemd.package}/lib/systemd/boot/efi/systemd-boot${efiArch}.efi";
+                "/EFI/Linux/${config.system.boot.loader.ukiFile}".source =
+                  "${config.system.build.uki}/${config.system.boot.loader.ukiFile}";
+              };
+              repartConfig = {
+                Type = "esp";
+                Format = "vfat";
+                SizeMinBytes = "96M";
+              };
+            };
+            "20-store" = {
+              storePaths = [ config.system.build.toplevel ];
+              nixStorePrefix = "/";
+              repartConfig = {
+                Type = "linux-generic";
+                Format = "erofs";
+                Label = "nix-store";
+                Minimize = "best";
+              };
+            };
+            "30-root".repartConfig = {
+              Type = "root";
+              Format = "ext4";
+              Label = "root";
+              SizeMinBytes = "1G";
+            };
+          };
+        };
+      }
+    );
+
+  # The same with the store as nixpkgs' verityStore makes it (its
+  # appliance-repart-image-verity-store test): an erofs /usr partition under
+  # dm-verity, its nix/store bind mounted to /nix/store, a tmpfs root, and the
+  # UKI booted directly, with the verity root hash on its command line.
+  mkImageVerity =
+    name:
+    mkLab name (
+      { config, lib, ... }:
+      {
+        imports = [ "${nixpkgs}/nixos/modules/image/repart.nix" ];
+        security.selinux.mode = "enforcing";
+        virtualisation = {
+          directBoot.enable = false;
+          useEFIBoot = true;
+          fileSystems = lib.mkVMOverride { };
+        };
+        boot.loader.grub.enable = false;
+        fileSystems."/" = {
+          fsType = "tmpfs";
+          options = [ "mode=0755" ];
+        };
+        image.repart = {
+          enable = true;
+          name = "selinux-verity-image";
+          verityStore = {
+            enable = true;
+            ukiPath = "/EFI/BOOT/BOOT${lib.toUpper config.nixpkgs.hostPlatform.efiArch}.EFI";
+          };
+          partitions.${config.image.repart.verityStore.partitionIds.esp}.repartConfig = {
+            Type = "esp";
+            Format = "vfat";
+            SizeMinBytes = "96M";
+          };
+        };
+        # /usr is read-only: no /usr/bin/env (as nixpkgs' test)
+        system.activationScripts.usrbinenv = lib.mkForce "";
       }
     );
 
