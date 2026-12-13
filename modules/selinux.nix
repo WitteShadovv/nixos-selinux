@@ -929,24 +929,26 @@ let
   pamPackage = config.security.pam.package;
 
   # The system being booted, for the initrd's units: initrd-find-nixos-closure
-  # links it as /nixos-closure. nixos-init has no such unit; this then finds
-  # it the way nixos-init does, as the directory of the last init= of the
-  # kernel command line, its links resolved inside /sysroot. Sets $closure
-  # (empty: none).
-  findClosure = ''
-    if [ -L /nixos-closure ]; then
-      closure="$(realpath /nixos-closure)"
+  # links it as /nixos-closure. nixos-init has no such unit; with it, this
+  # finds the system the way nixos-init does, as the directory of the last
+  # init= of the kernel command line, its links resolved inside /sysroot.
+  # Sets $closure (empty: none).
+  findClosure =
+    if config.system.nixos-init.enable then
+      ''
+        init=
+        for o in $(< /proc/cmdline); do
+          case $o in
+            init=*) init=''${o#init=} ;;
+          esac
+        done
+        closure=$(${config.system.nixos-init.package}/bin/resolve-in-root /sysroot "$init") || closure=
+        closure=''${closure%/*}
+      ''
     else
-      init=
-      for o in $(< /proc/cmdline); do
-        case $o in
-          init=*) init=''${o#init=} ;;
-        esac
-      done
-      closure=$(${config.system.nixos-init.package}/bin/resolve-in-root /sysroot "$init") || closure=
-      closure=''${closure%/*}
-    fi
-  '';
+      ''
+        closure="$(realpath /nixos-closure)"
+      '';
 
   # --- the /etc overlay (system.etc.overlay) --------------------------------
 
