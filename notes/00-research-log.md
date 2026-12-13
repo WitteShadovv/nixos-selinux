@@ -2063,3 +2063,32 @@ SELinux, and their `id -Z` refuses to run.)
 `staff_u` may also take `unconfined_r` (`seinfo -u staff_u`: `staff_r sysadm_r
 system_r unconfined_r`), so what only works unconfined is `sudo -r unconfined_r -t
 unconfined_t <command>` (tested in `desktop-staff`).
+
+## 39. Enforcing mode cheap to keep: no full relabel between generations (2026-12-13)
+
+The owner asked that enforcing mode be cheap to keep: labels that survive generations, so
+that no one faces the 18-minute relabel again, and a test that fails on any denial. Their
+18 minutes were the first boot with SELinux, which labels every file once, whatever
+anyone does; the walk of a laptop's home on LUKS dominates it (relabel.py: 825 s in one
+run, 432 s split into 12 since 2026-12-11).
+
+**What survives already** (design 3.4, 3.6): a switch, a boot of another generation
+with SELinux, or a rollback labels the store paths new to it from that generation's
+manifest and relabels only what a change of the file contexts touches (`--since`). A
+full pass happens on the first boot with SELinux, on `/.autorelabel`, and after a boot
+without SELinux (a generation from before it, or `selinux=0`), because nothing records
+what such a boot wrote. A cheaper catch-up after such a boot (only what changed since,
+by ctime) was considered and not built: it would have to walk every file to find what
+changed, and the walk is the cost.
+
+**What changed.** The VM test `enforcing` boots an older generation after a newer one
+was active, and now also asserts that this boot does no full pass (`relabelling all
+file systems` absent from `selinux-relabel`'s journal). The README states the rule
+where it describes going back.
+
+**A test that fails on any denial** existed: every VM test that boots with SELinux
+compares the audit log with a reviewed list of known denials (`tests/lab.py`: `KNOWN`,
+each entry with its reason) and fails on anything else; Home Manager's activation may
+cause none at all. CI runs six of them, on both nixpkgs, for every pull request and for
+the weekly policy update; the others, `desktop-staff` (§38) among them, wait for a
+change of the workflow.

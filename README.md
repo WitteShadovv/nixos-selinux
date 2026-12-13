@@ -100,6 +100,10 @@ with printing and Bluetooth). On aarch64 CI only builds: GitHub's arm runners ha
 aarch64 was installed on a cloud machine instead (Hetzner) and deployed to with deploy-rs
 and colmena. auditd is switched on, as on Fedora.
 
+Generations that have SELinux share their labels: switching between them, or booting an
+older one, labels the store paths that are new to it and relabels only what a change of
+the file contexts touches (below), never everything (VM test `enforcing`).
+
 To go back, boot an older generation. The next boot with SELinux relabels everything if
 a boot in between ran without it: a generation with this module marks that itself, and
 for one from before SELinux was turned on the journal's record of that boot tells (with
