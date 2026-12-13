@@ -79,6 +79,8 @@ rec {
             else
               nodes.machine.security.selinux.store.defaultType
           }"
+          # security.selinux.nixForConfinedLogins
+          CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
           QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
           DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
           DESKTOP = "${

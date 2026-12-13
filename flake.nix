@@ -196,9 +196,51 @@
                 !(builtins.tryEval
                   ((minimal system).extendModules { modules = [ extra ]; }).config.system.build.toplevel.drvPath
                 ).success;
+              # nixForConfinedLogins = false: bob by his own mapping, dave by
+              # his group's; alice and root are not confined
+              confined =
+                extra:
+                ((minimal system).extendModules {
+                  modules = [
+                    {
+                      users.users = {
+                        alice = {
+                          isNormalUser = true;
+                          uid = 1000;
+                        };
+                        bob = {
+                          isNormalUser = true;
+                          uid = 1001;
+                          extraGroups = [ "wheel" ];
+                        };
+                        dave = {
+                          isNormalUser = true;
+                          uid = 1003;
+                          extraGroups = [ "builders" ];
+                        };
+                      };
+                      users.groups.builders = { };
+                      security.selinux.logins = {
+                        bob = "user_u";
+                        "%builders" = "staff_u";
+                      };
+                      security.selinux.nixForConfinedLogins = false;
+                    }
+                    extra
+                  ];
+                }).config;
+              allowed = (confined { }).nix.settings.allowed-users;
+              lets = extra: !(builtins.tryEval (confined extra).system.build.toplevel.drvPath).success;
             in
             assert fails { security.apparmor.enable = true; };
             assert fails { security.selinux.type = "mls"; };
+            assert lib.elem "alice" allowed && lib.elem "root" allowed;
+            assert !(lib.elem "bob" allowed) && !(lib.elem "dave" allowed);
+            assert !(lets { });
+            # another setting letting a confined login in after all
+            assert lets { nix.settings.allowed-users = [ "*" ]; };
+            assert lets { nix.settings.trusted-users = [ "@wheel" ]; };
+            assert lets { nix.settings.extra-allowed-users = [ "dave" ]; };
             pkgs.runCommand "selinux-assertions" { } "touch $out";
           # Boot enforcing and check what the notes claim (tests/lab.py):
           # daemons in their domains, confined users, switch and rollback,
@@ -206,8 +248,11 @@
           enforcing = tests.mkEnforcing "enforcing" { };
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
+          # the stricter settings: two tiers of store trust, and no Nix for
+          # logins mapped to confined SELinux users
           enforcing-system-trust = tests.mkEnforcing "enforcing-system-trust" {
             security.selinux.store.trust = "system";
+            security.selinux.nixForConfinedLogins = false;
           };
           # GNOME on Wayland, GDM autologin: session, apps and desktop services
           # in their domains, no denials across a reboot.
