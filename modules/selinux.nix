@@ -58,23 +58,26 @@ let
     [ user.group ]
     ++ user.extraGroups
     ++ lib.attrNames (lib.filterAttrs (_: g: lib.elem name g.members) config.users.groups);
-  # Whether pam_selinux gives a declared user a confined SELinux user: their
-  # own mapping, else that of a group of theirs (a confined one wins), else
-  # __default__. Only logins: system users run as what their unit says, and
-  # root keeps Nix whatever it is mapped to (nixos-rebuild needs it).
-  confinedLogin =
+  # The SELinux user pam_selinux gives a declared user: their own mapping, else
+  # that of a group of theirs (a confined one wins), else __default__.
+  seuserOf =
     name: user:
     let
       byGroup = lib.filter (s: s != null) (map (g: cfg.logins."%${g}" or null) (groupsOf name user));
-      seuser =
-        cfg.logins.${name} or (
-          if byGroup == [ ] then
-            cfg.logins.__default__ or "unconfined_u"
-          else
-            lib.findFirst (s: s != "unconfined_u") "unconfined_u" byGroup
-        );
     in
-    name != "root" && (cfg.logins ? ${name} || user.isNormalUser) && seuser != "unconfined_u";
+    cfg.logins.${name} or (
+      if byGroup == [ ] then
+        cfg.logins.__default__ or "unconfined_u"
+      else
+        lib.findFirst (s: s != "unconfined_u") "unconfined_u" byGroup
+    );
+  # Whether that is a confined one. Only logins: system users run as what their
+  # unit says, and root keeps Nix whatever it is mapped to (nixos-rebuild needs it).
+  confinedLogin =
+    name: user:
+    name != "root"
+    && (cfg.logins ? ${name} || user.isNormalUser)
+    && seuserOf name user != "unconfined_u";
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
   # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
   admits =
@@ -535,10 +538,7 @@ let
   # entered that daemon's *system* domain: Home Manager's activation
   # (home-manager-<user>.service) starts a session bus with dbus-run-session,
   # which became system_dbusd_t, could neither read the user's home nor start
-  # the user's services, and timed out. In the generic service domain, as
-  # Fedora runs any unit whose program has no policy, what it starts keeps its
-  # domain (the policy's few transitions out of it are for programs that do the
-  # same for everyone: passwd, chronyc, the container runtime).
+  # the user's services, and timed out.
   loginUserUnits = lib.attrNames (
     lib.filterAttrs (
       _: svc:
@@ -547,6 +547,51 @@ let
     ) config.systemd.services
   );
   scriptsAsPrograms = programScripts ++ loginUserUnits;
+
+  # Of those, the units that run nothing but scripts written for them (NixOS'
+  # `script =` and friends, or a script of its own in the store, such as Home
+  # Manager's hm-setup-env) run as that login does when systemd starts it, the
+  # way `systemd --user` does: a PAM session with pam_selinux alone, which takes
+  # the context from the policy (contexts/users/<SELinux user>: unconfined_t,
+  # staff_t, user_t). What they start then gets the user's domains
+  # (unconfined_dbusd_t, staff_dbusd_t for a session bus).
+  # A unit that runs a program keeps the domain the policy gives the program,
+  # unconfined_service_t if none, as on Fedora: a login's domain may not enter a
+  # daemon's program, so forcing it would make the program fail to start.
+  # Units that choose a PAM service or a context themselves are left alone.
+  loginContextUnits = lib.filter (
+    name:
+    let
+      svc = config.systemd.services.${name};
+      sc = svc.serviceConfig;
+      scripts = map toString (svc.jobScripts or [ ]);
+      commands = lib.filter (c: c != "") (
+        lib.concatMap (k: map toString (lib.toList (sc.${k} or [ ]))) [
+          "ExecCondition"
+          "ExecStartPre"
+          "ExecStart"
+          "ExecStartPost"
+          "ExecReload"
+          "ExecStop"
+          "ExecStopPost"
+        ]
+      );
+      isScript =
+        cmd:
+        let
+          # systemd's prefixes, then the program; "+" and "!" run a command with
+          # other credentials, not as the login
+          m = builtins.match " *([-@:|+!]*)([^ ]+).*" (builtins.replaceStrings [ "\n" "\t" ] [ " " " " ] cmd);
+          prefix = lib.elemAt m 0;
+          program = lib.elemAt m 1;
+        in
+        m != null
+        && !(lib.hasInfix "+" prefix || lib.hasInfix "!" prefix)
+        && (lib.elem program scripts || builtins.match "${builtins.storeDir}/[^/]+" program != null);
+    in
+    !(sc ? PAMName) && !(sc ? SELinuxContext) && commands != [ ] && lib.all isScript commands
+  ) loginUserUnits;
+  loginUnitPam = "selinux-login-unit";
 
   # "NixOS already knows the FHS name" equivalences, as a list of
   # { path = <store path or path below one>; fhs = <what it is on an FHS system>; }
@@ -711,6 +756,16 @@ let
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           ${lib.concatMapStringsSep " " (u: "--ignore ${lib.escapeShellArg u}") cfg.checks.ignoreUnits} \
+          --user-contexts ${policyRoot}/contexts/users \
+          ${
+            lib.concatMapStringsSep " " (
+              name:
+              let
+                user = toString config.systemd.services.${name}.serviceConfig.User;
+              in
+              "--login-unit ${lib.escapeShellArg "${name}.service=${seuserOf user config.users.users.${user}}"}"
+            ) loginContextUnits
+          } \
           --report $out/report.txt --json $out/report.json
         # UNCONFINED and DENIED are what the check is for; UNRESOLVED (a unit
         # naming a program that does not exist) cannot start at all.
@@ -2313,7 +2368,29 @@ in
                 "open"
                 "env_params"
               ];
+              # For systemd (PAMName=), in the units of login users that run nothing
+              # but their own scripts (loginContextUnits): the context the login
+              # gets, and nothing else of a session (no pam_env, no loginuid, no
+              # logind session). Account and credentials as they are: the unit ran
+              # as that user before as well. Nothing authenticates through it.
+              ${loginUnitPam}.text = ''
+                account required ${pamPackage}/lib/security/pam_permit.so
+                auth required ${pamPackage}/lib/security/pam_deny.so
+                password required ${pamPackage}/lib/security/pam_deny.so
+                session required ${pamPackage}/lib/security/pam_selinux.so close
+                session required ${pamPackage}/lib/security/pam_selinux.so nottys open
+              '';
             };
+
+          # Their drop-ins (a package's: these units are chosen by reading
+          # systemd.services, which can therefore not be where they are set).
+          systemd.packages = map (
+            name:
+            pkgs.writeTextDir "etc/systemd/system/${name}.service.d/selinux-login.conf" ''
+              [Service]
+              PAMName=${loginUnitPam}
+            ''
+          ) loginContextUnits;
 
           # Label the store before activation runs and long before the real root's
           # systemd loads the policy. Uses only programs from the closure being booted,
