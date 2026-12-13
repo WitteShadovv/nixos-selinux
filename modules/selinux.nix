@@ -1572,6 +1572,35 @@ in
         (lib.mkIf config.services.haproxy.enable {
           security.selinux.fileAliases."/run/haproxy" = "/run";
         })
+        # userborn writes the password files as a program of its own, without
+        # SELinux: every run puts new files in place (renamed over the old
+        # ones), which get their directory's type (etc_t, var_lib_t), not
+        # passwd_file_t or shadow_t. Labelled right after it, before its own
+        # read-only bind mounts over them (users.mutableUsers = false).
+        (lib.mkIf (config.services.userborn.enable && !config.services.userborn.static) (
+          let
+            location = config.services.userborn.passwordFilesLocation;
+            files = [
+              "passwd"
+              "group"
+              "shadow"
+              "subuid"
+              "subgid"
+            ];
+          in
+          {
+            systemd.services.userborn.serviceConfig.ExecStartPost = lib.mkBefore [
+              "-+${pkgs.policycoreutils}/bin/restorecon -i ${
+                lib.concatMapStringsSep " " (f: "${location}/${f}") files
+              }"
+            ];
+            # Kept elsewhere (an immutable /etc: /var/lib/nixos), with links or
+            # bind mounts to them in /etc: they are what upstream has in /etc.
+            security.selinux.fileAliases = lib.mkIf (location != "/etc") (
+              lib.listToAttrs (map (f: lib.nameValuePair "${location}/${f}" "/etc/${f}") files)
+            );
+          }
+        ))
         {
 
           # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
