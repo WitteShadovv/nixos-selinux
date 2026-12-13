@@ -264,6 +264,51 @@ let
       delete_fifo_files_pattern(init_t, tmpfile, tmpfile)
       delete_sock_files_pattern(init_t, tmpfile, tmpfile)
     ''
+    + ''
+
+      ########################################
+      # A login's session buses (<role>_dbusd_t). Fedora's session bus is
+      # dbus-broker, which has the login's service manager start what it
+      # activates, without a transition; NixOS' default is dbus-broker too.
+      #
+      # A dbus-daemon starts services itself, in the login's domain: the one
+      # dbus-run-session starts (Home Manager starts one when the login has
+      # none, as at boot). Without noatsecure that entry is a secure exec
+      # (AT_SECURE), in which GLib ignores DBUS_SESSION_BUS_ADDRESS: the service
+      # cannot reach the bus that started it. The bus is the login's own (the
+      # login starts it and hands it its environment), so a secure exec
+      # protects the login from nothing. Unconfined logins have this already
+      # (unconfined_domain_type).
+      ${lib.concatMapStrings
+        (role: ''
+          optional_policy(`
+          	gen_require(`
+          		type ${role}_t, ${role}_dbusd_t;
+          	')
+          	allow ${role}_dbusd_t ${role}_t:process noatsecure;
+          ')
+        '')
+        [
+          "user"
+          "staff"
+          "sysadm"
+          "xguest"
+        ]
+      }
+      # NixOS puts ~/.nix-profile/share in XDG_DATA_DIRS, where a session bus
+      # looks for services. The link is user_home_t: a session bus may follow
+      # the links of the XDG directories (gnome_home_type: ~/.local, ~/.config)
+      # and may manage user_home_t directories, but may not read this link.
+      # Nix replaces the link through a temporary name, so no label by name
+      # would hold.
+      optional_policy(`
+      	gen_require(`
+      		attribute session_bus_type;
+      		type user_home_t;
+      	')
+      	allow session_bus_type user_home_t:lnk_file read_lnk_file_perms;
+      ')
+    ''
     + lib.optionalString nixDomain ''
 
       ########################################
