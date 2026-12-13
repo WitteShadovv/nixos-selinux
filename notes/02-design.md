@@ -328,6 +328,11 @@ allow domain bin_t:dir watch;
 allow systemd_tmpfiles_t self:capability linux_immutable;
 # NixOS sets PrivateTmp= on far more units; systemd removes the private /tmp at stop
 delete_dirs_pattern(init_t, tmpfile, tmpfile)        # and files, links, fifos, sockets
+# a login's own bus (dbus-run-session; Fedora's dbus-broker has systemd start services)
+# starts services in the login's domain; in a secure exec GLib ignores the bus address
+allow staff_dbusd_t staff_t:process noatsecure;      # and user, sysadm, xguest
+# NixOS puts ~/.nix-profile/share in XDG_DATA_DIRS; the link is user_home_t
+allow session_bus_type user_home_t:lnk_file read_lnk_file_perms;
 # nixpkgs' SQLite syncs directories (Red Hat's does not); pam_lastlog2 uses SQLite
 allow login_pgm lastlog_t:dir read;
 # NixOS' auditd unit lets systemd create /var/log/audit        (from the auditd module)
@@ -658,6 +663,13 @@ capabilities remain ignored. The domains reachable are exactly those the policy 
 lets that process reach without NNP. Login users' domains are left out, so what a
 sandboxed application starts stays in its domain. `"init"` would close it for services
 too, at the cost of helpers below hardened units staying in the parent's domain.
+
+**A login's session buses.** A confined login's bus starts services in the login's
+domain, with this add-on without a secure exec (`noatsecure`, 3.7). The bus is the
+login's own (the login starts it and hands it its environment), and whoever controlled
+the bus would already choose the program it starts and its arguments; the environment
+adds nothing. Session buses may also read `user_home_t` links, a part of what they may
+already do with `user_home_t` directories (add, rename and remove entries).
 
 **A suid-capable store.** With `sandbox = false` a build writes its output in the store
 while it runs, as its build user, and could make it setuid to that user meanwhile; Nix
