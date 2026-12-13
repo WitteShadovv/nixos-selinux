@@ -388,11 +388,15 @@ def checks():
             "systemd-udevd": "udev_t",
             "nscd": "nscd_t",
             "auditd": "auditd_t",
+            # started through /run/haproxy/haproxy, a symlink into the store
+            "haproxy": "haproxy_t",
         }
         for unit, domain in expected.items():
             ctx = unit_context(unit)
             assert f":{domain}:" in ctx, f"{unit} runs as {ctx}, expected {domain}"
         assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
+        # haproxy_t binds an http_port_t and connects to nginx's
+        assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1:81/")
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
