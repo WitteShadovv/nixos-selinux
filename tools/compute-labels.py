@@ -98,10 +98,10 @@ class Equivalences:
     module system. Keys may be a store path or any path below one; the longest
     matching key wins.
 
-    A statement is about content. If the path it names is a symbolic link (a
-    package whose bin/ is assembled from links into its components, an /etc
-    entry pointing into a package), it also holds for what the link resolves
-    to."""
+    A statement is about content. If the path it names is, or goes through, a
+    symbolic link (a package whose bin/ is assembled from links into its
+    components, nixpkgs' sbin -> bin, an /etc entry pointing into a package), it
+    also holds for what the link resolves to."""
 
     def __init__(self, mapping):
         self.by_top = collections.defaultdict(list)
@@ -113,10 +113,9 @@ class Equivalences:
                 continue
             fhs = fhs.rstrip("/") or "/"
             self.by_top[top_of(key)].append((key, fhs))
-            if os.path.islink(key):
-                real = os.path.realpath(key)
-                if real != key and real.startswith(STORE + "/") and os.path.lexists(real):
-                    self.by_top[top_of(real)].append((real, fhs))
+            real = os.path.realpath(key)
+            if real != key and real.startswith(STORE + "/") and os.path.lexists(real):
+                self.by_top[top_of(real)].append((real, fhs))
         for lst in self.by_top.values():
             lst.sort(key=lambda kv: -len(kv[0]))
 
