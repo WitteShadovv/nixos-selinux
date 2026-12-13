@@ -1538,7 +1538,9 @@ same dbus-run-session and jaq calls):
   is denied"). Keeping the module's init-script rule but exempting units with a
   non-root `User=` was considered and not done: such a script would then run as
   `unconfined_service_t`, and daemons it starts would no longer enter their domains;
-  exempting Home Manager by unit name is per-application configuration.
+  exempting Home Manager by unit name is per-application configuration. **Revised on
+  2026-12-13 (§36)**: the module now exempts units that run as a *login* user, which
+  leaves the units of system users, whose daemons that objection is about, as they were.
 - jaq: harmless. A pipe cannot be mapped (`ENODEV` without the denial); jaq falls back to
   reading it. It also disappears with `startAsUserService`.
 
@@ -1847,3 +1849,50 @@ applications from the store into it, and the logs are inside it. Confining it wo
 take an equivalence between two programs that do different things and aliases for a
 layout NixOS' tomcat module owns: upkeep whenever that module changes. The build-time
 check keeps reporting it (UPSTREAM-POLICY).
+
+## 36. Home Manager's activation: the units of login users are not init scripts (2026-12-13)
+
+**What was seen** [verified by the owner, NixOS 26.11, enforcing, Home Manager as a
+NixOS module]: `home-manager-<user>.service` failed after about 25 s in its
+`dconfSettings` step ("Timeout was reached" while activating `ca.desrt.dconf`). The
+session bus it started with `dbus-run-session` ran as `system_dbusd_t`: `read` on
+`~/.nix-profile` denied, the inotify on `~/.local/share/dbus-1/services` refused without
+an AVC (dontaudit). §30 in enforcing mode on the owner's machine, which does not set
+`startAsUserService`.
+
+**Options weighed.**
+- `home-manager.startAsUserService = true` in the user's configuration (§30's answer):
+  works, but every user of Home Manager would have to know it.
+- Exempting Home Manager's units by name: per-application configuration.
+- A session-bus domain for buses started from `initrc_t`, or a transition rule: policy
+  of our own.
+- Running the units of login users in the user's own login domain (`SELinuxContext=`
+  with the context their login gets: `unconfined_t` for an unconfined user, `user_t`
+  for a confined one). The policy allows it (`init_t` may enter `unconfined_t`,
+  `user_t` and `staff_t`; `bin_t` is an entrypoint of each), and it is the most faithful:
+  the activation would run as when the user runs it. But it needs a context per login
+  (SELinux user, role, range), a drop-in outside `systemd.services` (a module cannot add
+  settings to the units it selects by reading `systemd.services`: infinite recursion),
+  the build-time check taught `SELinuxContext=`, and it would confine the units of
+  confined users that work today. Not done.
+- Treating the scripts of units that run as a login user as programs, not as init
+  scripts: done.
+
+**The change** (`modules/selinux.nix`: `loginUserUnits`; `tools/compute-labels.py`:
+`--program-unit`). A unit whose `User=` is an account with `isNormalUser` has its start
+script labelled as a program (`bin_t`): NixOS' `script =` wrappers and hand-built
+`ExecStart=` scripts alike, such as Home Manager's `hm-setup-env`. It runs in
+`unconfined_service_t`, as on Fedora any unit whose program has no policy. That domain
+has four process transitions in Fedora's policy (abrt's helper, chronyc, the container
+runtime, passwd) and none for `dbus-daemon`, so the session bus stays in it; it has the
+same 136 named type transitions for what it creates in a home as `initrc_t`, so what the
+activation creates is labelled as before. The units of system users (nginx, postgres,
+...) are unchanged: their scripts are init scripts, their daemons enter their domains.
+The cost: a daemon that a login user's unit starts through a script stays unconfined
+(the build-time check names it, UNCONFINED, when the script starts it by absolute path).
+
+**Tested** [verified, desktop VM test (GNOME, unstable), with §30's stand-in]: the
+stand-in runs as `unconfined_service_t`; `dconf load` and jaq work; the only denial is
+jaq's `map` on its pipe (as in `initrc_t`: a pipe cannot be mapped, jaq reads it
+instead), listed as known. The same steps in alice's user manager
+(`startAsUserService`): `unconfined_t`, no denial, as before.

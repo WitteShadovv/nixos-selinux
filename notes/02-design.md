@@ -157,6 +157,16 @@ runs in `unconfined_service_t`, which has none, so the daemon it starts stays un
 without any error (observed with `atd`). As `initrc_exec_t` it runs in `initrc_t`, which
 is unconfined *and* transitions onward.
 
+Not for units that run as a login user (`User=` an account with `isNormalUser`): their
+script is that user's program, and stays `bin_t`. Onward transitions from `initrc_t`
+lead into *system* domains, which do not fit a user's program: Home Manager's activation
+(`home-manager-<user>.service`) starts a session bus with `dbus-run-session`, which
+became `system_dbusd_t`, could not enter the user's home, and dconf timed out (log §30,
+§36). In `unconfined_service_t` everything it starts keeps that domain, as on Fedora for
+any unit whose program has no policy; a daemon started from such a script stays
+unconfined. Running such a unit in the user's own login domain instead (`SELinuxContext=`,
+which the policy allows from `init_t`) was considered and not done (log §36).
+
 This is the "uniform" mode. A "faithful" mode (every entry gets exactly upstream's type:
 `bin_t`, `lib_t`, `usr_t`, `etc_t`, ...) exists and works equally well on denials; it is
 not the default because it is fragile with hard links and because new store paths would
@@ -707,7 +717,8 @@ the targeted policy, as Fedora's own init scripts are. That is the price of lett
 start the daemon in its domain. It also means a unit script that pipes into a program
 whose domain only talks to specific callers can be refused: the postfix denials of log
 §21 (`postdrop_t`/`postqueue_t` on a pipe from `initrc_t`) came from the test's shell,
-but a NixOS service script piping into `sendmail` would hit the same.
+but a NixOS service script piping into `sendmail` would hit the same. The scripts of
+units that run as a login user are the exception: `unconfined_service_t` (3.2).
 
 ## 7. What was verified
 
