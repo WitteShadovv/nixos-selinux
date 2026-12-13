@@ -24,8 +24,9 @@ not. The chronological record, including dead ends and my own bugs, is
   avahi, CUPS, unbound, PostgreSQL, redis, memcached. What upstream has no policy for
   (fail2ban) runs unconfined, exactly as on Fedora.
 - Logins (ssh, console, su, sudo) get `unconfined_u:unconfined_r:unconfined_t`, as on
-  Fedora. Users can be mapped to confined SELinux users (`user_u`, `staff_u`); they can
-  still use Nix, which today undoes much of their confinement (6).
+  Fedora. Users can be mapped to confined SELinux users (`user_u`, `staff_u`); by
+  default they can still use Nix, which undoes much of their confinement;
+  `nixForConfinedLogins = false` keeps them out of the Nix daemon (6).
 - Switching generations, rolling back live or by booting an older generation,
   `nix build` (also by unprivileged users), `nix-store --verify`, `--optimise` keep
   working.
@@ -572,6 +573,17 @@ Nix's sandbox; fixed-output derivations have network access). So **giving a conf
 user Nix access currently undoes most of that user's confinement.** The option exists
 because confined users otherwise could not use Nix at all; it should not be read as
 "confined and fully functional".
+
+`security.selinux.nixForConfinedLogins = false` closes this with configuration alone,
+nothing to maintain: the daemon refuses every login that pam_selinux maps to a confined
+SELinux user (own entry, `%group` or `__default__`). Nix only has allow lists, so the
+module sets `nix.settings.allowed-users` to every other user declared in `users.users`;
+users declared nowhere (created imperatively, `DynamicUser=`) are refused as well, and the
+build fails if `*`, a confined login or a group of one is in `allowed-users` or
+`trusted-users` (or their `extra-` variants) after all. Those users can still run what is
+in the store, but not add, build or fetch. It is not the default because it takes Nix
+away from them. Tested in `enforcing-system-trust`: bob (`user_u`) and carol
+(`staff_u`) are refused by the daemon, alice and root are not.
 
 **Builds labelling their own output.** Builders run in the daemon's domain, which is
 unconfined, and Nix keeps a `security.selinux` xattr a build sets on its output (it is in
