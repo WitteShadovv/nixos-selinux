@@ -821,6 +821,26 @@ let
 
   pamPackage = config.security.pam.package;
 
+  # The system being booted, for the initrd's units: initrd-find-nixos-closure
+  # links it as /nixos-closure. nixos-init has no such unit; this then finds
+  # it the way nixos-init does, as the directory of the last init= of the
+  # kernel command line, its links resolved inside /sysroot. Sets $closure
+  # (empty: none).
+  findClosure = ''
+    if [ -L /nixos-closure ]; then
+      closure="$(realpath /nixos-closure)"
+    else
+      init=
+      for o in $(< /proc/cmdline); do
+        case $o in
+          init=*) init=''${o#init=} ;;
+        esac
+      done
+      closure=$(${config.system.nixos-init.package}/bin/resolve-in-root /sysroot "$init") || closure=
+      closure=''${closure%/*}
+    fi
+  '';
+
   # --- the /etc overlay (system.etc.overlay) --------------------------------
 
   etcOverlay = config.system.etc.overlay;
@@ -1517,9 +1537,16 @@ in
           # store, clear just that flag on its top mount.
           boot.initrd.systemd.services.selinux-store-suid = {
             description = "SELinux: mount the Nix store without nosuid";
-            unitConfig.DefaultDependencies = false;
-            # initrd-nixos-activation applies boot.nixStoreMountOpts
-            after = [ "initrd-nixos-activation.service" ];
+            unitConfig = {
+              DefaultDependencies = false;
+              RequiresMountsFor = [ "/sysroot/nix/store" ];
+            };
+            # initrd-nixos-activation applies boot.nixStoreMountOpts (nixos-init:
+            # initrd-switch-root.service, see below)
+            after = [
+              "initrd-fs.target"
+              "initrd-nixos-activation.service"
+            ];
             before = [
               "initrd-switch-root.service"
               "shutdown.target"
@@ -1555,9 +1582,20 @@ in
             '';
           };
 
+          # nixos-init applies boot.nixStoreMountOpts in the very process that
+          # then switches root (initrd-switch-root.service), so nothing can
+          # clear the flag after it: it gets the list without nosuid. (Should
+          # the store's mount be nosuid all the same, the unit above has made
+          # it a mount of its own without it before, and nixos-init only adds
+          # the options that mount lacks.)
+          boot.bootspec.extensions = lib.mkIf config.system.nixos-init.enable {
+            "org.nixos.nixos-init.v1".nix_store_mount_opts = lib.mkForce (
+              lib.filter (o: o != "nosuid") config.boot.nixStoreMountOpts
+            );
+          };
+
           # Fails (the system shows as degraded) if the store is nosuid all
-          # the same, e.g. with nixos-init, which this module does not support:
-          # programs in the store would then not enter their domains.
+          # the same: programs in the store would then not enter their domains.
           systemd.services.selinux-store-suid = {
             description = "Check that the Nix store is mounted without nosuid";
             wantedBy = [ "multi-user.target" ];
@@ -2015,12 +2053,18 @@ in
                 "initrd-find-nixos-closure.service"
                 "initrd-fs.target"
               ];
+              # (with nixos-init, initrd-switch-root.service activates, and
+              # mounts the store read-only)
               before = [
                 "initrd-nixos-activation.service"
+                "initrd-switch-root.service"
                 "shutdown.target"
               ];
               conflicts = [ "shutdown.target" ];
-              wantedBy = [ "initrd-nixos-activation.service" ];
+              wantedBy = [
+                "initrd-nixos-activation.service"
+                "initrd-switch-root.service"
+              ];
               serviceConfig = {
                 Type = "oneshot";
                 RemainAfterExit = true;
@@ -2028,7 +2072,7 @@ in
               };
               script = ''
                 export PATH=/bin
-                closure="$(realpath /nixos-closure)"
+                ${findClosure}
                 # A symlink with an absolute target: it only resolves inside the chroot,
                 # so test for the link, not for what it points to.
                 if ! [ -L "/sysroot$closure/selinux/apply-labels" ]; then
@@ -2044,10 +2088,17 @@ in
             # Everything outside the store. Runs after activation because activation
             # creates much of /etc and /var, and it does so before any policy is loaded,
             # so those files are born without a label. setfiles needs no loaded policy.
+            # (nixos-init activates in initrd-switch-root.service, right before it
+            # switches root, and makes only /bin/sh and /usr/bin/env there: systemd
+            # labels them, nixos.relabel below.)
             services.selinux-relabel = {
               description = "SELinux: label what activation created";
               unitConfig.DefaultDependencies = false;
-              after = [ "initrd-nixos-activation.service" ];
+              after = [
+                "initrd-nixos-activation.service"
+                "initrd-switch-root.target"
+                "selinux-label.service"
+              ];
               before = [
                 "initrd-switch-root.service"
                 "shutdown.target"
@@ -2061,7 +2112,7 @@ in
               };
               script = ''
                 export PATH=/bin
-                closure="$(realpath /nixos-closure)"
+                ${findClosure}
                 [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
                 fc=$closure/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
                 # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
@@ -2161,22 +2212,30 @@ in
                 # not cross mount points, and activation mounts tmpfs instances below /run
                 # (setuid wrappers, keys). Name them, so systemd does those as well.
                 mkdir -p /run/systemd/relabel-extra.d
-                while read -r _ target fstype _; do
-                  case "$target" in
-                    # A tmpfs root: the labels setfiles wrote above do not survive the
-                    # policy load (on tmpfs the kernel gives every inode that existed
-                    # before it tmpfs_t; verified on a real machine). systemd relabels
-                    # it right after loading the policy, before any service runs, and
-                    # does not descend into /nix or other mounts.
-                    /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
-                    # the /etc overlay's image: read-only, labelled as /etc (also
-                    # seen through /sysroot/run, which is /run bind mounted)
-                    /run/nixos-etc-metadata | /sysroot/run/nixos-etc-metadata) ;;
-                    /sysroot/run/?*) echo "''${target#/sysroot}" ;;
-                    /run/systemd/*) ;;
-                    /run/?*) echo "$target" ;;
-                  esac
-                done < /proc/mounts | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
+                {
+                  while read -r _ target fstype _; do
+                    case "$target" in
+                      # A tmpfs root: the labels setfiles wrote above do not survive the
+                      # policy load (on tmpfs the kernel gives every inode that existed
+                      # before it tmpfs_t; verified on a real machine). systemd relabels
+                      # it right after loading the policy, before any service runs, and
+                      # does not descend into /nix or other mounts.
+                      /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
+                      # the /etc overlay's image: read-only, labelled as /etc (also
+                      # seen through /sysroot/run, which is /run bind mounted)
+                      /run/nixos-etc-metadata | /sysroot/run/nixos-etc-metadata) ;;
+                      /sysroot/run/?*) echo "''${target#/sysroot}" ;;
+                      /run/systemd/*) ;;
+                      /run/?*) echo "$target" ;;
+                    esac
+                  done < /proc/mounts
+                  ${lib.optionalString config.system.nixos-init.enable ''
+                    # what nixos-init makes after this unit: /bin/sh and /usr/bin/env,
+                    # anew on every boot, and the directories, should they be missing
+                    echo /bin
+                    echo /usr
+                  ''}
+                } | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
               '';
             };
           };
