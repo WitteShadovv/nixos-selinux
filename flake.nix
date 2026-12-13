@@ -269,6 +269,10 @@
           nixos-init = tests.mkNixosInit "nixos-init";
           # a live switch from a system without SELinux to one with it
           first-switch = tests.firstSwitch;
+          # an image built by image.repart, the store an erofs partition
+          # labelled while it is built; and the same as a dm-verity /usr
+          image-store = tests.mkImage "image-store";
+          image-store-verity = tests.mkImageVerity "image-store-verity";
         }
       );
 
