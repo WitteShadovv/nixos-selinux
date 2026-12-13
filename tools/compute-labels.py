@@ -182,15 +182,17 @@ def walk(top):
 SHELLS = {"sh", "bash", "dash"}
 
 
-def unit_start_scripts(units_dir):
+def unit_start_scripts(units_dir, programs=()):
     """Store paths that hold nothing but one shell script which a unit runs as
     ExecStart= (NixOS' own `script =` wrappers are declared by the module; this
     finds the ones a module builds by hand, e.g. with writeShellScript). Such a
-    script is what an init script is elsewhere: [store path, /etc/rc.d/init.d/<name>]."""
+    script is what an init script is elsewhere: [store path, /etc/rc.d/init.d/<name>].
+    Not for the units in `programs`, whose script is a program (the module's
+    programScripts, and units that run as a login user)."""
     found = {}
     for name in sorted(os.listdir(units_dir)):
         path = os.path.join(units_dir, name)
-        if not name.endswith(".service") or not os.path.isfile(path):
+        if not name.endswith(".service") or not os.path.isfile(path) or name in programs:
             continue
         with open(path, errors="replace") as f:
             for line in f:
@@ -328,6 +330,12 @@ def main():
         help="system units directory: single-script ExecStart= programs become init scripts",
     )
     ap.add_argument(
+        "--program-unit",
+        action="append",
+        default=[],
+        help="a unit (name.service) whose ExecStart= script is a program, not an init script",
+    )
+    ap.add_argument(
         "--wrappers",
         help="JSON object: setuid wrapper path (/run/wrappers/bin/x) -> the store "
         "program it runs; lets a launcher script's target be resolved",
@@ -354,7 +362,7 @@ def main():
     pairs = json.load(open(args.equiv)) if args.equiv else []
     pairs = list(pairs.items()) if isinstance(pairs, dict) else list(pairs)
     if args.units:
-        extra = unit_start_scripts(args.units)
+        extra = unit_start_scripts(args.units, set(args.program_unit))
         print(f"unit start scripts treated as init scripts: {len(extra)}")
         pairs += extra
     equiv = Equivalences(pairs)

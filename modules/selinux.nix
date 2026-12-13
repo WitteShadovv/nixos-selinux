@@ -484,6 +484,25 @@ let
   #   runs mandb alone, from cron.
   programScripts = [ "mandb" ];
 
+  # Services that run as a login user (User= an account with isNormalUser):
+  # their script is that user's own program, not an init script. As an init
+  # script, in initrc_t, a program it ran with a daemon's entrypoint type
+  # entered that daemon's *system* domain: Home Manager's activation
+  # (home-manager-<user>.service) starts a session bus with dbus-run-session,
+  # which became system_dbusd_t, could neither read the user's home nor start
+  # the user's services, and timed out. In the generic service domain, as
+  # Fedora runs any unit whose program has no policy, what it starts keeps its
+  # domain (the policy's few transitions out of it are for programs that do the
+  # same for everyone: passwd, chronyc, the container runtime).
+  loginUserUnits = lib.attrNames (
+    lib.filterAttrs (
+      _: svc:
+      (svc.enable or true)
+      && (config.users.users.${toString (svc.serviceConfig.User or "")}.isNormalUser or false)
+    ) config.systemd.services
+  );
+  scriptsAsPrograms = programScripts ++ loginUserUnits;
+
   # "NixOS already knows the FHS name" equivalences, as a list of
   # { path = <store path or path below one>; fhs = <what it is on an FHS system>; }
   equivalences =
@@ -505,14 +524,15 @@ let
     # distribution's init scripts. Labelled like init scripts they run in
     # initrc_t, and a daemon they start enters its own domain; left as ordinary
     # programs they run in the generic service domain, which has no onward
-    # transitions, and the daemon would silently stay unconfined.
+    # transitions, and the daemon would silently stay unconfined. Except
+    # scriptsAsPrograms: programs of their own, or a login user's.
     ++ lib.concatLists (
       lib.mapAttrsToList (
         name: svc:
         map (script: {
           path = "${script}";
           fhs =
-            if lib.elem name programScripts then
+            if lib.elem name scriptsAsPrograms then
               "/usr/libexec/${baseNameOf "${script}"}"
             else
               "/etc/rc.d/init.d/${baseNameOf "${script}"}";
@@ -610,6 +630,11 @@ let
           --equiv $equiv \
           --wrappers $wrappers \
           --units ${config.system.build.etc}/etc/systemd/system \
+          ${
+            lib.concatMapStringsSep " " (
+              n: "--program-unit ${lib.escapeShellArg "${n}.service"}"
+            ) scriptsAsPrograms
+          } \
           --mode ${cfg.store.labeling} \
           --default-type ${storeType} \
           --keep-types $out/keep-types \
