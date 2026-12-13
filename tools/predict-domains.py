@@ -29,6 +29,12 @@ Warnings:
   DENIED      a step of the chain is not allowed (execute or transition): the
               service would fail to start under enforcement.
 
+A unit that runs as a login (--login-unit: the module gives the units of
+login users that run only their own scripts a PAM session with pam_selinux)
+enters the domain the policy gives that login from init_t (contexts/users),
+whatever the file's type: it is checked for that transition and entrypoint
+only, and reported in that domain; what it runs, it runs as the user would.
+
 A template unit (foo@.service) is checked for every instance the system
 names (a .wants/ link, Wants=, a timer's Unit=, ...), with the instance's
 specifiers (%i, %I, %n, ...) expanded and the drop-ins of both applied, and
@@ -108,6 +114,38 @@ class Policy:
         if not self.allowed(new, ftype, "file", ["entrypoint"]):
             problems.append(f"{ftype} is not an entrypoint of {new}")
         return new, problems
+
+    def enter(self, domain, new, ftype):
+        """Problems with `domain` executing a file of type `ftype` into `new`, a
+        domain it asked for (setexeccon: pam_selinux, SELinuxContext=), not
+        one a type_transition chose."""
+        problems = []
+        if not self.allowed(domain, ftype, "file", ["execute"]):
+            problems.append(f"{domain} may not execute {ftype}")
+        if not self.allowed(domain, new, "process", ["transition"]):
+            problems.append(f"{domain} may not transition to {new}")
+        if not self.allowed(new, ftype, "file", ["entrypoint"]):
+            problems.append(f"{ftype} is not an entrypoint of {new}")
+        return problems
+
+
+def login_domain(user_contexts, seuser, source="init_t"):
+    """The domain pam_selinux gives a login of SELinux user `seuser` from
+    `source`: the first context of the line for it in contexts/users/<seuser>,
+    else in contexts/default_contexts. None if neither has one."""
+    for path in (
+        os.path.join(user_contexts, seuser),
+        os.path.join(os.path.dirname(user_contexts), "default_contexts"),
+    ):
+        try:
+            lines = open(path).read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split("#")[0].split()
+            if len(fields) > 1 and fields[0].split(":")[1:2] == [source]:
+                return fields[1].split(":")[1]
+    return None
 
 
 class Labels:
@@ -477,15 +515,19 @@ class NameLookup:
                 yield from (f"/usr/libexec/{pkg}/{n}", f"/usr/lib/{pkg}/{n}")
 
 
-def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=()):
+def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=(), forced=None):
     """Follow exec of `path` from `start_domain`: list of (domain, problems,
-    program) along the way, the first entry being `path` itself."""
+    program) along the way, the first entry being `path` itself. With
+    `forced`, that first exec enters the domain asked for (a login's)."""
     steps = []
     real = resolve(path, sw)
     if real is None:
         return [("unresolved", [], path, None)]
     ftype = labels.type_of(real)
-    dom, problems = pol.exec_(start_domain, ftype)
+    if forced:
+        dom, problems = forced, pol.enter(start_domain, forced, ftype)
+    else:
+        dom, problems = pol.exec_(start_domain, ftype)
     interp = interpreter(real)
     if interp:
         ireal = resolve(interp, sw)
@@ -521,7 +563,15 @@ def main():
     )
     ap.add_argument("--libselinux", help="for the name lookup of unconfined programs")
     ap.add_argument("--file-contexts", help="for the name lookup of unconfined programs")
+    ap.add_argument(
+        "--login-unit",
+        action="append",
+        default=[],
+        help="NAME.service=SEUSER: a unit that runs as a login of that SELinux user (pam_selinux)",
+    )
+    ap.add_argument("--user-contexts", help="the policy's contexts/users directory")
     args = ap.parse_args()
+    login_units = dict(u.split("=", 1) for u in args.login_unit)
 
     SEARCH.extend(args.search + ([args.sw + "/bin"] if args.sw else []))
     pol = Policy(args.policy)
@@ -558,14 +608,22 @@ def main():
             continue
         main_prog = program_of(execs["ExecStart"][0])
         upath = execs.pop("PATH", [])
-        steps = chain(pol, labels, "init_t", main_prog, args.sw, unit_path=upath)
-        # the daemon domain: the last confined domain reached, else the first step's
+        # A unit that runs as a login (the module's loginContextUnits): its
+        # commands enter the domain the policy gives that login from init_t.
+        seuser = login_units.get(name)
+        forced = login_domain(args.user_contexts, seuser) if seuser else None
+        steps = chain(pol, labels, "init_t", main_prog, args.sw, unit_path=upath, forced=forced)
+        # the daemon domain: the last confined domain reached, else the first
+        # step's; a login's own domain, whatever it runs
         confined = [s for s in steps if s[0] not in UNCONFINED]
-        domain = confined[-1][0] if confined else steps[0][0]
+        domain = confined[-1][0] if confined and not seuser else steps[0][0]
         problems = [p for s in steps[:1] for p in s[1]]
-        # what upstream would have started this unit's programs as
+        if seuser and not forced:
+            problems.append(f"the policy has no context for {seuser} from init_t")
+        # what upstream would have started this unit's programs as (not for a
+        # login: what it runs, it runs as that user would)
         intended = set()
-        for _, _, _prog, ftype in steps:
+        for _, _, _prog, ftype in steps if not seuser else []:
             if ftype:
                 intended |= pol.daemon_entry.get(ftype, set())
         intended -= UNCONFINED
@@ -574,7 +632,7 @@ def main():
                 continue
             for line in lines:
                 p = program_of(line)
-                st = chain(pol, labels, "init_t", p, args.sw, unit_path=upath)
+                st = chain(pol, labels, "init_t", p, args.sw, unit_path=upath, forced=forced)
                 problems += [f"{key}: {x}" for x in st[0][1]]
         results[name] = {
             "program": steps[0][2],
@@ -584,6 +642,8 @@ def main():
             "intended": sorted(intended),
             "problems": problems,
         }
+        if seuser:
+            results[name]["login"] = seuser
         if name in args.ignore or template_of(name) in args.ignore:
             continue
         before = len(warnings)
@@ -596,7 +656,7 @@ def main():
             warnings.append(f"DENIED {name}: {p}")
         # Unconfined, and the label gives no hint: would upstream have
         # confined a program of this name, installed where it installs them?
-        if names and domain in UNCONFINED | {"unresolved"} and not intended:
+        if names and not seuser and domain in UNCONFINED | {"unresolved"} and not intended:
             # only the unit's own program: what a setup script runs is no daemon
             for _, _, prog, _ftype in steps[:1]:
                 if not prog or not prog.startswith(STORE + "/"):
@@ -635,7 +695,7 @@ def main():
                     f"UNRESOLVED {name}: {steps[0][2]} not found at build time;"
                     " its domain is unknown"
                 )
-            elif domain in UNCONFINED:
+            elif domain in UNCONFINED and not seuser:
                 base = name[: -len(".service")].partition("@")[0]
                 for cand in (f"{base}_t", f"{base.rstrip('d')}_t", f"{base}d_t"):
                     if cand in daemon_domains:

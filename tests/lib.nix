@@ -83,6 +83,13 @@ rec {
           STORE_TYPE = "${store.defaultType}"
           # security.selinux.nixForConfinedLogins
           CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
+          # the SELinux user alice logs in as (security.selinux.logins)
+          ALICE_SEUSER = "${
+            let
+              inherit (nodes.machine.security.selinux) logins;
+            in
+            logins.alice or (logins.__default__ or "unconfined_u")
+          }"
           QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
           DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
           DESKTOP = "${
@@ -367,8 +374,75 @@ rec {
             managementPlugin.enable = true;
           };
         };
-        # an AMQP client for the round trip through rabbitmq
-        environment.systemPackages = [ pkgs.amqpcat ];
+        environment.systemPackages = [
+          # an AMQP client for the round trip through rabbitmq
+          pkgs.amqpcat
+          # What `sudo nixos-rebuild switch` does as root (nixos-rebuild-ng):
+          # build (here a derivation of its own, new each time), set the
+          # system profile, and run the switch in a unit of its own. Run by
+          # carol through sudo, as sysadm_t.
+          (pkgs.writeShellApplication {
+            name = "admin-rebuild";
+            runtimeInputs = [
+              config.nix.package
+              config.systemd.package
+              pkgs.coreutils
+            ];
+            text =
+              let
+                build = pkgs.writeText "admin-build.nix" ''
+                  { nonce }:
+                  derivation {
+                    name = "admin-build";
+                    system = "${pkgs.stdenv.hostPlatform.system}";
+                    builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
+                    inherit nonce;
+                    args = [ "-c" "echo $nonce > $out" ];
+                  }
+                '';
+              in
+              ''
+                echo "context: $(tr -d '\0' < /proc/self/attr/current)"
+                if [ -w /nix/var/nix ]; then echo "store: local"; else echo "store: daemon"; fi
+                nix-build --no-out-link --argstr nonce "$(date +%s%N)" ${build}
+                system=$(readlink -f /run/current-system)
+                nix-env -p /nix/var/nix/profiles/system --set "$system"
+                # as nixos-rebuild starts it (tests/lab.py: REBUILD)
+                systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER -E NIXOS_NO_CHECK \
+                  --collect --no-ask-password --quiet --service-type=exec \
+                  --unit=nixos-rebuild-switch-to-configuration --wait \
+                  "$system/bin/switch-to-configuration" test
+                echo "admin rebuild: ok"
+              '';
+          })
+        ];
+        # Units that run as a login user (modules/selinux.nix: loginContextUnits):
+        # one that runs only its script runs as that login would (carol staff_t,
+        # bob user_t); one that runs a program keeps the program's domain (nginx's
+        # httpd_t), as on Fedora, which a login's domain could not even enter.
+        systemd.services =
+          let
+            oneshot = user: {
+              wantedBy = [ "multi-user.target" ];
+              serviceConfig = {
+                User = user;
+                Type = "oneshot";
+                RemainAfterExit = true;
+              };
+            };
+            context = "echo \"context: $(tr -d '\\0' < /proc/self/attr/current)\"";
+          in
+          {
+            login-script-carol = oneshot "carol" // {
+              script = context;
+            };
+            login-script-bob = oneshot "bob" // {
+              script = context;
+            };
+            login-program-carol = lib.recursiveUpdate (oneshot "carol") {
+              serviceConfig.ExecStart = "${pkgs.nginx}/bin/nginx -v";
+            };
+          };
         nix.optimise.automatic = true;
         specialisation = lib.mkMerge [
           # With two tiers: the same system with one, to boot and back (a change
@@ -550,6 +624,8 @@ rec {
           bus=""
         else
           bus="${pkgs.dbus}/bin/dbus-run-session --dbus-daemon=${pkgs.dbus}/bin/dbus-daemon"
+          # the domain such a bus runs in
+          $bus ${pkgs.runtimeShell} -c 'echo "bus: $(tr -d "\0" < /proc/$(${pkgs.procps}/bin/pgrep -n -x dbus-daemon)/attr/current)"'
         fi
         $bus ${pkgs.dconf}/bin/dconf load / < ${pkgs.writeText "dconf.ini" ''
           [org/gnome/desktop/interface]
@@ -582,25 +658,32 @@ rec {
   # the things a desktop session pulls in (PipeWire, udisks, polkit, colord,
   # geoclue, power-profiles, fwupd, accounts-daemon via GNOME's module).
   # Logs in alice automatically, as nixpkgs' own GNOME test does.
-  mkDesktop =
+  gnomeDesktop =
     mode:
-    mkLab "fedora-desktop-${mode}" (
-      { pkgs, ... }:
-      {
-        imports = [ desktopCommon ];
-        security.selinux.mode = mode;
-        services = {
-          displayManager.gdm.enable = true;
-          desktopManager.gnome.enable = true;
-        };
-        # GNOME Shell evaluates JavaScript over D-Bus only in unsafe mode;
-        # the lab uses that to see whether the shell has finished starting.
-        systemd.user.services."org.gnome.Shell@".serviceConfig.ExecStart = [
-          ""
-          "${pkgs.gnome-shell}/bin/gnome-shell --unsafe-mode"
-        ];
-      }
-    );
+    { pkgs, ... }:
+    {
+      imports = [ desktopCommon ];
+      security.selinux.mode = mode;
+      services = {
+        displayManager.gdm.enable = true;
+        desktopManager.gnome.enable = true;
+      };
+      # GNOME Shell evaluates JavaScript over D-Bus only in unsafe mode;
+      # the lab uses that to see whether the shell has finished starting.
+      systemd.user.services."org.gnome.Shell@".serviceConfig.ExecStart = [
+        ""
+        "${pkgs.gnome-shell}/bin/gnome-shell --unsafe-mode"
+      ];
+    };
+  mkDesktop = mode: mkLab "fedora-desktop-${mode}" (gnomeDesktop mode);
+  # The same desktop with alice a confined administrator, as Fedora documents
+  # confined users: staff_u, her session in staff_t, sudo to sysadm_t.
+  mkDesktopStaff = mkLab "fedora-desktop-staff" {
+    imports = [ (gnomeDesktop "enforcing") ];
+    security.selinux.logins.alice = "staff_u";
+    # a mapped login's per-user file contexts need a static uid
+    users.users.alice.uid = 1000;
+  };
 
   # KDE Plasma 6 on Wayland with SDDM (Fedora KDE's default), autologin of alice.
   mkPlasma =

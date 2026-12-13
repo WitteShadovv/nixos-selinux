@@ -1,6 +1,7 @@
 # NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, NEW_PATH_TYPE (the type a
 # store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
-# (security.selinux.nixForConfinedLogins) and DESKTOP (run the desktop checks
+# (security.selinux.nixForConfinedLogins), ALICE_SEUSER (the SELinux user alice
+# logs in as) and DESKTOP (run the desktop checks
 # instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
 # and "etc-overlay-immutable" those of NixOS' /etc overlay, with "nixos-init"
 # those of nixos-init, with "image" those of an image-based system) are
@@ -314,10 +315,11 @@ KNOWN = dict(
         # memory, rabbitmq_tmpfs_t, which the policy provides for. Fedora logs
         # the same denial.
         ("rabbitmq_t", "rabbitmq_t", "beam.smp", "execmem"),
-        # the home-manager stand-in (desktop test): jaq tries to map the pipe a
-        # process substitution gives it, which no service domain may (a pipe
-        # cannot be mapped anyway), and reads it instead
-        ("unconfined_service_t", "unconfined_service_t", "jaq", "map"),
+        # The programs of a GNOME session (GTK applications, GNOME Shell,
+        # libcamera's camera manager) open /dev/udmabuf, which the seat's user
+        # may open, and work without it. Fedora's policy does not let a
+        # confined login (staff_t) use it and logs the refusal (log §38).
+        ("staff_t", "dma_device_t", "udmabuf"),
     ],
 )
 
@@ -465,6 +467,28 @@ def checks():
             timeout=60,
         )
         machine.succeed("su -s /bin/sh rabbitmq -c 'rabbitmqctl status' >&2")
+
+    with subtest("units of login users: a script runs as the login, a program as itself"):
+        # modules/selinux.nix: loginContextUnits. pam_selinux gives the script
+        # the context of the login from the policy (contexts/users/<SELinux
+        # user>, the line for init_t); the program unit gets no PAM session and
+        # runs nginx in httpd_t, which carol's staff_t could not enter.
+        report = json.loads(machine.succeed("cat /run/current-system/selinux/domains/report.json"))
+        for unit, context, domain in (
+            ("login-script-carol", "staff_u:staff_r:staff_t:", "staff_t"),
+            ("login-script-bob", "user_u:user_r:user_t:", "user_t"),
+        ):
+            machine.wait_for_unit(f"{unit}.service")
+            out = machine.succeed(f"journalctl -b -o cat -u {unit}.service")
+            assert f"context: {context}" in out, out
+            assert "PAMName=selinux-login-unit" in machine.succeed(f"systemctl cat {unit}.service")
+            # ... as the build-time check predicted
+            assert report[f"{unit}.service"]["domain"] == domain, report[f"{unit}.service"]
+        machine.wait_for_unit("login-program-carol.service")
+        assert "PAMName" not in machine.succeed("systemctl cat login-program-carol.service")
+        assert report["login-program-carol.service"]["domain"] == "httpd_t", report[
+            "login-program-carol.service"
+        ]
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
@@ -617,6 +641,17 @@ def checks():
         machine.succeed(
             f"{SSH} carol@localhost \"echo carol | sudo -S -p '' cat /etc/shadow >/dev/null\""
         )
+        # ... and administers NixOS from there: build, set the system profile,
+        # switch, as `sudo nixos-rebuild switch` does (tests/lib.nix: admin-rebuild)
+        since = audit_offset()
+        rebuild = "/run/current-system/sw/bin/admin-rebuild"
+        out = machine.succeed(
+            f"{SSH} carol@localhost \"echo carol | sudo -S -p '' {rebuild} 2>&1\""
+        )
+        print(out)
+        assert "staff_u:sysadm_r:sysadm_t:" in out and "admin rebuild: ok" in out, out
+        unexpected = denials(**KNOWN, since=since)
+        assert not unexpected, explain(unexpected)
 
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let
@@ -1511,8 +1546,29 @@ def desktop_checks():
         " WAYLAND_DISPLAY=wayland-0"
     )
 
+    # What alice runs comes from a login of hers (ssh: sshd and pam_selinux),
+    # in her login's context; su from the test's shell would keep the shell's,
+    # which a confined login's session bus and user manager do not answer.
+    machine.succeed(
+        "mkdir -p /root/.ssh /home/alice/.ssh"
+        " && { test -f /root/.ssh/id_ed25519"
+        " || ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519; }"
+        " && cp /root/.ssh/id_ed25519.pub /home/alice/.ssh/authorized_keys"
+        " && chown -R alice:users /home/alice/.ssh && chmod 700 /home/alice/.ssh"
+        " && restorecon -R /home/alice/.ssh"
+    )
+
     def as_alice(cmd):
-        return f"su - alice -c '{env} {cmd}'"
+        return f"{SSH} alice@localhost '{env} {cmd}'"
+
+    # alice's login: unconfined_u as on Fedora, or staff_u (desktop-staff); what
+    # runs in her session, her user manager and her units has its domain
+    session = {"unconfined_u": "unconfined_t", "staff_u": "staff_t"}[ALICE_SEUSER]
+    session_context = f"{ALICE_SEUSER}:{session[:-2]}_r:{session}:"
+
+    def in_session(cmd):
+        """cmd run by alice's user manager, which runs what her session starts"""
+        return as_alice(f'systemd-run --user --quiet --wait --pipe --collect -- sh -c "{cmd}"')
 
     if DESKTOP == "gnome":
         shell = "gnome-shell"
@@ -1553,10 +1609,22 @@ def desktop_checks():
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
         wait_session()
 
-    with subtest("the session is unconfined, as on Fedora"):
+    with subtest(f"the session runs as alice's login ({session})"):
         pid = machine.succeed(f"{shell_proc} | head -1").strip()
         ctx = context_of(pid)
-        assert ctx.startswith("unconfined_u:unconfined_r:unconfined_t:"), ctx
+        assert ctx.startswith(session_context), ctx
+        assert machine.succeed(in_session("id -Z")).startswith(session_context)
+
+    if session == "staff_t":
+        with subtest("alice is a confined administrator: sudo moves her to sysadm_t"):
+            # Defaults:alice role=sysadm_r, type=sysadm_t (modules/selinux.nix)
+            out = machine.succeed(in_session("echo alice | sudo -S -p x id -Z"))
+            assert "staff_u:sysadm_r:sysadm_t:" in out, out
+            # staff_u may take unconfined_r as well: what only works unconfined
+            out = machine.succeed(
+                in_session("echo alice | sudo -S -p x -r unconfined_r -t unconfined_t id -Z")
+            )
+            assert "staff_u:unconfined_r:unconfined_t:" in out, out
 
     with subtest("apps start, in the session's domain"):
         for proc, launch in apps.items():
@@ -1567,7 +1635,7 @@ def desktop_checks():
             machine.wait_until_succeeds(name, timeout=600)
             pid = machine.succeed(f"{name} | head -1").strip()
             ctx = context_of(pid)
-            assert ":unconfined_t:" in ctx, f"{proc} runs as {ctx}"
+            assert f":{session}:" in ctx, f"{proc} runs as {ctx}"
         # what a session asks the system for (each starts its service)
         machine.succeed(as_alice("wpctl status"))
         machine.succeed(as_alice("udisksctl status"))
@@ -1632,7 +1700,7 @@ def desktop_checks():
         print(out)
         return out
 
-    # notes/00-research-log.md §30 and §36: home-manager's activation as a
+    # notes/00-research-log.md §30, §36, §37: home-manager's activation as a
     # system unit started a session bus that ran as the system bus
     # (system_dbusd_t), which read alice's ~/.nix-profile on a permissive
     # desktop and timed out in enforcing mode; now it runs as hers.
@@ -1656,21 +1724,26 @@ def desktop_checks():
             )
         )
         print(out)
-        assert ":unconfined_t:" in out and "dconf load: ok" in out and "jaq: ok" in out, out
+        assert f":{session}:" in out and "dconf load: ok" in out and "jaq: ok" in out, out
         # As a system unit (home-manager's default) run as alice, a login user,
-        # its script is her program, not an init script (modules/selinux.nix:
-        # loginUserUnits): the generic service domain, and the session bus it
-        # starts stays in it. As an init script (initrc_t) that bus became the
-        # system bus' system_dbusd_t, which can enter no home: dconf load timed
-        # out. jaq is refused mapping its pipe, as it was in initrc_t, and reads
-        # it instead (KNOWN).
+        # that runs only its own script: it runs as alice's login would
+        # (modules/selinux.nix: loginContextUnits), unconfined_t or staff_t, and
+        # the session bus it starts is hers (unconfined_dbusd_t, staff_dbusd_t).
+        # As an init script (initrc_t) that bus became the system bus'
+        # system_dbusd_t, which can enter no home: dconf load timed out. In
+        # unconfined_service_t (until log §37) jaq was refused mapping its pipe;
+        # a user's domain may.
         since = audit_offset()
         out = home_activation()
-        assert ":unconfined_service_t:" in out, out
+        assert f":{session}:" in out, out
+        bus = f":{session[: -len('_t')]}_dbusd_t:"
+        assert any(line.startswith("bus: ") and bus in line for line in out.splitlines()), out
+        # a confined login's bus starts dconf's service in the login's domain,
+        # and reads ~/.nix-profile, which takes two rules of the module's own
+        # (modules/selinux.nix: a login's session buses; log §38)
         assert "dconf load: ok" in out and "jaq: ok" in out, out
-        found = denials(**KNOWN, since=since)
+        found = denials(exclude=[], since=since)
         assert not found, explain(found)
-        print("denied, known:", denials(exclude=[], since=since))
 
     # NetworkManager's dispatcher scripts look a user up while nsncd restarts
     # (NixOS restarts it on every network change); chrony's runs as root in
