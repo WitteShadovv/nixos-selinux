@@ -128,6 +128,9 @@ class Equivalences:
         return None
 
 
+UNIT_DIRS = (("/share/systemd/user", "/lib/systemd/user"),)
+
+
 def fhs_path(rel, top_is_dir, top_exec):
     """Translate a path relative to a store path root into its FHS equivalent,
     using only the generic rule "a store path is a little /usr".
@@ -142,6 +145,12 @@ def fhs_path(rel, top_is_dir, top_exec):
         return "/usr/bin/nix-store-file" if top_exec else "/usr/share/nix-store-file"
     if rel == "/etc" or rel.startswith("/etc/"):
         return rel
+    # systemd also looks for user units in $XDG_DATA_DIRS/systemd/user, and
+    # some packages install theirs there (GNOME's); a distribution installs
+    # them in /usr/lib/systemd/user, which is what its file contexts name
+    for share, lib in UNIT_DIRS:
+        if rel == share or rel.startswith(share + "/"):
+            return "/usr" + lib + rel[len(share) :]
     return "/usr" + rel
 
 
