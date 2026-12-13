@@ -387,6 +387,9 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
   `container_t` and per-container MCS;
 - fresh installs on cloud VMs with ext4, XFS, btrfs, ZFS, a separate `/nix` and a tmpfs
   root, and enabling SELinux on an existing installation;
+- NixOS' `/etc` overlay, mutable and immutable (with userborn), and nixos-init: boot
+  enforcing, switch to another generation and back, and keep the labels across a reboot,
+  with nothing of the overlay's image copied up (VM tests, 26.11 and unstable);
 - an image built by `image.repart` whose store is an erofs partition, alone or as a
   dm-verity `/usr`, boots enforcing with the labels written while it was built, and
   nothing labels the store when it runs (VM tests);
@@ -395,6 +398,7 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 
 Not established: bare metal, large stores, desktops other than GNOME and Plasma, other container
 setups (docker booted, libvirt, nixos-container), image-based NixOS beyond an erofs store
-built by `image.repart` (and that only in VMs), use by anyone over
+built by `image.repart` (and that only in VMs), systemd-sysusers in place of userborn,
+use by anyone over
 weeks, confined users who also use Nix (that undoes much of their confinement, unless
 `nixForConfinedLogins = false` keeps them out of Nix). "No denials" always means "none during these tests".
