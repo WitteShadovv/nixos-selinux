@@ -1907,3 +1907,159 @@ stand-in runs as `unconfined_service_t`; `dconf load` and jaq work; the only den
 jaq's `map` on its pipe (as in `initrc_t`: a pipe cannot be mapped, jaq reads it
 instead), listed as known. The same steps in alice's user manager
 (`startAsUserService`): `unconfined_t`, no denial, as before.
+
+## 37. The units of login users run as the login (2026-12-13)
+
+The owner asked for "proper domains" for what ran in `initrc_t`, `system_dbusd_t` or
+`unconfined_service_t` (Home Manager's activation, NixOS' unit scripts, session buses),
+without policy of our own and without anything that names an application. What Fedora's
+policy has for it, without new rules: the context a login gets when systemd starts it.
+`user@.service` runs `systemd --user` with `PAMName=systemd-user`, and `pam_selinux` in
+that PAM service sets the context from `contexts/users/<SELinux user>`, the line for
+`system_r:init_t:s0`: `unconfined_r:unconfined_t`, `staff_r:staff_t`, `user_r:user_t`.
+`init_t` may enter every `login_userdomain`, and `system_r` every user role. [verified,
+sesearch and the policy's context files]
+
+**The change** (`modules/selinux.nix`: `loginContextUnits`; `tools/predict-domains.py`:
+`--login-unit`). Of the units that run as a login user (§36), those whose every command
+(`ExecStart=`, `ExecStartPre=`, ... `ExecStopPost=`) is a script written for them, a
+NixOS `script =` wrapper or a store file of its own (`writeScript`, Home Manager's
+hm-setup-env), get a drop-in `PAMName=selinux-login-unit`. That PAM service has
+`pam_selinux` (close, open) for the session and nothing else of one: no `pam_env` (the
+unit's environment stays its own), no `pam_loginuid`, no logind session; `account` is
+`pam_permit` (the unit ran as that user before as well), `auth` and `password` are
+`pam_deny`, so nothing can authenticate through it (systemd ignores a failed
+`pam_setcred`, checked in its source). The drop-ins come from a package in
+`systemd.packages`: the units are chosen by reading `systemd.services`, which therefore
+cannot be where they are set (infinite recursion).
+
+A unit of a login user that runs a program does not get it: a login's domain may enter
+`bin_t`, `shell_exec_t`, `usr_t` and a few more, not a daemon's program, so forcing the
+context would make a confined program fail to start (`nginx -v` as carol: `httpd_exec_t`
+is no entrypoint of `staff_t`). It keeps the domain the policy gives the program,
+`unconfined_service_t` if none, as on Fedora. Units that set `PAMName=` or
+`SELinuxContext=` themselves are left alone, and so are commands run with other
+credentials (`+`, `!`).
+
+The build-time check knows these units: it checks the transition from `init_t` into the
+login's domain and the entrypoint (`Policy.enter`) instead of a type transition, reports
+the unit in that domain, and expects no daemon domain of what it runs (it runs as the
+user would).
+
+This reverses what §36 left undone, for the reason it gave: the context per login need
+not be computed by the module, `pam_selinux` takes it from the policy as for any login.
+What §36 counted as a cost, that the units of confined users would be confined, is the
+point: they run as their user does.
+
+**Tested** [verified, VM tests on unstable]: `enforcing`: a unit of carol (`staff_u`)
+whose `script =` prints its context runs as `staff_u:staff_r:staff_t:s0`, one of bob
+(`user_u`) as `user_u:user_r:user_t:s0`, and carol's unit that runs `nginx -v` keeps
+`httpd_t` and gets no `PAMName=`; the build-time report agrees for all three.
+`desktop` (GNOME, alice unconfined): §30's stand-in for Home Manager's unit runs as
+`unconfined_t`, `dconf load` and jaq work, no denial: jaq's `map` on its pipe, §36's
+known denial, is allowed to a user's domain (`allow userdomain userdomain:fifo_file
+map`), and the entry is gone from the known list. The bus the stand-in starts itself, as
+Home Manager's dconf step does when no session runs (`dbus-run-session`), runs as
+`unconfined_dbusd_t` (§30, §36: `system_dbusd_t`). `desktop-plasma` (Plasma, alice
+unconfined): the same; both pass without a denial, also after a reboot. `domain-check`
+and `minimal-system` build.
+
+## 38. A confined administrator: staff_u on GNOME, and nixos-rebuild from sysadm_t (2026-12-13)
+
+The owner asked for their own login to be confined, as Fedora documents it: `staff_u`,
+the session in `staff_t`, `sudo` into an administrator role. The module had the parts
+(`security.selinux.logins`, and for `staff_u` the sudo rule `Defaults:<user>
+role=sysadm_r, type=sysadm_t`), and the server test logged carol in over ssh as
+`staff_t` and took her to `sysadm_t`. Not tested: a desktop session, and administering
+NixOS from `sysadm_t`.
+
+**A desktop session as staff_u** (VM test `desktop-staff`: GNOME as in `desktop`, alice
+mapped to `staff_u`). The first run never got a session: alice's user manager refused
+`gnome-session-init-worker` (`staff_t`) the `start` of `gnome-session@.target`, and
+then GDM's greeter (`xdm_t`) the same for its own session, both on `bin_t`. GNOME
+installs its user units in `share/systemd/user` (gnome-session's `lib/systemd/user` is
+a symlink to it; systemd also searches `$XDG_DATA_DIRS/systemd/user`), and the labeller
+took that for `/usr/share/systemd/user`, which no file context names. Fedora installs
+user units in `/usr/lib/systemd/user`: `systemd_unit_file_t`, GNOME's and Plasma's
+`xdm_unit_file_t`. `staff_t` may start `systemd_unit_file_type`, `xdm_t` its own
+`xdm_unit_file_t`, `unconfined_t` anything, which is why the unconfined desktop never
+showed it. The fix is generic (`tools/compute-labels.py`: `fhs_path`): a package's
+`share/systemd/user` is looked up as `/usr/lib/systemd/user`, as its `lib/systemd/user`
+already was.
+
+With the labels right, alice's session comes up as `staff_u:staff_r:staff_t:s0`,
+applications start in it, printing and Bluetooth work, and `sudo` takes her to
+`staff_u:sysadm_r:sysadm_t` (`sudo -r unconfined_r -t unconfined_t`: `unconfined_t`)
+[verified, `desktop-staff`, unstable]. The desktop tests log alice in over ssh now, not
+with `su`: `su` keeps the test shell's context (`unconfined_t`), and a confined user's
+session bus and user manager reset such a client's connection.
+
+Home Manager's activation (§37's stand-in) runs as `staff_t`, in alice's user manager
+and as a system unit, but the bus the system unit starts for `dconf load`
+(`staff_dbusd_t`) cannot start dconf's service: `dconf load` times out (25 s). That bus
+starts what it activates in the login's domain (`type_transition staff_dbusd_t
+bin_t:process staff_t`), and the policy does not allow that transition `noatsecure`
+(nor `user_dbusd_t`, `sysadm_dbusd_t` and `xguest_dbusd_t` theirs), so the kernel makes
+the exec secure (AT_SECURE), and in a secure exec GLib ignores
+`DBUS_SESSION_BUS_ADDRESS` (gio/gdbusaddress.c, 2.90.1): the service never reaches the
+bus that started it. `unconfined_dbusd_t` is an `unconfined_domain_type`, which may enter
+any domain `noatsecure`; that is why the unconfined desktops never showed it [verified,
+sesearch, GLib's source]. Fedora does not run into it: its session bus is dbus-broker,
+which has the user's service manager start the services, from the login's domain,
+without a transition. NixOS' default is dbus-broker too (`services.dbus.implementation`),
+and the steps in alice's user manager, on her session's bus, load their settings.
+dbus-run-session starts a dbus-daemon, which starts services itself. Running the unit
+otherwise would not help: as an init script it loads nothing either (§30:
+`system_dbusd_t` cannot enter homes), and it would run what the login can write
+(`hm-setup-env` is a login shell: `~/.profile`) in an unconfined domain. Within the unit,
+only policy fixes it.
+
+With `noatsecure` allowed, `dconf load` works, and the test found a second refusal: both
+of alice's buses, the one the unit starts and her session's own (`dbus-broker-launch`,
+reading its configuration again), were refused `read` on `~/.nix-profile`. NixOS puts
+`~/.nix-profile/share` in `XDG_DATA_DIRS`, where a bus looks for services, and the link
+is `user_home_t`. A session bus may follow the links of the XDG directories
+(`gnome_home_type`: `~/.local`, `~/.config`) and may manage `user_home_t` directories,
+but may not read this link, so the services of a nix-env profile stay unknown to a
+confined login's buses. No label by name would hold: Nix replaces the link through a
+temporary name [verified, `desktop-staff` with the checks reporting instead of failing,
+sesearch].
+
+Each gap can be avoided by configuration: `home-manager.startAsUserService = true` runs
+the activation in the login's user manager, on the session's bus (the stand-in's first
+run), and `nix.settings.use-xdg-base-directories = true` moves the link to
+`~/.local/state/nix/profile`, which is `gconf_home_t`, a `gnome_home_type`. The owner
+chose two rules instead, which spare every confined login both settings
+(`modules/selinux.nix`: a login's session buses; design 3.7): `allow <role>_dbusd_t
+<role>_t:process noatsecure` for user, staff, sysadm and xguest, and `allow
+session_bus_type user_home_t:lnk_file read_lnk_file_perms`. Neither names a package. The
+first gives nothing away (the bus is the login's own: the login starts it and hands it its
+environment); the second adds following links to what a session bus may already do with
+`user_home_t` directories.
+
+One more refusal is Fedora's own, and stays: the programs of the session (GTK
+applications, GNOME Shell, libcamera's camera manager) open `/dev/udmabuf`, and Fedora's
+policy does not let `staff_t` use `dma_device_t` (it hides only `getattr`). They work
+without it; the test knows the denial (`KNOWN`).
+
+With both rules the test passes [verified, `desktop-staff`, unstable]: Home Manager's
+steps load their settings as `staff_t`, in alice's user manager and as a system unit
+with a bus of its own, without a denial; after a reboot, with both buses reading their
+configuration again, nothing is denied beyond the known `udmabuf`.
+
+**Administering NixOS from sysadm_t.** `sudo nixos-rebuild switch` as root does three
+things: it builds (as root Nix opens the store itself if it may write `/nix/var/nix`,
+`var_lib_t` here, which `sysadm_t` may), sets the system profile with `nix-env`, and
+starts the switch as a transient unit through `systemd-run`. The server test now has
+carol do the same three (`admin-rebuild`: a derivation of its own, new each time; the
+system profile; `switch-to-configuration test` started as nixos-rebuild starts it).
+
+All three work [verified, `enforcing`, unstable]: `sudo admin-rebuild` runs as
+`staff_u:sysadm_r:sysadm_t:s0`, opens the store itself (`store: local`), builds, sets the
+profile and switches, with no denial beyond the known list. (`admin-rebuild` prints the
+context from `/proc/self/attr/current`: nixpkgs' plain coreutils are built without
+SELinux, and their `id -Z` refuses to run.)
+
+`staff_u` may also take `unconfined_r` (`seinfo -u staff_u`: `staff_r sysadm_r
+system_r unconfined_r`), so what only works unconfined is `sudo -r unconfined_r -t
+unconfined_t <command>` (tested in `desktop-staff`).

@@ -162,10 +162,16 @@ script is that user's program, and stays `bin_t`. Onward transitions from `initr
 lead into *system* domains, which do not fit a user's program: Home Manager's activation
 (`home-manager-<user>.service`) starts a session bus with `dbus-run-session`, which
 became `system_dbusd_t`, could not enter the user's home, and dconf timed out (log §30,
-§36). In `unconfined_service_t` everything it starts keeps that domain, as on Fedora for
-any unit whose program has no policy; a daemon started from such a script stays
-unconfined. Running such a unit in the user's own login domain instead (`SELinuxContext=`,
-which the policy allows from `init_t`) was considered and not done (log §36).
+§36). Such a unit that runs nothing but its own scripts (NixOS' `script =` and friends,
+or a script of its own in the store) runs as the user's login would when systemd starts
+it, the way `user@.service` runs `systemd --user`: the module gives it a PAM session
+(`PAMName=selinux-login-unit`, a drop-in) whose only module is `pam_selinux`, which
+sets the context the policy gives that login from `init_t` (`contexts/users/<SELinux
+user>`: `unconfined_t`, `staff_t`, `user_t`). Nothing in the module names a role or a
+type; a confined user's units are confined as the user is. A unit of a login user that
+runs a program keeps the domain the policy gives the program, `unconfined_service_t` if
+none, as on Fedora: a login's domain may enter `bin_t`, `shell_exec_t` and a few more,
+not a daemon's program, so the program would fail to start (log §37).
 
 This is the "uniform" mode. A "faithful" mode (every entry gets exactly upstream's type:
 `bin_t`, `lib_t`, `usr_t`, `etc_t`, ...) exists and works equally well on denials; it is
@@ -422,6 +428,11 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   `/run/user/<uid>`. Those name the uid, so a mapped user needs a static one
   (assertion). Without the per-user entries a `user_u` session cannot create its own
   D-Bus socket (log §15, §17).
+- A login mapped to `staff_u` gets the administrator role Fedora documents for it:
+  `Defaults:<name> role=sysadm_r, type=sysadm_t` in sudo's configuration, so `sudo`
+  runs commands in `sysadm_t` (log §38).
+- `pam_selinux` alone, as the PAM service of the units of login users that run only
+  their own scripts (3.2, log §37).
 - The Nix daemon runs in `nix_daemon_t`; confined login users (not the guest users) may
   connect to it, so `nix build` works for them.
 
@@ -730,7 +741,8 @@ start the daemon in its domain. It also means a unit script that pipes into a pr
 whose domain only talks to specific callers can be refused: the postfix denials of log
 §21 (`postdrop_t`/`postqueue_t` on a pipe from `initrc_t`) came from the test's shell,
 but a NixOS service script piping into `sendmail` would hit the same. The scripts of
-units that run as a login user are the exception: `unconfined_service_t` (3.2).
+units that run as a login user are the exception: that login's domain, or
+`unconfined_service_t` next to a program (3.2).
 
 ## 7. What was verified
 
@@ -773,6 +785,13 @@ NixOS' `/etc` overlay and nixos-init have VM tests of their own (3.12, log §33)
 `etc-overlay-immutable` and `nixos-init` (the same system, booted by nixos-init) check
 the overlay's labels, the daemons' domains, a switch and back, and a reboot, without
 denials.
+
+A confined administrator (log §38): the server test logs carol (`staff_u`) in as
+`staff_t`, takes her to `sysadm_t` with sudo, and has her build, set the system profile
+and switch from there as `nixos-rebuild` does; `desktop-staff` runs the GNOME test with
+alice mapped to `staff_u`: session, applications, Home Manager's activation and the
+session bus it starts in her domains (with two rules for her session buses, 3.7), and
+sudo.
 
 **By hand, in lab VMs** (raw logs in `experiments/results/`):
 
@@ -829,7 +848,8 @@ Not tested at all:
   ran enforcing with no denials observed (log §23, §24); the raw log of that run was not
   kept, so the repository has only the permissive run's log (results `18`) and a summary.
   KDE Plasma has since been tested the same way in CI, and Flatpak on aarch64 (log §29);
-  a browser was not run.
+  a browser was not run. A confined login (`staff_u`) was tested on GNOME only (log
+  §38).
 - **Services Fedora confines that run unconfined here**: tomcat in the service matrix,
   on purpose. Fedora runs `/usr/libexec/tomcat/server` in the foreground and keeps its
   files in `/var/lib/tomcat`, `/var/cache/tomcat` and `/var/log/tomcat`; NixOS forks
@@ -894,7 +914,7 @@ Not tested at all:
   build-time check with `sesearch` could warn; not implemented.
 - **Packages that ship their own policy module** (fail2ban, flatpak, cockpit, ...):
   `policy.extraModules` exists, nothing populates it.
-- **MLS**, and `staff_u` with `sudo` role changes.
+- **MLS**.
 - The Nix optimiser proposal is a sketch; it was not compiled.
 
 And a caveat on every "no denials" above: it means none during those tests. 25 services

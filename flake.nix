@@ -274,6 +274,7 @@
           # GNOME on Wayland, GDM autologin: session, apps and desktop services
           # in their domains, no denials across a reboot.
           desktop = tests.mkDesktop "enforcing";
+          desktop-staff = tests.mkDesktopStaff;
           # the same for KDE Plasma 6 with SDDM
           desktop-plasma = tests.mkPlasma "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel

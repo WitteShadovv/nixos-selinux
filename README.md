@@ -179,6 +179,36 @@ of their confinement (`nixForConfinedLogins = false` takes Nix away from them);
 desktops other than GNOME and Plasma are untested. Details:
 `notes/02-design.md` §6 and §8.
 
+### Confining your own login
+
+Logins are `unconfined_u` unless mapped otherwise, as on Fedora: what you run runs in
+`unconfined_t`, which the policy does not restrict. Fedora's confined administrator is
+`staff_u`:
+
+```nix
+security.selinux.logins.alice = "staff_u";
+users.users.alice.uid = 1000;   # a mapped login needs a fixed uid
+```
+
+Her logins, her desktop session and its applications, and the units that run as her
+(below) then run in `staff_t`, which may not change the system or read other users' or
+services' files. `sudo` takes her to `sysadm_t`, `staff_u`'s administrator role (the
+module gives sudo `Defaults:alice role=sysadm_r, type=sysadm_t`), and `sudo
+nixos-rebuild switch` works from there (VM test `enforcing`: a build, the system profile
+and the switch, as nixos-rebuild runs them as root). What only works unconfined: `sudo
+-r unconfined_r -t unconfined_t <command>`. `user_u` (`user_t`) is the same without
+`sudo`. Tested with GNOME (VM test `desktop-staff`); Plasma as `staff_u` is not.
+
+Two rules of the module's own let a confined login's session buses work as NixOS uses
+them: the bus Home Manager starts at boot may start dconf's service, and her buses may
+follow `~/.nix-profile` to the services of her profile (`notes/00-research-log.md` §38).
+One denial stays, Fedora's own: GNOME's programs are refused `/dev/udmabuf`
+(`dma_device_t`), and work without it.
+
+With `nixForConfinedLogins = true`, the default, she may use the Nix daemon, whose builds
+are not confined (above); `false` takes it away from her, though not from her `sudo`:
+root keeps Nix whatever it is mapped to.
+
 ### Image-based systems
 
 An image built with nixpkgs' `image.repart` whose store is an erofs partition gets its
@@ -264,16 +294,20 @@ working, and every denial is still logged. Please report what you see with the
 template: the `ausearch` output is usually all it takes to tell a wrong label in this
 module from a known gap.
 
-**Home Manager as a NixOS module** needs nothing. Its `home-manager-<user>.service` is
-a system unit that runs as a login user, and the start script of such a unit runs as an
-ordinary program, in the generic service domain (`unconfined_service_t`), not as an
-init script (`initrc_t`). Until 2026-12-13 it ran as an init script: the session bus it
-starts for `dconf` when no session is running yet then became the system bus
-(`system_dbusd_t`), which cannot enter homes, and the `dconf.settings` failed to load (a
-timeout). Its `jaq` is denied `map` on a pipe; harmless, a pipe cannot be mapped anyway
-and jaq reads it instead. With `home-manager.startAsUserService = true` the activation
-runs in the user's session instead, as the user's domain; that works too. Details:
-`notes/00-research-log.md` §30 and §36.
+**Units that run as a login user** (`User=` an account with `isNormalUser`) and run
+nothing but their own scripts (`script =`, or a script of their own in the store) run as
+that user's login would when systemd starts it, as `systemd --user` does: `unconfined_t`
+for an unconfined user, `staff_t` or `user_t` for a confined one. The module gives them a
+PAM session with `pam_selinux` alone, which takes the context from the policy; what they
+start gets the user's domains (a session bus `unconfined_dbusd_t` or `staff_dbusd_t`).
+A unit of a login user that runs a program keeps the domain the policy gives the program
+(`unconfined_service_t` if none), as on Fedora. So **Home Manager as a NixOS module**
+needs nothing: its `home-manager-<user>.service` runs as the user, as it would with
+`home-manager.startAsUserService = true`. Until 2026-12-13 its script ran as an init
+script (`initrc_t`), and the session bus it starts for `dconf` when no session is running
+yet became the system bus (`system_dbusd_t`), which cannot enter homes: the
+`dconf.settings` failed to load (a timeout). Details: `notes/00-research-log.md` §30,
+§36 and §37.
 
 If the system says `SELinux is configured but not active` at login (and the unit
 `selinux-inactive` failed), the kernel runs without SELinux: a custom kernel built
