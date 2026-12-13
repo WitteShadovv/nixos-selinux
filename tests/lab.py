@@ -314,6 +314,10 @@ KNOWN = dict(
         # memory, rabbitmq_tmpfs_t, which the policy provides for. Fedora logs
         # the same denial.
         ("rabbitmq_t", "rabbitmq_t", "beam.smp", "execmem"),
+        # the home-manager stand-in (desktop test): jaq tries to map the pipe a
+        # process substitution gives it, which no service domain may (a pipe
+        # cannot be mapped anyway), and reads it instead
+        ("unconfined_service_t", "unconfined_service_t", "jaq", "map"),
     ],
 )
 
@@ -1618,9 +1622,10 @@ def desktop_checks():
         print(out)
         return out
 
-    # The research record of notes/00-research-log.md §30: who reads a user's
-    # ~/.nix-profile as system_dbusd_t (seen on a permissive desktop with
-    # home-manager), and what that costs in enforcing mode.
+    # notes/00-research-log.md §30 and §36: home-manager's activation as a
+    # system unit started a session bus that ran as the system bus
+    # (system_dbusd_t), which read alice's ~/.nix-profile on a permissive
+    # desktop and timed out in enforcing mode; now it runs as hers.
     with subtest("alice's ~/.nix-profile, and home-manager's activation"):
         # a package of the closure with a D-Bus service and a desktop entry, set
         # as alice's profile; nix-env makes ~/.nix-profile, whose share/ NixOS
@@ -1642,22 +1647,20 @@ def desktop_checks():
         )
         print(out)
         assert ":unconfined_t:" in out and "dconf load: ok" in out and "jaq: ok" in out, out
-        # As a system unit (home-manager's default) the script is an init script
-        # (initrc_t), and the bus it starts is a system_dbusd_t: in enforcing
-        # mode that bus can enter no home (dontaudit), so dconf load fails.
-        before = set(denials(exclude=[]))
-        home_activation()
-        # Permissive, as on the desktop where the denials were seen: the bus now
-        # passes the home and is denied (but allowed) the ~/.nix-profile link.
-        machine.succeed("setenforce 0")
-        home_activation()
-        machine.succeed("setenforce 1")
-        # printed with their SYSCALL records (comm, exe, syscall), not asserted
-        recorded = set(denials(exclude=[])) - before
-        events = machine.succeed("ausearch -i -m avc,user_avc 2>/dev/null || true").split("----")
-        seen = [e.strip() for e in events if any(t in e for t in ("initrc_t", "system_dbusd_t"))]
-        print(f"{len(recorded)} denial(s) of the two runs; the events:")
-        print("\n----\n".join(seen))
+        # As a system unit (home-manager's default) run as alice, a login user,
+        # its script is her program, not an init script (modules/selinux.nix:
+        # loginUserUnits): the generic service domain, and the session bus it
+        # starts stays in it. As an init script (initrc_t) that bus became the
+        # system bus' system_dbusd_t, which can enter no home: dconf load timed
+        # out. jaq is refused mapping its pipe, as it was in initrc_t, and reads
+        # it instead (KNOWN).
+        since = audit_offset()
+        out = home_activation()
+        assert ":unconfined_service_t:" in out, out
+        assert "dconf load: ok" in out and "jaq: ok" in out, out
+        found = denials(**KNOWN, since=since)
+        assert not found, explain(found)
+        print("denied, known:", denials(exclude=[], since=since))
 
     # NetworkManager's dispatcher scripts look a user up while nsncd restarts
     # (NixOS restarts it on every network change); chrony's runs as root in
@@ -1677,7 +1680,7 @@ def desktop_checks():
         exercise_timers()
 
     with subtest("no denials, also after a reboot"):
-        unexpected = [line for line in denials(**KNOWN) if line not in recorded]
+        unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
         machine.shutdown()
         boot()
@@ -1704,7 +1707,7 @@ def desktop_checks():
         machine.succeed("systemctl reload dbus-broker.service")
         machine.succeed(as_alice("systemctl --user reload dbus-broker.service"))
         time.sleep(10)
-        unexpected = [line for line in denials(**KNOWN) if line not in recorded]
+        unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 

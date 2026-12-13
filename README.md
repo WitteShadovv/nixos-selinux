@@ -264,16 +264,16 @@ working, and every denial is still logged. Please report what you see with the
 template: the `ausearch` output is usually all it takes to tell a wrong label in this
 module from a known gap.
 
-**Home Manager as a NixOS module.** Its default `home-manager-<user>.service` is a
-system unit whose start script runs as an init script (`initrc_t`); when no session is
-running yet, it starts its own session bus for `dconf`, and that bus runs as the system
-bus (`system_dbusd_t`), which cannot enter homes. In enforcing mode the `dconf.settings`
-of that activation fail to load (a timeout); in permissive mode the bus is denied the
-`~/.nix-profile` link (`user_home_t`, `lnk_file`). Set
-`home-manager.startAsUserService = true`: the activation then runs in the user's own
-session, as the user's domain, and uses the session's bus. (Its `jaq` is also denied
-`map` on a pipe in `initrc_t`; harmless, a pipe cannot be mapped anyway and jaq reads it
-instead.) Details: `notes/00-research-log.md` §30.
+**Home Manager as a NixOS module** needs nothing. Its `home-manager-<user>.service` is
+a system unit that runs as a login user, and the start script of such a unit runs as an
+ordinary program, in the generic service domain (`unconfined_service_t`), not as an
+init script (`initrc_t`). Until 2026-12-13 it ran as an init script: the session bus it
+starts for `dconf` when no session is running yet then became the system bus
+(`system_dbusd_t`), which cannot enter homes, and the `dconf.settings` failed to load (a
+timeout). Its `jaq` is denied `map` on a pipe; harmless, a pipe cannot be mapped anyway
+and jaq reads it instead. With `home-manager.startAsUserService = true` the activation
+runs in the user's session instead, as the user's domain; that works too. Details:
+`notes/00-research-log.md` §30 and §36.
 
 If the system says `SELinux is configured but not active` at login (and the unit
 `selinux-inactive` failed), the kernel runs without SELinux: a custom kernel built
