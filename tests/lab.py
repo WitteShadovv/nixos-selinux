@@ -237,10 +237,11 @@ def relabel_failures():
 
 def denials(exclude, exclude_pairs=(), since=0):
     """AVC denials in the audit log whose source type is not in `exclude` and
-    that do not match an entry (source type, target type, name) of
-    `exclude_pairs`: a denial the test provokes on purpose, recognised by the
-    name of the file it provokes it with. With `since`, only those logged
-    after that byte offset (audit_offset)."""
+    that do not match an entry (source type, target type, name[, permission])
+    of `exclude_pairs`: a denial the test provokes on purpose, recognised by
+    the name of the file it provokes it with, or one upstream's policy makes
+    on purpose, recognised by the program and the permission. With `since`,
+    only those logged after that byte offset (audit_offset)."""
     out = machine.succeed(
         f"tail -c +{since + 1} /var/log/audit/audit.log | grep -a 'avc:  denied' || true"
     )
@@ -256,11 +257,13 @@ def denials(exclude, exclude_pairs=(), since=0):
         m = re.search(r"tcontext=([^ ']+)", line)
         parts = m.group(1).split(":") if m else []
         target = parts[2] if len(parts) > 2 else "?"
+        asked = line.split("}")[0]
         provoked = any(
             source == s
             and target == t
             and (f'name="{n}"' in line or f'comm="{n}"' in line or f"/{n}" in line)
-            for s, t, n in exclude_pairs
+            and all(f" {p} " in asked for p in perms)
+            for s, t, n, *perms in exclude_pairs
         )
         if source not in exclude and not provoked:
             found.append(line)
@@ -305,6 +308,12 @@ KNOWN = dict(
         # setxattrat); the process is the builder, python3
         ("nix_daemon_t", "nix_daemon_t", "python3"),
         ("nix_daemon_t", "sshd_exec_t", "by-setxattrat"),
+        # Erlang's JIT (asmjit) asks once, at start, for a writable and
+        # executable page to learn whether it may have one. Fedora's rabbitmq_t
+        # may not (no execmem); the JIT then maps its code twice through shared
+        # memory, rabbitmq_tmpfs_t, which the policy provides for. Fedora logs
+        # the same denial.
+        ("rabbitmq_t", "rabbitmq_t", "beam.smp", "execmem"),
     ],
 )
 
@@ -402,6 +411,8 @@ DAEMONS = {
     "auditd": "auditd_t",
     # started through /run/haproxy/haproxy, a symlink into the store
     "haproxy": "haproxy_t",
+    # its program by an equivalence in the module (Fedora's Erlang app directory)
+    "rabbitmq": "rabbitmq_t",
 }
 
 
@@ -430,6 +441,26 @@ def checks():
         assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
         # haproxy_t binds an http_port_t and connects to nginx's
         assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1:81/")
+        # rabbitmq_t: a queue declared over the management plugin's HTTP API
+        # (durable: rabbitmq 4 refuses transient shared queues), a message into it
+        # over AMQP and out over HTTP, and rabbitmqctl over Erlang distribution
+        # (with the cookie in rabbitmq's home, as nixpkgs' own test runs it).
+        # amqpcat retries a failed connection forever: hence timeout.
+        machine.wait_for_open_port(15672)
+        api = "curl -fsS -u guest:guest -H 'content-type: application/json'"
+        machine.succeed(
+            f"{api} -X PUT -d '{{\"durable\":true}}' http://127.0.0.1:15672/api/queues/%2F/selinux"
+        )
+        machine.succeed(
+            "echo hello-from-amqp | timeout 60 amqpcat --producer"
+            " --uri=amqp://guest:guest@127.0.0.1 --queue selinux"
+        )
+        machine.wait_until_succeeds(
+            f'{api} -d \'{{"count":1,"ackmode":"ack_requeue_false","encoding":"auto"}}\''
+            " http://127.0.0.1:15672/api/queues/%2F/selinux/get | grep hello-from-amqp",
+            timeout=60,
+        )
+        machine.succeed("su -s /bin/sh rabbitmq -c 'rabbitmqctl status' >&2")
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")

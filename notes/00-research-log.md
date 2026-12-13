@@ -1801,3 +1801,49 @@ and so does the VM test job on GitHub's runners (the lint job sets it already, f
 Not covered (design §8): squashfs, store images built without the file contexts,
 specialisations inside an image, a store in a subvolume or in several erofs partitions
 mounted differently, a read-only root holding `/etc` (B2).
+
+## 35. rabbitmq confined, tomcat left unconfined on purpose (2026-12-13)
+
+The owner's rule for both: no policy of our own, and no mapping that would need upkeep
+when nixpkgs, NixOS or Fedora change.
+
+**rabbitmq** [verified, VM tests `enforcing` (unstable, 26.11), `etc-overlay`,
+`enforcing-system-trust`]. nixpkgs installs it with upstream's `make install` and
+`RMQ_ERLAPP_DIR=$out`: the package is the Erlang application directory, which Fedora
+installs at `/usr/lib/rabbitmq/lib/rabbitmq_server-<version>`, and Fedora's file
+contexts give `…/rabbitmq_server-.*/sbin/rabbitmq-server` `rabbitmq_exec_t`, for any
+version. NixOS' unit starts `<package>/sbin/rabbitmq-server`. One equivalence states
+that (`modules/selinux.nix`, next to slapd's). Should nixpkgs ever move the program,
+the service falls back to unconfined, the build-time check reports it again
+(UPSTREAM-POLICY) and the VM tests fail. nixpkgs moves `sbin/` into `bin/` and leaves
+a link; an equivalence followed a link only in its last component, so the labeller now
+resolves the whole path (`Equivalences`, `tools/compute-labels.py`). At build time the
+real file, `bin/rabbitmq-server`, gets `rabbitmq_exec_t`, and the check predicts
+`rabbitmq_t`.
+
+The rest needs nothing: the state (`/var/lib/rabbitmq`) and the logs
+(`/var/log/rabbitmq`) are where Fedora has them; AMQP (5672) and the management plugin
+(15672) are `amqp_port_t`, Erlang distribution (25672) `rabbitmq_port_t`, epmd (4369)
+`epmd_port_t`, all in `rabbitmq_t`'s rules. epmd is a unit of its own (NixOS'
+`services.epmd`), `unconfined_service_t`, as on Fedora (`/usr/bin/epmd`, `bin_t`).
+
+The system of `enforcing` (and of the tests built on it) runs rabbitmq with the
+management plugin: the daemon in `rabbitmq_t`; a durable queue declared over HTTP, a
+message published over AMQP (amqpcat) and read back over HTTP; `rabbitmqctl status` as
+the rabbitmq user. One denial at each start: `beam.smp` asks for `execmem`, an anonymous
+read-write-execute page (`mmap(NULL, 4096, PROT_READ|PROT_WRITE|PROT_EXEC)`: Erlang's
+JIT, asmjit, finding out whether it may have one), is refused, and maps its code twice
+through shared memory instead (`rabbitmq_tmpfs_t`, which Fedora's policy provides for).
+Fedora logs the same; the test lists it as known, by program and permission. Two runs
+were lost to the test itself: rabbitmq 4 refuses transient non-exclusive queues
+(`transient_nonexcl_queues`, HTTP 400), which its first version declared.
+
+**tomcat** left unconfined on purpose. Fedora runs `/usr/libexec/tomcat/server`
+(`tomcat_exec_t`) in the foreground and keeps its files in `/var/lib/tomcat`,
+`/var/cache/tomcat` and `/var/log/tomcat`. NixOS' unit forks `startup.sh`
+(`Type=forking`) and assembles one tree, `/var/tomcat` (`baseDir`, which a user can
+move), at every start: its `preStart` links configuration, libraries and web
+applications from the store into it, and the logs are inside it. Confining it would
+take an equivalence between two programs that do different things and aliases for a
+layout NixOS' tomcat module owns: upkeep whenever that module changes. The build-time
+check keeps reporting it (UPSTREAM-POLICY).

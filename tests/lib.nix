@@ -359,7 +359,16 @@ rec {
                 server local 127.0.0.1:80
             '';
           };
+          # rabbitmq, in rabbitmq_t through one equivalence (modules/selinux.nix),
+          # with the management plugin: AMQP and HTTP on amqp_port_t, Erlang
+          # distribution (rabbitmqctl) on rabbitmq_port_t. tests/lab.py: checks.
+          rabbitmq = {
+            enable = true;
+            managementPlugin.enable = true;
+          };
         };
+        # an AMQP client for the round trip through rabbitmq
+        environment.systemPackages = [ pkgs.amqpcat ];
         nix.optimise.automatic = true;
         specialisation = lib.mkMerge [
           # With two tiers: the same system with one, to boot and back (a change
