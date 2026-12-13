@@ -1726,3 +1726,78 @@ alias as having nothing to gain. The module states the aliases it needs for user
 sysusers itself. On an immutable `/etc`, every boot systemd-tmpfiles fails to create
 `/etc/credstore` and `/etc/credstore.encrypted`, and NixOS' activation `/etc/nixos`
 (NixOS, not SELinux).
+
+## 34. Image-based systems: the store labelled while the image is built (2026-12-13)
+
+The question: SELinux enforcing on an image-based NixOS, whose store is a read-only file
+system image built ahead of time (nixpkgs' `image.repart`, erofs). The labeller of
+design 3.3 cannot write there, so the image writer has to. Design: 3.13.
+
+**Sources read** [verified; nixpkgs c555305, systemd 262.2, erofs-utils 1.9.4,
+libselinux 3.11, squashfs-tools 4.7.5, squashfs-tools-ng 1.3.2]:
+
+- `image.repart` runs `systemd-repart` offline. A read-only file system is filled through
+  a copy in a temporary directory and made by the `mkfs.erofs` it finds on `PATH`, with
+  `SYSTEMD_REPART_MKFS_OPTIONS_EROFS` (`image.repart.mkfsOptions`) appended. nixpkgs
+  builds erofs-utils without libselinux (`selinuxSupport ? false`), and without it
+  `--file-contexts` is an error: an image cannot come out unlabelled by mistake.
+- `mkfs.erofs --file-contexts` looks every file up as `/<mount point>/<path in the
+  image>` and ignores the source files' own `security.selinux`. A file whose lookup
+  finds nothing or `<<none>>` gets no label at all. `--mount-point` works without
+  Android support.
+- libselinux normalises the path (double and trailing slashes), applies `.subs_dist` and
+  `.subs`, and takes an exact path among the specifications of the deepest directory node
+  before any regular expression (`lookup_check_node`). It reads `file_contexts.bin`
+  instead of the text when the `.bin` is not older (in the store both date from 1970), so
+  a changed copy must not carry the `.bin` files.
+- mksquashfs has no file contexts. Labels can only come from a pseudo file (an `x` entry
+  per file), and `-xattrs-add` for a default cannot be combined with those for the same
+  name ("Duplicate xattr name"). gensquashfs (squashfs-tools-ng) takes a label file
+  (`--selinux`) when built with libselinux; nixpkgs builds it without, and neither
+  systemd-repart nor nixpkgs' `make-squashfs` uses it. Not done.
+- NixOS tests evaluate their nodes with read-only `pkgs`, so an overlay of erofs-utils was
+  not an option; `image.repart.package` is.
+
+**Built**: `tools/image-file-contexts.py` writes the policy's `file_contexts` with the
+store's `<<none>>` line replaced by the store default and every path of the manifest as
+an exact path (empty files left to the default, `$toplevel/init` labelled as systemd's
+program, blanks in names as `\x20`), with a logic test (`tests/image-file-contexts.py`,
+`just test-applier`). The module points `image.repart.package` at systemd-repart with an
+erofs-utils with SELinux first on its `PATH`, and sets the mkfs options; the verity store
+(`/usr`, its `nix/store` bind mounted to `/nix/store`) gets the alias `/usr/nix = /nix`.
+With `store.readOnlyImage` (derived from the store's file system) nothing labels the
+store at boot, on a switch or after the optimiser.
+
+**The images, checked before booting them** [verified, build host]: the store partition
+of each test image, mounted from the raw image, has 48,313 entries, and every one carries
+what the labeller would give it on a running system: 8,132 the manifest's label (sshd
+`sshd_exec_t`, the system's init `init_exec_t`, 7,294 kernel modules
+`modules_object_t`, ...), the rest `bin_t`, the store's own directory `bin_t` (one tier).
+The verity partition's root is `usr_t`, its `nix` `bin_t`.
+
+**VM tests** [verified, no KVM; nixpkgs unstable and 26.11]: `image-store` (an ESP with
+systemd-boot and the UKI, the store an erofs partition of its own, an empty ext4 root)
+boots enforcing; the first boot labels the root once ("relabelling / -e /dev -e
+/nix/store -e /proc -e /run -e /sys", 1 s), the second boot nothing. `image-store-verity`
+(nixpkgs' verityStore: the store in a dm-verity `/usr`, a tmpfs root, the UKI started by
+the firmware) the same, with the tmpfs root labelled on every boot (1 s). In both:
+daemons in their domains, logins (alice `unconfined_t`, bob `user_t`), the store
+scanned in the VM (48,313 entries on unstable, 48,329 on 26.11, 0 wrong), nothing
+outside the store without the label the file contexts give it, `selinux-audit` without
+a mismatch, the timers' units run, no denials and no failed units on either boot, and
+nothing tried to write a label into the store.
+
+**Found by the verity test**: on its tmpfs root the initrd told the user on every boot
+to persist `/var/lib/selinux`. Where no file system keeps labels across a reboot there
+is nowhere to persist it; the message now needs one in `fileSystems`.
+
+**Ubuntu 24.04 breaks `image.repart` builds**: systemd-repart runs under
+`unshare --map-root-user` inside the build sandbox, and Ubuntu keeps user namespaces from
+programs without an AppArmor profile (`unshare: write failed /proc/self/uid_map:
+Operation not permitted`). The lab host needed `kernel.apparmor_restrict_unprivileged_userns=0`,
+and so does the VM test job on GitHub's runners (the lint job sets it already, for
+`test-applier`).
+
+Not covered (design §8): squashfs, store images built without the file contexts,
+specialisations inside an image, a store in a subvolume or in several erofs partitions
+mounted differently, a read-only root holding `/etc` (B2).

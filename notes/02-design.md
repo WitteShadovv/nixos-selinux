@@ -492,6 +492,47 @@ after it has loaded the policy (`relabel-extra.d`). nixos-init also applies
 module hands it the list without `nosuid` (its bootspec extension). Activation scripts
 still run at a switch, so the live switch of 3.6 is the same.
 
+### 3.13 A read-only store image (`image.repart`)
+
+An image-based system's store is a file system image built ahead of time, read-only when
+the system runs (erofs; dm-verity on top with `image.repart.verityStore`). 3.3 cannot
+label it, so the image writer does, from the same manifest (log §34):
+
+- **The file contexts** (`tools/image-file-contexts.py`, option
+  `security.selinux.store.imageFileContexts`): the policy's `file_contexts`, with the line
+  that leaves the store's content to the labeller (`/nix/store/.+ <<none>>`) replaced by
+  the store default, and every path of the manifest as a literal specification of its own
+  (blanks in a name written as `\x20`). libselinux takes an exact path before every
+  regular expression, so the manifest wins wherever it says something. As in 3.3, empty
+  files keep the default and `$toplevel/init` gets systemd's label (it is a copy of the
+  program). The siblings (`.subs`, `.homedirs`, `.local`) are copied, the compiled `.bin`
+  files are not: libselinux would prefer them to the changed text.
+- **The writer**: nixpkgs builds erofs-utils without libselinux, and `systemd-repart` finds
+  `mkfs.erofs` on its `PATH`. The module sets `image.repart.package` to a wrapper of
+  systemd-repart that puts one with SELinux support first, and `mkfsOptions.erofs` to
+  `--file-contexts=...`, with `--mount-point=` the path the partition's root has when the
+  system runs: `/nix/store` for a store partition alone (`nixStorePrefix = "/"`), none for
+  a root file system, `/usr` for the verity store. mkfs.erofs looks every file up as
+  `<mount point>/<path in the image>`, so whatever else such a partition holds gets the
+  label setfiles would give it there.
+- **The verity store** is mounted at `/usr` and its `nix/store` bind mounted to
+  `/nix/store`: an alias `/usr/nix = /nix` (`fileAliases`, in `file_contexts.subs`) makes
+  `/usr/nix/store/...` look up as the store, in mkfs.erofs and in `restorecon` alike.
+  `/usr` itself is `usr_t`.
+- **At run time** (`store.readOnlyImage`, derived: the file system the store is on is
+  erofs or squashfs, following bind mounts, or `verityStore` is on): no `selinux-label`
+  in the initrd, no store labelling on a switch or after the optimiser, no pre-switch
+  drop-in, no `selinux-relabel-store` command. The initrd checks that `$toplevel/init`
+  carries a label and says so on the console if the image has none. Everything outside
+  the store is labelled as on any system (3.4): an empty root partition gets the one-off
+  relabel on its first boot, a tmpfs root on every boot (where no file system keeps
+  labels across a reboot, the initrd no longer asks to persist `/var/lib/selinux`:
+  there is nothing to persist it on).
+
+The whole image carries `store.defaultType` (two tiers included): everything in it was
+put there by whoever built the system, which is what `bin_t` stands for. `/nix/store`
+itself still gets `newPathType`, as the policy says.
+
 ## 4. Where NixOS differs from Fedora, and what each difference cost
 
 Reusing a policy written for another distribution means every difference between the
@@ -677,8 +718,10 @@ the enforcing run is recorded as a summary line and a screenshot, its raw log wa
 kept, results `21`,
 `21`), podman (log §25), real machines with six file system layouts and enabling on an
 existing installation (log §24, §26, results `19`, `20`, `22`), the service matrix
-(results `23`), and a final run of both automated tests on the published code (results
-`24`: 507 s and 562 s).
+(results `23`), a final run of both automated tests on the published code (results
+`24`: 507 s and 562 s), and image-based systems whose store is an erofs image built by
+`image.repart`, as a partition of its own and as a dm-verity `/usr` (3.13, log §34; VM
+tests `image-store`, `image-store-verity`).
 
 **Automated** (`nix build .#checks.x86_64-linux.<name>`, sandboxed, `tests/lab.py`):
 `selinux-fedora-enforcing` (one tier) and `selinux-fedora-enforcing-system-trust` (two
@@ -780,14 +823,37 @@ Not tested at all:
 - **Containers**: podman is verified enforcing (`container_t`, per-container MCS, `:Z`,
   rootless; log §25); docker only predicted; libvirt/sVirt and `nixos-container` open.
 - **File systems**: ext4, XFS, btrfs subvolumes, separate `/nix`, ZFS and a tmpfs root
-  are verified on a real machine (log §26). bcachefs, erofs/squashfs images and
-  9p/virtiofs are not.
-- **`image.repart`** and other image-based systems: not supported. They want the labels
-  baked into the image (see 10). `system.etc.overlay` and `system.nixos-init` are
-  supported and tested (3.12, log §33), but not with systemd-sysusers in place of
-  userborn: it is set up the same way, but creates no normal users, and the test system
-  has some. Nor userborn's static mode (its files then are in the image, labelled with
-  it), nor nixos-init on a mutable `/etc`.
+  are verified on a real machine (log §26); an erofs store image in a VM (3.13).
+  bcachefs and 9p/virtiofs are not.
+- **Image-based systems** (3.13): an erofs store built by `image.repart`, as a partition of
+  its own or as the verity `/usr`, is verified enforcing in a VM across a reboot (VM tests
+  `image-store`, `image-store-verity`). Not covered:
+  - a **squashfs** store: mksquashfs has no file contexts, only xattrs per file from a
+    pseudo file, and its `-xattrs-add` default for all files cannot be combined with
+    those. `image.repart` refuses it (assertion); another builder's squashfs store gets
+    a warning, and its programs enter no domains. (gensquashfs, from squashfs-tools-ng,
+    takes a label file, `--selinux`, when built with libselinux, which nixpkgs does not
+    do; neither systemd-repart nor nixpkgs' `make-squashfs` uses it);
+  - a store image built **without the file contexts** by another image builder; mounted
+    as the store, the initrd says so on the console. `virtualisation.useNixStoreImage`
+    (an erofs image made when the VM starts) and the installer ISO (squashfs) put a
+    writable overlay on top: not tried. The module would label through the overlay,
+    which copies each file it labels up into the upper layer, in memory. Without the
+    overlay (`virtualisation.writableStore = false`) the store is the bare erofs image,
+    taken for a read-only image (no labels, and the initrd says so);
+  - **specialisations** inside an image: the image is labelled with the default
+    system's manifest and init only;
+  - an image whose store is in a subvolume (`nixStorePrefix = "/@nix/nix/store"`) or in
+    several erofs partitions mounted differently (assertion);
+  - another erofs partition next to the store's: systemd-repart's mkfs options are per
+    file system type, not per partition, so it is labelled as if it were mounted where
+    the store partition is;
+  - a read-only root with `/etc` in it: NixOS then needs `system.etc.overlay` (3.12);
+    the two together are not tested.
+- **`system.etc.overlay`, `system.nixos-init`**: supported and tested (3.12, log §33), but
+  not with systemd-sysusers in place of userborn: it is set up the same way, but creates
+  no normal users, and the test system has some. Nor userborn's static mode (its files
+  then are in the image, labelled with it), nor nixos-init on a mutable `/etc`.
 - **Enabling SELinux on an existing installation** worked on a fresh-ish server (log §24,
   results `19-*`) and on one with a fully optimised store (log §28, results `26`); a
   long-lived system has more state lying around.
@@ -834,10 +900,10 @@ non-SELinux generation stay unlabelled when the user boots back.
 
 ## 10. Ideas recorded but not pursued
 
-- **Image-based NixOS**: feed the same manifest to the image writer
-  (`mkfs.erofs --file-contexts`, or xattrs in a composefs dump, as is done for the
-  `/etc` overlay's image now, 3.12). Labels then cost nothing at boot and hard links
-  are irrelevant.
+- **Image-based NixOS**: feed the same manifest to the image writer. Done for an erofs
+  store (`mkfs.erofs --file-contexts`, 3.13) and for the `/etc` overlay's image (xattrs in
+  its composefs dump, 3.12): labels then cost nothing at boot, and hard links are
+  irrelevant.
 - **`defcontext=` for a separate `/nix` filesystem**: files without an xattr are then the
   default type and the first-boot bulk pass disappears.
 - **Build-time policy checks**: the domain-chain part is implemented (3.11). Still an

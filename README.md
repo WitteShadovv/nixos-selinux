@@ -178,6 +178,58 @@ of their confinement (`nixForConfinedLogins = false` takes Nix away from them);
 desktops other than GNOME and Plasma are untested. Details:
 `notes/02-design.md` §6 and §8.
 
+### Image-based systems
+
+An image built with nixpkgs' `image.repart` whose store is an erofs partition gets its
+labels while it is built: `mkfs.erofs` labels the store from the policy's file contexts
+and the label manifest. The module does this by itself once the configuration imports the
+repart module; nothing is labelled in the store when the system runs (it is read-only),
+and everything outside it is labelled as on any other system. A store partition of its
+own, next to a writable root (the other partitions as in nixpkgs' `appliance-repart-image`
+test):
+
+```nix
+{ config, modulesPath, ... }:
+{
+  imports = [ "${modulesPath}/image/repart.nix" ];
+  security.selinux.enable = true;
+  fileSystems."/nix/store" = {
+    device = "/dev/disk/by-partlabel/nix-store";
+    fsType = "erofs";
+  };
+  image.repart = {
+    enable = true;
+    name = "my-image";
+    partitions."20-store" = {
+      storePaths = [ config.system.build.toplevel ];
+      nixStorePrefix = "/";
+      repartConfig = {
+        Type = "linux-generic";
+        Format = "erofs";
+        Label = "nix-store";
+        Minimize = "best";
+      };
+    };
+    # partitions."10-esp" (boot loader, UKI) and the root: as nixpkgs' test
+  };
+}
+```
+
+`nix build .#nixosConfigurations.<host>.config.system.build.image` builds it.
+`image.repart.verityStore` (the store as a dm-verity protected `/usr`) works the same way.
+To label, the module sets `image.repart.package` (a systemd-repart that finds an
+erofs-utils with SELinux support) and `image.repart.mkfsOptions.erofs`; with a package of
+your own, put such an erofs-utils first on its `PATH`. Another image builder gets the file
+contexts from `security.selinux.store.imageFileContexts`
+(`mkfs.erofs --file-contexts=<that>/file_contexts --mount-point=/nix/store`).
+`security.selinux.store.readOnlyImage` (derived from the store's file system) is what
+turns the store labelling at boot and on a switch off.
+
+Not covered: a squashfs store (mksquashfs cannot label from file contexts; `image.repart`
+refuses it), specialisations inside an image (it carries the default system's labels
+only), and a read-only root holding `/etc` (that needs `system.etc.overlay`, see
+above; the two together are not tested). Details: `notes/02-design.md` §3.13 and §8.
+
 ## When something is denied
 
 ```sh
@@ -335,10 +387,14 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
   `container_t` and per-container MCS;
 - fresh installs on cloud VMs with ext4, XFS, btrfs, ZFS, a separate `/nix` and a tmpfs
   root, and enabling SELinux on an existing installation;
+- an image built by `image.repart` whose store is an erofs partition, alone or as a
+  dm-verity `/usr`, boots enforcing with the labels written while it was built, and
+  nothing labels the store when it runs (VM tests);
 - the same mechanism with the Reference Policy needs far more adaptation (34 denial
   rules at boot against 6).
 
 Not established: bare metal, large stores, desktops other than GNOME and Plasma, other container
-setups (docker booted, libvirt, nixos-container), image-based NixOS, use by anyone over
+setups (docker booted, libvirt, nixos-container), image-based NixOS beyond an erofs store
+built by `image.repart` (and that only in VMs), use by anyone over
 weeks, confined users who also use Nix (that undoes much of their confinement, unless
 `nixForConfinedLogins = false` keeps them out of Nix). "No denials" always means "none during these tests".
