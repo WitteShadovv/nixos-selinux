@@ -216,9 +216,31 @@ rec {
           info.enable = false;
           doc.enable = false;
         };
-        # timers a real machine has (lab.py: exercise_timers runs what they start)
-        services.logrotate.enable = true;
-        services.locate.enable = true;
+        services = {
+          # timers a real machine has (lab.py: exercise_timers runs what they start)
+          logrotate.enable = true;
+          locate.enable = true;
+          # haproxy in front of nginx. NixOS starts it through a symlink in /run
+          # (/run/haproxy/haproxy, which its hot reload executes again), which
+          # the build-time check cannot follow (UNRESOLVED); the domain comes
+          # from the symlink's target, the store's bin/haproxy. Port 81 is an
+          # http_port_t, which Fedora's haproxy_t may bind.
+          haproxy = {
+            enable = true;
+            config = ''
+              defaults
+                mode http
+                timeout connect 5s
+                timeout client 30s
+                timeout server 30s
+              frontend web
+                bind 127.0.0.1:81
+                default_backend nginx
+              backend nginx
+                server local 127.0.0.1:80
+            '';
+          };
+        };
         nix.optimise.automatic = true;
         specialisation = lib.mkMerge [
           # With two tiers: the same system with one, to boot and back (a change
