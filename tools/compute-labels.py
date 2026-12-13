@@ -146,11 +146,6 @@ def fhs_path(rel, top_is_dir, top_exec):
     return "/usr" + rel
 
 
-def escape_fc(path):
-    # file_contexts paths are regexes; escape so the spec is a *literal* spec.
-    return re.sub(r"([.^$?*+|\[\](){}\\])", r"\\\1", path)
-
-
 def fc_kind(mode):
     return {
         stat.S_IFREG: "--",
@@ -315,9 +310,6 @@ def main():
         "--keep-types",
         help="file with one type per line: the types that have a functional role "
         "(entrypoints, unit files, kernel modules); used by uniform mode",
-    )
-    ap.add_argument(
-        "--manifest", help="write manifest of non-default labels here (file_contexts syntax)"
     )
     ap.add_argument(
         "--manifest-tsv", help="write manifest of non-default labels here (context<TAB>path)"
@@ -543,11 +535,6 @@ def main():
                 flag = "COLLISION" if len(pnames[t]) > 1 else "-"
                 f.write(f"{t}\t{pn}\t{flag}\t{path}\n")
 
-    if args.manifest:
-        with open(args.manifest, "w", encoding="utf-8", errors="surrogateescape") as f:
-            for path, mode, ctx in sorted(special):
-                f.write(f"{escape_fc(path)}\t{fc_kind(mode)}\t{ctx}\n")
-        print(f"\nmanifest: {args.manifest} ({len(special)} entries)")
     if args.manifest_tsv:
         with open(args.manifest_tsv, "w", encoding="utf-8", errors="surrogateescape") as f:
             for path, _mode, ctx in sorted(special):
