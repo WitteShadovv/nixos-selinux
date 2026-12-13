@@ -1618,3 +1618,111 @@ connect to the Nix daemon`, the same for carol.
 
 Not the default: it takes Nix away from those users, which is a lot of friction while the
 module is new; whoever maps users to confined SELinux users can decide that with one line.
+
+## 33. NixOS' `/etc` overlay and nixos-init, enforcing (2026-12-13)
+
+Roadmap B2. With `system.etc.overlay.enable`, `/etc` is an overlay: below, an erofs
+image of its entries (composefs: metadata only, the data of larger files stays in the
+store); with a mutable `/etc`, an upper directory `/.rw-etc/upper` on the root file
+system. nixos-init (`system.nixos-init.enable`) replaces NixOS' activation at boot and
+requires the overlay. Neither worked with the module: NixOS builds the image without
+labels.
+
+**What the overlay means for labels** [verified: policy, kernel documentation and
+source (prior art notes 5(d)), a scratch image]:
+
+- erofs and overlayfs are `fs_use_xattr`: an entry of the image without
+  `security.selinux` is `file_t`, and the image is read-only.
+- Labelling through the overlay copies the file up (the upper copy gets the lower file's
+  label first). `setfiles -F /etc`, as the module ran it on every boot and switch, would
+  put a copy of every entry of `/etc` into the upper directory, a symlink into the store
+  whole. A file in the upper directory hides the one below for good, also what later
+  generations bring. So the labels have to be in the image.
+- overlayfs checks each access to a layer also against the credentials of whoever
+  mounted it: the kernel in the initrd, the switch at a switch.
+- `composefs-info dump` prints an image's payloads (the data's paths) mangled, so NixOS'
+  image cannot be taken apart and put together again with labels.
+
+**Done.**
+
+- The module builds the image itself (`system.build.etcMetadataImage`, which both the
+  bootspec and a switch use): NixOS' steps (`build-composefs-dump.py`, `mkcomposefs`)
+  with one between them, `tools/label-etc-image.py`, which gives each entry of the dump
+  the label its `/etc` path has for its file type (libselinux, the generation's own
+  `file_contexts`). The same derivation builds the image without labels and compares it
+  byte for byte with NixOS' own, found through
+  `options.system.build.definitionsWithLocations`: a nixpkgs that builds the image
+  differently stops the build, and one that moves it fails an assertion. 26.11 and
+  unstable have the same steps, and the same nixos-init (module and package).
+- The upper directory is labelled as `/etc` (alias), and never through the overlay: the
+  initrd labels `/.rw-etc` directly on every boot (with the work directory, which each
+  mount of the overlay makes anew), and `tools/relabel.py` now leaves every other file
+  system below a walk out of it unless it is walked itself, `/etc` as `/boot`. Before,
+  a `--since` root below such a mount was walked through it.
+- A switch mounts the new image; the `setfiles -F /etc` after it finds every entry of the
+  image labelled and copies nothing up.
+- Users. userborn runs `unconfined_service_t` and writes `passwd`, `group` and `shadow` as
+  `etc_t` (`var_lib_t` in `/var/lib/nixos`), with or without the overlay: without it the
+  next boot's relabel of `/etc` corrected that, until then a switch that added a user
+  left `/etc/shadow` as `etc_t`. A `restorecon` of its files right after it
+  (`ExecStartPost`) fixes it. Where it keeps them outside `/etc` (an immutable `/etc`:
+  `/var/lib/nixos`), and systemd-sysusers' `/var/lib/nixos/etc`, are aliases.
+- The image below `/run` is `<<none>>` in `file_contexts.local`, so that `restorecon -R
+  /run` leaves it alone, and it is left out of `relabel-extra.d`.
+- nixos-init has no `initrd-find-nixos-closure` (so no `/nixos-closure`) and no
+  `initrd-nixos-activation`: it activates in `initrd-switch-root.service`, in the process
+  that switches root, and NixOS' activation scripts do not run at boot (they still do at
+  a switch). The initrd units find the system as nixos-init does (the last `init=`,
+  resolved in `/sysroot`) and run before that unit; `/bin` and `/usr`, where nixos-init
+  makes `/bin/sh` and `/usr/bin/env` anew on every boot, are listed in `relabel-extra.d`
+  for systemd. nixos-init also remounts the store with `boot.nixStoreMountOpts`, `nosuid`
+  included, after which nothing can clear the flag: its bootspec extension gets the list
+  without `nosuid` [verified: `Remounting /nix/store with x-initrd.mount,ro,nodev`].
+
+**Tests.** Three new VM tests: `etc-overlay` (mutable, userborn; the whole enforcing test
+on it, then a switch to a second generation and back, and a reboot),
+`etc-overlay-immutable` (userborn, systemd-networkd and -resolved, sshd with its host key
+in `/var/lib/ssh`; a switch to a generation with a new `/etc` entry, a boolean and a
+user, back, and a reboot), and `nixos-init` (the immutable one, booted by nixos-init).
+Each time: `/etc` shows the generation's image, its entries labelled, and is the only
+overlay of an image; `restorecon -R -n -v` finds nothing in `/etc`, `/var/lib/nixos`,
+`/.rw-etc`; userborn's files have their types; nothing of the image in the upper
+directory (no link into the store, no metadata copy); daemons in their domains; no
+denials. All three pass, and `enforcing` still does [verified: `.lab` logs
+`etc-overlay-mutable-4`, `etc-overlay-immutable-4`, `etc-overlay-nixos-init-3`,
+`etc-overlay-enforcing-2`; builder without KVM]. On the mutable overlay that includes
+three full relabels (the first boot, after a boot without SELinux, `/.autorelabel`):
+each walks `/` without `/etc` and labels the upper directory where it lies.
+
+What the test runs found [verified]:
+
+- systemd tried to relabel the read-only image right after loading the policy (199 lines
+  `Unable to fix SELinux security context of /run/nixos-etc-metadata/...: Read-only file
+  system` on an immutable boot): the initrd's list for `relabel-extra.d` skipped
+  `/run/nixos-etc-metadata` but not the same mount seen through `/sysroot/run`, the bind
+  mount of `/run`. Fixed; the tests assert the journal has no such line.
+- At a switch erofs mounts the image file itself, without a loop device; userborn does
+  not delete a user a switch removes, it locks the account. (Both were wrong assumptions
+  of the test.)
+- The lab's `/persist-root`, a bind mount of `/` that shares mounts with `/`, showed an
+  overlay of `/etc` as well, after the test's switches another one than `/etc`
+  [verified: selinux-why found the probe file on both, and named neither]. NixOS' switch
+  mounts the new overlay below the one at `/etc` and unmounts that one, nowhere else
+  [inferred from its script]: two overlays on one upper directory, which overlayfs
+  leaves undefined. The mutable test makes `/persist-root` private; the tests assert that
+  `/etc` is the only overlay of an image.
+- On an immutable `/etc` sshd's key generation cannot write to `/etc/ssh` at all (NixOS,
+  not SELinux). Keys kept elsewhere need `/etc/ssh`'s labels: `ssh_keygen_t` may not
+  create files in `var_lib_t`, nor `sshd_t` read them. A `pathAliases` entry does it
+  (README).
+
+Not fixed, seen on the way: every boot, with or without the overlay, systemd logs `Unable
+to fix SELinux security context of /run/credentials/systemd-journald.service:
+Read-only file system`: the same list names the read-only credential mounts below
+`/run`. Harmless. And the policy build looks a candidate alias derived from
+`environment.etc` up as a directory (`matchpathcon -m dir`): for a file (a source outside
+the store for `/etc/passwd`) it sees `/etc`'s `etc_t`, not `passwd_file_t`, and drops the
+alias as having nothing to gain. The module states the aliases it needs for userborn and
+sysusers itself. On an immutable `/etc`, every boot systemd-tmpfiles fails to create
+`/etc/credstore` and `/etc/credstore.encrypted`, and NixOS' activation `/etc/nixos`
+(NixOS, not SELinux).

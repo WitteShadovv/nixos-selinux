@@ -22,7 +22,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 | # | Item | Status |
 |---|---|---|
 | B1 | systemd initrd | **done** (the prototype requires it; the scripted initrd is gone in 26.11) |
-| B2 | `system.etc.overlay`, `nixos-init` | **planned**: with an `/etc` overlay there are no `/etc` symlinks; label the overlay's lower layer at build time (composefs dump carries xattrs) |
+| B2 | `system.etc.overlay`, `nixos-init` | **done** (2026-12-13): the overlay's image is built with every entry labelled as its `/etc` path (NixOS' steps plus one, the build compares the unlabelled result with NixOS' own image and stops when nixpkgs changes); the upper directory labelled as `/etc`; userborn's and systemd-sysusers' files labelled where they are; nixos-init: the initrd units find the system themselves, systemd labels `/bin/sh` and `/usr/bin/env` after the policy load, the store is mounted without `nosuid`. VM tests `etc-overlay` (mutable, the whole enforcing test on it), `etc-overlay-immutable`, `nixos-init` (design 3.12, log §33). Not covered: systemd-sysusers is untested (it creates no normal users, the test system has some); an immutable `/etc` needs sshd's host keys elsewhere, with `/etc/ssh`'s labels (`pathAliases`) |
 | B3 | Image-based systems (`image.repart`, erofs/composefs) | **planned**: feed the build-time manifest to the image writer (`mkfs.erofs --file-contexts`, xattrs in the composefs dump); no first-boot labelling at all |
 | B4 | Labelling in `stage-2`/`initrd.nix` proper; `rootcontext=` on the wrapper mount | `rootcontext=` **done** (asserted by the automated tests, log §25); the move into nixpkgs' own files is part of upstreaming |
 
