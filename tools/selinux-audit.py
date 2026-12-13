@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""selinux-audit: the domains services really run in, against the prediction.
+
+At build time tools/predict-domains.py predicts the domain every service will
+run in, from its ExecStart= alone, and the system keeps the result in
+/run/current-system/selinux/domains/report.json:
+
+  {"<unit>.service": {"domain": "<predicted domain>", "program": ..., ...}}
+
+Nothing checks at runtime that a service really got there. A program that
+lost its label (a store path relabelled by hand, a copy that replaced it) is
+started in a domain without policy for it, and runs unconfined without a
+word. This reads, for every process in a service's control group below
+/sys/fs/cgroup/system.slice (nested slices included), its domain from
+/proc/<pid>/attr/current and its program from /proc/<pid>/exe, and prints:
+
+  MISMATCH <unit>: predicted <X>, runs as <Y> (<exe>)
+      the prediction is a confined domain and no process of the unit runs in
+      it. Exit status 1.
+  INITRC <unit>: <exe> in initrc_t
+      a daemon started by a script that never left the script's domain.
+  UNCONFINED <unit>
+      the unit runs in unconfined_service_t (informational: upstream's domain
+      for a service it has no policy for).
+
+Units the report does not know (template instances, transient units) get no
+MISMATCH, only the other two lines. --json prints the same as a list of
+objects. --root takes /proc, /sys and the report from below another
+directory (tests/selinux-audit.py).
+"""
+
+import argparse
+import json
+import os
+import sys
+
+REPORT = "/run/current-system/selinux/domains/report.json"
+CGROUP = "/sys/fs/cgroup/system.slice"
+# Domains that mean "not confined"; the same set as tools/predict-domains.py.
+UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
+
+
+def read_report(path):
+    """{unit: predicted domain}; empty when there is no report."""
+    try:
+        with open(path) as f:
+            report = json.load(f)
+    except FileNotFoundError:
+        print(f"selinux-audit: no prediction at {path}", file=sys.stderr)
+        return {}
+    return {unit: r.get("domain") for unit, r in report.items() if isinstance(r, dict)}
+
+
+def units(cgroot):
+    """{unit: [pid, ...]} for every service below cgroot, nested slices
+    included. A unit's processes are those of its cgroup and of every cgroup
+    below it (a unit may delegate sub-cgroups)."""
+    found = {}
+    for dirpath, dirnames, _ in os.walk(cgroot):
+        dirnames.sort()
+        name = os.path.basename(dirpath)
+        if not name.endswith(".service"):
+            continue
+        pids = []
+        for sub, subdirs, _ in os.walk(dirpath):
+            subdirs.sort()
+            try:
+                with open(os.path.join(sub, "cgroup.procs")) as f:
+                    pids += [int(p) for p in f.read().split()]
+            except OSError:
+                pass  # the cgroup went away meanwhile
+        # walk no further below a service: its sub-cgroups are its own
+        dirnames.clear()
+        if pids:
+            found[name] = sorted(pids)
+    return found
+
+
+def domain_of(proc, pid):
+    """The type of a process's context, or None if it is gone."""
+    try:
+        with open(os.path.join(proc, str(pid), "attr", "current")) as f:
+            ctx = f.read().strip("\0\n ")
+    except OSError:
+        return None
+    parts = ctx.split(":")
+    return parts[2] if len(parts) >= 3 else ctx
+
+
+def exe_of(proc, pid):
+    """The program a process runs; its command name when /proc/<pid>/exe
+    cannot be read (a zombie, or not root)."""
+    try:
+        return os.readlink(os.path.join(proc, str(pid), "exe"))
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(proc, str(pid), "comm")) as f:
+            return f"[{f.read().strip()}]"
+    except OSError:
+        return "?"
+
+
+def audit(root, report_path):
+    proc = os.path.join(root, "proc")
+    predicted = read_report(report_path)
+    findings = []
+    for unit, pids in sorted(units(os.path.join(root, CGROUP.lstrip("/"))).items()):
+        live = []  # (pid, domain, exe) of the processes still there
+        for pid in pids:
+            dom = domain_of(proc, pid)
+            if dom is not None:
+                live.append((pid, dom, exe_of(proc, pid)))
+        if not live:
+            continue
+        want = predicted.get(unit)
+        confined = bool(want) and want not in UNCONFINED and want != "unresolved"
+        if confined and not any(dom == want for _, dom, _ in live):
+            # the first process is the one systemd started (or its oldest
+            # survivor): the one that should have entered the domain
+            pid, dom, exe = live[0]
+            findings.append(
+                {
+                    "kind": "MISMATCH",
+                    "unit": unit,
+                    "predicted": want,
+                    "domain": dom,
+                    "exe": exe,
+                    "pid": pid,
+                }
+            )
+            continue
+        for pid, dom, exe in live:
+            if dom == "initrc_t":
+                findings.append(
+                    {
+                        "kind": "INITRC",
+                        "unit": unit,
+                        "predicted": want,
+                        "domain": dom,
+                        "exe": exe,
+                        "pid": pid,
+                    }
+                )
+        if any(dom == "unconfined_service_t" for _, dom, _ in live):
+            findings.append(
+                {
+                    "kind": "UNCONFINED",
+                    "unit": unit,
+                    "predicted": want,
+                    "domain": "unconfined_service_t",
+                }
+            )
+    return findings
+
+
+def line(f):
+    if f["kind"] == "MISMATCH":
+        return (
+            f"MISMATCH {f['unit']}: predicted {f['predicted']}, runs as {f['domain']} ({f['exe']})"
+        )
+    if f["kind"] == "INITRC":
+        return f"INITRC {f['unit']}: {f['exe']} in initrc_t"
+    return f"UNCONFINED {f['unit']}"
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Compare the domains services run in with the build-time prediction."
+    )
+    ap.add_argument("--json", action="store_true", help="print a JSON list of the findings")
+    ap.add_argument("--root", default="/", help="read /proc, /sys and the report below this")
+    ap.add_argument("--report", default=None, help=f"the prediction (default: {REPORT})")
+    args = ap.parse_args()
+
+    report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
+    findings = audit(args.root, report)
+    if args.json:
+        json.dump(findings, sys.stdout, indent=1)
+        sys.stdout.write("\n")
+    else:
+        for f in findings:
+            print(line(f))
+    return 1 if any(f["kind"] == "MISMATCH" for f in findings) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

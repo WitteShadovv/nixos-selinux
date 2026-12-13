@@ -106,7 +106,23 @@ for one from before SELinux was turned on the journal's record of that boot tell
 a persistent journal, the default). That pass walks every file outside the store, once
 (the first boot with SELinux does the same): what it costs depends on how many files
 there are, not on the store. Files it cannot label are listed in
-`/var/lib/selinux/relabel-failures`.
+`/var/lib/selinux/relabel-failures`; how long it took and how much memory it needed is in
+`/var/lib/selinux/relabel-report.json`. A pass that does not finish (the machine runs out
+of memory or loses power) is counted: after three passes that failed or never finished it
+gives up, writes `/var/lib/selinux/relabel-gave-up`, and root's shells warn until a pass
+asked for with `touch /.autorelabel` goes through.
+
+When a policy update changes the file contexts, each switch and boot relabels what the
+change touches (the directories the changed specs can match) and nothing else. A change
+that can match too much (`/`, `/home`, `/var` and the like, or more than 50 directories)
+is not applied by itself: the switch says so, and so do root's shells (from
+`/var/lib/selinux/relabel-pending`) until
+`touch /.autorelabel` and a reboot apply it.
+
+So do not try SELinux out in a specialisation (a second boot entry next to the one
+without it): every boot of the entry with SELinux that follows a boot of the other one
+relabels everything again. Turn it on in the configuration you boot, in permissive mode
+(above); to be rid of it again, boot a generation without it.
 
 The boot that does this pass runs it in the initrd, before anything else starts. On a
 machine with an encrypted disk, whatever uses the passphrase systemd caches after
@@ -130,6 +146,12 @@ The options you are most likely to need (all under `security.selinux`):
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one) |
 
+Store files get their type from their name, so any package that ships a program called
+`passwd`, `su`, `mount`, `sshd`, ... gets that program's privileged type.
+`$toplevel/selinux/labels/collisions.tsv` lists every store file that got such a type
+(those programs' exec types and the `*shadow*` types) and marks `COLLISION` where packages
+of different names got the same one. It is a report; nothing fails on it.
+
 Known gaps: some services Fedora confines still run unconfined here (rabbitmq, tomcat,
 haproxy; the build-time check names them); confined users who may use Nix can undo much
 of their confinement; desktops other than GNOME and Plasma are untested. Details:
@@ -138,11 +160,23 @@ of their confinement; desktops other than GNOME and Plasma are untested. Details
 ## When something is denied
 
 ```sh
+sudo selinux-audit                         # services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
+sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (or setenforce 1)
 ```
+
+`selinux-why` groups identical denials and prints, for each, only what it checked: the
+file's label against the one the file contexts (in the store: the label manifest) give
+it, with the `restorecon` that would fix it; the booleans that would allow exactly that
+access, with their values now; and otherwise that no label or boolean allows it. It
+reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for stdin),
+and `--json` prints the same as JSON. It makes no guesses: a path it cannot find or a
+type the policy does not have, it says it could not check. Denials the policy's
+`dontaudit` rules hide are not logged at all; `security.selinux.policy.disableDontaudit
+= true` shows them.
 
 `/etc/selinux` is part of the system generation and read-only, so the usual tools that
 change the installed policy do not work here: `setsebool -P`, `semanage` and
@@ -155,6 +189,17 @@ working, and every denial is still logged. Please report what you see with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
 template: the `ausearch` output is usually all it takes to tell a wrong label in this
 module from a known gap.
+
+**Home Manager as a NixOS module.** Its default `home-manager-<user>.service` is a
+system unit whose start script runs as an init script (`initrc_t`); when no session is
+running yet, it starts its own session bus for `dconf`, and that bus runs as the system
+bus (`system_dbusd_t`), which cannot enter homes. In enforcing mode the `dconf.settings`
+of that activation fail to load (a timeout); in permissive mode the bus is denied the
+`~/.nix-profile` link (`user_home_t`, `lnk_file`). Set
+`home-manager.startAsUserService = true`: the activation then runs in the user's own
+session, as the user's domain, and uses the session's bus. (Its `jaq` is also denied
+`map` on a pipe in `initrc_t`; harmless, a pipe cannot be mapped anyway and jaq reads it
+instead.) Details: `notes/00-research-log.md` §30.
 
 If the system says `SELinux is configured but not active` at login (and the unit
 `selinux-inactive` failed), the kernel runs without SELinux: a custom kernel built

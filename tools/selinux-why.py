@@ -1,0 +1,809 @@
+#!/usr/bin/env python3
+"""selinux-why: what the system can say for certain about an SELinux denial.
+
+Reads AVC and USER_AVC denials (default: this boot's, from
+`ausearch -m avc,user_avc -ts boot`; or audit records in `ausearch` output,
+interpreted (-i) or raw, or audit.log lines, from files or `-` for stdin),
+groups identical denials with a count, and prints for each only what it
+checked:
+
+  label     for a denial on a file: the file (from the record's path=, an
+            absolute name=, or the event's PATH and CWD records, accepted only
+            when its inode is the one the denial names; without those, found
+            by that inode on the file system of the record's dev=, and only
+            under the record's name), its label, and the
+            label the file contexts give it (matchpathcon). When restorecon
+            would change the label, it says so and whether the policy allows
+            the access to the new label. Store paths are labelled from the
+            system's label manifest, not the file contexts: there the manifest
+            is the reference, and selinux-relabel-store the fix.
+  booleans  which booleans, set the other way, would make the loaded policy's
+            allow rules grant exactly this access (every permission of the
+            denial), and their values now.
+  verdict   when neither a label nor a boolean changes anything: the policy
+            denies this on purpose, or it needs a policy change, which this
+            module does not make.
+
+Nothing here is a heuristic: a line is printed only for what a lookup in the
+file contexts, on the file or in the policy confirmed. What it cannot check
+(a path it cannot find, a type the loaded policy does not have) it says it
+cannot check. It never suggests what this module does not support
+(setsebool -P, semanage, semodule).
+
+--json prints the same as a list of objects. tests/selinux-why.py runs the
+analysis against fake files and a fake policy.
+"""
+
+import argparse
+import collections
+import itertools
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+
+MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
+SELINUXFS = "/sys/fs/selinux"
+FILE_CLASSES = {
+    "file",
+    "dir",
+    "lnk_file",
+    "chr_file",
+    "blk_file",
+    "sock_file",
+    "fifo_file",
+}
+# matchpathcon -m: the file type a lookup is made for
+MODES = [
+    (stat.S_ISDIR, "dir"),
+    (stat.S_ISLNK, "lnk_file"),
+    (stat.S_ISCHR, "chr_file"),
+    (stat.S_ISBLK, "blk_file"),
+    (stat.S_ISSOCK, "sock_file"),
+    (stat.S_ISFIFO, "pipe"),
+    (stat.S_ISREG, "file"),
+]
+
+VERDICT_POLICY = (
+    "no label or boolean allows this; the policy denies it on purpose"
+    " (or needs a policy change, which this module does not make)"
+)
+
+FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
+DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
+EVENT = re.compile(r"msg=audit\(([^)]*)\)")
+TYPE = re.compile(r"^(?:node=\S+\s+)?type=(\w+)")
+
+
+def type_of(ctx):
+    parts = (ctx or "").split(":")
+    return parts[2] if len(parts) >= 3 else None
+
+
+# fields auditd writes quoted, or in hex when the value holds characters that
+# would break the record (a space, a quote); other values are written as they are
+UNTRUSTED = {"name", "path", "cwd", "comm", "exe"}
+
+
+def unhex(k, v):
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1]
+    if k in UNTRUSTED and v and len(v) % 2 == 0 and re.fullmatch(r"[0-9A-F]+", v):
+        try:
+            return bytes.fromhex(v).decode("utf-8", "surrogateescape")
+        except ValueError:
+            pass
+    return v
+
+
+def fields(text):
+    out = {}
+    for k, v in FIELD.findall(text):
+        out.setdefault(k, unhex(k, v))
+    return out
+
+
+# --- reading the audit records ----------------------------------------------
+
+
+def events(lines):
+    """[[record, ...], ...]: the records of one audit event (same
+    msg=audit(<time>:<serial>)) together, in the order they first appear.
+    A record is (type, line)."""
+    grouped = collections.OrderedDict()
+    for n, line in enumerate(lines):
+        # auditd appends its enriched fields after a 0x1d byte
+        line = line.replace("\x1d", " ").rstrip("\n")
+        m = EVENT.search(line)
+        t = TYPE.search(line)
+        if not m or not t:
+            continue
+        key = m.group(1) or f"line {n}"
+        grouped.setdefault(key, []).append((t.group(1), line))
+    return list(grouped.values())
+
+
+def denials(lines):
+    """Every denial: a dict of the denial's fields and the file hints of its
+    event (PATH records, CWD)."""
+    found = []
+    for records in events(lines):
+        paths = []
+        cwd = None
+        for rtype, line in records:
+            if rtype == "PATH":
+                f = fields(EVENT.sub("", line))
+                if "name" in f:
+                    paths.append((f["name"], f.get("inode"), f.get("nametype")))
+            elif rtype == "CWD":
+                cwd = fields(EVENT.sub("", line)).get("cwd")
+        for rtype, line in records:
+            if rtype not in ("AVC", "USER_AVC"):
+                continue
+            m = DENIED.search(line)
+            if not m:
+                continue
+            f = fields(m.group(2).rstrip("'\""))
+            if "scontext" not in f or "tcontext" not in f or "tclass" not in f:
+                continue
+            found.append(
+                {
+                    "perms": sorted(m.group(1).split()),
+                    "scontext": f["scontext"],
+                    "tcontext": f["tcontext"],
+                    "tclass": f["tclass"],
+                    "permissive": f.get("permissive"),
+                    "comm": f.get("comm") or f.get("exe"),
+                    "name": f.get("name"),
+                    "path": f.get("path"),
+                    "ino": f.get("ino"),
+                    "dev": f.get("dev"),
+                    "paths": paths,
+                    "cwd": cwd,
+                    "user": rtype == "USER_AVC",
+                }
+            )
+    return found
+
+
+# --- the file a denial is about ---------------------------------------------
+
+
+# Permissions on a directory that the kernel checks for an entry in it: the
+# record's name= (and ino=, when the entry exists) are the entry's.
+ENTRY_PERMS = {"add_name", "remove_name", "reparent"}
+
+
+def resolve(d, files):
+    """(path, note): the file the denial is about. A path from the record or
+    its event's PATH and CWD records is taken when its inode is the one the
+    record names; without those, the inode is looked for on the record's
+    file system, and taken only under the record's name. path is None when
+    it cannot be found; note says why."""
+    if d["tclass"] not in FILE_CLASSES:
+        return None, None
+    entry = d["tclass"] == "dir" and bool(ENTRY_PERMS & set(d["perms"]))
+    if entry and d["ino"] is None:
+        # an entry that does not exist yet: only the PATH record of its
+        # directory says which one
+        parents = [n for n, _i, t in d["paths"] if t == "PARENT" and n.startswith("/")]
+        if len(parents) == 1 and files.inode(os.path.normpath(parents[0])) is not None:
+            return os.path.normpath(parents[0]), f"the directory {d['name']} was to be added to"
+        return None, (
+            f"the record names only the entry {d['name']} (no PATH record of its directory)"
+        )
+    path, note = locate(d, files)
+    if path and entry:
+        return os.path.dirname(path), f"the directory of {path}" + (f"; {note}" if note else "")
+    return path, note
+
+
+def locate(d, files):
+    cands = []
+    for p in (d["path"], d["name"]):
+        if p and p.startswith("/"):
+            cands.append(p)
+    for name, _inode, _nametype in d["paths"]:
+        if name.startswith("/"):
+            cands.append(name)
+        elif d["cwd"]:
+            cands.append(os.path.join(d["cwd"], name))
+    if d["name"] and not d["name"].startswith("/") and d["cwd"]:
+        cands.append(os.path.join(d["cwd"], d["name"]))
+    seen = []
+    for p in cands:
+        p = os.path.normpath(p)
+        if p in seen:
+            continue
+        seen.append(p)
+        ino = files.inode(p)
+        if ino is None:
+            continue
+        if d["ino"] is None:
+            # nothing to compare with: only a path the record states itself
+            if p in (d["path"], d["name"]):
+                return p, "named in the record; it has no inode number to compare"
+            continue
+        if str(ino) == d["ino"]:
+            return p, None
+    what = d["path"] or d["name"]
+    if d["ino"] is None:
+        return None, f"the record names no file it can be found by ({what or 'no name'})"
+    # No PATH record (auditd without syscall rules writes none): look for the
+    # inode on the file system the record names, and take a file only when its
+    # name is the one in the record too (inode numbers are reused, and every
+    # tmpfs counts its own).
+    name = os.path.basename(what or "") or None
+    if name is None:
+        return None, f"the record names inode {d['ino']}, but no name to check it by"
+    if what.startswith("/") and files.inode(os.path.normpath(what)) is not None:
+        return None, f"{what} exists now, but as another file than inode {d['ino']}"
+    if d["dev"] is None:
+        return None, f"the record names inode {d['ino']}, but no file system"
+    hits = files.search(int(d["ino"]), d["dev"], name)
+    if hits is None:
+        return None, f"no mounted file system of dev={d['dev']} found"
+    good = [p for p, ok in hits if ok]
+    if len(good) == 1:
+        return good[0], f"found by its inode on dev={d['dev']}"
+    if len(good) > 1:
+        return None, f"inode {d['ino']} named {name} is on several file systems: {', '.join(good)}"
+    note = f"no file with inode {d['ino']} named {name} on dev={d['dev']}"
+    if hits:
+        note += f" ({', '.join(p for p, _ in hits)} has that inode, under another name)"
+    return None, note + ": it is gone, or was renamed"
+
+
+def label_facts(d, path, files, policy, values):
+    """What the file contexts (or, in the store, the label manifest) say about
+    the file's label."""
+    cur = files.current(path)
+    out = {"current": cur}
+    if type_of(cur) and type_of(cur) != type_of(d["tcontext"]):
+        out["changed_since"] = d["tcontext"]
+    if path == "/nix/store" or not path.startswith("/nix/store/"):
+        want = files.expected(path)
+        out["expected"] = want
+        new = files.restorecon(path)
+        if new and type_of(new) != type_of(cur):
+            out["relabel_to"] = new
+            out["fix"] = f"restorecon -v {path}"
+        elif want and type_of(want) != type_of(cur):
+            # restorecon keeps a customizable type; -F resets it all the same
+            out["relabel_to"] = want
+            out["customizable"] = True
+            out["fix"] = f"restorecon -F -v {path}"
+    else:
+        want = files.manifest(path)
+        out["manifest"] = want
+        if want and type_of(want) != type_of(cur):
+            out["relabel_to"] = want
+            out["fix"] = "selinux-relabel-store"
+    new = out.get("relabel_to")
+    if new and policy is not None:
+        out["allowed_after"] = policy.allows(
+            type_of(d["scontext"]), type_of(new), d["tclass"], d["perms"], values
+        )
+    return out
+
+
+# --- the policy ---------------------------------------------------------------
+
+
+class Rule:
+    """An allow rule granting one permission: unconditional (test None), or in
+    a branch of a conditional; test(values) says whether that branch is the
+    one in effect under these boolean values."""
+
+    def __init__(self, booleans=(), test=None, text=""):
+        self.booleans = frozenset(booleans)
+        self.test = test
+        self.text = text
+
+    def active(self, values):
+        return self.test is None or self.test(values)
+
+
+class PolicyQuery:
+    """The questions this asks of a policy. Subclassed by the setools one
+    below and by the fake in tests/selinux-why.py."""
+
+    def has_type(self, name):
+        raise NotImplementedError
+
+    def permissive(self, name):
+        raise NotImplementedError
+
+    def booleans(self):
+        """{name: current value}"""
+        raise NotImplementedError
+
+    def rules(self, source, target, tclass, perm):
+        """[Rule] of every allow rule granting `perm`"""
+        raise NotImplementedError
+
+    def prepare(self, classes):
+        """Called once with every class that will be asked about."""
+
+    def allows(self, source, target, tclass, perms, values):
+        if not (self.has_type(source) and self.has_type(target)):
+            return False
+        return all(
+            any(r.active(values) for r in self.rules(source, target, tclass, p)) for p in perms
+        )
+
+
+class SetoolsPolicy(PolicyQuery):
+    def __init__(self, path=None, selinuxfs=SELINUXFS):
+        import setools
+
+        self.st = setools
+        # no path: the policy the kernel has loaded
+        self.p = setools.SELinuxPolicy(path) if path else setools.SELinuxPolicy()
+        self.selinuxfs = None if path else selinuxfs
+        self._rules = {}
+        self._index = {}  # class -> [(source, target, perms, Rule)]
+        self._attrs = {}
+
+    def has_type(self, name):
+        try:
+            self.p.lookup_type(name)
+            return True
+        except Exception:
+            return False
+
+    def permissive(self, name):
+        try:
+            return bool(self.p.lookup_type(name).ispermissive)
+        except Exception:
+            return False
+
+    def booleans(self):
+        values = {str(b): bool(b.state) for b in self.p.bools()}
+        # the kernel's current values (setsebool since the policy was loaded)
+        if self.selinuxfs:
+            for name in values:
+                try:
+                    with open(os.path.join(self.selinuxfs, "booleans", name)) as f:
+                        values[name] = f.read().split()[0] == "1"
+                except (OSError, IndexError):
+                    pass
+        return values
+
+    def prepare(self, classes):
+        """Index the allow rules of these classes, in one pass over the
+        policy: a TERuleQuery is a pass of its own, for every question."""
+        classes = set(classes) - set(self._index)
+        if not classes:
+            return
+        for c in classes:
+            self._index[c] = []
+        for r in self.p.terules():
+            if r.ruletype != self.st.TERuletype.allow or str(r.tclass) not in classes:
+                continue
+            try:
+                cond = r.conditional
+            except Exception:
+                rule = Rule(text=str(r))
+            else:
+                names = [str(b) for b in cond.booleans]
+                block = bool(r.conditional_block)
+
+                def test(values, cond=cond, names=names, block=block):
+                    return bool(cond.evaluate(**{n: values[n] for n in names})) == block
+
+                rule = Rule(names, test, str(r))
+            self._index[str(r.tclass)].append(
+                (str(r.source), str(r.target), frozenset(str(p) for p in r.perms), rule)
+            )
+
+    def _names(self, t):
+        """A type and every attribute it has: what a rule may name it by."""
+        if t not in self._attrs:
+            try:
+                self._attrs[t] = {t} | {str(a) for a in self.p.lookup_type(t).attributes()}
+            except Exception:
+                self._attrs[t] = {t}
+        return self._attrs[t]
+
+    def rules(self, source, target, tclass, perm):
+        key = (source, target, tclass, perm)
+        if key not in self._rules:
+            self.prepare([tclass])
+            src, tgt = self._names(source), self._names(target)
+            self._rules[key] = [
+                rule
+                for s, t, perms, rule in self._index[tclass]
+                if perm in perms and s in src and t in tgt
+            ]
+        return self._rules[key]
+
+
+def boolean_fixes(policy, source, target, tclass, perms, values, limit=3):
+    """The smallest sets of booleans that, each set the other way, make the
+    allow rules grant every permission: [{name: new value}]."""
+    cands = set()
+    for p in perms:
+        for r in policy.rules(source, target, tclass, p):
+            cands |= r.booleans
+    cands = sorted(b for b in cands if b in values)
+    if len(cands) > 20:
+        limit = min(limit, 2)
+    found = []
+    for k in range(1, min(limit, len(cands)) + 1):
+        for combo in itertools.combinations(cands, k):
+            if any(set(f) <= set(combo) for f in found):
+                continue
+            trial = dict(values)
+            for b in combo:
+                trial[b] = not values[b]
+            if policy.allows(source, target, tclass, perms, trial):
+                found.append(combo)
+    return [{b: not values[b] for b in combo} for combo in found]
+
+
+# --- the files ----------------------------------------------------------------
+
+
+class Files:
+    """The questions this asks of the file system and the file contexts.
+    Replaced by a fake in tests/selinux-why.py."""
+
+    def __init__(self, matchpathcon="matchpathcon", restorecon="restorecon", manifest=MANIFEST):
+        self.matchpathcon = matchpathcon
+        self.restorecon_cmd = restorecon
+        self.manifest_path = manifest
+        self._manifest = None
+        self._found = {}
+
+    def inode(self, path):
+        try:
+            return os.lstat(path).st_ino
+        except OSError:
+            return None
+
+    def current(self, path):
+        try:
+            return os.getxattr(path, "security.selinux", follow_symlinks=False).decode().strip("\0")
+        except OSError:
+            return None
+
+    def expected(self, path):
+        """The context the file contexts give the file, for its file type."""
+        try:
+            mode = os.lstat(path).st_mode
+        except OSError:
+            return None
+        kind = next((k for test, k in MODES if test(mode)), None)
+        cmd = [self.matchpathcon, "-n"] + (["-m", kind] if kind else []) + [path]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        out = r.stdout.strip()
+        if r.returncode != 0 or "<<none>>" in out or not type_of(out):
+            return None
+        return out.split()[-1]
+
+    def restorecon(self, path):
+        """The context restorecon would give the file, if it would change it."""
+        r = subprocess.run([self.restorecon_cmd, "-n", "-v", path], capture_output=True, text=True)
+        m = re.search(r"Would relabel .* from \S+ to (\S+)", r.stdout)
+        return m.group(1) if m else None
+
+    def manifest(self, path):
+        if self._manifest is None:
+            self._manifest = {}
+            try:
+                with open(self.manifest_path, encoding="utf-8", errors="surrogateescape") as f:
+                    for line in f:
+                        line = line.rstrip("\n")
+                        if line and not line.startswith("#") and "\t" in line:
+                            ctx, p = line.split("\t", 1)
+                            self._manifest[p] = ctx
+            except OSError:
+                pass
+        return self._manifest.get(path)
+
+    def mounts(self, dev):
+        """The mount points of the file systems a record's dev= names: the
+        kernel's name of a block device, or a file system type with no device
+        (tmpfs: every tmpfs mount). One mount point per file system, the one
+        that shows its root if there is one; None if dev names nothing."""
+        majmin = None
+        try:
+            with open(f"/sys/class/block/{dev}/dev") as f:
+                majmin = f.read().strip()
+        except OSError:
+            pass
+        found = {}
+        try:
+            with open("/proc/self/mountinfo") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return None
+        for line in lines:
+            left, _, right = line.partition(" - ")
+            a, b = left.split(), right.split()
+            if len(a) < 5 or len(b) < 2:
+                continue
+            fs, root, point = a[2], a[3], a[4].encode().decode("unicode_escape")
+            fstype, source = b[0], b[1]
+            if majmin:
+                ours = fs == majmin or source == f"/dev/{dev}"
+            else:
+                ours = fstype == dev or source == dev
+            if ours and (fs not in found or (root == "/" and found[fs][0] != "/")):
+                found[fs] = (root, point)
+        return [point for _root, point in found.values()] or None
+
+    def search(self, ino, dev, name):
+        """[(path, its name is `name`)]: on every file system of `dev`, the
+        first file with inode `ino` (the first under that name, if any); None
+        if dev names no mounted file system. Breadth first, the store last:
+        it is the biggest directory, and has its own labels anyway."""
+        key = (ino, dev, name)
+        if key in self._found:
+            return self._found[key]
+        points = self.mounts(dev)
+        if points is None:
+            self._found[key] = None
+            return None
+        hits = []
+        for top in points:
+            try:
+                st = os.lstat(top)
+            except OSError:
+                continue
+            if st.st_ino == ino:
+                hits.append((top, os.path.basename(top) == name))
+                continue
+            queue, later, other = collections.deque([top]), [], None
+            while queue or later:
+                d = queue.popleft() if queue else later.pop()
+                try:
+                    entries = list(os.scandir(d))
+                except OSError:
+                    continue
+                match = None
+                for e in entries:
+                    try:
+                        if e.inode() == ino:
+                            if e.name == name:
+                                match = e.path
+                                break
+                            other = other or e.path
+                        if e.is_dir(follow_symlinks=False):
+                            if e.stat(follow_symlinks=False).st_dev == st.st_dev:
+                                (later if e.path == "/nix/store" else queue).append(e.path)
+                    except OSError:
+                        continue
+                if match:
+                    hits.append((match, True))
+                    break
+            else:
+                if other:
+                    hits.append((other, False))
+        self._found[key] = hits
+        return hits
+
+
+# --- the analysis -------------------------------------------------------------
+
+
+def group(found, files):
+    """Identical denials (same source and target type, class, permissions and
+    file) together, with a count."""
+    groups = collections.OrderedDict()
+    for d in found:
+        path, note = resolve(d, files)
+        ident = path or (d["name"], d["ino"], d["dev"])
+        key = (
+            type_of(d["scontext"]),
+            type_of(d["tcontext"]),
+            d["tclass"],
+            tuple(d["perms"]),
+            ident,
+        )
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = dict(d, count=0, comms=[], resolved=path, path_note=note)
+            g["permissive_values"] = []
+        g["count"] += 1
+        if d["comm"] and d["comm"] not in g["comms"]:
+            g["comms"].append(d["comm"])
+        if d["permissive"] is not None and d["permissive"] not in g["permissive_values"]:
+            g["permissive_values"].append(d["permissive"])
+    return list(groups.values())
+
+
+def explain(g, files, policy, values):
+    s, t, c, perms = type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"], g["perms"]
+    r = {
+        "source": s,
+        "target": t,
+        "class": c,
+        "perms": perms,
+        "count": g["count"],
+        "scontext": g["scontext"],
+        "tcontext": g["tcontext"],
+        "comms": g["comms"],
+        "permissive": g["permissive_values"] == ["1"],
+        "path": g["resolved"],
+        "name": g["name"] or g["path"],
+        "verdict": [],
+    }
+    if g["path_note"]:
+        r["path_note"] = g["path_note"]
+    if g["resolved"]:
+        r["label"] = label_facts(g, g["resolved"], files, policy, values)
+        if r["label"].get("relabel_to"):
+            r["verdict"].append("relabel")
+    missing = [x for x in (s, t) if not policy.has_type(x)]
+    if missing:
+        r["missing_types"] = missing
+        r["verdict"].append("unknown-type")
+        return r
+    if policy.permissive(s):
+        r["permissive_domain"] = True
+    if policy.allows(s, t, c, perms, values):
+        r["allowed_now"] = True
+        r["verdict"].append("allowed-now")
+        return r
+    fixes = boolean_fixes(policy, s, t, c, perms, values)
+    r["booleans"] = [{b: {"set": v, "now": values[b]} for b, v in f.items()} for f in fixes]
+    if fixes:
+        r["verdict"].append("boolean")
+    if not r["verdict"]:
+        # a file whose label could not be checked: only the booleans are ruled out
+        if c in FILE_CLASSES and not g["resolved"]:
+            r["verdict"].append("no-boolean")
+        else:
+            r["verdict"].append("policy")
+    return r
+
+
+def onoff(v):
+    return "on" if v else "off"
+
+
+def render(r):
+    perms = " ".join(r["perms"])
+    lines = [
+        f"denied {r['count']}x: {r['source']} -> {r['target']} {r['class']} {{ {perms} }}"
+        + (f" (by {', '.join(r['comms'])})" if r["comms"] else "")
+    ]
+    if r["permissive"]:
+        lines.append("  logged, not refused (permissive=1)")
+    if r.get("permissive_domain"):
+        lines.append(f"  {r['source']} is a permissive domain of the policy: never refused")
+    if r["class"] in FILE_CLASSES:
+        if r["path"]:
+            lines.append(f"  file: {r['path']}")
+        else:
+            lines.append(f"  file: cannot resolve the path; {r.get('path_note', '')}")
+    if r.get("path_note") and r["path"]:
+        lines.append(f"    ({r['path_note']})")
+    lab = r.get("label")
+    if lab:
+        cur = lab["current"] or "no label"
+        ref = "the label manifest gives" if "manifest" in lab else "the file contexts give"
+        want = lab.get("manifest", lab.get("expected"))
+        if lab.get("changed_since"):
+            lines.append(f"  label: {cur} now; it was {lab['changed_since']} at the denial")
+        if lab.get("relabel_to"):
+            how = ""
+            if lab.get("customizable"):
+                how = f" ({type_of(cur)} is a customizable type, which plain restorecon keeps)"
+            lines.append(
+                f"  label: {cur}; {ref} {lab['relabel_to']}{how}"
+                f"\n  => relabel would change it to {lab['relabel_to']}: run {lab['fix']}"
+            )
+            if "allowed_after" in lab:
+                lines.append(
+                    "     with that label the policy allows this access"
+                    if lab["allowed_after"]
+                    else f"     the policy denies this access to {type_of(lab['relabel_to'])} too"
+                )
+        elif want:
+            lines.append(f"  label: {cur}, what {ref} it")
+        elif "manifest" in lab:
+            lines.append(
+                f"  label: {cur}; a store path the label manifest does not list (it carries"
+                " the store's default label; not checked here)"
+            )
+        else:
+            lines.append(f"  label: {cur}; the file contexts give it no label")
+    if r.get("missing_types"):
+        lines.append(
+            f"  {', '.join(r['missing_types'])}: not a type of the loaded policy;"
+            " the policy was not consulted"
+        )
+        return "\n".join(lines)
+    if r.get("allowed_now"):
+        lines.append(
+            "  the loaded policy's allow rules grant this with the booleans as they are now:"
+            " the denial was not for a missing allow rule (a constraint, an ioctl command"
+            " filter, or a boolean or policy that has changed since)"
+        )
+        return "\n".join(lines)
+    for fix in r.get("booleans", []):
+        names = " ".join(f"{b} {onoff(v['set'])}" for b, v in fix.items())
+        now = ", ".join(f"{b} is {onoff(v['now'])}" for b, v in fix.items())
+        keep = "; ".join(
+            f"security.selinux.booleans.{b} = {str(v['set']).lower()}" for b, v in fix.items()
+        )
+        lines.append(f"  => setsebool {names} would allow this (now {now})")
+        lines.append(f"     until the next boot or switch; to keep it: {keep}")
+    if "booleans" in r and not r["booleans"]:
+        lines.append("  booleans: none would allow this")
+    if "policy" in r["verdict"]:
+        lines.append(f"  => {VERDICT_POLICY}")
+    elif "no-boolean" in r["verdict"]:
+        lines.append("  => no boolean allows this; the file's label was not checked")
+    return "\n".join(lines)
+
+
+def read_input(args):
+    if not args.files:
+        cmd = [args.ausearch, "-m", "avc,user_avc", "-ts", "boot", "--raw"]
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
+        # ausearch exits 1 when nothing matches
+        if r.returncode not in (0, 1):
+            sys.exit(f"selinux-why: {' '.join(cmd)} failed: {r.stderr.strip()}")
+        return r.stdout.split("\n")
+    lines = []
+    for name in args.files:
+        if name == "-":
+            lines += sys.stdin.read().split("\n")
+        else:
+            with open(name, encoding="utf-8", errors="surrogateescape") as f:
+                lines += f.read().split("\n")
+    return lines
+
+
+def run(lines, files, policy, as_json=False, out=sys.stdout):
+    values = policy.booleans()
+    groups = group(denials(lines), files)
+    policy.prepare({g["tclass"] for g in groups})
+    results = [explain(g, files, policy, values) for g in groups]
+    if as_json:
+        json.dump(results, out, indent=1)
+        out.write("\n")
+    elif not results:
+        out.write(
+            "no denials. Denials that dontaudit rules hide are not logged:"
+            " security.selinux.policy.disableDontaudit = true links the policy without them.\n"
+        )
+    else:
+        out.write("\n\n".join(render(r) for r in results) + "\n")
+    return results
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="What a label, a boolean or the policy has to do with SELinux denials."
+    )
+    ap.add_argument(
+        "files",
+        nargs="*",
+        help="audit records (ausearch output or audit.log); - for stdin."
+        " Default: this boot's denials, from ausearch",
+    )
+    ap.add_argument("--json", action="store_true", help="print a JSON list")
+    ap.add_argument("--policy", help="a binary policy (default: the one the kernel has loaded)")
+    ap.add_argument("--ausearch", default="ausearch")
+    ap.add_argument("--matchpathcon", default="matchpathcon")
+    ap.add_argument("--restorecon", default="restorecon")
+    ap.add_argument("--manifest", default=MANIFEST)
+    ap.add_argument("--setools", help="a directory to import setools from")
+    args = ap.parse_args()
+    if args.setools:
+        sys.path.insert(0, args.setools)
+    lines = read_input(args)
+    files = Files(args.matchpathcon, args.restorecon, args.manifest)
+    run(lines, files, SetoolsPolicy(args.policy), args.json)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

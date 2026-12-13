@@ -255,6 +255,37 @@ def launcher_target(path, st):
     return target
 
 
+# Programs whose upstream type carries privilege: running under it lets a
+# program change passwords, mount, load policy or log anyone in. Their types are
+# read off file_contexts (where upstream installs them), not written down here;
+# every type with "shadow" in its name joins them.
+HIGH_PRIVILEGE_PROGRAMS = (
+    "passwd chpasswd chage su sudo unix_chkpwd mount umount sshd login setfiles "
+    "restorecon load_policy semanage semodule useradd usermod groupadd newrole run_init"
+).split()
+
+
+def high_privilege_types(lab, default_type):
+    """{type: [program names]} for HIGH_PRIVILEGE_PROGRAMS, looked up where
+    upstream installs them"""
+    found = collections.defaultdict(list)
+    for name in HIGH_PRIVILEGE_PROGRAMS:
+        for d in ("/usr/bin/", "/usr/sbin/"):
+            t = ctx_type(lab.lookup(d + name, stat.S_IFREG))
+            if t and t not in (default_type, "bin_t"):
+                found[t].append(name)
+                break
+    return found
+
+
+def pname(top):
+    """The package name of a store path, split off as builtins.parseDrvName
+    does: the version starts at the first dash not followed by a letter."""
+    name = os.path.basename(top).split("-", 1)[-1]
+    m = re.match(r"(.*?)-[^a-zA-Z]", name)
+    return m.group(1) if m else name
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -292,6 +323,11 @@ def main():
         "--manifest-tsv", help="write manifest of non-default labels here (context<TAB>path)"
     )
     ap.add_argument("--stats", help="also write the statistics to this file")
+    ap.add_argument(
+        "--collisions",
+        help="write the store files that got a high-privilege type by their name here "
+        "(type, pname, COLLISION if packages of different names got it, path)",
+    )
     ap.add_argument(
         "--dump", help="write every (type, kind, path, fhs) decision here, tab separated"
     )
@@ -352,6 +388,9 @@ def main():
     dump = open(args.dump, "w", encoding="utf-8", errors="surrogateescape") if args.dump else None
 
     wrappers = json.load(open(args.wrappers)) if args.wrappers else {}
+
+    high = high_privilege_types(lab, args.default_type)
+    named_high = []  # (type, pname, path)
 
     def decide(top, top_is_dir, top_exec, path, mode):
         """(context, fhs path, whether libselinux had no entry, the upstream type
@@ -422,6 +461,9 @@ def main():
                     launchers += 1
                     ctx = default_ctx
                     t = args.default_type
+            if (t in high or "shadow" in t) and equiv.lookup(top, path) is None:
+                # no module said what this file is: the type came from its name
+                named_high.append((t, pname(top), path))
             by_type[t] += 1
             by_type_kind[(t, fc_kind(mode))] += 1
             if dump:
@@ -476,6 +518,30 @@ def main():
             break
         shown += 1
         print("   e.g. " + " | ".join(f"{t}:{p}" for p, t in inode_paths[k][:3]))
+
+    # A report, not a gate: a second package that ships a program of the same
+    # name (a fake passwd, a mount from another suite) gets the same privilege.
+    pnames = collections.defaultdict(set)
+    for t, pn, _path in named_high:
+        pnames[t].add(pn)
+    clashing = sorted(t for t, s in pnames.items() if len(s) > 1)
+    print(
+        f"\n-- high-privilege types given by name: {len(named_high)} entries, "
+        f"{len(clashing)} given to packages of different names --"
+    )
+    for t in clashing:
+        print(f"   {t}: {' '.join(sorted(pnames[t]))}")
+    if args.collisions:
+        with open(args.collisions, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("# type\tpname\tcollision\tpath\n")
+            f.write(
+                "# types: "
+                + " ".join(f"{t}({','.join(n)})" for t, n in sorted(high.items()))
+                + " and every *shadow* type\n"
+            )
+            for t, pn, path in sorted(named_high):
+                flag = "COLLISION" if len(pnames[t]) > 1 else "-"
+                f.write(f"{t}\t{pn}\t{flag}\t{path}\n")
 
     if args.manifest:
         with open(args.manifest, "w", encoding="utf-8", errors="surrogateescape") as f:

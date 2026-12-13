@@ -29,6 +29,12 @@ Warnings:
   DENIED      a step of the chain is not allowed (execute or transition): the
               service would fail to start under enforcement.
 
+A template unit (foo@.service) is checked for every instance the system
+names (a .wants/ link, Wants=, a timer's Unit=, ...), with the instance's
+specifiers (%i, %I, %n, ...) expanded and the drop-ins of both applied, and
+reported under the instance's name (getty@tty1.service); a template with no
+instance named at build time (a socket with Accept=yes) is not checked.
+
 Limits: programs named through environment variables, shell indirection or
 paths outside the store are not followed; only ExecStart= is considered for
 the daemon domain (ExecStartPre= and friends are checked for DENIED only).
@@ -226,13 +232,176 @@ def store_programs(path, unit_path=()):
     return sorted(set(out))
 
 
-def parse_unit(files):
+def unescape(s):
+    """systemd's unit_name_unescape: "-" stands for "/", \\xNN for a byte."""
+    out = bytearray()
+    b = s.encode()
+    i = 0
+    while i < len(b):
+        if b[i : i + 1] == b"-":
+            out += b"/"
+            i += 1
+        elif b[i : i + 2] == b"\\x" and re.fullmatch(rb"[0-9a-fA-F]{2}", b[i + 2 : i + 4]):
+            out.append(int(b[i + 2 : i + 4], 16))
+            i += 4
+        else:
+            out += b[i : i + 1]
+            i += 1
+    return out.decode(errors="replace")
+
+
+def specifiers(name):
+    """The specifiers (systemd.unit(5)) that a unit's name alone determines;
+    the others (%H, %t, ...) are left in place."""
+    stem = name.rsplit(".", 1)[0]
+    prefix, _, inst = stem.partition("@")
+    last = prefix.rsplit("-", 1)[-1]
+    return {
+        "n": name,
+        "N": stem,
+        "p": prefix,
+        "P": unescape(prefix),
+        "i": inst,
+        "I": unescape(inst),
+        "j": last,
+        "J": unescape(last),
+        "f": "/" + unescape(inst or prefix),
+        "%": "%",
+    }
+
+
+def substitute(text, spec):
+    return re.sub(r"%(.)", lambda m: spec.get(m.group(1), m.group(0)), text)
+
+
+def template_of(name):
+    """foo@bar.service -> foo@.service; None for a unit that is no instance."""
+    stem, dot, suffix = name.rpartition(".")
+    prefix, at, inst = stem.partition("@")
+    return f"{prefix}@{dot}{suffix}" if at and inst else None
+
+
+def load(units_dir, name):
+    """(name systemd shows, files in order) for the unit `name`, an instance
+    or a template, or None if it has no unit file. An instance without a file
+    of its own uses its template's; an alias (autovt@.service ->
+    getty@.service) loads as the unit it links to; the drop-ins of the
+    template and of the instance, under every name, apply by file name (the
+    instance's win a tie)."""
+    template = template_of(name)
+    inst = name.rpartition(".")[0].partition("@")[2]
+    path = os.path.join(units_dir, name)
+    if not os.path.lexists(path) and template:
+        path = os.path.join(units_dir, template)
+    real = os.path.realpath(path)
+    if not os.path.isfile(real) or real == "/dev/null":
+        return None  # no such unit, masked, or a dangling link
+    base = os.path.basename(real)
+    canon = name
+    if base != os.path.basename(path) and "@." in base and base.endswith(name[name.rfind(".") :]):
+        # an alias: the unit is named after the file it links to
+        canon = base.replace("@.", f"@{inst}.", 1) if template_of(base) is None else base
+    dropins = {}
+    for n in dict.fromkeys([template, template_of(canon), name, canon]):
+        d = os.path.join(units_dir, f"{n}.d")
+        if n and os.path.isdir(d):
+            for c in os.listdir(d):
+                if c.endswith(".conf") and os.path.isfile(os.path.join(d, c)):
+                    dropins[c] = os.path.join(d, c)
+    return canon, [real] + [dropins[c] for c in sorted(dropins)]
+
+
+DEPENDENCY = re.compile(
+    r"\s*(?:Wants|Requires|Requisite|BindsTo|Upholds|OnFailure|OnSuccess|Unit|Service)\s*=(.*)"
+)
+
+
+def references(files, spec):
+    """The units these unit files pull in or start, specifiers expanded."""
+    out = []
+    for fn in files:
+        try:
+            with open(fn, errors="replace") as f:
+                lines = f.readlines()
+        except OSError:
+            continue
+        for line in lines:
+            m = DEPENDENCY.match(line)
+            if m:
+                out += substitute(m.group(1), spec).split()
+    return out
+
+
+def default_instance(units_dir, template):
+    found = load(units_dir, template)
+    inst = None
+    for fn in found[1] if found else []:
+        with open(fn, errors="replace") as f:
+            for line in f:
+                m = re.match(r"\s*DefaultInstance\s*=\s*(\S*)", line)
+                if m:
+                    inst = m.group(1) or None
+    return inst
+
+
+def instances(units_dir):
+    """{name systemd shows: files} of every instance of a template service
+    (foo@bar.service) the system names: a unit file of its own, an entry in a
+    .wants/, .requires/ or .upholds/ directory (a template there gets its
+    DefaultInstance=), or a dependency of a unit (Wants=, Requires=,
+    OnFailure=, a timer's Unit=, ...; followed through the instances found).
+    A template no instance of which is named is not here: its instances are
+    only known at runtime (a socket with Accept=yes, `systemctl start foo@x`)."""
+    todo = []
+    for entry in sorted(os.listdir(units_dir)):
+        path = os.path.join(units_dir, entry)
+        if entry.endswith((".wants", ".requires", ".upholds")) and os.path.isdir(path):
+            for ref in sorted(os.listdir(path)):
+                if "@." in ref:
+                    inst = default_instance(units_dir, ref)
+                    if inst is None:
+                        continue
+                    ref = ref.replace("@.", f"@{inst}.", 1)
+                todo.append(ref)
+        elif entry.endswith(".d") and os.path.isdir(path):
+            unit = entry[: -len(".d")]
+            if "@." not in unit:  # a template's are read with each instance
+                confs = [os.path.join(path, c) for c in sorted(os.listdir(path))]
+                todo += references([c for c in confs if c.endswith(".conf")], specifiers(unit))
+        elif "@." not in entry and os.path.isfile(path):
+            todo += references([path], specifiers(entry))
+            if template_of(entry):
+                todo.append(entry)
+    found = {}
+    seen = set()
+    while todo:
+        name = todo.pop()
+        if name in seen or template_of(name) is None:
+            continue
+        seen.add(name)
+        unit = load(units_dir, name)
+        if unit is None:
+            continue
+        canon, files = unit
+        todo += references(files, specifiers(canon))
+        stem, _, suffix = canon.rpartition(".")
+        if suffix in ("timer", "path", "socket"):
+            todo.append(stem + ".service")  # the unit it starts by default
+        elif suffix == "service":
+            found.setdefault(canon, files)
+    return found
+
+
+def parse_unit(files, spec=None):
     """ExecStart= and the other Exec*= lines of a unit, drop-ins applied in
-    order, and the directories of its PATH= (under the key "PATH")."""
+    order, and the directories of its PATH= (under the key "PATH");
+    specifiers expanded by `spec`."""
     execs = collections.defaultdict(list)
     for fn in files:
         with open(fn, errors="replace") as f:
             for line in f:
+                if spec:
+                    line = substitute(line, spec)
                 m = re.match(r'\s*Environment\s*=\s*"?PATH=([^"\s]*)', line)
                 if m:
                     execs["PATH"] = [d for d in m.group(1).split(":") if d]
@@ -366,7 +535,7 @@ def main():
 
     units = {}
     for name in sorted(os.listdir(args.units)):
-        if not name.endswith(".service") or name.endswith("@.service"):
+        if not name.endswith(".service") or "@" in name:
             continue
         files = [os.path.join(args.units, name)]
         dropins = os.path.join(args.units, name + ".d")
@@ -375,13 +544,16 @@ def main():
                 os.path.join(dropins, d) for d in sorted(os.listdir(dropins)) if d.endswith(".conf")
             ]
         units[name] = [f for f in files if os.path.isfile(f)]
+    # Template units, through their instances, each under the name systemd
+    # (and selinux-audit) shows; a template alone is never started.
+    units = dict(sorted({**units, **instances(args.units)}.items()))
 
     results = {}
     warnings = []
     # every domain the policy starts some daemon in
     daemon_domains = set().union(*pol.daemon_entry.values()) - UNCONFINED
     for name, files in units.items():
-        execs = parse_unit(files)
+        execs = parse_unit(files, specifiers(name))
         if not execs.get("ExecStart"):
             continue
         main_prog = program_of(execs["ExecStart"][0])
@@ -412,7 +584,7 @@ def main():
             "intended": sorted(intended),
             "problems": problems,
         }
-        if name in args.ignore:
+        if name in args.ignore or template_of(name) in args.ignore:
             continue
         before = len(warnings)
         if intended and domain not in intended:
@@ -464,7 +636,7 @@ def main():
                     " its domain is unknown"
                 )
             elif domain in UNCONFINED:
-                base = name[: -len(".service")]
+                base = name[: -len(".service")].partition("@")[0]
                 for cand in (f"{base}_t", f"{base.rstrip('d')}_t", f"{base}d_t"):
                     if cand in daemon_domains:
                         warnings.append(
@@ -477,7 +649,7 @@ def main():
     by_domain = collections.Counter(r["domain"] for r in results.values())
     with open(args.report, "w") as f:
         f.write(
-            f"# {len(results)} services (template units, *@.service, are not checked);"
+            f"# {len(results)} services (template units by the instances the system names);"
             " predicted domains:\n"
         )
         for d, n in by_domain.most_common():

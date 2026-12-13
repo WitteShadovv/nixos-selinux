@@ -2,7 +2,9 @@
 python3 -I tests/relabel-plan.py tools/relabel.py   (just test-applier)"""
 
 import importlib.util
+import os
 import sys
+import tempfile
 
 spec = importlib.util.spec_from_file_location("relabel", sys.argv[1])
 relabel = importlib.util.module_from_spec(spec)
@@ -209,4 +211,162 @@ assert m and m.groups() == ("/a b:  c", "Operation not permitted"), m and m.grou
 for line in (f"{SF}: Directory cycle on /persist-root.", "Error obtaining file context handle"):
     assert not relabel.PER_FILE.match(line), line
 print("ok   setfiles' messages: about one file, or not")
+# mountinfo's escapes: space, tab, newline, backslash
+m = relabel.parse_mountinfo(
+    mountinfo(
+        ("8:1", "/", "/sysroot", "ext4"),
+        ("8:1", "/a\\040b\\011c\\012d\\134e", "/sysroot/x\\040y", "ext4"),
+    )
+)
+assert [(x.root, x.path) for x in m] == [("/", "/"), ("/a b\tc\nd\\e", "/x y")], m
+# a live system (--sysroot /): every mount, at its own path
+m = relabel.parse_mountinfo(mountinfo(("8:1", "/", "/", "ext4"), ("8:2", "/", "/home", "xfs")), "/")
+assert [x.path for x in m] == ["/", "/home"], m
+print("ok   mountinfo: escapes, and a live system")
+
+# The split of a walk into runs side by side: every directory in exactly
+# one run, the excludes kept, nothing left out twice.
+
+with tempfile.TemporaryDirectory() as top:
+    for d in ("a/1/x/deep", "a/2", "b", "c/skip/in", "c/keep", "many"):
+        os.makedirs(f"{top}/{d}")
+    for i in range(relabel.MAX_SUBDIRS + 1):
+        os.makedirs(f"{top}/many/{i}")
+    os.symlink("a", f"{top}/link")
+    runs = relabel.split(top, [f"{top}/c/skip"], cpus=8)
+    got = {d[len(top) :] or "/": [e[len(top) :] for e in ex] for d, ex in runs}
+    want = {
+        "/": ["/a", "/b", "/c", "/many"],
+        "/a": ["/a/1", "/a/2"],
+        "/a/1": ["/a/1/x"],
+        "/a/1/x": [],
+        "/a/2": [],
+        "/b": [],
+        "/c": ["/c/keep", "/c/skip"],
+        "/c/keep": [],
+        # too many subdirectories: one run
+        "/many": [],
+    }
+    assert got == want, got
+    # the runs that hold a whole tree come first
+    assert {d for d, _ in runs[-4:]} == {f"{top}{d}" for d in ("", "/a", "/a/1", "/c")}, runs
+    # fewer CPUs: it stops at about two runs per CPU, the directories with the
+    # most subdirectories first
+    few = relabel.split(top, [f"{top}/c/skip"], cpus=4)
+    assert len(few) == 4 * relabel.RUNS_PER_CPU, few
+    assert f"{top}/a/1" in [d for d, _ in few], few
+    # one CPU: one run, as before
+    assert relabel.split(top, [f"{top}/c/skip"], cpus=1) == [(top, [f"{top}/c/skip"])]
+    # a bind mount not made yet: listed at its source, named at its target
+    runs = relabel.split("/var/lib/x", [], cpus=4, source=top)
+    assert ("/var/lib/x/a", ["/var/lib/x/a/1", "/var/lib/x/a/2"]) in runs, runs
+print("ok   a walk split into runs side by side")
+
+# What a change of the file contexts makes the next pass walk (--since).
+for regex, root in (
+    ("/var/lib/rpm(/.*)?", "/var/lib/rpm"),
+    ("/usr/lib/systemd/system/[^/]*\\.service", "/usr/lib/systemd/system"),
+    ("/etc/passwd", "/etc/passwd"),
+    ("/etc/ssh/ssh_host.*_key", "/etc/ssh"),
+    ("/var/lib/\\.foo(/.*)?", "/var/lib/.foo"),
+    ("/(.*/)?\\.ssh(/.*)?", "/"),
+    ("/home/[^/]+/\\.ssh(/.*)?", "/home"),
+    ("/dev/[^/]*tty[^/]*", "/dev"),
+    ("/usr/s?bin/foo", "/usr"),
+    ("/var/run/\\d+", "/var/run"),
+    ("relative", None),
+):
+    got = relabel.spec_root(regex)
+    assert got == root, (regex, got, root)
+print("ok   the directory a file contexts spec can match below")
+
+OLD = """/var/lib/rpm(/.*)?\tsystem_u:object_r:rpm_var_lib_t:s0
+/srv/web(/.*)?\tsystem_u:object_r:httpd_sys_content_t:s0
+/etc/foo\t--\tsystem_u:object_r:etc_t:s0
+/opt/x(/.*)?\tsystem_u:object_r:usr_t:s0
+"""
+NEW = """/var/lib/rpm(/.*)?\tsystem_u:object_r:rpm_var_lib_t:s0
+/srv/web(/.*)?\tsystem_u:object_r:httpd_sys_rw_content_t:s0
+/etc/foo\t--\tsystem_u:object_r:etc_t:s0
+/var/lib/newd(/.*)?\tsystem_u:object_r:newd_var_lib_t:s0
+/(.*/)?\\.ssh(/.*)?\tsystem_u:object_r:ssh_home_t:s0
+"""
+
+
+def roots(old, new):
+    return relabel.changed_roots(old, new)
+
+
+r, broad = roots({"file_contexts": OLD}, {"file_contexts": NEW})
+# changed context, added, removed; the anywhere-spec is broad, the unchanged stay
+assert r == ["/opt/x", "/srv/web", "/var/lib/newd"], r
+assert broad == ["/(.*/)?\\.ssh(/.*)?"], broad
+# nothing changed
+assert roots({"file_contexts": OLD}, {"file_contexts": OLD}) == ([], [])
+# the same spec in .local counts too; a file type of its own is another spec
+r, _ = roots(
+    {"file_contexts": OLD},
+    {"file_contexts": OLD, "file_contexts.local": "/etc/.*\t-l\tsystem_u:object_r:etc_t:s0\n"},
+)
+assert r == ["/etc"], r
+# an alias: its files take the labels of the directory it stands for
+subs = "/persist/srv /srv\n"
+r, _ = roots(
+    {"file_contexts": OLD, "file_contexts.subs": subs},
+    {"file_contexts": NEW, "file_contexts.subs": subs},
+)
+assert "/persist/srv/web" in r and "/srv/web" in r, r
+# a new alias: the files below it, not the directory it stands for (whose
+# labels do not change: Fedora's /var/named/chroot/var = /var is no reason to
+# relabel /var); a removed one the same
+r, broad = roots(
+    {"file_contexts": OLD, "file_contexts.subs_dist": "/old/srv /srv\n"},
+    {
+        "file_contexts": OLD,
+        "file_contexts.subs_dist": "/data /var/lib/mysql\n/var/named/chroot/var /var\n",
+    },
+)
+assert r == ["/data", "/old/srv", "/var/named/chroot/var"] and not broad, (r, broad)
+# Fedora's aliases of / for systemd-sysext images (with a wildcard) name no
+# directory; an alias of / without one does, once (not an alias of an alias)
+fedora_subs = "/etc/extensions/* /\n/run/extensions/* /\n/var/lib/extensions/* /\n/var/srv /srv\n"
+r, broad = roots(
+    {"file_contexts": OLD, "file_contexts.subs_dist": fedora_subs},
+    {"file_contexts": NEW, "file_contexts.subs_dist": fedora_subs},
+)
+assert r == ["/opt/x", "/srv/web", "/var/lib/newd", "/var/srv/web"], r
+r, _ = roots(
+    {"file_contexts": "", "file_contexts.subs": "/mnt/sysimage /\n"},
+    {"file_contexts": "/srv/a(/.*)?\tx_t\n", "file_contexts.subs": "/mnt/sysimage /\n"},
+)
+assert r == ["/mnt/sysimage/srv/a", "/srv/a"], r
+# nested roots: the outer one
+r, _ = roots({"file_contexts": ""}, {"file_contexts": "/srv/a(/.*)?\tx_t\n/srv/a/b(/.*)?\ty_t\n"})
+assert r == ["/srv/a"], r
+# too many directories: a full pass is asked for instead
+many = "".join(f"/srv/d{i}(/.*)?\tx_t\n" for i in range(relabel.MAX_ROOTS + 1))
+r, broad = roots({"file_contexts": ""}, {"file_contexts": many})
+assert r == [] and broad and "directories" in broad[0], (r, broad)
+print("ok   a change of the file contexts: what it touches")
+
+# where each changed directory is walked: within the walk that holds it
+walks = [
+    (
+        "/",
+        ["/dev", "/nix/store", "/persist/var/lib/bound", "/proc", "/run", "/sys", "/var/lib/bound"],
+        [],
+        None,
+    ),
+    ("/var/lib/bound", [], [], "/persist/var/lib/bound"),
+    ("/home", [], [], None),
+]
+runs = relabel.since_runs(walks, ["/var/lib/bound/x", "/srv/web", "/var/lib", "/nix/store/abc"])
+got = sorted((w[0], d, tuple(ex)) for w, d, ex in runs)
+assert got == [
+    ("/", "/srv/web", ()),
+    ("/", "/var/lib", ("/var/lib/bound",)),
+    ("/var/lib/bound", "/var/lib/bound", ()),
+    ("/var/lib/bound", "/var/lib/bound/x", ()),
+], got
+print("ok   ... each walked where it is used (bind mounts, the store left out)")
 print("OK")

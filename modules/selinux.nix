@@ -567,6 +567,7 @@ let
           --keep-types $out/keep-types \
           --manifest-tsv $out/manifest.tsv \
           --stats $out/stats.txt \
+          --collisions $out/collisions.tsv \
           --top 400 > /dev/null
         head -8 $out/stats.txt
       '';
@@ -665,6 +666,24 @@ let
       "$toplevel" "$@"
   '';
 
+  # The domains services really run in, against domainReport's prediction
+  # (tools/selinux-audit.py); a command for people, no service.
+  auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
+    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-audit.py} "$@"
+  '';
+
+  # What a label, a boolean or the policy has to do with a denial
+  # (tools/selinux-why.py); setools from its own store path (-I ignores
+  # PYTHONPATH), the tools by store path so that it works without them on PATH.
+  whyTool = pkgs.writeShellScriptBin "selinux-why" ''
+    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-why.py} \
+      --setools ${pkgs.setools}/${pkgs.python3.sitePackages} \
+      --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
+      --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
+      --restorecon ${pkgs.policycoreutils}/bin/restorecon \
+      "$@"
+  '';
+
   # selinux-pre-switch: the closure of the system whose switch-to-configuration
   # the transient unit is about to run, labelled with its own manifest by the
   # running system's labeller (this system's own would make the system depend
@@ -732,8 +751,11 @@ let
         where = norm b.where;
       }) (lib.filter (b: lib.hasPrefix "/" (toString b.what)) (fromFileSystems ++ fromUnits));
     in
-    # one per mount point
-    lib.attrValues (lib.listToAttrs (map (b: lib.nameValuePair b.where b) binds));
+    # one per mount point; a directory bound onto itself (to make it a mount
+    # point of its own) shows nothing new
+    lib.attrValues (
+      lib.listToAttrs (map (b: lib.nameValuePair b.where b) (lib.filter (b: b.what != b.where) binds))
+    );
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
   # Where the module's state directory is while the initrd runs: the source
@@ -1420,6 +1442,42 @@ in
             );
           };
         })
+        # updatedb runs in locate_t, which may write its database only in
+        # Fedora's directory for it (locate_var_lib_t), not in /var/cache, NixOS'
+        # default: it creates the new database next to the old one. Keep it
+        # where Fedora does; locate is built with the same path. The directory
+        # has to exist for the unit's ReadWritePaths=, and tmpfiles labels it.
+        (
+          let
+            name = lib.getName config.services.locate.package;
+            dir = "/var/lib/${name}";
+          in
+          lib.mkIf
+            (
+              config.services.locate.enable
+              && lib.elem name [
+                "plocate"
+                "mlocate"
+              ]
+            )
+            {
+              services.locate.output = lib.mkDefault "${dir}/${name}.db";
+              systemd.tmpfiles.rules = [ "d ${dir} 0755 root root -" ];
+              warnings =
+                lib.optional (dirOf config.services.locate.output != dir)
+                  "security.selinux: services.locate.output is outside ${dir}, where updatedb (locate_t) may not write: the locate database is not updated.";
+            }
+        )
+        # nsncd binds its socket and only then makes it 0777: in between it is
+        # 0755 and owned by nscd, and a root client in a confined domain (one
+        # without dac_override, as Fedora's policy has most) is denied, and
+        # logged; glibc then reads /etc/passwd itself. NixOS restarts nsncd on
+        # every network change, just when NetworkManager's dispatcher scripts
+        # (chrony's: NetworkManager_dispatcher_chronyc_t) look a user up. With
+        # no umask the socket is 0777 from the start; nsncd creates no other file.
+        (lib.mkIf (config.services.nscd.enable && config.services.nscd.enableNsncd) {
+          systemd.services.nscd.serviceConfig.UMask = lib.mkDefault "0000";
+        })
         {
 
           # Fedora runs /usr/libexec/libvirt-guests.sh as bin_t too: the script is
@@ -1641,6 +1699,8 @@ in
         {
           environment.systemPackages = [
             relabelStore
+            auditTool
+            whyTool
             pkgs.policycoreutils
             pkgs.libselinux
             pkgs.checkpolicy
@@ -1830,12 +1890,28 @@ in
                   # files, and when the pass counts as done: tools/relabel.py.
                   # (A failure does not stop the boot: what is not labelled shows up
                   # as denials.)
-                  chroot /sysroot "$closure/selinux/relabel" < /proc/self/mountinfo || true
+                  # its cgroup's memory, for the log (the chroot has no /sys)
+                  mem=()
+                  IFS=: read -r _ _ cg < /proc/self/cgroup
+                  if [ -r "/sys/fs/cgroup$cg/memory.stat" ]; then
+                    exec 3< "/sys/fs/cgroup$cg/memory.stat"
+                    mem+=(--memory-stat-fd 3)
+                  fi
+                  if [ -r "/sys/fs/cgroup$cg/memory.peak" ]; then
+                    exec 4< "/sys/fs/cgroup$cg/memory.peak"
+                    mem+=(--memory-peak-fd 4)
+                  fi
+                  chroot /sysroot "$closure/selinux/relabel" "''${mem[@]}" < /proc/self/mountinfo || true
+                  exec 3<&- 4<&-
                 else
                   # Every boot: what activation (re)writes. It does so here, in the
                   # initrd, so whatever it creates has no label at all. /bin/sh and
                   # /usr/bin/env are replaced on every boot.
                   chroot /sysroot ${setfiles} -F -q "$fc" /etc /var/lib/nixos /bin /usr/bin || true
+                  # What a change of the file contexts touches (a policy update,
+                  # pathAliases, extraFileContexts; nixos-rebuild boot), and bind
+                  # mounts that are new: tools/relabel.py --since.
+                  chroot /sysroot "$closure/selinux/relabel" --since < /proc/self/mountinfo || true
                   # Home directories it has just created (a user added in this
                   # generation): the directory has no label yet, so it is new and empty.
                   for home in ${lib.escapeShellArgs homeDirs}; do
@@ -1906,19 +1982,34 @@ in
                   # then fix up what activation wrote and label the new closure. The
                   # store is mounted read-only here, so work in a private mount
                   # namespace like the Nix daemon does.
-                  ${pkgs.policycoreutils}/bin/load_policy || echo "SELinux: loading the new policy failed" >&2
-                  # A reload keeps the running boolean values; make them what this
-                  # generation declares.
-                  ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
-                  ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
-                  # a home directory activation has just created (not its contents)
-                  ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
-                  ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
-                  # The mode this generation declares, once its labels are in place
-                  # (at boot the kernel reads it from /etc/selinux/config).
-                  echo ${
-                    if cfg.mode == "enforcing" then "1" else "0"
-                  } > /sys/fs/selinux/enforce || echo "SELinux: setting the mode failed" >&2
+                  # Everything else only with the new policy loaded: booleans, labels
+                  # and the mode set against the old one would be wrong, and the
+                  # switch would still report success. A failed snippet fails the
+                  # switch (nixos-rebuild, nh: no boot entry for it either), the
+                  # other snippets still run.
+                  if ${pkgs.policycoreutils}/bin/load_policy; then
+                    # A reload keeps the running boolean values; make them what this
+                    # generation declares.
+                    ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
+                    ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
+                    # what a change of the file contexts touches (tools/relabel.py --since)
+                    $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || echo "SELinux: relabelling what the new file contexts change failed" >&2
+                    # a home directory activation has just created (not its contents)
+                    ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
+                    ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                    # The mode this generation declares, once its labels are in place
+                    # (at boot the kernel reads it from /etc/selinux/config).
+                    echo ${
+                      if cfg.mode == "enforcing" then "1" else "0"
+                    } > /sys/fs/selinux/enforce || echo "SELinux: setting the mode failed" >&2
+                  else
+                    echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
+                    # What activation has just written to /etc carries the label it
+                    # inherited (a symlink below /etc/selinux: selinux_config_t,
+                    # which programs may not read as a link): label it anyway.
+                    ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || true
+                    false
+                  fi
                 fi
               '';
           };
@@ -1947,6 +2038,12 @@ in
             };
           };
           environment.extraInit = ''
+            if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
+              echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: touch /.autorelabel and reboot" >&2
+            fi
+            if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-gave-up ]; then
+              echo "WARNING: the SELinux relabel of all file systems failed repeatedly and was given up (/var/lib/selinux/relabel-gave-up); files may lack labels: touch /.autorelabel and reboot to try again" >&2
+            fi
             if [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
             elif [ "$(cat /sys/fs/selinux/enforce)" != ${if cfg.mode == "enforcing" then "1" else "0"} ]; then

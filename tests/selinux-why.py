@@ -1,0 +1,466 @@
+"""What tools/selinux-why.py says about denials, with fake files, file contexts
+and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-applier)"""
+
+import importlib.util
+import io
+import json
+import sys
+
+spec = importlib.util.spec_from_file_location("why", sys.argv[1])
+why = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(why)
+
+
+def ctx(t, user="system_u", role="object_r"):
+    return f"{user}:{role}:{t}:s0"
+
+
+class FakeFiles(why.Files):
+    """files: {path: (inode, current type, file contexts' type, restorecon's
+    new type or None)}; manifest: {store path: type}; fs: {dev: [[(path,
+    inode)] of one file system, ...]}, what search() walks (default: every
+    file of `files` on one file system "vda")"""
+
+    def __init__(self, files=None, manifest=None, fs=None):
+        self.files = files or {}
+        self.mani = manifest or {}
+        self.fs = fs if fs is not None else {"vda": [[(p, f[0]) for p, f in self.files.items()]]}
+        self.searched = []
+
+    def search(self, ino, dev, name):
+        self.searched.append((ino, dev, name))
+        if dev not in self.fs:
+            return None
+        hits = []
+        for one in self.fs[dev]:
+            found = [p for p, i in one if i == ino]
+            named = [p for p in found if p.rsplit("/", 1)[-1] == name]
+            if named:
+                hits.append((named[0], True))
+            elif found:
+                hits.append((found[0], False))
+        return hits
+
+    def inode(self, path):
+        return self.files[path][0] if path in self.files else None
+
+    def current(self, path):
+        return ctx(self.files[path][1])
+
+    def expected(self, path):
+        t = self.files[path][2]
+        return ctx(t) if t else None
+
+    def restorecon(self, path):
+        t = self.files[path][3]
+        return ctx(t) if t else None
+
+    def manifest(self, path):
+        t = self.mani.get(path)
+        return ctx(t) if t else None
+
+
+class FakePolicy(why.PolicyQuery):
+    """allow: [(source, target, class, perm, condition or None)] where a
+    condition is (booleans, function of their values) for the true branch."""
+
+    def __init__(self, allow, booleans=None, types=None, permissive=()):
+        self.allow = allow
+        self.values = booleans or {}
+        self.types = types
+        self.perm = set(permissive)
+
+    def has_type(self, name):
+        return self.types is None or name in self.types
+
+    def permissive(self, name):
+        return name in self.perm
+
+    def booleans(self):
+        return dict(self.values)
+
+    def rules(self, source, target, tclass, perm):
+        out = []
+        for s, t, c, p, cond in self.allow:
+            if (s, t, c, p) != (source, target, tclass, perm):
+                continue
+            if cond is None:
+                out.append(why.Rule())
+            else:
+                names, fn = cond
+                out.append(
+                    why.Rule(names, lambda v, fn=fn, names=names: fn(*[v[n] for n in names]))
+                )
+        return out
+
+
+def avc(serial, perms, s, t, tclass, rest="", sctx=None):
+    return (
+        f"type=AVC msg=audit(1765530000.100:{serial}): avc:  denied  {{ {perms} }} for "
+        f'pid=42 comm="bash" {rest} scontext={sctx or ctx(s, "user_u", "user_r")} '
+        f"tcontext={ctx(t)} tclass={tclass} permissive=0"
+    )
+
+
+def check(name, lines, files, policy, want_text, want_verdicts):
+    out = io.StringIO()
+    results = why.run(lines, files, policy, out=out)
+    text = out.getvalue()
+    jout = io.StringIO()
+    why.run(lines, files, policy, as_json=True, out=jout)
+    verdicts = [r["verdict"] for r in json.loads(jout.getvalue())]
+    missing = [w for w in want_text if w not in text]
+    if missing or verdicts != want_verdicts:
+        print(f"FAIL {name}:\n{text}\n  missing {missing}\n  verdicts {verdicts}")
+        sys.exit(1)
+    print(f"ok   {name}")
+    return results
+
+
+PROBE = "/etc/selinux-lab-probe"
+
+# bob appends to a world-writable file of a system type, twice; the record
+# names the file relative to it, the event's PATH record has the full path
+probe = []
+for serial in (101, 102):
+    probe += [
+        avc(
+            serial, "append", "user_t", "etc_t", "file", 'name="selinux-lab-probe" dev="vda" ino=77'
+        ),
+        f"type=SYSCALL msg=audit(1765530000.100:{serial}): arch=c000003e syscall=257 success=no",
+        f'type=CWD msg=audit(1765530000.100:{serial}): cwd="/home/bob"',
+        f'type=PATH msg=audit(1765530000.100:{serial}): item=0 name="/etc/selinux-lab-probe"'
+        " inode=77 dev=fd:00 mode=0100666 nametype=NORMAL",
+    ]
+results = check(
+    "a file with the right label, no boolean: the policy denies it",
+    probe,
+    FakeFiles({PROBE: (77, "etc_t", "etc_t", None)}),
+    FakePolicy([("user_t", "etc_t", "file", "read", None)]),
+    [
+        "denied 2x: user_t -> etc_t file { append } (by bash)",
+        f"file: {PROBE}",
+        "label: system_u:object_r:etc_t:s0, what the file contexts give it",
+        "booleans: none would allow this",
+        "=> no label or boolean allows this; the policy denies it on purpose",
+    ],
+    [["policy"]],
+)
+assert results[0]["count"] == 2 and results[0]["path"] == PROBE, results
+
+check(
+    "a relative name found through the CWD record, a file that lost its label",
+    [
+        avc(
+            200,
+            "read",
+            "httpd_t",
+            "user_home_t",
+            "file",
+            'name="index.html" dev="vda" ino=5',
+            sctx=ctx("httpd_t", "system_u", "system_r"),
+        ),
+        'type=CWD msg=audit(1765530000.100:200): cwd="/srv/www"',
+    ],
+    FakeFiles(
+        {"/srv/www/index.html": (5, "user_home_t", "httpd_sys_content_t", "httpd_sys_content_t")}
+    ),
+    FakePolicy([("httpd_t", "httpd_sys_content_t", "file", "read", None)]),
+    [
+        "file: /srv/www/index.html",
+        "=> relabel would change it to system_u:object_r:httpd_sys_content_t:s0:"
+        " run restorecon -v /srv/www/index.html",
+        "with that label the policy allows this access",
+    ],
+    [["relabel"]],
+)
+
+files = FakeFiles({PROBE: (77, "etc_t", "etc_t", None)})
+results = check(
+    "no PATH record (auditd without syscall rules): found by inode and name on dev=",
+    [line for line in probe if "type=AVC" in line],
+    files,
+    FakePolicy([]),
+    [f"file: {PROBE}", "(found by its inode on dev=vda)", "=> no label or boolean"],
+    [["policy"]],
+)
+assert results[0]["count"] == 2, results
+assert set(files.searched) == {(77, "vda", "selinux-lab-probe")}, files.searched
+
+check(
+    "a new directory entry: its directory from the PARENT PATH record",
+    [
+        avc(210, "add_name", "user_t", "etc_t", "dir", 'name="new" dev="vda"'),
+        'type=PATH msg=audit(1765530000.100:210): item=0 name="/etc/" inode=3 nametype=PARENT',
+        'type=PATH msg=audit(1765530000.100:210): item=1 name="/etc/new" nametype=CREATE',
+    ],
+    FakeFiles({"/etc": (3, "etc_t", "etc_t", None)}),
+    FakePolicy([]),
+    ["file: /etc\n", "label: system_u:object_r:etc_t:s0, what the file contexts give it"],
+    [["policy"]],
+)
+
+check(
+    "a new directory entry without PATH records: not resolved",
+    [avc(211, "add_name", "user_t", "etc_t", "dir", 'name="new" dev="vda"')],
+    FakeFiles({"/etc": (3, "etc_t", "etc_t", None)}),
+    FakePolicy([]),
+    ["the record names only the entry new", "the file's label was not checked"],
+    [["no-boolean"]],
+)
+
+check(
+    "removing an entry: the record names the entry, the denial is on its directory",
+    [avc(212, "remove_name", "user_t", "etc_t", "dir", 'name="old" dev="vda" ino=31')],
+    FakeFiles({"/etc": (3, "etc_t", "etc_t", None), "/etc/old": (31, "etc_t", "etc_t", None)}),
+    FakePolicy([]),
+    ["file: /etc\n", "(the directory of /etc/old; found by its inode on dev=vda)"],
+    [["policy"]],
+)
+
+check(
+    "an inode on several tmpfs: only the one under the record's name",
+    [avc(213, "read", "user_t", "tmpfs_t", "file", 'name="lock" dev="tmpfs" ino=9')],
+    FakeFiles(
+        {"/run/x/lock": (9, "tmpfs_t", "tmpfs_t", None), "/dev/shm/y": (9, "tmpfs_t", "", None)},
+        fs={"tmpfs": [[("/run/x/lock", 9)], [("/dev/shm/y", 9)], []]},
+    ),
+    FakePolicy([]),
+    ["file: /run/x/lock"],
+    [["policy"]],
+)
+
+check(
+    "the inode under another name, or under the name on two file systems: not taken",
+    [
+        avc(214, "read", "user_t", "tmpfs_t", "file", 'name="gone" dev="tmpfs" ino=9'),
+        avc(215, "read", "user_t", "tmpfs_t", "file", 'name="lock" dev="tmpfs" ino=8'),
+    ],
+    FakeFiles(
+        fs={"tmpfs": [[("/run/a", 9), ("/run/lock", 8)], [("/dev/shm/lock", 8)]]},
+    ),
+    FakePolicy([]),
+    [
+        "no file with inode 9 named gone on dev=tmpfs (/run/a has that inode, under another"
+        " name): it is gone, or was renamed",
+        "inode 8 named lock is on several file systems: /run/lock, /dev/shm/lock",
+    ],
+    [["no-boolean"], ["no-boolean"]],
+)
+
+check(
+    "a relabel that does not help: the policy denies the new type too",
+    [avc(220, "write", "user_t", "tmp_t", "file", 'path="/var/x" dev="vda" ino=9')],
+    FakeFiles({"/var/x": (9, "tmp_t", "var_t", "var_t")}),
+    FakePolicy([]),
+    [
+        "run restorecon -v /var/x",
+        "the policy denies this access to var_t too",
+        "booleans: none would allow this",
+    ],
+    [["relabel"]],
+)
+
+check(
+    "a customizable type: restorecon keeps it, -F resets it",
+    [avc(230, "read", "user_t", "httpd_user_content_t", "file", 'path="/home/bob/x" ino=4')],
+    FakeFiles({"/home/bob/x": (4, "httpd_user_content_t", "user_home_t", None)}),
+    FakePolicy([("user_t", "user_home_t", "file", "read", None)]),
+    ["customizable type, which plain restorecon keeps", "run restorecon -F -v /home/bob/x"],
+    [["relabel"]],
+)
+
+check(
+    "the label changed since the denial and is now right",
+    [avc(240, "read", "user_t", "shadow_t", "file", 'path="/etc/motd" ino=8')],
+    FakeFiles({"/etc/motd": (8, "etc_t", "etc_t", None)}),
+    FakePolicy([]),
+    ["label: system_u:object_r:etc_t:s0 now; it was system_u:object_r:shadow_t:s0 at the denial"],
+    [["policy"]],
+)
+
+http = ctx("httpd_t", "system_u", "system_r")
+check(
+    "booleans that would allow it, with their values now",
+    [avc(300, "name_connect", "httpd_t", "postgresql_port_t", "tcp_socket", "dest=5432", http)],
+    FakeFiles(),
+    FakePolicy(
+        [
+            (
+                "httpd_t",
+                "postgresql_port_t",
+                "tcp_socket",
+                "name_connect",
+                (["httpd_can_network_connect_db"], lambda a: a),
+            ),
+            (
+                "httpd_t",
+                "postgresql_port_t",
+                "tcp_socket",
+                "name_connect",
+                (["httpd_can_network_connect"], lambda a: a),
+            ),
+        ],
+        {"httpd_can_network_connect_db": False, "httpd_can_network_connect": False, "x": False},
+    ),
+    [
+        "=> setsebool httpd_can_network_connect on would allow this"
+        " (now httpd_can_network_connect is off)",
+        "=> setsebool httpd_can_network_connect_db on would allow this",
+        "security.selinux.booleans.httpd_can_network_connect_db = true",
+    ],
+    [["boolean"]],
+)
+
+check(
+    "every permission: a set of booleans, minimal; a condition that wants a boolean off",
+    [avc(310, "read write", "user_t", "dosfs_t", "file", 'path="/mnt/a" ino=6')],
+    FakeFiles({"/mnt/a": (6, "dosfs_t", "dosfs_t", None)}),
+    FakePolicy(
+        [
+            ("user_t", "dosfs_t", "file", "read", (["a"], lambda a: a)),
+            ("user_t", "dosfs_t", "file", "write", (["a", "b"], lambda a, b: a and not b)),
+            ("user_t", "dosfs_t", "file", "write", (["a", "c"], lambda a, c: a and c)),
+        ],
+        {"a": False, "b": True, "c": False},
+    ),
+    [
+        "=> setsebool a on b off would allow this (now a is off, b is on)",
+        "=> setsebool a on c on would allow this",
+    ],
+    [["boolean"]],
+)
+
+check(
+    "a D-Bus message in ausearch -i format: no file, the policy denies it",
+    [
+        "----",
+        "type=USER_AVC msg=audit(12/12/2026 10:00:01.123:400) : pid=1 uid=dbus auid=unset "
+        "msg='avc:  denied  { send_msg } for msgtype=method_call"
+        " interface=org.freedesktop.DBus.Peer"
+        " member=Ping dest=:1.20 spid=900 tpid=500 scontext=user_u:user_r:user_t:s0"
+        " tcontext=system_u:system_r:systemd_importd_t:s0 tclass=dbus permissive=0"
+        " exe=/nix/store/x-dbus-broker/bin/dbus-broker sauid=dbus hostname=? addr=? terminal=?'",
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    ["denied 1x: user_t -> systemd_importd_t dbus { send_msg }", "=> no label or boolean"],
+    [["policy"]],
+)
+
+check(
+    "a file it cannot find: says so, and does not call it on purpose",
+    [avc(500, "getattr", "user_t", "etc_t", "file", 'name="gone" dev="vda" ino=1234')],
+    FakeFiles(),
+    FakePolicy([]),
+    [
+        "file: cannot resolve the path; no file with inode 1234 named gone on dev=vda:"
+        " it is gone, or was renamed",
+        "=> no boolean allows this; the file's label was not checked",
+    ],
+    [["no-boolean"]],
+)
+
+check(
+    "a path that now names another file is not taken for it",
+    [avc(510, "read", "user_t", "etc_t", "file", 'path="/etc/x" ino=10')],
+    FakeFiles({"/etc/x": (11, "etc_t", "etc_t", None)}),
+    FakePolicy([]),
+    ["/etc/x exists now, but as another file than inode 10"],
+    [["no-boolean"]],
+)
+
+check(
+    "hex-encoded name in a raw record",
+    [avc(520, "read", "user_t", "etc_t", "file", "path=2F6574632F6120622063 ino=12")],
+    FakeFiles({"/etc/a b c": (12, "etc_t", "etc_t", None)}),
+    FakePolicy([]),
+    ["file: /etc/a b c"],
+    [["policy"]],
+)
+
+check(
+    "a store path: the label manifest is the reference",
+    [
+        avc(
+            600,
+            "execute",
+            "init_t",
+            "nix_store_t",
+            "file",
+            'path="/nix/store/aaaa-x/bin/x" ino=2',
+            ctx("init_t", "system_u", "system_r"),
+        )
+    ],
+    FakeFiles(
+        {"/nix/store/aaaa-x/bin/x": (2, "nix_store_t", None, None)},
+        {"/nix/store/aaaa-x/bin/x": "httpd_exec_t"},
+    ),
+    FakePolicy([("init_t", "httpd_exec_t", "file", "execute", None)]),
+    [
+        "the label manifest gives system_u:object_r:httpd_exec_t:s0",
+        "run selinux-relabel-store",
+        "with that label the policy allows this access",
+    ],
+    [["relabel"]],
+)
+
+check(
+    "a store path the manifest does not list: not judged",
+    [
+        avc(
+            610,
+            "execute",
+            "init_t",
+            "nix_store_t",
+            "file",
+            'path="/nix/store/bbbb-y/bin/y" ino=3',
+            ctx("init_t", "system_u", "system_r"),
+        )
+    ],
+    FakeFiles({"/nix/store/bbbb-y/bin/y": (3, "nix_store_t", None, None)}),
+    FakePolicy([]),
+    ["a store path the label manifest does not list"],
+    [["policy"]],
+)
+
+check(
+    "allowed by the allow rules as they are now (a constraint, or changed since)",
+    [avc(700, "transition", "user_t", "sysadm_t", "process", "")],
+    FakeFiles(),
+    FakePolicy(
+        [("user_t", "sysadm_t", "process", "transition", (["b"], lambda b: b))], {"b": True}
+    ),
+    ["the denial was not for a missing allow rule"],
+    [["allowed-now"]],
+)
+
+check(
+    "a type the loaded policy does not have",
+    [avc(710, "read", "user_t", "gone_t", "file", 'path="/x" ino=1')],
+    FakeFiles({"/x": (1, "gone_t", None, None)}),
+    FakePolicy([], types={"user_t"}),
+    ["gone_t: not a type of the loaded policy", "the file contexts give it no label"],
+    [["unknown-type"]],
+)
+
+check(
+    "a permissive domain, logged only",
+    [
+        avc(720, "read", "dhcpc_hook_t", "etc_t", "file", 'path="/etc" ino=3').replace(
+            "permissive=0", "permissive=1"
+        )
+    ],
+    FakeFiles({"/etc": (3, "etc_t", "etc_t", None)}),
+    FakePolicy([], permissive={"dhcpc_hook_t"}),
+    ["logged, not refused (permissive=1)", "dhcpc_hook_t is a permissive domain"],
+    [["policy"]],
+)
+
+out = io.StringIO()
+assert (
+    why.run(["type=SYSCALL msg=audit(1.0:1): x=1", ""], FakeFiles(), FakePolicy([]), out=out) == []
+)
+assert "disableDontaudit = true" in out.getvalue(), out.getvalue()
+assert "semodule" not in out.getvalue() and "-P" not in out.getvalue()
+print("ok   no denials: points to disableDontaudit, not semodule -DB")
