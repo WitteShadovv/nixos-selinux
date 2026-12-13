@@ -588,8 +588,8 @@ upstream label** and the userland that asks the policy is there: the D-Bus buses
 own or message which service) and sudo (role changes) are built with SELinux by the
 module; vixie cron, shadow and util-linux are not (3.10). When NixOS installs it somewhere neither the path lookup nor an
 equivalence covers, the service runs unconfined. The build-time check (3.11) fails the
-build on such cases by default (`checks.domains = "error"`), but finds many, not all: of the service matrix, rabbitmq and tomcat run
-unconfined although Fedora confines them (section 8).
+build on such cases by default (`checks.domains = "error"`), but finds many, not all: of the service matrix, tomcat runs
+unconfined although Fedora confines it, on purpose (section 8).
 
 **Forgery.** A user who can build store paths cannot obtain a privileged type by
 imitation: special labels come only from the manifest of the system closure, which only
@@ -807,11 +807,20 @@ Not tested at all:
   kept, so the repository has only the permissive run's log (results `18`) and a summary.
   KDE Plasma has since been tested the same way in CI, and Flatpak on aarch64 (log §29);
   a browser was not run.
-- **Services Fedora confines that run unconfined here**: rabbitmq and tomcat in the
-  service matrix (their programs are installed where neither the label lookup nor the
-  name lookup finds them). The checker reports them (results `23`), but only because
-  their unit names match a policy domain; a service whose name does not would still
-  slip through. haproxy, listed here with them until 2026-12-13, runs in `haproxy_t`:
+- **Services Fedora confines that run unconfined here**: tomcat in the service matrix,
+  on purpose. Fedora runs `/usr/libexec/tomcat/server` in the foreground and keeps its
+  files in `/var/lib/tomcat`, `/var/cache/tomcat` and `/var/log/tomcat`; NixOS forks
+  `startup.sh` and assembles one tree, `/var/tomcat` (`baseDir`), from links into the
+  store at every start. Confining it would take an equivalence between programs that
+  do different things and aliases for a layout NixOS' tomcat module owns and may change:
+  upkeep, which this module avoids (log §35). The checker reports it (results `23`), but
+  only because its unit name matches a policy domain; a service whose name does not
+  would slip through. rabbitmq, listed here until 2026-12-13, runs in `rabbitmq_t`: one
+  equivalence in the module, the program its unit starts being Fedora's
+  `/usr/lib/rabbitmq/lib/rabbitmq_server-<version>/sbin/rabbitmq-server` (nixpkgs
+  installs the package as upstream's Erlang application directory, as Fedora does;
+  asserted by the VM tests that share `enforcing`'s system). haproxy, listed here
+  until 2026-12-13 as well, runs in `haproxy_t`:
   NixOS starts it through the symlink `/run/haproxy/haproxy`, which the check cannot
   follow at build time (UNRESOLVED), but the kernel takes the domain from the store
   program it points to (`bin/haproxy`, `haproxy_exec_t`; asserted by the VM tests

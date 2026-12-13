@@ -1962,6 +1962,14 @@ in
             path = "${config.services.openldap.package}/libexec/slapd";
             fhs = "/usr/sbin/slapd";
           }
+          # nixpkgs installs rabbitmq as upstream's `make install` lays it out, the
+          # package being its Erlang application directory (RMQ_ERLAPP_DIR), which
+          # Fedora installs at /usr/lib/rabbitmq/lib/rabbitmq_server-<version>. The
+          # program is the one NixOS' unit starts; sbin/ may be a link to bin/.
+          ++ lib.optional config.services.rabbitmq.enable {
+            path = "${config.services.rabbitmq.package}/sbin/rabbitmq-server";
+            fhs = "/usr/lib/rabbitmq/lib/rabbitmq_server-${lib.getVersion config.services.rabbitmq.package}/sbin/rabbitmq-server";
+          }
           # `nix-daemon` is a symlink to the multi-call program `nix`.
           ++ lib.optional nixDomain {
             path = "${config.nix.package.out}/bin/nix";
