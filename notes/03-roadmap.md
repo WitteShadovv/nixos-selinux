@@ -13,8 +13,8 @@ what it needs). Status is kept up to date in this file; the evidence is in
 |---|---|---|
 | A1 | Optimiser rule in Nix/Lix/Determinate Nix: never hard-link files whose `security.selinux` differs, and adopt the labelled file as canonical | **planned**: turn `upstream-proposals/` into a compiled, tested patch against Nix (libstore `optimisePath`), with a VM test that mounts the attack of results `12-*` against a patched Nix; then propose upstream. Longest lead time, so started early |
 | A2 | Labeller as a compiled tool (C or Rust), parallel, `.links` hash from libstore, measured on millions of files | **planned**: after the design is agreed with nixpkgs maintainers. Needs: one binary with two front ends (manifest computation at build time, applier at run time), benchmarks on a synthetic store of 1M/5M files (first boot, switch, `--deep`) |
-| A3 | File systems as a tested matrix | **done** on a real machine: ext4, XFS, btrfs subvolumes, separate `/nix`, ZFS, tmpfs root, each enforcing across a reboot (log §26, results `22-*`). The tmpfs root needed post-policy relabelling by PID 1. bcachefs left out. Next: an impermanence module declaring `pathAliases` for what it persists |
-| A4 | Two tiers and deploy tools | **decided**: one tier stays the default until `switch-to-configuration` can be started by PID 1 under two tiers (nixos-rebuild: one list element). Tools that run the program directly over SSH (as root, `unconfined_t`) are not affected; each tool still to be checked |
+| A3 | File systems as a tested matrix | **done** on a real machine: ext4, XFS, btrfs subvolumes, separate `/nix`, ZFS, tmpfs root, each enforcing across a reboot (log §26, results `22-*`). The tmpfs root needed post-policy relabelling by PID 1. bcachefs left out. Impermanence needs no declarations: the one-off relabel takes its later bind mounts from `fileSystems` and `systemd.mounts` and labels each source as the path it will appear at (VM test `impermanence`, in CI) |
+| A4 | Two tiers and deploy tools | **decided**: one tier stays the default until `switch-to-configuration` can be started by PID 1 under two tiers (nixos-rebuild: one list element). Tools that run the program directly over SSH (as root, `unconfined_t`) are not affected: deploy-rs (magic rollback included) and colmena verified on aarch64 (log §29); `nixos-anywhere --build-on remote` refuses the target's unsigned derivations (`--phases kexec,disko` and `nixos-install` on the target work) |
 | A5 | Recover after a boot without SELinux (autorelabel mark) | **done** (verified on a real machine, log §24) |
 
 ## B. Where NixOS boot is heading
@@ -30,7 +30,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 
 | # | Item | Status |
 |---|---|---|
-| C1 | Domain prediction as a gate | **done**: the option (`checks.domains = "error"`) and the service matrix (~75 modules, 204 units, `nix build .#service-matrix-domains`). It found the missing container module and an unconfined slapd (log §25). Since the review of log §27 it also reports rabbitmq, tomcat and haproxy, which still run unconfined: 4 warnings (results `23-*`) |
+| C1 | Domain prediction as a gate | **done**: the option (`checks.domains = "error"`) and the service matrix (~75 modules, 204 units, `nix build .#service-matrix-domains`). It found the missing container module and an unconfined slapd (log §25). Since the review of log §27 it also reports rabbitmq, tomcat and haproxy, which still run unconfined: 4 warnings (results `23-*`). Template units are checked through their named instances (check `domain-templates`) |
 | C2 | Derive equivalences automatically (match unit names and ExecStart programs against upstream units and entrypoint types) | **started**: the checker's `MISPLACED` warning looks a program up by name in distributions' install locations and prints the equivalence (`suggested-equivalences.json`); its one finding is applied. Next: match unit *names* against Fedora's units, and run it over all of nixpkgs' service modules in CI |
 | C3 | Enforcing VM test with a denial check across a reboot, per confined service module | **planned** for nixpkgs; the prototype's `tests/lab.py` is the template |
 | C4 | Single-script `ExecStart=` as init scripts | **done** (firewall, log §22) |
@@ -40,7 +40,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 
 | # | Item | Status |
 |---|---|---|
-| D1 | Desktops enforcing | GNOME **done** (0 denials, results `21-*`); KDE Plasma, Flatpak, a browser **planned** |
+| D1 | Desktops enforcing | GNOME and KDE Plasma **done** (VM tests in CI, the desktop's timers run one by one; log §29, §31); Flatpak **done** on aarch64 (runs `unconfined_t`, as on Fedora; log §29); a browser **planned** |
 | D2 | Containers: podman/docker with container-selinux, libvirt/sVirt, nixos-container | podman **done** (enforcing: `container_t` with per-container MCS, `:Z`, rootless; log §25); docker predicted `container_runtime_t`, not booted; libvirt/sVirt and nixos-container planned |
 | D5 | Confined users and the Nix daemon: keep logins mapped to a confined SELinux user out of `nix.settings.allowed-users` by default (config only, nothing to maintain; closes the gap of design §6) | **to do**, deliberately not yet the default: it takes Nix away from those users, which is a lot of friction while the module is new. Needs: the option, and the tests' "what a user builds" checks run as an unconfined user |
 | D3 | Admin workflow (userspace 3.12, `semanage`/`setsebool -P`/`semodule -i` on a mutable overlay), packages' own policy modules, `staff_u` with sudo, two-tier cron | **planned**: needs the userspace bump in nixpkgs first |
