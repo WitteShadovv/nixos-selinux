@@ -2213,7 +2213,15 @@ in
                 # (setuid wrappers, keys). Name them, so systemd does those as well.
                 mkdir -p /run/systemd/relabel-extra.d
                 {
-                  while read -r _ target fstype _; do
+                  while read -r _ target fstype opts _; do
+                    # A read-only mount cannot be relabelled, and systemd would log
+                    # every entry it fails to fix: the /etc overlay's image (labelled
+                    # as /etc when it is built; at /run/nixos-etc-metadata, and seen
+                    # again through /sysroot/run, /run bind mounted), the credentials
+                    # systemd gives a service (/run/credentials/<unit>).
+                    case ",$opts," in
+                      *,ro,*) continue ;;
+                    esac
                     case "$target" in
                       # A tmpfs root: the labels setfiles wrote above do not survive the
                       # policy load (on tmpfs the kernel gives every inode that existed
@@ -2221,9 +2229,6 @@ in
                       # it right after loading the policy, before any service runs, and
                       # does not descend into /nix or other mounts.
                       /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
-                      # the /etc overlay's image: read-only, labelled as /etc (also
-                      # seen through /sysroot/run, which is /run bind mounted)
-                      /run/nixos-etc-metadata | /sysroot/run/nixos-etc-metadata) ;;
                       /sysroot/run/?*) echo "''${target#/sysroot}" ;;
                       /run/systemd/*) ;;
                       /run/?*) echo "$target" ;;

@@ -220,6 +220,16 @@ def unlabeled_scan():
     assert "UNLABELED" not in out and " 0 without a label" in out, out
 
 
+def relabel_failures():
+    """Nothing systemd was asked to relabel after loading the policy failed
+    (this boot): a read-only mount in the module's list (the /etc overlay's
+    image, systemd's credentials) logs an error for every entry."""
+    out = machine.succeed(
+        "journalctl -b -o cat | grep 'Unable to fix SELinux security context' || true"
+    )
+    assert out.strip() == "", out[:2000]
+
+
 def denials(exclude, exclude_pairs=(), since=0):
     """AVC denials in the audit log whose source type is not in `exclude` and
     that do not match an entry (source type, target type, name) of
@@ -931,6 +941,7 @@ def checks():
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        relabel_failures()
         # for the record: what bob was denied
         bobs = set()
         for line in denials(exclude=[]):
@@ -1287,10 +1298,7 @@ def etc_overlay_state(mutable, system="/run/current-system"):
     label_audit("/etc /var/lib/nixos" + (" /.rw-etc" if mutable else ""))
     # nothing tried to relabel the image (read-only: systemd logs every entry
     # it fails to fix after loading the policy)
-    out = machine.succeed(
-        "journalctl -b -o cat | grep 'context of /run/nixos-etc-metadata' || true"
-    )
-    assert out.strip() == "", out[:2000]
+    relabel_failures()
     # userborn's files, where they are (immutable: in /var/lib/nixos, linked
     # or, subuid and subgid, bind mounted)
     for f, t in (
