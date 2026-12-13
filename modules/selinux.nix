@@ -922,7 +922,8 @@ in
       };
       description = ''
         Like {option}`security.selinux.pathAliases`, for single files that
-        NixOS installs under another name than upstream does: only the label
+        NixOS installs under another name than upstream does, or directories
+        something else creates (a unit's `RuntimeDirectory=`): only the label
         lookup is redirected, nothing is created.
       '';
     };
@@ -1477,6 +1478,15 @@ in
         # no umask the socket is 0777 from the start; nsncd creates no other file.
         (lib.mkIf (config.services.nscd.enable && config.services.nscd.enableNsncd) {
           systemd.services.nscd.serviceConfig.UMask = lib.mkDefault "0000";
+        })
+        # Fedora's file contexts know haproxy's runtime files directly in /run
+        # (/run/haproxy.sock, /run/haproxy.pid: haproxy_var_run_t); NixOS keeps
+        # them in the unit's RuntimeDirectory. haproxy_t creates them with the
+        # right type all the same (a type transition), but restorecon would give
+        # the socket var_run_t (found by the label audit of the VM test).
+        # systemd creates and removes the directory: a lookup alias only.
+        (lib.mkIf config.services.haproxy.enable {
+          security.selinux.fileAliases."/run/haproxy" = "/run";
         })
         {
 
