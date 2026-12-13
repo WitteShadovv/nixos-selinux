@@ -40,6 +40,9 @@ let
   newPathType = if twoTier then "nix_store_t" else storeType;
   newPathContext = "system_u:object_r:${newPathType}:s0";
 
+  # A store image labelled when it was built: nothing labels the store here.
+  labelStore = !cfg.store.readOnlyImage;
+
   isFedora = cfg.policy.flavor == "fedora";
 
   # A domain of its own for the Nix daemon (see the policy text below).
@@ -711,6 +714,110 @@ let
       "$toplevel" "$@"
   '';
 
+  # --- a read-only store image ----------------------------------------------
+
+  # The file system the store is on: the deepest of fileSystems at or above
+  # /nix/store, and for a bind mount, the one its source is on (the verity
+  # store's /nix/store is a bind mount of /usr/nix/store).
+  storeFileSystem =
+    let
+      on =
+        depth: path:
+        let
+          over = lib.filter (fs: covers fs.mountPoint path) (lib.attrValues config.fileSystems);
+          fs = lib.foldl' (
+            a: b: if a == null || lib.stringLength b.mountPoint > lib.stringLength a.mountPoint then b else a
+          ) null over;
+          source = toString fs.device;
+        in
+        if
+          fs != null && depth < 4 && lib.elem "bind" fs.options && lib.hasPrefix "/" source && source != path
+        then
+          on (depth + 1) (source + lib.removePrefix fs.mountPoint path)
+        else
+          fs;
+    in
+    on 0 builtins.storeDir;
+
+  # A file system that keeps labels across a reboot, of the kinds the one-off
+  # relabel walks (tools/relabel.py, LABELLED); "auto" might be one.
+  keptLabels = lib.any (
+    fs:
+    lib.elem fs.fsType [
+      "auto"
+      "ext2"
+      "ext3"
+      "ext4"
+      "xfs"
+      "btrfs"
+      "f2fs"
+      "bcachefs"
+      "zfs"
+      "jfs"
+    ]
+  ) (lib.attrValues config.fileSystems);
+
+  # What an image writer labels a store image with: the policy's file
+  # contexts, with the manifest for the store (tools/image-file-contexts.py).
+  # The system's init is a copy of systemd's program, labelled like it.
+  imageFileContexts =
+    pkgs.runCommand "selinux-image-file-contexts" { nativeBuildInputs = [ pkgs.python3 ]; }
+      ''
+        python3 -I ${../tools/image-file-contexts.py} \
+          --file-contexts ${policyRoot}/contexts/files/file_contexts \
+          --manifest ${labels}/manifest.tsv \
+          --default-context ${storeContext} \
+          --alias ${config.system.build.toplevel}/init=${config.systemd.package}/lib/systemd/systemd \
+          --out $out
+      '';
+
+  # image.repart (nixpkgs' nixos/modules/image/repart.nix, where it is
+  # imported): the partitions that hold store paths, in a format that can
+  # carry labels from its build (erofs) or not (squashfs), and for the
+  # former the path the partition's root has when the system runs, which is
+  # what mkfs.erofs looks its files up under. With nixStorePrefix "/" the
+  # partition is the store itself; with the default it holds nix/store: a
+  # root file system, or the verity store, mounted at /usr, its nix/store
+  # bind mounted to /nix/store.
+  repartStoresOf =
+    format:
+    lib.filterAttrs (_: p: (p.repartConfig.Format or null) == format && p.storePaths != [ ]) (
+      if config.image.repart.enable or false then config.image.repart.partitions else { }
+    );
+  repartStores = repartStoresOf "erofs";
+  verityStore = config.image.repart.verityStore.enable or false;
+  repartRoots = lib.unique (
+    lib.mapAttrsToList (
+      id: p:
+      if verityStore && id == config.image.repart.verityStore.partitionIds.store then
+        "/usr"
+      else
+        {
+          "/" = builtins.storeDir;
+          ${builtins.storeDir} = "/";
+        }
+        .${toString p.nixStorePrefix} or null
+    ) repartStores
+  );
+
+  # systemd-repart finds mkfs.erofs on PATH, and nixpkgs builds erofs-utils
+  # without libselinux: one with it comes first.
+  repartWithLabels =
+    let
+      bp = pkgs.buildPackages;
+    in
+    bp.symlinkJoin {
+      name = "systemd-repart-selinux-${bp.systemd.version}";
+      paths = [ bp.systemd ];
+      nativeBuildInputs = [ bp.makeWrapper ];
+      postBuild = ''
+        rm $out/bin/systemd-repart
+        makeWrapper ${bp.systemd}/bin/systemd-repart $out/bin/systemd-repart \
+          --prefix PATH : ${bp.erofs-utils.override { selinuxSupport = true; }}/bin
+      '';
+      passthru.selinuxErofs = true;
+    };
+
   # The domains services really run in, against domainReport's prediction
   # (tools/selinux-audit.py); a command for people, no service.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
@@ -1299,6 +1406,44 @@ in
           nosuid mount, such as removable media.
         '';
       };
+      readOnlyImage = mkOption {
+        type = types.bool;
+        default =
+          storeFileSystem != null
+          && lib.elem storeFileSystem.fsType [
+            "erofs"
+            "squashfs"
+          ]
+          || verityStore;
+        defaultText = lib.literalMD ''
+          `true` if the file system the store is on (in `fileSystems`, through
+          bind mounts) is erofs or squashfs, or with `image.repart.verityStore`
+        '';
+        description = ''
+          The store is a read-only file system image whose labels were written
+          when it was built, so nothing writes labels into it: no labelling in
+          the initrd, on a switch or after the store optimiser. Everything
+          outside the store is labelled as usual. An erofs store that
+          `image.repart` builds gets its labels by itself; another image
+          builder takes them from
+          {option}`security.selinux.store.imageFileContexts`. A squashfs store
+          cannot carry them: mksquashfs has no file contexts.
+        '';
+      };
+      imageFileContexts = mkOption {
+        type = types.package;
+        readOnly = true;
+        default = imageFileContexts;
+        defaultText = lib.literalMD "the policy's file contexts, with the label manifest for the store";
+        description = ''
+          The file contexts a store image is labelled with while it is built
+          (`file_contexts`, with its siblings): the policy's, with the store's
+          content labelled as the label manifest says instead of left out.
+          `image.repart` uses them by itself for an erofs store; another image
+          builder: `mkfs.erofs --file-contexts=<this>/file_contexts`, with
+          `--mount-point=/nix/store` for an image of the store alone.
+        '';
+      };
     };
 
     checks = {
@@ -1620,6 +1765,60 @@ in
             };
           };
         })
+        # An image built by image.repart, where a configuration imports it:
+        # mkfs.erofs labels the store's partition from the file contexts while
+        # it writes it (repartStores, repartRoots above).
+        (lib.optionalAttrs (options ? image.repart) {
+          image.repart = lib.mkMerge [
+            (lib.mkIf (repartStores != { }) {
+              package = lib.mkDefault repartWithLabels;
+              mkfsOptions.erofs = [
+                "--file-contexts=${imageFileContexts}/file_contexts"
+              ]
+              ++ lib.optional (
+                lib.length repartRoots == 1 && lib.head repartRoots != "/"
+              ) "--mount-point=${lib.head repartRoots}";
+              assertions = [
+                {
+                  assertion = lib.length repartRoots == 1 && !lib.elem null repartRoots;
+                  message = ''
+                    security.selinux: the image's erofs partitions with store paths
+                    (${lib.concatStringsSep ", " (lib.attrNames repartStores)}) must all
+                    be mounted the same way, as one of: the store itself
+                    (nixStorePrefix "/"), the root file system (nixStorePrefix
+                    "/nix/store"), the verity store (/usr). mkfs.erofs looks every
+                    file of the image up below one mount point.
+                  '';
+                }
+              ];
+              warnings = lib.optional (!(config.image.repart.package.selinuxErofs or false)) ''
+                security.selinux: image.repart.package is not the module's
+                systemd-repart, which finds an erofs-utils with SELinux support
+                first on its PATH. Without that, mkfs.erofs cannot label the store
+                image (--file-contexts) and the build fails. Put
+                (erofs-utils.override { selinuxSupport = true; }) first on your
+                package's PATH and give it passthru.selinuxErofs = true.
+              '';
+            })
+            {
+              assertions = [
+                {
+                  assertion = repartStoresOf "squashfs" == { };
+                  message = ''
+                    security.selinux: the image's squashfs partitions with store paths
+                    (${lib.concatStringsSep ", " (lib.attrNames (repartStoresOf "squashfs"))})
+                    cannot carry labels: mksquashfs has no file contexts, and the
+                    store of a read-only image is not labelled when the system runs.
+                    Use Format = "erofs".
+                  '';
+                }
+              ];
+            }
+          ];
+          # The verity store's /usr/nix/store is the store: looked up as such
+          # by mkfs.erofs and by restorecon.
+          security.selinux.fileAliases = lib.mkIf verityStore { "/usr/nix" = "/nix"; };
+        })
         (lib.mkIf config.services.printing.enable {
           security.selinux = {
             # /var/lib/cups -> /etc/cups is derived from cups' environment.etc
@@ -1860,7 +2059,7 @@ in
                 "-+${pkgs.policycoreutils}/bin/restorecon /etc/resolv.conf /etc/resolv.conf.bak"
               ];
             })
-            {
+            (lib.mkIf labelStore {
 
               # `nix-store --optimise` replaces files by hard links to one inode per
               # content, and which of several identical files provides that inode is
@@ -1871,7 +2070,7 @@ in
               nix-optimise.serviceConfig.ExecStartPost = [
                 "${relabelStore}/bin/selinux-relabel-store /run/current-system ${lib.optionalString twoTier "--deep"}"
               ];
-            }
+            })
           ];
 
         }
@@ -1931,7 +2130,10 @@ in
                   ) (lib.attrValues config.fileSystems)
                 )
             ++
-              lib.optional (!cfg.store.canonicalLinks)
+              lib.optional (storeFileSystem != null && storeFileSystem.fsType == "squashfs")
+                "security.selinux: the Nix store is a squashfs image, which cannot carry labels from its build (mksquashfs has no file contexts) and is not labelled when the system runs: its programs enter no domains, and enforcing mode denies them. Build the store image as erofs (security.selinux.store.imageFileContexts)."
+            ++
+              lib.optional (!cfg.store.canonicalLinks && labelStore)
                 "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";
 
         }
@@ -1945,7 +2147,7 @@ in
           # activation would a moment later. Only whoever may start units
           # (root, or what polkit lets do that) gets there, the same who may
           # activate a system. Independent of where nixos-rebuild runs.
-          systemd.services.nixos-rebuild-switch-to-configuration = lib.mkIf twoTier {
+          systemd.services.nixos-rebuild-switch-to-configuration = lib.mkIf (twoTier && labelStore) {
             overrideStrategy = "asDropin";
             serviceConfig.ExecStartPre = [ "+${preSwitch}" ];
           };
@@ -1953,7 +2155,6 @@ in
         }
         {
           environment.systemPackages = [
-            relabelStore
             auditTool
             whyTool
             pkgs.policycoreutils
@@ -1965,6 +2166,7 @@ in
             # with, for anyone who wants to look at the files it lists
             pkgs.e2fsprogs
           ]
+          ++ lib.optional labelStore relabelStore
           # ls -Z, id -Z, stat %C, cp --preserve=context: NixOS's coreutils are built
           # without SELinux. This one takes precedence over the core package (which
           # NixOS installs at a lower priority) and rebuilds nothing else.
@@ -2038,9 +2240,10 @@ in
           # so every generation labels with its own manifest (rollback included); the
           # initrd grows only by journalctl.
           boot.initrd.systemd = {
-            # for selinux-label's check for a boot without SELinux
+            # for selinux-relabel's check for a boot without SELinux (store image or not)
             storePaths = [ "${config.boot.initrd.systemd.package}/bin/journalctl" ];
-            services.selinux-label = {
+            # not a store image, which got its labels when it was built (store.readOnlyImage)
+            services.selinux-label = lib.mkIf labelStore {
               description = "SELinux: label the Nix store for the system being booted";
               unitConfig = {
                 DefaultDependencies = false;
@@ -2115,14 +2318,25 @@ in
                 ${findClosure}
                 [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
                 fc=$closure/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
+                ${lib.optionalString (!labelStore) ''
+                  # A store image got its labels when it was built; without them
+                  # no program in it enters its domain.
+                  if ! chroot /sysroot ${pkgs.attr}/bin/getfattr -h -n security.selinux "$closure/init" >/dev/null 2>&1; then
+                    echo "SELinux: the store image carries no labels: build it with security.selinux.store.imageFileContexts (image.repart does for an erofs store)" >&2
+                  fi
+                ''}
                 # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
                 state=/sysroot${stateDir}
                 mkdir -p "$state"
-                if [ "$(stat -f -c %T "$state")" = tmpfs ]; then
-                  # A tmpfs root, and the directory is not persisted: the record that
-                  # the one-off relabel is done is lost with every reboot.
-                  echo "SELinux: ${stateDir} is on a tmpfs and lost at shutdown, so every boot relabels everything: persist /var/lib/selinux (impermanence: environment.persistence.<path>.directories)" >&2
-                fi
+                # Where no file system keeps labels across a reboot (an image with a
+                # tmpfs root), everything is new on every boot: nothing to warn of.
+                ${lib.optionalString keptLabels ''
+                  if [ "$(stat -f -c %T "$state")" = tmpfs ]; then
+                    # A tmpfs root, and the directory is not persisted: the record that
+                    # the one-off relabel is done is lost with every reboot.
+                    echo "SELinux: ${stateDir} is on a tmpfs and lost at shutdown, so every boot relabels everything: persist /var/lib/selinux (impermanence: environment.persistence.<path>.directories)" >&2
+                  fi
+                ''}
 
                 full=0
                 if [ ! -e $state/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
@@ -2284,7 +2498,9 @@ in
                     $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || echo "SELinux: relabelling what the new file contexts change failed" >&2
                     # a home directory activation has just created (not its contents)
                     ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
-                    ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                    ${lib.optionalString labelStore ''
+                      ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                    ''}
                     # The mode this generation declares, once its labels are in place
                     # (at boot the kernel reads it from /etc/selinux/config).
                     echo ${
