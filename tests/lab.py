@@ -1048,6 +1048,10 @@ def checks():
         print(log)
         stale = re.search(r"stale_reset=(\d+)", log)
         assert stale and int(stale.group(1)) > 0, log
+        # the labels outside the store survive the change of generation: no
+        # pass over everything, only what changed file contexts touch
+        relabel_log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "relabelling all file systems" not in relabel_log, relabel_log
         assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         machine.fail("systemctl is-active postgresql.service")
