@@ -18,11 +18,11 @@
 
     # Fedora's policy, built unmodified: a release tag, a version Fedora built
     # and shipped to rawhide. A weekly workflow (policy-update.yml) moves it to
-    # the newest tag that is a week old, runs all of CI on that, and merges it
-    # if everything passed. The rawhide line, not the branch of the newest
-    # released Fedora: NixOS ships newer userland than that (f44 lacks, for
-    # example, the type kbd's memfd keymaps need), and every such gap would be
-    # a rule to backport and maintain here.
+    # the newest tag that is a week old, runs all of CI on that, and opens a
+    # pull request with the result, which a person merges. The rawhide line,
+    # not the branch of the newest released Fedora: NixOS ships newer userland
+    # than that (f44 lacks, for example, the type kbd's memfd keymaps need), and
+    # every such gap would be a rule to backport and maintain here.
     fedora-selinux-policy = {
       url = "github:fedora-selinux/selinux-policy/v45.27";
       flake = false;
