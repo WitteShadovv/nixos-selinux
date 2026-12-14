@@ -5,18 +5,9 @@ name: CI
 on:
   push: # every branch: a branch is tested before it is merged
   pull_request: # pull requests from forks
+  # also how the weekly policy update (policy-update.yml) runs all of this on
+  # the branch of its pull request
   workflow_dispatch:
-  # the weekly policy update (policy-update.yml) runs all of this on the commit
-  # it proposes, before it opens a pull request for it
-  workflow_call:
-    inputs:
-      ref:
-        description: the commit to test
-        type: string
-        required: true
-    secrets:
-      CACHIX_AUTH_TOKEN:
-        required: false
   schedule:
     # daily: catch nixpkgs changes that break the module, and fill the binary cache
     # for the nixpkgs revisions users have just updated to
@@ -27,7 +18,7 @@ permissions:
 
 # a newer push to the same branch replaces a run still in progress
 concurrency:
-  group: ci-${{ inputs.ref || github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
@@ -36,7 +27,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       - name: Linters (nixfmt, deadnix, statix, ruff, shellcheck, actionlint)
@@ -63,7 +53,6 @@ jobs:
     steps: &build-steps
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
         with:
@@ -110,7 +99,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Enable KVM
         # Without KVM a VM test would not finish in time; fail rather than skip, so
