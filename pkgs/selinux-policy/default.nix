@@ -201,41 +201,59 @@ let
       install -Dm0644 dist/booleans.subs_dist $out/etc/selinux/${name}/booleans.subs_dist
       install -Dm0644 dist/permissivedomains.cil $out/usr/share/selinux/${name}/permissivedomains.cil
     ''
-    # Fedora's per-package modules, built as their packages build them: with
-    # the policy's development Makefile, against its headers, where a module's
-    # own .if is read after all of them (its guarded copies of other modules'
-    # interfaces, for older policies, stay unused). The interfaces
-    # selinux-policy keeps for such a module make way for the module's own, as
-    # installing the package does on Fedora. Linked like any other module.
-    + lib.optionalString (isFedora && packageModules != { }) ''
-      inc=$out/usr/share/selinux/${name}/include
-      mkdir package-modules
-      ${lib.concatStrings (
-        lib.mapAttrsToList (n: dir: ''
-          cp ${dir}/${n}.te package-modules/
-          for f in ${dir}/${n}.if ${dir}/${n}.fc; do
-            if [ -e "$f" ]; then cp "$f" package-modules/; fi
-          done
-          rm -f $inc/*/${n}.if
-        '') packageModules
-      )}
-      chmod u+w package-modules/*
-      # (its tool paths are fixed in the Makefile: given here, -M as for mcs)
-      make -C package-modules -f $inc/Makefile HEADERDIR=$inc NAME=${name} \
-        CHECKMODULE="${checkpolicy}/bin/checkmodule -M" \
-        SEMOD_PKG=${semodule-utils}/bin/semodule_package \
-        ${lib.concatMapStringsSep " " (n: "${n}.pp") (lib.attrNames packageModules)}
-      for n in ${lib.concatStringsSep " " (lib.attrNames packageModules)}; do
-        install -m0644 package-modules/$n.pp $out/usr/share/selinux/${name}/
-        install -m0644 package-modules/$n.if $inc/contrib/
-      done
-    ''
     + ''
       runHook postInstall
     '';
 
     dontFixup = true;
   };
+
+  # Fedora's per-package modules, built as their packages build them: with the
+  # policy's development Makefile, against its headers, where a module's own
+  # .if is read after all of them (its guarded copies of other modules'
+  # interfaces, for older policies, stay unused). The interfaces selinux-policy
+  # keeps for such a module make way for the module's own, as installing the
+  # package does on Fedora. A derivation of its own, so that leaving one out
+  # does not compile the policy's modules again. Linked like any other module.
+  packageModuleNames = lib.attrNames packageModules;
+  packageModulesPp =
+    runCommand "selinux-policy-${flavor}-package-modules-${version}"
+      {
+        nativeBuildInputs = [
+          gnum4
+          gawk
+          gnugrep
+          gnused
+          python3
+          getopt
+          policycoreutils
+        ];
+      }
+      ''
+        cp -r --no-preserve=mode ${modules}/usr/share/selinux/${name}/include include
+        inc=$PWD/include
+        substituteInPlace $inc/Makefile --replace-quiet "/bin/bash" "${bash}/bin/bash"
+        mkdir build
+        ${lib.concatStrings (
+          lib.mapAttrsToList (n: dir: ''
+            cp ${dir}/${n}.te build/
+            for f in ${dir}/${n}.if ${dir}/${n}.fc; do
+              if [ -e "$f" ]; then cp "$f" build/; fi
+            done
+            rm -f $inc/*/${n}.if
+          '') packageModules
+        )}
+        chmod u+w build/*
+        # (its tool paths are fixed in the Makefile: given here, -M as for mcs)
+        make -C build -f $inc/Makefile HEADERDIR=$inc NAME=${name} \
+          CHECKMODULE="${checkpolicy}/bin/checkmodule -M" \
+          SEMOD_PKG=${semodule-utils}/bin/semodule_package \
+          ${lib.concatMapStringsSep " " (n: "${n}.pp") packageModuleNames}
+        mkdir $out
+        ${lib.concatMapStrings (n: ''
+          install -m0644 build/${n}.pp $out/
+        '') packageModuleNames}
+      '';
 
   semanageConf = writeText "semanage.conf" ''
     module-store = direct
@@ -274,6 +292,7 @@ let
         passthru = {
           inherit
             modules
+            packageModulesPp
             flavor
             name
             semanageConf
@@ -291,6 +310,9 @@ let
         for m in $pp/*.pp; do
           [ "$m" = "$pp/base.pp" ] || args+=(-i "$m")
         done
+        ${lib.concatMapStrings (n: ''
+          args+=(-i ${packageModulesPp}/${n}.pp)
+        '') (lib.optionals isFedora packageModuleNames)}
         ${lib.concatMapStrings (m: ''
           args+=(-i ${m})
         '') extraLinkModules}
