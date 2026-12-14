@@ -7,7 +7,8 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 - a pass that went through: the record, the copy of the contexts, the report
   (with the cgroup's memory, read through descriptors)
 - immutable files whose names hold a newline or bytes that are not UTF-8 are
-  labelled with the flag lifted, and the pass goes through"""
+  labelled with the flag lifted, and the pass goes through
+- --since: a setfiles that fails makes it exit 1 and record nothing"""
 
 import json
 import os
@@ -65,8 +66,10 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write(f'#!/bin/sh\nprintf \'%s %s\\0\' "$1" "$2" >> {chattr_log}\n')
     os.chmod(chattr, 0o755)
 
-    def run(state, mode, fds=False, odd=False):
+    def run(state, mode, fds=False, odd=False, since=False):
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
+        if since:
+            cmd.append("--since")
         cmd += ["--lsattr", lsattr if odd else true, "--chattr", chattr if odd else true]
         cmd += ["--state", state]
         kw = {}
@@ -148,4 +151,25 @@ with tempfile.TemporaryDirectory() as tmp:
         assert calls.count(b"-i " + t + b"/" + name) == 1, calls
         assert calls.count(b"+i " + t + b"/" + name) == 1, calls
     print("ok   immutable files with a newline or bytes not UTF-8 in the name are labelled")
+
+    # --since (a live switch): a change of the contexts whose setfiles fails
+    # exits 1 and records nothing; the next run walks it again
+    state = os.path.join(tmp, "s1")
+    before = read(state, "applied/file_contexts")
+    with open(fc, "a") as f:
+        f.write(f"{tree}/a(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+
+    def since(mode):
+        r = run(state, mode, since=True)
+        return r.returncode, r.stdout + r.stderr
+
+    code, out = since("fail")
+    assert code == 1 and "nothing recorded" in out, (code, out)
+    assert read(state, "applied/file_contexts") == before
+    code, out = since("ok")
+    assert code == 0 and "file contexts changed: relabelling" in out, (code, out)
+    assert read(state, "applied/file_contexts") == read(fc_dir, "file_contexts")
+    code, out = since("ok")
+    assert code == 0 and "file contexts unchanged" in out, (code, out)
+    print("ok   --since: a failed setfiles exits 1 and is tried again")
 print("OK")
