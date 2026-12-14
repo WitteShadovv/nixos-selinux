@@ -703,6 +703,9 @@ rec {
   mkDesktopStaff = mkLab "fedora-desktop-staff" {
     imports = [ (gnomeDesktop "enforcing") ];
     security.selinux.logins.alice = "staff_u";
+    # her ~/.nix-profile and Home Manager's activation (tests/lab.py) need the
+    # Nix daemon, which refuses confined logins by default
+    security.selinux.nixForConfinedLogins = true;
     # a mapped login's per-user file contexts need a static uid
     users.users.alice.uid = 1000;
   };

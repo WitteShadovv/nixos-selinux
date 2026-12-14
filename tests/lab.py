@@ -320,6 +320,11 @@ KNOWN = dict(
         # may open, and work without it. Fedora's policy does not let a
         # confined login (staff_t) use it and logs the refusal (log §38).
         ("staff_t", "dma_device_t", "udmabuf"),
+        # After the reboot, ibus in a confined session probes (signal 0) the
+        # process ID it recorded for its daemon before, most likely now another
+        # process's (here sshd's); Fedora's policy refuses staff_t that too,
+        # and ibus starts a daemon of its own
+        ("staff_t", "sshd_t", "ibus-daemon", "signull"),
         # A confined login's crontab (crontab_t) may not read vixie cron's
         # files (var_t), which keeps it from having a crontab, which vixie
         # cron would run unconfined (the crontab subtest provokes it)
