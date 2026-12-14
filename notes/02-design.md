@@ -890,8 +890,10 @@ Not tested at all:
   instances is named is not.
 - **A real `nixos-rebuild switch`** (the test runs its `systemd-run` command line, not
   the tool: the VM has no nixpkgs to evaluate).
-- **Containers**: podman is verified enforcing (`container_t`, per-container MCS, `:Z`,
-  rootless; log §25); docker only predicted; libvirt/sVirt and `nixos-container` open.
+- **Containers**: podman and docker are verified enforcing (`container_t`, per-container
+  MCS, `:Z`, a host file not given refused; podman rootless too, log §25), libvirt's
+  guests too (`svirt_tcg_t` with categories, VM test `containers`, log §42);
+  `nixos-container` open.
 - **File systems**: ext4, XFS, btrfs subvolumes, separate `/nix`, ZFS and a tmpfs root
   are verified on a real machine (log §26); an erofs store image in a VM (3.13).
   bcachefs and 9p/virtiofs are not.
@@ -1015,7 +1017,6 @@ non-SELinux generation stay unlabelled when the user boots back.
   - *restorecond*: its watch list names paths; `relabelAfterSetup` instead.
   - *pam_namespace* (polyinstantiated `/tmp`, in Fedora's login and sshd stacks): NixOS'
     PAM module has no support for it.
-  - *sVirt for libvirt*: nixpkgs builds libvirt without its SELinux driver (README).
   - *The SELinux user's MLS range for a login* (`semanage login -r`): every mapping
     gets `s0`, which in the targeted policy restricts nothing (only container, sandbox
     and svirt types are MCS-constrained).

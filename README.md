@@ -199,9 +199,15 @@ of different names got the same one. It is a report; nothing fails on it.
 
 Known gaps: tomcat, which Fedora confines, runs unconfined here, on purpose: NixOS
 starts it and lays out its files differently, and mapping that would need upkeep (the
-build-time check names it); libvirt's guests are not kept apart by SELinux (sVirt), since nixpkgs builds libvirt
-without its SELinux driver; desktops other than GNOME and Plasma are untested. Details:
+build-time check names it); desktops other than GNOME and Plasma are untested. Details:
 `notes/02-design.md` §6 and §8.
+
+Containers and guests are kept apart as on Fedora: podman's and docker's containers run
+in `container_t`, libvirt's guests in `svirt_t`, each with categories of its own, and a
+volume given with `:Z` is labelled for its container alone. With SELinux enabled the
+module turns on docker's SELinux support (`selinux-enabled`) and builds libvirt with its
+SELinux driver, which nixpkgs leaves out: libvirt then comes from your build (or the
+project's cache), not from nixpkgs' cache.
 
 ### Confining your own login
 
@@ -471,8 +477,9 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 - ssh, sudo, su, passwd (reaching `passwd_t` from the store), cron, nginx and
   unprivileged `nix-build` work under enforcement;
 - switch to a generation with another confined service and back;
-- GNOME enforcing with no denials observed (summary only, see design §8); podman with
-  `container_t` and per-container MCS;
+- GNOME enforcing with no denials observed (summary only, see design §8); podman and
+  docker containers in `container_t` and libvirt guests in `svirt_t`, each with
+  categories of its own (VM test `containers`);
 - fresh installs on cloud VMs with ext4, XFS, btrfs, ZFS, a separate `/nix` and a tmpfs
   root, and enabling SELinux on an existing installation;
 - NixOS' `/etc` overlay, mutable and immutable (with userborn), and nixos-init: boot
@@ -484,8 +491,7 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 - the same mechanism with the Reference Policy needs far more adaptation (34 denial
   rules at boot against 6).
 
-Not established: bare metal, large stores, desktops other than GNOME and Plasma, other container
-setups (docker booted, libvirt, nixos-container), image-based NixOS beyond an erofs store
+Not established: bare metal, large stores, desktops other than GNOME and Plasma, nixos-container, image-based NixOS beyond an erofs store
 built by `image.repart` (and that only in VMs), systemd-sysusers in place of userborn,
 use by anyone over
 weeks, confined users who also use Nix (`nixForConfinedLogins = true`, which undoes much
