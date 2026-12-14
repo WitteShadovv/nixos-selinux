@@ -2295,6 +2295,11 @@ rule, not a policy rule. Not under `/usr/etc`: Fedora's `file_contexts.subs_dist
 aliases that to `/etc`, so they stayed `initrc_exec_t` on a first try. `open_init_pty` stays as on Fedora: it runs any command it is
 given in `initrc_t`, from the domains above.
 
-The whole enforcing test passes with it (`.lab/logs/uscr-after.log`, 2,673 s without
-KVM): daemons in their domains, as the build predicted, and no denials beyond the known
-ones.
+The whole enforcing test passes with the unit scripts' label (`.lab/logs/uscr-after.log`,
+2,673 s without KVM): daemons in their domains, as the build predicted, and no denials
+beyond the known ones. With the SysV rule as well, the test system's manifest has one
+`initrc_exec_t` entry (`open_init_pty`), the test checks rdma-core's three scripts carry
+no init script label, and the enforcing test (`uscr-fix2-enforcing`, 2,464 s),
+`enforcing-trust-everything` (`uscr-fix2-trust-everything`, 2,134 s), `etc-overlay`
+(`uscr-fix2-etc-overlay`, 2,578 s) and `domain-check` (`uscr-fix2-domain-check`) pass, with
+the same single kind of denial as before (nginx `name_connect`).
