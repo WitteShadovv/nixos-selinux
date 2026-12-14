@@ -228,6 +228,13 @@ With `nixForConfinedLogins = true`, the default, she may use the Nix daemon, who
 are not confined (above); `false` takes it away from her, though not from her `sudo`:
 root keeps Nix whatever it is mapped to.
 
+A login gets its context from `pam_selinux` in the PAM service it goes through: here
+`login`, `sshd`, systemd's user manager, `run0` and GDM (through `login`). A session
+opened through another one (cockpit, xrdp, a display manager that does not take `login`'s
+rules) does not get the login's context: the build warns of each such service while
+`logins` confines anyone, and `security.selinux.pamServices = [ "cockpit" ]` gives it
+`pam_selinux` as Fedora does.
+
 ### Image-based systems
 
 An image built with nixpkgs' `image.repart` whose store is an erofs partition gets its
