@@ -82,8 +82,11 @@ it. There is no mutable policy store at run time in the prototype (see 9 for how
 SELinux 3.12 allows one on top).
 
 Local customisation goes where the stock tools put it: booleans into `booleans.local`,
-login mappings into `seusers.local`, and the real libsemanage rebuilds the policy from
-the module store. `semanage.conf` is Red Hat's in the points that matter
+login mappings into `seusers.local`, port labels into `ports.local` (libsemanage puts them
+ahead of the policy's own, so one for a port the policy labels takes its place, as
+`semanage port -m`), and the real libsemanage rebuilds the policy from the module store.
+A permissive domain is a module of its own, `permissive_<type>` holding
+`(typepermissive <type>)`, as `semanage permissive -a` installs it (log §40). `semanage.conf` is Red Hat's in the points that matter
 (`usepasswd=False`, `ignoredirs=/root;/bin;...`, `optimize-policy=true`).
 
 Pitfalls found by building it (all handled in the derivation):
@@ -420,8 +423,11 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 
 ### 3.9 Users
 
-- `pam_selinux` in the `login`, `sshd` and `systemd-user` stacks, as on Fedora (without
-  it `systemd --user` stays in `init_t`).
+- `pam_selinux` in the `login`, `sshd`, `systemd-user` and `systemd-run0` stacks, as on
+  Fedora (without it `systemd --user` stays in `init_t`); GDM's take it from `login`.
+  `security.selinux.pamServices` adds it to others; while a login is confined, the build
+  warns of every PAM service that starts sessions without it (cockpit, xrdp: their
+  sessions would not get the login's context; log §40).
 - `security.selinux.logins.<name> = "user_u"` is what `semanage login -a -s` records
   elsewhere, and has the same effect: libsemanage regenerates
   `file_contexts.homedirs` with entries for that user's home directory and
@@ -467,6 +473,11 @@ Checked against the VM: on the base and the 25-service system every daemon is pr
 in the domain observed under enforcement; with the unit-script rule of 3.2 undone it
 flags atd and seven others (log §22). It found one case nobody had noticed: the firewall
 (see 8).
+
+Its counterpart at run time, `selinux-audit`, compares the domains services really run
+in with that prediction, and names every program left in `kernel_t` (started before the
+policy was loaded and never left the kernel's domain, which Debian's
+check-selinux-installation looks for too; the kernel's own threads run no program).
 
 ### 3.12 NixOS' `/etc` overlay, and nixos-init
 
@@ -958,9 +969,13 @@ non-SELinux generation stay unlabelled when the user boots back.
   irrelevant.
 - **`defcontext=` for a separate `/nix` filesystem**: files without an xattr are then the
   default type and the first-boot bulk pass disappears.
-- **Build-time policy checks**: the domain-chain part is implemented (3.11). Still an
+- **Build-time policy checks**: the domain-chain part is implemented (3.11), and a flake
+  check links the policy with neverallow checking on (Android checks neverallow rules
+  at build time; Fedora does not: `expand-check = 0`): the module's own policy breaks
+  none (Fedora's breaks 13 of base's, through container-selinux's module). Still an
   idea: list the named type transitions of the policy whose file name matches a path
-  NixOS creates (kind 5 in section 4).
+  NixOS creates (kind 5 in section 4); the neverallow check as an option for a user's
+  own rules.
 - **`SELinuxContext=` generated for confined units**, so that a lost label fails closed
   with one tier too. Does not work as is: it applies to every `Exec*=` line of the unit,
   and NixOS units have `preStart` scripts.
@@ -970,3 +985,27 @@ non-SELinux generation stay unlabelled when the user boots back.
 - **Labelling with libselinux's own wildcard substitution** instead of the labeller's path
   translation: equivalent for the generic rule once 3.12 is packaged, and would let
   `matchpathcon` explain a label. Must stay a build-time aid.
+- **From the comparison with other distributions (log §40)**, not done:
+  - *A full relabel that keeps customizable types.* Fedora's autorelabel runs `fixfiles
+    restore`, which leaves the types `customizable_types` names (`container_file_t`,
+    `svirt_image_t`, `httpd_user_*`, ...) alone unless `/.autorelabel` holds `-F`; here
+    every full pass forces (`tools/relabel.py`), so a recovery relabel resets podman's
+    `:Z` volumes and a user's `chcon -t`. A change of behaviour: the owner's decision.
+  - *audit2allow and audit2why installed*: nixpkgs' `selinux-python` does not build on
+    unstable (libselinux's Python bindings with Python 3.14); `selinux-why` explains a
+    denial.
+  - *`semanage user -m -R` (roles of SELinux users, `users.local`)*: nobody has asked.
+  - *Disabling a policy module (`semodule -d`)*: modules use each other's types (pki
+    tomcat's); worth it with a real need.
+  - *`semodule -l`, `semanage ... -l`*: want to lock the read-only store; with SELinux
+    userspace 3.12 (section 9).
+  - *setroubleshoot*: its advice (`setsebool -P`, `semanage`) does not apply here.
+  - *restorecond*: its watch list names paths; `relabelAfterSetup` instead.
+  - *pam_namespace* (polyinstantiated `/tmp`, in Fedora's login and sshd stacks): NixOS'
+    PAM module has no support for it.
+  - *sVirt for libvirt*: nixpkgs builds libvirt without its SELinux driver (README).
+  - *The SELinux user's MLS range for a login* (`semanage login -r`): every mapping
+    gets `s0`, which in the targeted policy restricts nothing (only container, sandbox
+    and svirt types are MCS-constrained).
+  - *udica, per-application modules, a Nix daemon domain written as Guix writes one*:
+    own policy, which the project does not write (section 5).
