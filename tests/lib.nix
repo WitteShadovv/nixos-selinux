@@ -331,7 +331,20 @@ rec {
           extraConfig
           persistentLayout
         ];
-        security.selinux.mode = "enforcing";
+        security.selinux = {
+          mode = "enforcing";
+          # What `semanage port -a -t ssh_port_t -p tcp 2222` and `semanage
+          # permissive -a tftpd_t` record on Fedora: sshd_t may bind 2222
+          # (services.openssh.ports) only with that label; tftpd_t is a domain
+          # nothing here runs in.
+          ports = [
+            {
+              port = 2222;
+              type = "ssh_port_t";
+            }
+          ];
+          permissiveDomains = [ "tftpd_t" ];
+        };
         # NixOS' man page cache, built by a service at boot (rsync and mandb in
         # one script); the man pages only, not the NixOS manual
         documentation = {
@@ -343,6 +356,11 @@ rec {
           doc.enable = false;
         };
         services = {
+          # sshd on a second port too, labelled ssh_port_t (above)
+          openssh.ports = [
+            22
+            2222
+          ];
           # timers a real machine has (lab.py: exercise_timers runs what they start)
           logrotate.enable = true;
           locate.enable = true;

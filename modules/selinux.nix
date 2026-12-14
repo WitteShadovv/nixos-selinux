@@ -410,6 +410,9 @@ let
       cfg.policy.extraModules ++ lib.optional nixDomain "${nixBuilds}/nixos_builds.cil";
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
+    # (two modules may declare the same entry)
+    ports = lib.unique cfg.ports;
+    permissiveDomains = lib.unique cfg.permissiveDomains;
     loginUsers = lib.mapAttrsToList (
       name: _:
       let
@@ -1273,6 +1276,63 @@ in
       type = types.attrsOf types.bool;
       default = { };
       description = "SELinux booleans to set when linking the policy.";
+    };
+
+    ports = mkOption {
+      type = types.listOf (
+        types.submodule {
+          options = {
+            port = mkOption {
+              type = types.either types.port (types.strMatching "[0-9]+-[0-9]+");
+              example = "8000-8010";
+              description = "A port, or a range of them (`\"8000-8010\"`).";
+            };
+            protocol = mkOption {
+              type = types.enum [
+                "tcp"
+                "udp"
+                "sctp"
+                "dccp"
+              ];
+              default = "tcp";
+              description = "The protocol.";
+            };
+            type = mkOption {
+              type = types.strMatching "[A-Za-z0-9_]+";
+              example = "ssh_port_t";
+              description = "The port type a service's domain may bind or connect to.";
+            };
+          };
+        }
+      );
+      default = [ ];
+      example = [
+        {
+          port = 2222;
+          type = "ssh_port_t";
+        }
+      ];
+      description = ''
+        Port labels: what `semanage port -a` (or `-m`) records on other
+        distributions. A service may bind a port only if the policy lets its
+        domain bind the port's type; sshd on port 2222 needs that port labelled
+        `ssh_port_t`. An entry for a port the policy labels already takes the
+        place of the policy's label. `seinfo --portcon <port>` shows the label.
+      '';
+    };
+
+    permissiveDomains = mkOption {
+      type = types.listOf (types.strMatching "[A-Za-z0-9_]+");
+      default = [ ];
+      example = [ "httpd_t" ];
+      description = ''
+        Domains that are permissive while the rest of the system is enforcing:
+        their processes are refused nothing, and what the policy does not
+        allow them is still logged (with `permissive=1`). What
+        `semanage permissive -a` does on other distributions; one module per
+        domain, named `permissive_<domain>` as semanage names it.
+        `seinfo --permissive` lists them, Fedora's own included.
+      '';
     };
 
     fileAliases = mkOption {

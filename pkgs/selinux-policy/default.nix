@@ -64,6 +64,12 @@
   loginUsers ? [ ],
   # Leave dontaudit rules out of the linked policy (semodule -D).
   disableDontaudit ? false,
+  # Port labels (what `semanage port -a/-m` records):
+  # [ { port = 2222 or "8000-8010"; protocol = "tcp"; type = "ssh_port_t"; } ]
+  ports ? [ ],
+  # Domains made permissive one by one (what `semanage permissive -a` installs):
+  # [ "httpd_t" ]
+  permissiveDomains ? [ ],
 }:
 
 assert lib.elem flavor [
@@ -257,6 +263,12 @@ let
         ${lib.optionalString isFedora ''
           args+=(-i $pp/permissivedomains.cil)
         ''}
+        # `semanage permissive -a <type>`: a module of its own per type, named as
+        # semanage names it, with nothing in it but the type's permissive flag
+        ${lib.concatMapStrings (t: ''
+          echo '(typepermissive ${t})' > permissive_${t}.cil
+          args+=(-i permissive_${t}.cil)
+        '') permissiveDomains}
 
         # libsemanage derives file_contexts.homedirs from the login mappings and
         # the password database: generic entries for /home/*, and specific ones
@@ -296,7 +308,17 @@ let
           EOF
           sed -i 's/^ *//' $active/seusers.local
         ''}
-        ${lib.optionalString (booleans != { } || logins != { }) ''
+        ${lib.optionalString (ports != [ ]) ''
+          # libsemanage puts these ahead of the policy's own port labels, so one
+          # for a port the policy labels already takes its place (semanage port -m)
+          cat > $active/ports.local <<'EOF'
+          ${lib.concatMapStringsSep "\n" (
+            p: "portcon ${p.protocol} ${toString p.port} system_u:object_r:${p.type}:s0"
+          ) ports}
+          EOF
+          sed -i 's/^ *//' $active/ports.local
+        ''}
+        ${lib.optionalString (booleans != { } || logins != { } || ports != [ ]) ''
           semod ${lib.optionalString disableDontaudit "-D"} -B
         ''}
 
