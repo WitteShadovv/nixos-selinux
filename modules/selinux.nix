@@ -1876,6 +1876,28 @@ in
             message = "security.selinux.nixForConfinedLogins = false, but nix.settings lets the confined login ${name} use the Nix daemon after all: `*`, \"${name}\" or a group of theirs is in allowed-users or trusted-users (or their extra- variants).";
           }) confinedLogins;
         })
+        # Containers and guests kept apart by SELinux, as on Fedora: each one
+        # in container_t/svirt_t with categories of its own. podman does it as
+        # built; dockerd only when told to; libvirt needs its SELinux driver,
+        # which nixpkgs builds without (it builds the AppArmor one).
+        (lib.mkIf config.virtualisation.docker.enable {
+          virtualisation.docker.daemon.settings.selinux-enabled = lib.mkDefault true;
+        })
+        (lib.mkIf config.virtualisation.libvirtd.enable {
+          virtualisation.libvirtd.package = lib.mkDefault (
+            pkgs.libvirt.overrideAttrs (old: {
+              buildInputs = old.buildInputs ++ [ pkgs.libselinux ];
+              mesonFlags = old.mesonFlags ++ [
+                "-Dselinux=enabled"
+                "-Dsecdriver_selinux=enabled"
+              ];
+            })
+          );
+          # NixOS' unit has PID 1 create /var/log/libvirt/qemu (LogsDirectory=),
+          # which Fedora's packages ship instead, and which init_t may not add
+          # to virt_log_t; tmpfiles creates it first, labelled
+          systemd.tmpfiles.rules = [ "d /var/log/libvirt/qemu 0755 root root -" ];
+        })
         (lib.mkIf cfg.store.allowSuidMount {
           # NixOS only ever adds the options of boot.nixStoreMountOpts that the
           # store's mount lacks, so leaving nosuid out of that list does not
