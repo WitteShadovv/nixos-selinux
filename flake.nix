@@ -258,6 +258,42 @@
               test "$(grep -c '_t$' permissive)" -gt 1
               touch $out
             '';
+          # The policy's neverallow rules, which its build does not check
+          # (expand-check = 0, as on Fedora): the module's own policy (nixos,
+          # nixos_builds) must break none of them. Fedora's policy as it is
+          # breaks 13 of base's, all through container-selinux's module.
+          neverallow =
+            let
+              policy = (minimal system).config.security.selinux.policy.package;
+            in
+            pkgs.runCommand "selinux-neverallow"
+              {
+                nativeBuildInputs = with pkgs; [
+                  policycoreutils
+                  fakeroot
+                  libselinux.bin
+                  libsepol.bin
+                ];
+              }
+              ''
+                mkdir -p root/var/lib root/etc
+                cp -r ${policy}/var/lib/selinux root/var/lib/
+                cp -r ${policy}/etc/selinux root/etc/
+                chmod -R u+w root
+                sed 's/^expand-check = 0$/expand-check = 1/' ${policy.semanageConf} > semanage.conf
+                grep -qx 'expand-check = 1' semanage.conf
+                # -v: every rule broken, and where the allow rules that break it are
+                fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${(minimal system).config.security.selinux.type} -v -B > out.txt 2>&1 || true
+                echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
+                if grep -E 'allow at .*/modules/[0-9]+/(nixos|nixos_builds)/' out.txt; then
+                  echo "the module's own policy breaks a neverallow rule:" >&2
+                  cat out.txt >&2
+                  exit 1
+                fi
+                # the check did run: it names container-selinux's rules
+                grep -Eq 'allow at .*/modules/[0-9]+/container/' out.txt
+                touch $out
+              '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
           assertions =
