@@ -119,9 +119,10 @@ rec {
     };
 
   # The first install: a system booted without SELinux switches to one with
-  # it (switch-to-configuration test, which nixos-rebuild switch and nh run
-  # first). SELinux comes with the next boot; until then the module's checks
-  # must not fail the switch (nh then refuses to add the boot entry).
+  # it (switch-to-configuration test, which nh runs first; nixos-rebuild-ng
+  # runs switch directly). SELinux comes with the next boot; until then the
+  # module's checks must not fail the switch (nh then refuses to add the boot
+  # entry).
   firstSwitch = pkgs.testers.runNixOSTest {
     name = "selinux-first-switch";
     nodes.machine = {
