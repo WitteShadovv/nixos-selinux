@@ -1297,8 +1297,8 @@ in
           Policy modules that Fedora ships in packages of their own rather
           than in selinux-policy, and installs with the package they confine
           (mysql-selinux with MariaDB, fail2ban-selinux, usbguard-selinux,
-          flatpak-selinux, cockpit-ws-selinux, passt-selinux, tpm2-abrmd-selinux,
-          frr-selinux, grafana-selinux): module name, and the directory with
+          flatpak-selinux, cockpit-ws-selinux, frr-selinux,
+          grafana-selinux): module name, and the directory with
           its `.te` (and `.if`, `.fc` if it has them). All of them are built
           into the policy by default, unmodified, whether the service is
           enabled or not, as their types are on Fedora once the package is
@@ -2105,6 +2105,18 @@ in
                 lib.filterAttrs (_: i: i.enable) config.services.printing.cups-pdf.instances
               )
             );
+          };
+        })
+        # usbguard keeps its rules and IPC access files in /var/lib/usbguard
+        # (services.usbguard.ruleFile, StateDirectory=), Fedora in /etc/usbguard,
+        # which usbguard-selinux (policy.packageModules) labels for usbguard_t;
+        # in var_lib_t usbguard_t may not read them and the daemon does not
+        # start. The files only: the directories are systemd's to set up
+        # (StateDirectory=), which it may not do in usbguard_conf_t.
+        (lib.mkIf config.services.usbguard.enable {
+          security.selinux.fileAliases = {
+            "/var/lib/usbguard/rules.conf" = "/etc/usbguard/rules.conf";
+            "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
           };
         })
         # updatedb runs in locate_t, which may write its database only in
