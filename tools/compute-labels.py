@@ -191,13 +191,13 @@ def walk(top):
 SHELLS = {"sh", "bash", "dash"}
 
 
-def unit_start_scripts(units_dir, programs=()):
+def unit_start_scripts(units_dir, script_fhs, programs=()):
     """Store paths that hold nothing but one shell script which a unit runs as
     ExecStart= (NixOS' own `script =` wrappers are declared by the module; this
     finds the ones a module builds by hand, e.g. with writeShellScript). Such a
-    script is what an init script is elsewhere: [store path, /etc/rc.d/init.d/<name>].
-    Not for the units in `programs`, whose script is a program (the module's
-    programScripts, and units that run as a login user)."""
+    script is labelled as the module labels a unit's script: [script,
+    script_fhs], the shell. Not for the units in `programs`, whose script is a
+    program (the module's programScripts, and units that run as a login user)."""
     found = {}
     for name in sorted(os.listdir(units_dir)):
         path = os.path.join(units_dir, name)
@@ -223,7 +223,7 @@ def unit_start_scripts(units_dir, programs=()):
                     head = s.readline(256)
                 words = head[2:].split() if head.startswith(b"#!") else []
                 if words and os.path.basename(words[0].decode(errors="replace")) in SHELLS:
-                    found[top] = "/etc/rc.d/init.d/" + os.path.basename(top)
+                    found[prog] = script_fhs
     return sorted(found.items())
 
 
@@ -336,7 +336,13 @@ def main():
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument(
         "--units",
-        help="system units directory: single-script ExecStart= programs become init scripts",
+        help="system units directory: single-script ExecStart= programs are labelled as "
+        "--unit-script-fhs",
+    )
+    ap.add_argument(
+        "--unit-script-fhs",
+        default="/usr/bin/bash",
+        help="the FHS path a unit's shell script is labelled as (the shell)",
     )
     ap.add_argument(
         "--program-unit",
@@ -371,8 +377,8 @@ def main():
     pairs = json.load(open(args.equiv)) if args.equiv else []
     pairs = list(pairs.items()) if isinstance(pairs, dict) else list(pairs)
     if args.units:
-        extra = unit_start_scripts(args.units, set(args.program_unit))
-        print(f"unit start scripts treated as init scripts: {len(extra)}")
+        extra = unit_start_scripts(args.units, args.unit_script_fhs, set(args.program_unit))
+        print(f"unit start scripts labelled as the shell: {len(extra)}")
         pairs += extra
     equiv = Equivalences(pairs)
     keep = set()
