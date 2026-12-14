@@ -21,6 +21,9 @@
       url = "github:containers/container-selinux/464dd1655eb2488b3408fc60e160a2148aeabb16";
       flake = false;
     };
+    # The module's flake, for the pins of Fedora's per-package policy modules
+    # (policy.packageModules), as the module is used.
+    nixos-selinux.url = "path:..";
   };
 
   outputs =
@@ -30,6 +33,7 @@
       fedora-selinux-policy,
       container-selinux,
       disko,
+      nixos-selinux,
     }:
     let
       system = "x86_64-linux";
@@ -39,6 +43,7 @@
       selinuxModule = import ../modules/selinux.nix {
         fedoraPolicySrc = fedora-selinux-policy;
         containerSelinuxSrc = container-selinux;
+        packageModuleSrcs = import ../pkgs/selinux-policy/package-modules.nix nixos-selinux.inputs;
         refpolicySrc = pkgs.selinux-refpolicy.src;
       };
 

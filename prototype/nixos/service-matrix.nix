@@ -75,6 +75,10 @@
     lvm.enable = true;
     netdata.enable = true;
     xrdp.enable = true;
+    # confined by Fedora's per-package modules (policy.packageModules)
+    cockpit.enable = true;
+    flatpak.enable = true;
+    frr.ospfd.enable = true;
   };
   services.atd.enable = true;
   services.logrotate.enable = true;
@@ -87,7 +91,10 @@
     podman.enable = true;
     docker.enable = true;
   };
-  security.tpm2.enable = true;
+  security.tpm2 = {
+    enable = true;
+    abrmd.enable = true;
+  };
   power.ups = {
     enable = true;
     mode = "standalone";
