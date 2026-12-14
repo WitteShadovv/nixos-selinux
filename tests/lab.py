@@ -438,6 +438,12 @@ def checks():
         assert re.fullmatch(r"\w+_u:\w+_r:\w+_t:s0\S*", out.strip()), out
         out = machine.succeed("ps -Z -p 1")
         assert ":init_t:" in out, out
+        # sestatus -v: the files /etc/sestatus.conf names (a store file
+        # through its link)
+        out = machine.succeed("sestatus -v 2>&1")
+        print(out)
+        assert "shadow_t" in out and "-> system_u:object_r:sudo_exec_t:" in out, out
+        assert "Unable to open" not in out, out
 
     with subtest("daemons run in the domains the upstream policy has for them"):
         expected = DAEMONS
