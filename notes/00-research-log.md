@@ -2147,3 +2147,33 @@ audit2why, because nixpkgs' `selinux-python` does not build on unstable (libseli
 Python bindings fail with Python 3.14: `PyString_FromString` in the SWIG wrapper); and
 a full relabel that keeps customizable types as Fedora's does: the owner kept the forced
 one, since it repairs every label (design section 10).
+
+## 41. Defaults no weaker than Fedora (2026-12-14)
+
+The owner asked which differences from Fedora leave a machine worse protected, and for
+generic fixes. Three looked like it: two defaults, now the stricter ones (the owner's
+decision), and cron, which turned out to be closed already:
+
+- *`store.trust = "system"`.* With `"everything"` a confined daemon could execute what any
+  user added to the store (§ design 6: PostgreSQL's `COPY ... FROM PROGRAM`); on Fedora
+  it runs only what root installed. A machine on the old default relabels its store once,
+  at the first boot after the upgrade.
+- *`nixForConfinedLogins = false`.* The daemon's builds are unconfined, so a confined
+  login with Nix could have anything run. A confined administrator upgrades through
+  `sudo` (`sysadm_t`, root builds without the daemon): `sudo nixos-rebuild switch`, or
+  `sudo nh os switch -R` (nh 4.5 refuses root without `--bypass-root-check`).
+- *Cron.* vixie cron cannot set a job's context, so a confined login's crontab would run
+  as `system_cronjob_t`, unconfined. An option that refused them a crontab
+  (`/var/cron/cron.allow` naming everyone else) was written, and its VM test showed that
+  its `true` let nobody in either: the policy already refuses them. `/var/cron` has no
+  entry in Fedora's file contexts and is `var_t`; a confined login's `crontab` runs as
+  `crontab_t`, which may not read it, so it cannot read `cron.deny` and lets only root in
+  ("You (bob) are not allowed to use this program"). The option went again; the
+  enforcing test asserts the refusal, so a label that would let `crontab_t` in fails it.
+  The build's warning for every machine with cron is gone with it.
+
+The VM test `enforcing` now runs the defaults; `enforcing-system-trust` became
+`enforcing-trust-everything`, the old settings.
+
+Not worse than Fedora, so left: unit scripts run in `initrc_t`, as unconfined as
+Fedora's `unconfined_service_t`; tomcat, which only a rule naming it would confine.

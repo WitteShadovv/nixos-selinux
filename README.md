@@ -11,11 +11,13 @@ FUSE, no kernel patch, no policy to write.
 
 What differs from Fedora by default, and why (details: `notes/02-design.md` §6):
 
-- **Every store path counts as installed software** (`store.trust = "everything"`): a
-  confined daemon may execute what any user builds into the store wherever Fedora lets it
-  execute programs from `/usr/bin`. `store.trust = "system"` limits that to the closure of
-  activated system generations, Fedora's boundary; it is tested in CI, but not yet the
-  default.
+- **Only the system counts as installed software** (`store.trust = "system"`), as on
+  Fedora only what root installed does: what a user adds to the store is `nix_store_t`
+  until a system generation containing it is activated, and a confined daemon does not
+  execute it. Each switch labels the new paths of its closure. `store.trust =
+  "everything"` makes every store path installed software, so switches skip that work.
+  (`"system"` is the default since December 2026; a machine that had the old default
+  relabels its store once, at the first boot after the upgrade.)
 - **Transitions under NoNewPrivileges are allowed for everything but login users**
   (`policy.nnpTransitions`), because NixOS sets `NoNewPrivileges=` on far more units than
   the policy was written for; a sandboxed application of a user stays in its domain.
@@ -172,7 +174,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
-| `nixForConfinedLogins` | `true` | `false`: the Nix daemon refuses those users (through it they could have anything run unconfined) |
+| `nixForConfinedLogins` | `false` | the Nix daemon refuses confined logins (through it they could have anything run unconfined); `true` lets them in |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one) |
@@ -185,9 +187,7 @@ of different names got the same one. It is a report; nothing fails on it.
 
 Known gaps: tomcat, which Fedora confines, runs unconfined here, on purpose: NixOS
 starts it and lays out its files differently, and mapping that would need upkeep (the
-build-time check names it); confined users who may use Nix can undo much
-of their confinement (`nixForConfinedLogins = false` takes Nix away from them);
-libvirt's guests are not kept apart by SELinux (sVirt), since nixpkgs builds libvirt
+build-time check names it); libvirt's guests are not kept apart by SELinux (sVirt), since nixpkgs builds libvirt
 without its SELinux driver; desktops other than GNOME and Plasma are untested. Details:
 `notes/02-design.md` §6 and §8.
 
@@ -217,9 +217,13 @@ follow `~/.nix-profile` to the services of her profile (`notes/00-research-log.m
 One denial stays, Fedora's own: GNOME's programs are refused `/dev/udmabuf`
 (`dma_device_t`), and work without it.
 
-With `nixForConfinedLogins = true`, the default, she may use the Nix daemon, whose builds
-are not confined (above); `false` takes it away from her, though not from her `sudo`:
-root keeps Nix whatever it is mapped to.
+The Nix daemon refuses her (`nixForConfinedLogins = false`, the default): its builds are
+not confined, so through it she could have anything run. Her `sudo` keeps Nix, as root
+does whatever it is mapped to, so she upgrades with `sudo nixos-rebuild switch` or `sudo
+nh os switch -R` (nh refuses root without `-R`). `nixForConfinedLogins = true` lets her
+use the daemon and undoes much of her confinement. `crontab` refuses her: vixie cron
+would run her jobs unconfined, and the policy keeps her `crontab` from its files.
+systemd user timers run in her domain.
 
 A login gets its context from `pam_selinux` in the PAM service it goes through: here
 `login`, `sshd`, systemd's user manager, `run0` and GDM (through `login`). A session
@@ -472,5 +476,5 @@ Not established: bare metal, large stores, desktops other than GNOME and Plasma,
 setups (docker booted, libvirt, nixos-container), image-based NixOS beyond an erofs store
 built by `image.repart` (and that only in VMs), systemd-sysusers in place of userborn,
 use by anyone over
-weeks, confined users who also use Nix (that undoes much of their confinement, unless
-`nixForConfinedLogins = false` keeps them out of Nix). "No denials" always means "none during these tests".
+weeks, confined users who also use Nix (`nixForConfinedLogins = true`, which undoes much
+of their confinement). "No denials" always means "none during these tests".

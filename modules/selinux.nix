@@ -1447,7 +1447,7 @@ in
 
     nixForConfinedLogins = mkOption {
       type = types.bool;
-      default = true;
+      default = false;
       description = ''
         Whether logins mapped to a confined SELinux user (by
         {option}`security.selinux.logins`: their own entry, a `%group` of
@@ -1455,16 +1455,19 @@ in
         daemon.
 
         The daemon and its builds are not confined, so such a user who may
-        use it can have anything run outside their confinement: with `true`,
-        the default, nothing is taken away when SELinux is enabled, but those
-        users are confined only as long as they do not use Nix.
+        use it can have anything run outside their confinement: with `true`
+        nothing is taken away when SELinux is enabled, but those users are
+        confined only as long as they do not use Nix.
 
-        With `false` the daemon refuses them: {option}`nix.settings.allowed-users`
+        With `false`, the default, the daemon refuses them, as Fedora's
+        confined users cannot install software either: {option}`nix.settings.allowed-users`
         is set to every other user declared in {option}`users.users` (Nix has
         no way to say "everyone but"), so users that are not declared there
         (created imperatively, or `DynamicUser=` services) are refused too.
         Confined users can still run what is in the store; they cannot add,
-        build or fetch store paths. Root and system users keep the daemon. The
+        build or fetch store paths. Root and system users keep the daemon: a
+        confined administrator (`staff_u`) upgrades as root, with
+        `sudo nixos-rebuild switch` or `sudo nh os switch -R`. The
         build fails if another setting lets a confined login in after all
         (`*`, their name or a group of theirs in `allowed-users` or
         `trusted-users`, or the `extra-` variants of these).
@@ -1543,10 +1546,19 @@ in
           "everything"
           "system"
         ];
-        default = "everything";
+        default = "system";
         description = ''
           Which store content counts as installed software, that is, carries
           {option}`security.selinux.store.defaultType`.
+
+          `system` (the default): only the closure of system generations that have been
+          activated on this machine. Everything else, and every new path until
+          a generation containing it is activated, has the type `nix_store_t`:
+          readable by every domain, executable only by domains that are not
+          confined with respect to files, by the service manager on an
+          administrator's behalf and by login users. Activation then relabels
+          the new paths of the closure. As on Fedora, where a confined daemon
+          runs only what root installed.
 
           `everything`: every store path. A new path is born correctly
           labelled and nothing has to be done when a system is activated,
@@ -1554,21 +1566,11 @@ in
           program the administrator installed: a confined daemon may execute
           it wherever it may execute programs from `/usr/bin`.
 
-          `system`: only the closure of system generations that have been
-          activated on this machine. Everything else, and every new path until
-          a generation containing it is activated, has the type `nix_store_t`:
-          readable by every domain, executable only by domains that are not
-          confined with respect to files, by the service manager on an
-          administrator's behalf and by login users. Activation then relabels
-          the new paths of the closure.
-
           Changing this takes effect for the whole store at the next boot: on
           the first boot with `system`, every path outside the booted closure
           that carried the installed type is lowered to `nix_store_t` (paths
           of other generations are raised again when one of them is
           activated); booting `everything` raises all of `nix_store_t`.
-          `everything` stays the default while `system` is newer and less
-          widely tested.
         '';
       };
       canonicalLinks = mkOption {
@@ -2316,31 +2318,29 @@ in
             ++ map (path: "d ${path} - - - -") (lib.attrNames cfg.pathAliases);
 
           warnings =
-            # vixie cron cannot set a job's context: a user's crontab runs in the
-            # system's cron job domain instead of the user's (cronie with
-            # SELinux, Fedora's, does this; nixpkgs has no module for it).
-            lib.optional config.services.cron.enable
-              "security.selinux: services.cron (vixie cron) cannot run a user's crontab in the user's SELinux domain; user jobs run as system_cronjob_t. Prefer systemd timers for user jobs."
-            ++
-              # A login's session that does not pass pam_selinux does not get
-              # the login's context (only what the opener's domain leads to): a
-              # confined login is not confined as such there. (Services that
-              # take their session rules from another one, as GDM's take
-              # login's, are not marked startSession and not looked at.)
-              lib.optionals (confinedLogins != [ ]) (
-                map
-                  (
-                    name:
-                    "security.selinux: the PAM service ${name} starts sessions without pam_selinux, so they do not get the login's SELinux context: the confined logins (${lib.concatStringsSep ", " confinedLogins}) are not confined as their SELinux user there. Add it to security.selinux.pamServices for them to get it, as on Fedora, or keep them from logging in through it."
+            # None for vixie cron, which cannot set a job's context (a crontab runs as
+            # system_cronjob_t): a confined login cannot make one, the policy
+            # keeps crontab_t from its files (var_t), and crontab then lets
+            # only root in (tests/lab.py). Unconfined logins lose nothing.
+            # A login's session that does not pass pam_selinux does not get
+            # the login's context (only what the opener's domain leads to): a
+            # confined login is not confined as such there. (Services that
+            # take their session rules from another one, as GDM's take
+            # login's, are not marked startSession and not looked at.)
+            lib.optionals (confinedLogins != [ ]) (
+              map
+                (
+                  name:
+                  "security.selinux: the PAM service ${name} starts sessions without pam_selinux, so they do not get the login's SELinux context: the confined logins (${lib.concatStringsSep ", " confinedLogins}) are not confined as their SELinux user there. Add it to security.selinux.pamServices for them to get it, as on Fedora, or keep them from logging in through it."
+                )
+                (
+                  lib.attrNames (
+                    lib.filterAttrs (
+                      _: s: (s.enable or true) && s.startSession && !lib.hasInfix "pam_selinux.so" (toString s.text)
+                    ) config.security.pam.services
                   )
-                  (
-                    lib.attrNames (
-                      lib.filterAttrs (
-                        _: s: (s.enable or true) && s.startSession && !lib.hasInfix "pam_selinux.so" (toString s.text)
-                      ) config.security.pam.services
-                    )
-                  )
-              )
+                )
+            )
             ++
               lib.optional (config.nix.enable && !nixDomain)
                 "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."
