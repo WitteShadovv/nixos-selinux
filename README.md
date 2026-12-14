@@ -114,7 +114,8 @@ there are, not on the store. Files it cannot label are listed in
 `/var/lib/selinux/relabel-report.json`. A pass that does not finish (the machine runs out
 of memory or loses power) is counted: after three passes that failed or never finished it
 gives up, writes `/var/lib/selinux/relabel-gave-up`, and root's shells warn until a pass
-asked for with `touch /.autorelabel` goes through.
+asked for with `touch /.autorelabel` goes through. `autorelabel` on the kernel command line
+(edit the entry in the boot menu) asks for one too, for that boot only, as on Fedora.
 
 When a policy update changes the file contexts, each switch and boot relabels what the
 change touches (the directories the changed specs can match) and nothing else. A change
