@@ -36,6 +36,11 @@
   # Fedora's policy is not self-contained: its base module uses interfaces from
   # containers/container-selinux, which Fedora's spec untars into contrib/.
   containerSelinuxSrc ? null,
+  # Policy modules Fedora ships in packages of their own, outside selinux-policy
+  # (mysql-selinux, fail2ban-selinux, ...): { <module name> = <directory with
+  # <name>.te and, if the module has them, <name>.if and <name>.fc>; }. Built
+  # as Fedora builds them, against the policy's headers (flavor "fedora" only).
+  packageModules ? { },
   # SELINUXTYPE, i.e. the directory name below /etc/selinux
   name ? "targeted",
   # Extra policy modules in source form: { name = { te = path; fc = path; if = path; }; }
@@ -195,6 +200,35 @@ let
       install -Dm0644 dist/customizable_types $out/etc/selinux/${name}/contexts/customizable_types
       install -Dm0644 dist/booleans.subs_dist $out/etc/selinux/${name}/booleans.subs_dist
       install -Dm0644 dist/permissivedomains.cil $out/usr/share/selinux/${name}/permissivedomains.cil
+    ''
+    # Fedora's per-package modules, built as their packages build them: with
+    # the policy's development Makefile, against its headers, where a module's
+    # own .if is read after all of them (its guarded copies of other modules'
+    # interfaces, for older policies, stay unused). The interfaces
+    # selinux-policy keeps for such a module make way for the module's own, as
+    # installing the package does on Fedora. Linked like any other module.
+    + lib.optionalString (isFedora && packageModules != { }) ''
+      inc=$out/usr/share/selinux/${name}/include
+      mkdir package-modules
+      ${lib.concatStrings (
+        lib.mapAttrsToList (n: dir: ''
+          cp ${dir}/${n}.te package-modules/
+          for f in ${dir}/${n}.if ${dir}/${n}.fc; do
+            if [ -e "$f" ]; then cp "$f" package-modules/; fi
+          done
+          rm -f $inc/*/${n}.if
+        '') packageModules
+      )}
+      chmod u+w package-modules/*
+      # (its tool paths are fixed in the Makefile: given here, -M as for mcs)
+      make -C package-modules -f $inc/Makefile HEADERDIR=$inc NAME=${name} \
+        CHECKMODULE="${checkpolicy}/bin/checkmodule -M" \
+        SEMOD_PKG=${semodule-utils}/bin/semodule_package \
+        ${lib.concatMapStringsSep " " (n: "${n}.pp") (lib.attrNames packageModules)}
+      for n in ${lib.concatStringsSep " " (lib.attrNames packageModules)}; do
+        install -m0644 package-modules/$n.pp $out/usr/share/selinux/${name}/
+        install -m0644 package-modules/$n.if $inc/contrib/
+      done
     ''
     + ''
       runHook postInstall

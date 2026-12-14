@@ -33,6 +33,49 @@
       url = "github:containers/container-selinux/v2.251.0";
       flake = false;
     };
+
+    # Policy modules Fedora ships with the package they confine, not in
+    # selinux-policy, and installs with it (`Requires: (<name>-selinux if
+    # selinux-policy-targeted)`): security.selinux.policy.packageModules.
+    # Unmodified: a release tag of the project where it has one, else the
+    # rawhide branch of Fedora's package (dist-git), where the policy lives.
+    # notes/00-research-log.md lists the others and why they are left out.
+    mysql-selinux = {
+      url = "github:devexp-db/mysql-selinux/1.0.18";
+      flake = false;
+    };
+    usbguard-selinux = {
+      url = "github:USBGuard/usbguard-selinux/v0.0.5";
+      flake = false;
+    };
+    flatpak = {
+      url = "github:flatpak/flatpak/1.19.4";
+      flake = false;
+    };
+    cockpit = {
+      url = "github:cockpit-project/cockpit/374";
+      flake = false;
+    };
+    passt = {
+      url = "git+https://passt.top/passt?ref=refs/tags/2026_12_04.a39d958&shallow=1";
+      flake = false;
+    };
+    tpm2-abrmd = {
+      url = "github:tpm2-software/tpm2-abrmd/3.1.0";
+      flake = false;
+    };
+    fedora-fail2ban = {
+      url = "git+https://src.fedoraproject.org/rpms/fail2ban?ref=rawhide&shallow=1";
+      flake = false;
+    };
+    fedora-frr = {
+      url = "git+https://src.fedoraproject.org/rpms/frr?ref=rawhide&shallow=1";
+      flake = false;
+    };
+    fedora-grafana = {
+      url = "git+https://src.fedoraproject.org/rpms/grafana?ref=rawhide&shallow=1";
+      flake = false;
+    };
   };
 
   outputs =
@@ -40,8 +83,8 @@
       nixpkgs,
       fedora-selinux-policy,
       container-selinux,
-      ... # self
-    }:
+      ... # self, the per-package policy modules
+    }@inputs:
     let
       inherit (nixpkgs) lib;
       systems = [
@@ -53,6 +96,21 @@
       module = import ./modules/selinux.nix {
         fedoraPolicySrc = fedora-selinux-policy;
         containerSelinuxSrc = container-selinux;
+        # module name -> the directory with its .te (and .if, .fc)
+        packageModuleSrcs = {
+          mysql = inputs.mysql-selinux;
+          usbguard = inputs.usbguard-selinux;
+          flatpak = "${inputs.flatpak}/selinux";
+          cockpit = "${inputs.cockpit}/selinux";
+          passt = "${inputs.passt}/contrib/selinux";
+          pasta = "${inputs.passt}/contrib/selinux";
+          passt-repair = "${inputs.passt}/contrib/selinux";
+          pesto = "${inputs.passt}/contrib/selinux";
+          tabrmd = "${inputs.tpm2-abrmd}/selinux";
+          fail2ban = inputs.fedora-fail2ban;
+          frr = inputs.fedora-frr;
+          grafana = inputs.fedora-grafana;
+        };
       };
 
       # A minimal system with SELinux, to build the policy and to check that the
@@ -205,6 +263,7 @@
           # Port labels and permissive domains go where semanage puts them
           # (ports.local, a permissive_<type> module), and the policy has them:
           # a port label of its own ahead of the policy's for the same port.
+          # Fedora's per-package modules are linked, but one set to null.
           policy-options =
             let
               policy =
@@ -232,6 +291,8 @@
                         "virtqemud_t"
                       ];
                     }
+                    # Fedora's per-package modules, one left out
+                    { security.selinux.policy.packageModules.cockpit = null; }
                   ];
                 }).config.security.selinux.policy.package;
               python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
@@ -262,6 +323,11 @@
               grep -qw httpd_t permissive
               # Fedora's own permissive domains are still there
               test "$(grep -c '_t$' permissive)" -gt 1
+              # the per-package modules are in, but the one left out
+              seinfo "$p" -t > types
+              grep -qx '   mysqld_t' types
+              grep -qx '   fail2ban_t' types
+              if grep -qx '   cockpit_ws_t' types; then exit 1; fi
               touch $out
             '';
           # The policy's neverallow rules, which its build does not check

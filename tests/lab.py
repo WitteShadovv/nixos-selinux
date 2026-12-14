@@ -315,6 +315,12 @@ KNOWN = dict(
         # memory, rabbitmq_tmpfs_t, which the policy provides for. Fedora logs
         # the same denial.
         ("rabbitmq_t", "rabbitmq_t", "beam.smp", "execmem"),
+        # nixpkgs builds MariaDB with liburing, Fedora with libaio only: at
+        # start it asks for an io_uring, which mysql-selinux does not grant,
+        # and falls back to libaio, as Fedora's build uses all along. The
+        # program is mariadbd, named mysqld when started through that link.
+        ("mysqld_t", "io_uring_t", "mariadbd", "create"),
+        ("mysqld_t", "io_uring_t", "mysqld", "create"),
         # The programs of a GNOME session (GTK applications, GNOME Shell,
         # libcamera's camera manager) open /dev/udmabuf, which the seat's user
         # may open, and work without it. Fedora's policy does not let a
@@ -428,6 +434,8 @@ DAEMONS = {
     "haproxy": "haproxy_t",
     # its program by an equivalence in the module (Fedora's Erlang app directory)
     "rabbitmq": "rabbitmq_t",
+    # mysql-selinux, one of Fedora's per-package modules (policy.packageModules)
+    "mysql": "mysqld_t",
 }
 
 
@@ -482,6 +490,17 @@ def checks():
             timeout=60,
         )
         machine.succeed("su -s /bin/sh rabbitmq -c 'rabbitmqctl status' >&2")
+        # mysqld_t: a table written to its database (mysqld_db_t) and read back
+        # over its socket in /run/mysqld; the build-time check predicted it
+        machine.succeed(
+            "mysql -e 'CREATE DATABASE IF NOT EXISTS selinux;"
+            " CREATE TABLE IF NOT EXISTS selinux.t (s TEXT);"
+            ' INSERT INTO selinux.t VALUES ("hello-from-mariadb")\''
+        )
+        assert "hello-from-mariadb" in machine.succeed("mysql -N -e 'SELECT s FROM selinux.t'")
+        report = json.loads(machine.succeed("cat /run/current-system/selinux/domains/report.json"))
+        assert report["mysql.service"]["domain"] == "mysqld_t", report["mysql.service"]
+        assert "system_u:object_r:mysqld_db_t:s0" in machine.succeed("ls -dZ /var/lib/mysql")
 
     with subtest("port labels and permissive domains, as semanage records them"):
         # sshd_t binds 2222 because security.selinux.ports labels it ssh_port_t
