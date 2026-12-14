@@ -983,6 +983,73 @@ let
       "$@"
   '';
 
+  # audit2allow, audit2why, semanage, sepolicy, chcat: nixpkgs' selinux-python.
+  # libselinux's Python bindings, which it needs, do not build with SWIG 4.4
+  # and later, which no longer define PyString_FromString (libselinux's SWIG
+  # file still calls it; on Python 3 it was PyUnicode_FromString). The rest:
+  # programs it runs by FHS path; the policy's description of every boolean
+  # where the system profile has it (policyDoc); and semanage refuses to
+  # change a store that is part of the system generation, saying what to set
+  # instead (reading works: /var/lib/selinux/<type>/active leads to the store).
+  libselinuxPython =
+    (pkgs.libselinux.override {
+      enablePython = true;
+      inherit (pkgs) python3 python3Packages;
+    }).overrideAttrs
+      (old: {
+        postPatch = (old.postPatch or "") + ''
+          sed -i 's/PyString_FromString/PyUnicode_FromString/g' src/selinuxswig_python.i
+        '';
+      });
+  selinuxPython = pkgs.selinux-python.overrideAttrs (old: {
+    pythonPath = [
+      libselinuxPython.py
+    ]
+    ++ lib.filter (p: (p.pname or "") != "libselinux") old.pythonPath;
+    postPatch = old.postPatch + ''
+      substituteInPlace sepolgen/src/sepolgen/audit.py \
+        --replace-fail /sbin/ausearch ${lib.getBin pkgs.audit}/bin/ausearch
+      substituteInPlace sepolgen/src/sepolgen/module.py \
+        --replace-fail /usr/bin/checkmodule ${pkgs.checkpolicy}/bin/checkmodule \
+        --replace-fail /usr/bin/semodule_package ${pkgs.semodule-utils}/bin/semodule_package
+      substituteInPlace sepolicy/sepolicy/__init__.py sepolicy/sepolicy/manpage.py \
+        --replace-fail '="/usr/share/selinux/devel/policy.xml"' '="/run/current-system/sw/share/selinux/devel/policy.xml"'
+    '';
+    postFixup = old.postFixup + ''
+      # ahead of the wrapper's own lines (which run the program)
+      cat > guard <<'EOF'
+      for arg in "$@"; do
+        case "$arg" in
+          -a | --add | -d | --delete | -m | --modify | -D | --deleteall | -e | --enable | --disable)
+            write=1 ;;
+        esac
+      done
+      case "''${1-}" in import | dontaudit) write=1 ;; esac
+      if [ -n "''${write-}" ]; then
+        echo "semanage: the policy store is part of the NixOS system and read-only." >&2
+        echo "Declare the change in the configuration instead: security.selinux.booleans," >&2
+        echo "logins, ports, permissiveDomains, pathAliases, policy.extraFileContexts," >&2
+        echo "policy.extraModules or policy.disableDontaudit (README: changing the policy)." >&2
+        exit 1
+      fi
+      EOF
+      sed -i '1r guard' $out/bin/semanage
+      # audit2why and sepolgen are links that the programs tell apart by the
+      # name they are run as, which the wrapper replaces with its own
+      rm $out/bin/audit2why $out/bin/sepolgen
+      printf '#!%s\nexec %s "$@"\n' ${pkgs.runtimeShell} "$out/bin/audit2allow -w" > $out/bin/audit2why
+      printf '#!%s\nexec %s "$@"\n' ${pkgs.runtimeShell} "$out/bin/sepolicy generate" > $out/bin/sepolgen
+      chmod +x $out/bin/audit2why $out/bin/sepolgen
+    '';
+  });
+  # The policy's documentation of its modules and booleans (doc/policy.xml,
+  # which Fedora installs as /usr/share/selinux/devel/policy.xml): where
+  # sepolicy and semanage read the description of a boolean.
+  policyDoc = pkgs.runCommand "selinux-policy-doc" { } ''
+    mkdir -p $out/share/selinux/devel
+    ln -s ${policy.modules}/usr/share/selinux/devel/policy.xml $out/share/selinux/devel/
+  '';
+
   # selinux-pre-switch: the closure of the system whose switch-to-configuration
   # the transient unit is about to run, labelled with its own manifest by the
   # running system's labeller (this system's own would make the system depend
@@ -2472,6 +2539,8 @@ in
 
         }
         {
+          # policyDoc's policy.xml, where selinuxPython looks for it
+          environment.pathsToLink = [ "/share/selinux" ];
           environment.systemPackages = [
             auditTool
             whyTool
@@ -2480,6 +2549,8 @@ in
             pkgs.checkpolicy
             pkgs.semodule-utils
             pkgs.setools
+            selinuxPython
+            policyDoc
             # lsattr/chattr: what the one-off relabel lifts the immutable flag
             # with, for anyone who wants to look at the files it lists
             pkgs.e2fsprogs
@@ -2521,6 +2592,20 @@ in
               /run/current-system/sw/bin/sudo
             '';
           };
+
+          # The module store the build made, where semanage and semodule read it
+          # (Fedora's path): a link to the running system's, in a directory of its
+          # own with their lock files. Read-only: what they would change is declared
+          # instead (README). Not ${policy} itself: the policy looks at every
+          # /etc entry (subsCandidates), tmpfiles.d's included, a cycle.
+          systemd.tmpfiles.rules = [
+            "d /var/lib/selinux/${cfg.type} 0700 root root -"
+            # created here, as Fedora's package ships them, so that they get their
+            # own types (semanage_read_lock_t, ...), not the directory's
+            "f /var/lib/selinux/${cfg.type}/semanage.read.LOCK 0600 root root -"
+            "f /var/lib/selinux/${cfg.type}/semanage.trans.LOCK 0600 root root -"
+            "L+ /var/lib/selinux/${cfg.type}/active - - - - /run/current-system/selinux/policy/var/lib/selinux/${cfg.type}/active"
+          ];
 
           system.systemBuilderCommands = ''
             mkdir -p $out/selinux
