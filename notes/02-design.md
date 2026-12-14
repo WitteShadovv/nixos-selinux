@@ -204,7 +204,8 @@ Rust in a real implementation). It needs neither a loaded policy nor libselinux,
    one, the special file is linked to it now and the shared inode gets the label. See 6
    for the attack this closes.
 
-**Two tiers** (`store.trust = "system"`, default `"everything"`). Then the store has two
+**Two tiers** (`store.trust = "system"`, the default since log §41; `"everything"` keeps
+one). Then the store has two
 defaults:
 
 - `nix_store_t` is the label of `/nix/store` itself, so everything Nix creates is born
@@ -455,8 +456,11 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 - still missing: SELinux-enabled coreutils/procps in the system path (`ls -Z`, `id -Z`,
   `ps -Z`; both evaluate with the right overrides, neither was built), `shadow` and
   `util-linux` flags (login contexts come from pam_selinux either way), and a cron that
-  sets a job's context (vixie cron cannot: a user's crontab runs as system_cronjob_t; the
-  module warns when cron is enabled).
+  sets a job's context (vixie cron cannot: a user's crontab runs as system_cronjob_t,
+  unconfined). A confined login cannot make one: its `crontab` runs as `crontab_t`, which
+  the policy keeps from vixie cron's `/var/cron` (`var_t`, no entry of Fedora's), so
+  `crontab` cannot read `cron.deny` and lets only root in (log §41; the enforcing test
+  asserts it).
 
 ### 3.11 Build-time check: which domain each service will run in
 
@@ -705,9 +709,10 @@ piece of policy NixOS has to write itself.
 The consequence for confined users is serious: a `user_u` or `staff_u` user who may talk
 to the daemon can have anything run in an unconfined builder (as a build user, inside
 Nix's sandbox; fixed-output derivations have network access). So **giving a confined
-user Nix access currently undoes most of that user's confinement.** The option exists
-because confined users otherwise could not use Nix at all; it should not be read as
-"confined and fully functional".
+user Nix access undoes most of that user's confinement**, and the default does not
+(`nixForConfinedLogins = false`, since log §41). `true` exists because confined users
+otherwise cannot use Nix at all; it should not be read as "confined and fully
+functional".
 
 `security.selinux.nixForConfinedLogins = false` closes this with configuration alone,
 nothing to maintain: the daemon refuses every login that pam_selinux maps to a confined
@@ -716,9 +721,11 @@ module sets `nix.settings.allowed-users` to every other user declared in `users.
 users declared nowhere (created imperatively, `DynamicUser=`) are refused as well, and the
 build fails if `*`, a confined login or a group of one is in `allowed-users` or
 `trusted-users` (or their `extra-` variants) after all. Those users can still run what is
-in the store, but not add, build or fetch. It is not the default because it takes Nix
-away from them. Tested in `enforcing-system-trust`: bob (`user_u`) and carol
-(`staff_u`) are refused by the daemon, alice and root are not.
+in the store, but not add, build or fetch, as Fedora's confined users cannot install
+software; a confined administrator upgrades through `sudo` (`sysadm_t`, as root, which
+builds without the daemon). Tested in `enforcing`: bob (`user_u`) and carol (`staff_u`)
+are refused by the daemon, alice and root are not, and carol's `sudo` builds and
+switches a system; `enforcing-trust-everything` tests `true`.
 
 **Builds labelling their own output.** Builders run in the daemon's domain, which is
 unconfined, and Nix keeps a `security.selinux` xattr a build sets on its output (it is in
@@ -878,7 +885,7 @@ Not tested at all:
   NixOS starts it through the symlink `/run/haproxy/haproxy`, which the check cannot
   follow at build time (UNRESOLVED), but the kernel takes the domain from the store
   program it points to (`bin/haproxy`, `haproxy_exec_t`; asserted by the VM tests
-  `enforcing` and `enforcing-system-trust`). Template units (`*@.service`) are checked through the instances
+  `enforcing` and `enforcing-trust-everything`). Template units (`*@.service`) are checked through the instances
   the configuration names (check `domain-templates`); a template none of whose
   instances is named is not.
 - **A real `nixos-rebuild switch`** (the test runs its `systemd-run` command line, not

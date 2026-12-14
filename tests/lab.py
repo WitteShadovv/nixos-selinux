@@ -320,6 +320,10 @@ KNOWN = dict(
         # may open, and work without it. Fedora's policy does not let a
         # confined login (staff_t) use it and logs the refusal (log §38).
         ("staff_t", "dma_device_t", "udmabuf"),
+        # A confined login's crontab (crontab_t) may not read vixie cron's
+        # files (var_t), which keeps it from having a crontab, which vixie
+        # cron would run unconfined (the crontab subtest provokes it)
+        ("crontab_t", "var_t", "cron.deny"),
     ],
 )
 
@@ -640,6 +644,27 @@ def checks():
         machine.succeed(f"{SSH} bob@localhost 'systemctl --user show-environment >/dev/null'")
         status, out = machine.execute(f"{SSH} bob@localhost 'busctl --user list 2>&1 | tail -3'")
         print(f"bob: busctl --user list -> {status}: {out}")
+
+    with subtest("a confined login gets no crontab, which vixie cron would run unconfined"):
+        # vixie cron cannot give a job the login's context (it runs as
+        # system_cronjob_t). The policy keeps a confined login's crontab
+        # (crontab_t) from vixie cron's files under /var/cron (var_t): it
+        # cannot read cron.deny, and so lets only root in. Should /var/cron
+        # get a label crontab_t may use, this fails.
+        crontab = "echo '0 0 1 1 * true' | crontab - 2>&1"
+        machine.succeed(f'{SSH} alice@localhost "{crontab}"')
+        machine.succeed("crontab -r -u alice")
+        for user in ("bob", "carol"):
+            status, out = machine.execute(f'{SSH} {user}@localhost "{crontab}"')
+            assert status != 0, f"{user} got a crontab: {out}"
+            assert "not allowed" in out.lower(), out
+        # refused by the policy, not by vixie cron's own files
+        machine.wait_until_succeeds(
+            "grep 'avc:  denied  { read }' /var/log/audit/audit.log"
+            " | grep 'scontext=user_u:user_r:crontab_t'"
+            " | grep -q 'name=\"\\?cron.deny'",
+            timeout=30,
+        )
 
     with subtest("a confined administrator's sudo changes the role"):
         carol = machine.succeed(
