@@ -862,10 +862,11 @@ Not tested at all:
 - **Bare metal**, and stores with millions of files (first-boot labelling scales with
   file count; with two tiers also with bytes). Real machines were tested, but cloud VMs
   (Hetzner, log §24, §26).
-- **Desktops other than GNOME and Plasma**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
+- **Desktops other than GNOME, Plasma and Xfce**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
   ran enforcing with no denials observed (log §23, §24); the raw log of that run was not
   kept, so the repository has only the permissive run's log (results `18`) and a summary.
   KDE Plasma has since been tested the same way in CI, and Flatpak on aarch64 (log §29);
+  Xfce on X11 with LightDM too (log §41), with nothing to change in the module.
   a browser was not run. A confined login (`staff_u`) was tested on GNOME only (log
   §38).
 - **Services Fedora confines that run unconfined here**: tomcat in the service matrix,

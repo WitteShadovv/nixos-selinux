@@ -109,7 +109,7 @@ the entry and add `enforcing=0` to the kernel command line (permissive for this 
 or boot the previous generation. Then `ausearch -m avc -ts boot` shows what was denied.
 
 Supported: NixOS 26.11 and unstable on x86_64-linux and aarch64-linux. CI runs the VM
-tests on x86_64 (a server system, two store-trust settings, GNOME and KDE Plasma desktops
+tests on x86_64 (a server system, two store-trust settings, GNOME, KDE Plasma and Xfce desktops
 with printing and Bluetooth). On aarch64 CI only builds: GitHub's arm runners have no KVM.
 aarch64 was installed on a cloud machine instead (Hetzner) and deployed to with deploy-rs
 and colmena. auditd is switched on, as on Fedora.
@@ -199,7 +199,7 @@ of different names got the same one. It is a report; nothing fails on it.
 
 Known gaps: tomcat, which Fedora confines, runs unconfined here, on purpose: NixOS
 starts it and lays out its files differently, and mapping that would need upkeep (the
-build-time check names it); desktops other than GNOME and Plasma are untested. Details:
+build-time check names it); desktops other than GNOME, Plasma and Xfce are untested. Details:
 `notes/02-design.md` §6 and §8.
 
 Containers and guests are kept apart as on Fedora: podman's and docker's containers run
@@ -397,7 +397,7 @@ policy unmodified**; daemons run in the domains Fedora gives them; the NixOS-spe
 policy for the base system is 12 rule statements, 8 lines giving the Nix daemon a domain of
 its own, and 15 file-context lines.
 
-Verified in NixOS VM tests, on GNOME and Plasma, with podman, and on cloud VMs (Hetzner,
+Verified in NixOS VM tests, on GNOME, Plasma and Xfce, with podman, and on cloud VMs (Hetzner,
 x86_64 and aarch64) with six different file system layouts; not yet on bare metal or by
 anyone else. Current status and what is
 left: `notes/03-roadmap.md`; limits: `notes/02-design.md` §8.
@@ -491,7 +491,7 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 - the same mechanism with the Reference Policy needs far more adaptation (34 denial
   rules at boot against 6).
 
-Not established: bare metal, large stores, desktops other than GNOME and Plasma, nixos-container, image-based NixOS beyond an erofs store
+Not established: bare metal, large stores, desktops other than GNOME, Plasma and Xfce, nixos-container, image-based NixOS beyond an erofs store
 built by `image.repart` (and that only in VMs), systemd-sysusers in place of userborn,
 use by anyone over
 weeks, confined users who also use Nix (`nixForConfinedLogins = true`, which undoes much

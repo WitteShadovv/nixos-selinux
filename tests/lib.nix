@@ -99,6 +99,8 @@ rec {
               "plasma"
             else if nodes.machine.virtualisation.podman.enable then
               "containers"
+            else if nodes.machine.services.xserver.desktopManager.xfce.enable then
+              "xfce"
             else if store.readOnlyImage then
               "image"
             else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
@@ -753,4 +755,23 @@ rec {
         };
       }
     );
+
+  # Xfce on X11 with LightDM (Fedora's Xfce spin), autologin of alice: a
+  # desktop whose display manager and session differ from GNOME's and Plasma's.
+  mkXfce =
+    mode:
+    mkLab "fedora-xfce-${mode}" {
+      imports = [ desktopCommon ];
+      security.selinux.mode = mode;
+      services = {
+        xserver = {
+          enable = true;
+          displayManager.lightdm.enable = true;
+          desktopManager.xfce.enable = true;
+        };
+        displayManager.defaultSession = "xfce";
+      };
+      # part of the Xfce spin, as of Fedora KDE (above)
+      networking.networkmanager.enable = true;
+    };
 }
