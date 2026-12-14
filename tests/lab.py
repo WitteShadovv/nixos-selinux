@@ -1076,6 +1076,27 @@ def checks():
         assert boolean("httpd_can_network_connect") == "off"
         assert boolean("httpd_can_network_relay") == "on"
         machine.succeed("setsebool httpd_can_network_relay off")
+        # A switch whose booleans were not applied (here the policy did not
+        # load) is no baseline, though /run/current-system names it: the next
+        # switch, even to the same generation, sets them all.
+        activate = machine.succeed(f"cat {booted}/gen2/activate")
+        m = re.search(r"(/nix/store/[^ ;]*/bin/load_policy)", activate)
+        assert m, "no load_policy in the activation script"
+        lp = m.group(1)
+        machine.succeed(f"mount --bind /run/current-system/sw/bin/false {lp}")
+        try:
+            machine.fail(f"{rebuild} {launcher}{booted}/gen2/bin/switch-to-configuration test")
+            assert boolean("httpd_can_network_connect") == "off"
+        finally:
+            machine.succeed(f"umount {lp}")
+        # (a unit the failed switch started under the old policy may have
+        # failed; this is about the booleans)
+        machine.succeed("systemctl reset-failed")
+        machine.succeed(f"{rebuild} {launcher}{booted}/gen2/bin/switch-to-configuration test")
+        assert boolean("httpd_can_network_connect") == "on"
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        assert boolean("httpd_can_network_connect") == "off"
+        machine.succeed("test ! -e /run/selinux-booleans-unapplied")
 
     with subtest("a change of the file contexts relabels what it touches, on a switch"):
         # As if the last pass had applied an older policy with a spec of its
