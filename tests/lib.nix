@@ -97,6 +97,8 @@ rec {
               "gnome"
             else if nodes.machine.services.desktopManager.plasma6.enable then
               "plasma"
+            else if nodes.machine.virtualisation.podman.enable then
+              "containers"
             else if store.readOnlyImage then
               "image"
             else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
@@ -722,4 +724,33 @@ rec {
       # part of Fedora KDE; NixOS' GNOME module enables it, the Plasma one does not
       networking.networkmanager.enable = true;
     };
+
+  # Containers and guests, each kept apart by its own categories as on
+  # Fedora: podman and docker running a tiny image, libvirt a guest without a
+  # disk (TCG). Offline: the image is loaded from the store. tests/lab.py:
+  # container_checks.
+  mkContainers =
+    name:
+    mkLab name (
+      { lib, pkgs, ... }:
+      {
+        security.selinux.mode = "enforcing";
+        virtualisation = {
+          podman.enable = true;
+          docker.enable = true;
+          libvirtd = {
+            enable = true;
+            # the host's architecture only, as a guest without KVM needs
+            qemu.package = pkgs.qemu_test;
+          };
+          memorySize = lib.mkForce 2560;
+        };
+        environment.etc."containers-probe.tar".source = pkgs.dockerTools.buildImage {
+          name = "probe";
+          tag = "latest";
+          copyToRoot = [ pkgs.busybox ];
+          config.Cmd = [ "/bin/sh" ];
+        };
+      }
+    );
 }

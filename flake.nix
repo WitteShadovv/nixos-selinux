@@ -398,6 +398,9 @@
           desktop-staff = tests.mkDesktopStaff;
           # the same for KDE Plasma 6 with SDDM
           desktop-plasma = tests.mkPlasma "enforcing";
+          # podman, docker and libvirt: containers and guests in container_t and
+          # svirt_t, each with categories of its own
+          containers = tests.mkContainers "containers";
           # a tmpfs root with impermanence's layout: the one-off relabel
           impermanence = tests.mkImpermanence "impermanence";
           # NixOS' /etc overlay with userborn: mutable (the enforcing test on
