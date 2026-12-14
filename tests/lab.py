@@ -2155,6 +2155,19 @@ def image_checks():
 MCS = re.compile(r"^system_u:system_r:(\w+):s0:c(\d+),c(\d+)$")
 
 
+def root_login():
+    """The command prefix to run a command as an administrator does: from
+    root's login over SSH (unconfined_t), not from the test's shell."""
+    machine.succeed(
+        "test -e /root/.ssh/id_ed25519 || (mkdir -p /root/.ssh"
+        " && ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519"
+        " && cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys)"
+    )
+    root = f"{SSH} root@localhost"
+    assert ":unconfined_t:" in machine.succeed(f"{root} id -Z"), "root's login"
+    return root
+
+
 def container_checks():
     """podman, docker and libvirt (tests/lib.nix, mkContainers): each
     container and guest in its own type with categories of its own, what it
@@ -2207,12 +2220,7 @@ def container_checks():
         machine.wait_for_unit("libvirtd.service")
         # virsh as an administrator runs it: from root's login (unconfined_t),
         # not from the test's shell (initrc_t), from which it enters virsh_t
-        machine.succeed(
-            "mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519"
-            " && cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys"
-        )
-        root = f"{SSH} root@localhost"
-        assert ":unconfined_t:" in machine.succeed(f"{root} id -Z"), "root's login"
+        root = root_login()
         machine.succeed(
             "cat > /tmp/probe.xml <<'EOF'\n"
             "<domain type='qemu'>\n"
@@ -2259,6 +2267,90 @@ def container_checks():
         assert "MISMATCH" not in out, out
 
 
+def package_module_checks():
+    """The services Fedora confines with a policy module of the package's own
+    (tests/lib.nix, mkPackageModules): each in its domain, doing its work, and
+    no denials."""
+    with subtest("the boot: no denials, no failed units"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.wait_until_succeeds("! systemctl is-system-running | grep -q starting", timeout=900)
+        print(machine.succeed("systemctl --failed --no-legend"))
+    root = root_login()
+
+    with subtest("daemons in the domains of their packages' modules"):
+        # what was denied so far, should a daemon not start
+        print(explain(denials(**KNOWN)))
+        for unit, domain in {
+            "fail2ban": "fail2ban_t",
+            "grafana": "grafana_t",
+            "usbguard": "usbguard_t",
+        }.items():
+            machine.wait_for_unit(f"{unit}.service")
+            wait_unit_context(unit, domain)
+        report = json.loads(machine.succeed("cat /run/current-system/selinux/domains/report.json"))
+        for unit, domain in {
+            "fail2ban.service": "fail2ban_t",
+            "grafana.service": "grafana_t",
+            "usbguard.service": "usbguard_t",
+            "frr.service": "frr_t",
+        }.items():
+            assert report[unit]["domain"] == domain, (unit, report[unit])
+
+    with subtest("fail2ban bans an address through the firewall"):
+        machine.wait_until_succeeds(f"{root} fail2ban-client status sshd", timeout=120)
+        machine.succeed(f"{root} fail2ban-client set sshd banip 192.0.2.1")
+        machine.wait_until_succeeds(
+            "iptables-save 2>/dev/null | grep -q 192.0.2.1"
+            " || nft list ruleset 2>/dev/null | grep -q 192.0.2.1",
+            timeout=60,
+        )
+        machine.succeed(f"{root} fail2ban-client set sshd unbanip 192.0.2.1")
+
+    with subtest("grafana answers"):
+        out = machine.wait_until_succeeds("curl -sSf http://127.0.0.1:3000/api/health", timeout=900)
+        assert '"database": "ok"' in out or '"database":"ok"' in out, out
+
+    with subtest("cockpit: its web service in cockpit_ws_t"):
+        out = machine.wait_until_succeeds("curl -sSfk https://127.0.0.1:9090/", timeout=300)
+        assert "cockpit" in out.lower(), out[:500]
+        ps = machine.succeed("ps -eo label,comm | grep cockpit")
+        print(ps)
+        assert ":cockpit_ws_t:" in ps, ps
+
+    with subtest("frr: its daemons in frr_t, vtysh talks to them"):
+        machine.wait_for_unit("frr.service")
+        for daemon in ("watchfrr", "zebra", "ospfd"):
+            pid = machine.wait_until_succeeds(f"pgrep -x {daemon} | head -1", timeout=120)
+            ctx = context_of(pid.strip())
+            assert ":frr_t:" in ctx, (daemon, ctx)
+        status, out = machine.execute(f"{root} \"vtysh -c 'show version'\" 2>&1")
+        print(out)
+        print(explain(denials(**KNOWN)))
+        assert status == 0 and "FRRouting" in out, out
+
+    with subtest("usbguard: its daemon answers"):
+        machine.succeed(f"{root} usbguard list-devices")
+
+    with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
+        machine.succeed(
+            f"{root} busctl call org.freedesktop.Flatpak.SystemHelper"
+            " /org/freedesktop/Flatpak/SystemHelper org.freedesktop.DBus.Peer Ping"
+        )
+        pid = machine.wait_until_succeeds("pgrep -f flatpak-system-helper | head -1", timeout=60)
+        ctx = context_of(pid.strip())
+        assert ":flatpak_helper_t:" in ctx, ctx
+
+    with subtest("no denials, no failed units"):
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+    with subtest("services run in the domains the build predicted (selinux-audit)"):
+        status, out = machine.execute("selinux-audit")
+        print(out)
+        assert "MISMATCH" not in out, out
+
+
 prepare_disk()
 boot()
 
@@ -2274,6 +2366,7 @@ SUITES = {
     "nixos-init": nixos_init_checks,
     "image": image_checks,
     "containers": container_checks,
+    "package-modules": package_module_checks,
 }
 if LAB:
     serve(LAB)
