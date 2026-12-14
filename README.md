@@ -241,7 +241,9 @@ The Nix daemon refuses her (`nixForConfinedLogins = false`, the default): its bu
 not confined, so through it she could have anything run. Her `sudo` keeps Nix, as root
 does whatever it is mapped to, so she upgrades with `sudo nixos-rebuild switch` or `sudo
 nh os switch -R` (nh refuses root without `-R`). `nixForConfinedLogins = true` lets her
-use the daemon and undoes much of her confinement. `crontab` refuses her: vixie cron
+use the daemon and undoes much of her confinement; she needs it for a profile of her own
+(`nix-env`, `nix profile`), and so for Home Manager, which activates through that profile
+(the VM test `desktop-staff` sets it). `crontab` refuses her: vixie cron
 would run her jobs unconfined, and the policy keeps her `crontab` from its files.
 systemd user timers run in her domain.
 
