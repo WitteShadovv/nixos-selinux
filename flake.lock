@@ -155,24 +155,6 @@
         "type": "github"
       }
     },
-    "passt": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796421273,
-        "narHash": "sha256-PZNdqLLEG0ACeIL0Vz5zuhvmxunHvH4LqOZIit0yb/4=",
-        "ref": "refs/tags/2026_12_04.a39d958",
-        "rev": "a39d958da8eb1ca6b582648f328408623f0a04e4",
-        "shallow": true,
-        "type": "git",
-        "url": "https://passt.top/passt"
-      },
-      "original": {
-        "ref": "refs/tags/2026_12_04.a39d958",
-        "shallow": true,
-        "type": "git",
-        "url": "https://passt.top/passt"
-      }
-    },
     "root": {
       "inputs": {
         "cockpit": "cockpit",
@@ -184,41 +166,22 @@
         "flatpak": "flatpak",
         "mysql-selinux": "mysql-selinux",
         "nixpkgs": "nixpkgs",
-        "passt": "passt",
-        "tpm2-abrmd": "tpm2-abrmd",
         "usbguard-selinux": "usbguard-selinux"
-      }
-    },
-    "tpm2-abrmd": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1792433424,
-        "narHash": "sha256-/7gLk6TNDCrytX9s8W8iWi4RweMOL/oEA3JHu0JhKQs=",
-        "owner": "tpm2-software",
-        "repo": "tpm2-abrmd",
-        "rev": "4e8ca0945d8674fbf306b53326010c0ef21b93da",
-        "type": "github"
-      },
-      "original": {
-        "owner": "tpm2-software",
-        "ref": "3.1.0",
-        "repo": "tpm2-abrmd",
-        "type": "github"
       }
     },
     "usbguard-selinux": {
       "flake": false,
       "locked": {
-        "lastModified": 1717062318,
-        "narHash": "sha256-Z+VdOmQVUj2MB9kAasU8smJQ/I25GU9AdomsrcHjFDY=",
+        "lastModified": 1776238952,
+        "narHash": "sha256-7LT67syWtqQ60g85T6O5gjRtOILrFISxukUEqACRmFI=",
         "owner": "USBGuard",
         "repo": "usbguard-selinux",
-        "rev": "e40420877a21fe78a1d56e48669f25e35b134f2a",
+        "rev": "26f532df527592115940b202f8e819a309f4fae8",
         "type": "github"
       },
       "original": {
         "owner": "USBGuard",
-        "ref": "v0.0.5",
+        "ref": "master",
         "repo": "usbguard-selinux",
         "type": "github"
       }
