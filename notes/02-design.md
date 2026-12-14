@@ -49,7 +49,8 @@ not. The chronological record, including dead ends and my own bugs, is
 2. **NixOS already knows the FHS name of everything that does not look like `/usr`.**
    `environment.etc."ssh/sshd_config".source` *is* `/etc/ssh/sshd_config`;
    `systemd.units."sshd.service".unit` *is* `/usr/lib/systemd/system/sshd.service`; a
-   generated `unit-script-foo-start` *is* an init script. The module system states these
+   generated `unit-script-foo-start` is a shell script, which PID 1 runs as it runs a
+   shell (`/usr/bin/bash`). The module system states these
    equivalences; nobody writes them by hand.
 3. **Only exact paths of the administrator's own closure get a type that carries
    privilege**, via a manifest computed when the system is built. Building a store path
@@ -122,7 +123,7 @@ is the same code `restorecon` runs):
 | `<pkg>/etc/y` | `/etc/y` | generic |
 | source of `environment.etc.<n>` | `/etc/<n>` | `config.environment.etc` |
 | `unit-foo.service/foo.service` | `/usr/lib/systemd/system/foo.service` | `config.systemd.units` |
-| `unit-script-foo-start/bin/foo-start` | `/etc/rc.d/init.d/foo-start` | `config.systemd.services.*.jobScripts` |
+| `unit-script-foo-start/bin/foo-start` | `/usr/bin/bash` (the shell that runs it) | `config.systemd.services.*.jobScripts` |
 | `<systemd>/example/...` (where nixpkgs puts upstream units) | `/usr/lib/...` | one line in the module |
 | `<nsncd>/bin/nsncd` | `/usr/bin/nscd` | one line (NixOS runs nsncd as its nscd) |
 | `<nix>/bin/nix` | `/usr/bin/nix-daemon` | one line (`nix-daemon` is a link to `nix`) |
@@ -154,11 +155,20 @@ Why `bin_t` as the default: upstream keys "a service with no policy of its own" 
 some 400 rules let confined domains execute it. With the two rules in 3.7 it also serves
 for libraries.
 
-Why unit scripts are init scripts: in Fedora's policy only members of `initrc_domain`
-have transitions into daemon domains. A NixOS `script = ''…''` wrapper left as `bin_t`
-runs in `unconfined_service_t`, which has none, so the daemon it starts stays unconfined
-without any error (observed with `atd`). As `initrc_exec_t` it runs in `initrc_t`, which
-is unconfined *and* transitions onward.
+Why unit scripts are labelled as the shell: in Fedora's policy only members of
+`initrc_domain` have transitions into daemon domains. A NixOS `script = ''…''` wrapper
+left as `bin_t` runs in `unconfined_service_t`, which has none, so the daemon it starts
+stays unconfined without any error (observed with `atd`). As `shell_exec_t` it runs in
+`initrc_t` (`type_transition init_t shell_exec_t:process initrc_t`, the rule that puts a
+Fedora unit's `ExecStart=/bin/sh …` there), which is unconfined *and* transitions
+onward. Until 2026-12-14 the scripts were labelled as init scripts (`/etc/rc.d/init.d`,
+`initrc_exec_t`), which PID 1 also runs in `initrc_t`. But Fedora lets several confined
+domains enter `initrc_t` by running an init script (`NetworkManager_t`,
+`system_dbusd_t`, `logrotate_t`, ...), and a unit script takes `PATH` and `BASH_ENV`
+from whoever runs it: every unit script was a way out of those domains (log §44). The
+transitions the policy keys on `shell_exec_t` are the ones each domain has by running
+bash itself. Hand-written single-script `ExecStart=` programs
+(`tools/compute-labels.py`, `unit_start_scripts`) get the same label.
 
 Not for units that run as a login user (`User=` an account with `isNormalUser`): their
 script is that user's program, and stays `bin_t`. Onward transitions from `initrc_t`
@@ -416,7 +426,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 | needed | services |
 |---|---|
 | nothing | sshd, chronyd, cron, dbus-broker, journald, logind, udevd, oomd, unbound, PostgreSQL, redis, memcached, rsyslog, firewall, getty/login |
-| only a generic mechanism of the module | atd (unit script as init script), dhcpcd (NNP; its hook domain is permissive upstream), nginx (private `/tmp` clean-up) |
+| only a generic mechanism of the module | atd (unit script labelled as the shell), dhcpcd (NNP; its hook domain is permissive upstream), nginx (private `/tmp` clean-up) |
 | one line in "its" module | nsncd (hook 1), auditd (hook 4, one rule), avahi (one tmpfiles line), NetworkManager with openresolv (hook 4, one rule), CUPS (hooks 2 and 3), scripted networking (one file context, one tmpfiles line) |
 | more than that | postfix, about ten lines: three aliases, hook 3, a tmpfiles line, one named type transition for the directory its setup script re-creates on every start, three allow rules (log §21) |
 | no upstream policy, runs unconfined | fail2ban |
@@ -582,7 +592,7 @@ two is a potential denial. The differences found, by kind:
 | # | Kind of difference | Examples found | How it is absorbed |
 |---|---|---|---|
 | 1 | where files are | everything in `/nix/store`; `/etc` a symlink farm | path translation and equivalences (3.2); one `file_contexts.local` line |
-| 2 | how units are written | `script =` wrappers; `NoNewPrivileges=`, `PrivateTmp=` nearly everywhere; systemd creating `ConfigurationDirectory=`/`LogsDirectory=` | scripts are init scripts; two general rules (NNP, private `/tmp` clean-up); one rule or tmpfiles line per case (auditd, avahi) |
+| 2 | how units are written | `script =` wrappers; `NoNewPrivileges=`, `PrivateTmp=` nearly everywhere; systemd creating `ConfigurationDirectory=`/`LogsDirectory=` | scripts labelled as the shell; two general rules (NNP, private `/tmp` clean-up); one rule or tmpfiles line per case (auditd, avahi) |
 | 3 | where state is | postfix, CUPS below `/var/lib`; `/run/resolvconf` | `pathAliases` + tmpfiles + `relabelBeforeStart` |
 | 4 | how packages are built | SQLite with directory sync (`login` and `lastlog`); nginx scratch directories in `/tmp`; nsncd for nscd; `nix-daemon` a link to `nix` | one rule; covered by 2; one equivalence each |
 | 5 | names that collide with upstream's named type transitions | `/run/nixos/network` becomes `dnsmasq_var_run_t` (upstream: a directory called "network" created in `/run`) | one file context plus tmpfiles line, so the directory exists before a script creates it |
@@ -617,7 +627,9 @@ and nothing is logged).
 | PID 1 does not execute `nix_store_t` | transition to `unconfined_service_t` as for `bin_t` | a system program that lost its label would start unconfined instead of failing; Fedora behaves the same for `~/program` | log §19, §20 |
 | canonical links from the labeller | wait for a change in Nix; or only re-label after the optimiser | the attack works today; re-labelling afterwards leaves a window | log §18 |
 | label in the initrd, load policy in stage 2 | load the policy in the initrd before activation | needs the policy in the initrd or a custom loader; activation then runs under policy and still needs fixing up. Standard systemd path is simpler and identical to Fedora's | log §3, §9 |
-| unit scripts as init scripts (`initrc_exec_t`) | leave them `bin_t` | daemon started through a script stays unconfined, silently (`atd`) | log §13, §16 |
+| unit scripts labelled as the shell (`shell_exec_t`) | leave them `bin_t` | daemon started through a script stays unconfined, silently (`atd`) | log §13, §16 |
+| | label them as init scripts (`initrc_exec_t`) | confined daemons Fedora lets run init scripts (`NetworkManager_t`, ...) reach `initrc_t` through any of them, with their own `PATH` | log §44 |
+| | `SELinuxContext=` `initrc_t` on units, scripts `bin_t` | one context for every command of a unit: a daemon's program listed next to a script could not be entered | log §44 |
 | drop `nosuid` from the store (initrd remount) | `nosuid_transition` rule | the rule would hold for every nosuid mount; the flag protects nothing in the store (no setuid files there) | log §10 (`passwd_t` observed) |
 | per-user contexts by the real libsemanage | expand `homedir_template` by hand | same code as every other distribution; found a second defect on the way (`/build`) | log §17 |
 
@@ -753,9 +765,11 @@ with two tiers it does not start.
 **Before policy load.** The initrd phase is not enforced, as on Fedora with dracut.
 
 **Unit scripts are `initrc_t`.** NixOS' generated unit scripts (`script =`, `preStart`)
-are labelled as init scripts (3.2), so they run in `initrc_t`, which is unconfined in
-the targeted policy, as Fedora's own init scripts are. That is the price of letting them
-start the daemon in its domain. It also means a unit script that pipes into a program
+are labelled as the shell (3.2), so PID 1 runs them in `initrc_t`, which is unconfined in
+the targeted policy, as Fedora's own init scripts and `ExecStart=/bin/sh` units are. That
+is the price of letting them start the daemon in its domain. Any other domain that runs
+one stays in its own domain, as when it runs bash: a confined daemon cannot use them to
+reach `initrc_t` (log §44). It also means a unit script that pipes into a program
 whose domain only talks to specific callers can be refused: the postfix denials of log
 §21 (`postdrop_t`/`postqueue_t` on a pipe from `initrc_t`) came from the test's shell,
 but a NixOS service script piping into `sendmail` would hit the same. The scripts of

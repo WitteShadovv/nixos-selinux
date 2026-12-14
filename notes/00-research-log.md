@@ -2221,3 +2221,65 @@ test's shell (`initrc_t`) it enters `virsh_t`, which may neither read the shell'
   PAM services (`lightdm`, `lightdm-autologin`) take their session rules from `login`
   (`session include login`), so `pam_selinux` sets the context as for a console login.
   Nothing in the module had to change.
+
+## 44. Unit scripts are not init scripts to other domains (2026-12-14)
+
+A comparison with Fedora found that the unit scripts (`script =`, `preStart`, ...),
+labelled as init scripts (`initrc_exec_t`) since §13, were a way out of confined
+domains. Queried on the linked policy (`sesearch`, `seinfo`):
+
+- Confined domains with `type_transition <domain> initrc_exec_t:process initrc_t`,
+  `execute` on `initrc_exec_t` and `transition` to `initrc_t` (not in
+  `unconfined_domain_type`): `NetworkManager_t`, `system_dbusd_t`, `logrotate_t`,
+  `apmd_t`, `glusterd_t`, `ricci_modcluster_t`, `ricci_modservice_t`, and the
+  administrator's `sysadm_t`. `dhcpc_t`, `pppd_t`, `systemd_timedated_t` and others
+  may transition but have no such rule and no `setexec`; only `sysadm_t`, `dbadm_t`,
+  `logadm_t`, `run_init_t` and PID 1 have `setexec` as well.
+- `initrc_t` is unconfined. A unit script is bash: it sources `BASH_ENV` and finds its
+  programs on the caller's `PATH` (NixOS puts the unit's in `Environment=`).
+- On Fedora, `initrc_exec_t` is on `/etc/rc.d/init.d/*` (nearly empty now),
+  `/usr/bin/startx`, `/usr/bin/open_init_pty` (policycoreutils-newrole) and a few
+  third-party paths. Here every NixOS service added one: 29 in the test system's
+  manifest, world-readable in the store.
+
+The enforcing VM test now plays a compromised daemon: a copy of bash labelled
+`NetworkManager_exec_t`, run with `runcon` as `NetworkManager_t`, executes a unit's
+script with `BASH_ENV`, then `PATH`, pointing at the attacker's files, whose code exits
+42 if it runs in `initrc_t`. On the code before this change it did (`BASH_ENV`: exit 42,
+test failed at that subtest; `.lab/logs/uscr-before.log`).
+
+Options:
+
+- *Scripts `bin_t` and `SELinuxContext=system_u:system_r:initrc_t:s0` on their units*:
+  no policy change (`bin_t` is an entrypoint of `initrc_t`), but systemd applies one
+  context to every command of a unit. A unit with a `preStart` script and a daemon's
+  program in `ExecStart=` (most of them) cannot enter the daemon, and leaving those
+  scripts `bin_t` puts them in `unconfined_service_t`, where `ssh-keygen` would no
+  longer reach `ssh_keygen_t` and the keys would get the wrong type.
+- *A launcher that checks `/proc/self/attr/prev` against PID 1's context before running
+  the script*: needs every `Exec*=` line rewritten, which NixOS does not let a module do
+  without redefining them.
+- *A constraint: only PID 1 and unconfined domains may enter `initrc_t`*: a new policy
+  rule that takes away transitions Fedora grants.
+- *Label the scripts as the shell (`/usr/bin/bash`, `shell_exec_t`)*: the policy has
+  `type_transition init_t shell_exec_t:process initrc_t` (a Fedora unit's
+  `ExecStart=/bin/sh ...` runs there), so PID 1 still runs them in `initrc_t` and the
+  daemons they start still enter their domains. Every other transition keyed on
+  `shell_exec_t` (login programs into the login's domain, `httpd_t` into its script
+  domain, ...) is one that domain has by running bash itself; `NetworkManager_t` has
+  none, and runs the script in its own domain.
+
+The module now does the last (`unitScriptFhs`), for NixOS' scripts and for the
+hand-written single-script `ExecStart=` programs that `tools/compute-labels.py` finds.
+No policy rule was added. With it the test's attacker code runs, as it would from any
+bash, in `NetworkManager_t` (exit 43, with `BASH_ENV` and with `PATH`); the probe unit
+still runs in `initrc_t` from PID 1. The test system's manifest has 4 `initrc_exec_t`
+entries instead of 29: `open_init_pty`, which policycoreutils installs and Fedora labels
+the same, and three SysV scripts of rdma-core (`etc/init.d/{ibacm,iwpmd,srpd}`), which
+the generic path mapping makes init scripts. Both remain ways from `NetworkManager_t`
+and the others into `initrc_t` (`open_init_pty` runs any command it is given), as on a
+Fedora machine with those packages installed.
+
+The whole enforcing test passes with it (`.lab/logs/uscr-after.log`, 2,673 s without
+KVM): daemons in their domains, as the build predicted, and no denials beyond the known
+ones.
