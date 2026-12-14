@@ -351,12 +351,28 @@ change the installed policy do not work here. What they record is declared inste
 | `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
 | `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value or its default in the policy |
 
-`extraRules` takes policy text as `audit2allow` prints it (not installed here: nixpkgs'
-`selinux-python` does not build at the moment); keep it to what you understand. Looking
-works as usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`,
-`sestatus -v`, `restorecon -n -v <path>`. Outside the store, that is: `/nix/store` is
-`<<none>>` in the file contexts (its labels come from the label manifest each generation
-carries), so `restorecon` and `matchpathcon` neither check nor fix a store path.
+`extraRules` takes policy text as `audit2allow` prints it; keep it to what you understand.
+Fedora's tools for looking are installed and read this system's policy and store:
+
+```sh
+sudo audit2why -a                          # each denial: missing rule, boolean, or constraint
+sudo audit2allow -a                        # the rules that would allow them
+sudo audit2allow -a -M local               # ... as local.pp, for policy.extraModules
+sudo semanage boolean -l                   # booleans, their values and descriptions
+sudo semanage port -l -C                   # what security.selinux.ports declares
+sudo semodule -l                            # the modules linked into the policy
+sudo sepolicy booleans -b httpd_can_network_connect
+```
+
+`semanage`'s commands that would change the store (`-a`, `-m`, `-d`, `import`, ...) stop
+with a message that points to the options above. Where audit2why advises `setsebool -P`,
+set the boolean in `security.selinux.booleans`. Also as usual: `getsebool -a`,
+`seinfo --portcon 2222`, `seinfo --permissive`, `sestatus -v`, `restorecon -n -v <path>`.
+`audit2allow -R` (rules as reference policy interfaces) is not available: it needs the
+policy's development headers and `sepolgen-ifgen`'s index of them, which are not installed.
+`restorecon` and `matchpathcon` work outside the store only: `/nix/store` is `<<none>>` in
+the file contexts (its labels come from the label manifest each generation carries), so
+they neither check nor fix a store path.
 `sudo selinux-relabel-store` applies the running generation's manifest again (with two
 tiers, `sudo selinux-relabel-store /run/current-system --deep` also looks at every entry
 of the system's paths, not only at their top-level label); `selinux-why` compares a
