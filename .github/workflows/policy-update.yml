@@ -82,15 +82,13 @@ jobs:
           fedora-selinux-policy github:fedora-selinux/selinux-policy/ https://github.com/fedora-selinux/selinux-policy ^v[0-9]+\.[0-9]+(\.[0-9]+)?$
           container-selinux github:containers/container-selinux/ https://github.com/containers/container-selinux ^v[0-9]+\.[0-9]+\.[0-9]+$
           mysql-selinux github:devexp-db/mysql-selinux/ https://github.com/devexp-db/mysql-selinux ^[0-9]+\.[0-9]+\.[0-9]+$
-          usbguard-selinux github:USBGuard/usbguard-selinux/ https://github.com/USBGuard/usbguard-selinux ^v[0-9]+\.[0-9]+\.[0-9]+$
           flatpak github:flatpak/flatpak/ https://github.com/flatpak/flatpak ^[0-9]+\.[0-9]+\.[0-9]+$
           cockpit github:cockpit-project/cockpit/ https://github.com/cockpit-project/cockpit ^[0-9]+(\.[0-9]+)?$
-          tpm2-abrmd github:tpm2-software/tpm2-abrmd/ https://github.com/tpm2-software/tpm2-abrmd ^[0-9]+\.[0-9]+\.[0-9]+$
-          passt git+https://passt.top/passt?ref=refs/tags/ https://passt.top/passt ^[0-9]+_[0-9]+_[0-9]+\.[0-9a-f]+$
           EOF
           # The policies kept in Fedora's packages (dist-git) have no tags: the
-          # newest commit of the rawhide branch.
-          for input in fedora-fail2ban fedora-frr fedora-grafana; do
+          # newest commit of the rawhide branch. usbguard-selinux: the newest
+          # commit of its branch, which Fedora applies to its last tag as patches.
+          for input in usbguard-selinux fedora-fail2ban fedora-frr fedora-grafana; do
             before=$(jq -r ".nodes[\"$input\"].locked.rev" flake.lock)
             nix flake update "$input"
             after=$(jq -r ".nodes[\"$input\"].locked.rev" flake.lock)
