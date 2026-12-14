@@ -57,7 +57,9 @@ walk (the regex up to its first metacharacter), plus their aliases
 customizable types (no -F), like fixfiles -C. A change that can match
 anywhere or below a whole tree such as /home is not walked at boot: it is
 noted in /var/lib/selinux/relabel-pending, and every login says so until
-a full pass (touch /.autorelabel) has caught up.
+a full pass (touch /.autorelabel) has caught up. When setfiles itself
+fails, nothing is recorded and the exit status is 1 (a live switch fails;
+the next switch or boot tries again).
 """
 
 import argparse
@@ -949,6 +951,10 @@ def since(args, walks, binds, cpus):
     if went_through:
         record(args, binds)
     label_state(args)
+    if not went_through:
+        # a live switch fails on it; at boot it is only logged
+        print("setfiles failed: nothing recorded, the next switch or boot tries again")
+        return 1
     print(f"relabelled what changed in {time.time() - t0:.0f} s")
     return 0
 

@@ -2851,36 +2851,64 @@ in
                   # namespace like the Nix daemon does.
                   # Everything else only with the new policy loaded: booleans, labels
                   # and the mode set against the old one would be wrong, and the
-                  # switch would still report success. A failed snippet fails the
-                  # switch (nixos-rebuild, nh: no boot entry for it either), the
-                  # other snippets still run.
+                  # switch would still report success. A step that fails leaves
+                  # booleans or labels other than the generation declares: it is
+                  # reported, the steps after it still run (the mode is still set,
+                  # the rest is still labelled), and the snippet fails at the end, so
+                  # that switch-to-configuration exits non-zero. (With `switch` the
+                  # boot entry is written before activation, so it stays.)
+                  _selinux_failed=
                   if ${pkgs.policycoreutils}/bin/load_policy; then
                     # A reload keeps the running boolean values; make them what this
                     # generation declares.
-                    ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || echo "SELinux: setting the booleans failed" >&2
+                    ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || {
+                      echo "SELinux: setting the booleans failed" >&2
+                      _selinux_failed=1
+                    }
                     # With the /etc overlay, activation has mounted the new image, whose
                     # entries have their labels already: this labels the upper
                     # directory's files, through the overlay (which keeps their labels
                     # in memory), and copies nothing up.
-                    ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || echo "SELinux: relabelling /etc failed" >&2
-                    # what a change of the file contexts touches (tools/relabel.py --since)
-                    $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || echo "SELinux: relabelling what the new file contexts change failed" >&2
-                    # a home directory activation has just created (not its contents)
+                    ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || {
+                      echo "SELinux: relabelling /etc failed" >&2
+                      _selinux_failed=1
+                    }
+                    # What a change of the file contexts touches (tools/relabel.py
+                    # --since). Fails if setfiles itself failed (the next switch or
+                    # boot tries again). Lenient by design (notes/02-design.md 3.4):
+                    # single files that refuse their label (listed in
+                    # /var/lib/selinux/relabel-failures), and changes too broad to
+                    # walk on a switch (relabel-pending, a notice at every login).
+                    $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || {
+                      echo "SELinux: relabelling what the new file contexts change failed" >&2
+                      _selinux_failed=1
+                    }
+                    # a home directory activation has just created (not its contents;
+                    # one that does not exist is no failure)
                     ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
                     ${lib.optionalString labelStore ''
-                      ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                      ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || {
+                        echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                        _selinux_failed=1
+                      }
                     ''}
                     # The mode this generation declares, once its labels are in place
                     # (at boot the kernel reads it from /etc/selinux/config).
-                    echo ${
-                      if cfg.mode == "enforcing" then "1" else "0"
-                    } > /sys/fs/selinux/enforce || echo "SELinux: setting the mode failed" >&2
+                    echo ${if cfg.mode == "enforcing" then "1" else "0"} > /sys/fs/selinux/enforce || {
+                      echo "SELinux: setting the mode failed" >&2
+                      _selinux_failed=1
+                    }
                   else
                     echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
                     # What activation has just written to /etc carries the label it
                     # inherited (a symlink below /etc/selinux: selinux_config_t,
                     # which programs may not read as a link): label it anyway.
                     ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || true
+                    _selinux_failed=1
+                  fi
+                  # (a plain failing command: activation's ERR trap marks the snippet
+                  # failed; a condition would not)
+                  if [ -n "$_selinux_failed" ]; then
                     false
                   fi
                 fi

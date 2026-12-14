@@ -1027,6 +1027,34 @@ def checks():
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
+    with subtest("a switch whose store labelling fails does the rest, and fails"):
+        # the permissive generation's labeller refuses: the switch must still
+        # set the mode, say what failed, and exit non-zero
+        perm = "/run/current-system/specialisation/permissive"
+        al = machine.succeed(f"readlink -f {perm}/selinux/apply-labels").strip()
+        machine.succeed(f"mount --bind /run/current-system/sw/bin/false {al}")
+        try:
+            launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+            machine.fail(f"{rebuild} {launcher}{perm}/bin/switch-to-configuration test")
+            log = machine.succeed(
+                "journalctl -o cat -u nixos-rebuild-switch-to-configuration | tail -50"
+            )
+            assert "labelling the new closure failed" in log, log
+            assert machine.succeed("getenforce").strip() == "Permissive"
+        finally:
+            machine.succeed(f"umount {al}")
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        # for the record: what a pass over the store costs, without and with
+        # --deep (whether a --deep pass after every boot would be cheap)
+        for i, deep in enumerate(("", " --deep")):
+            unit = f"selinux-relabel-measure-{i}"
+            machine.succeed(
+                f"systemd-run --wait --collect --unit={unit}"
+                f" /run/current-system/sw/bin/selinux-relabel-store /run/current-system{deep}"
+            )
+            print(machine.succeed(f"journalctl -o cat -u {unit} | grep selinux-apply-labels"))
+
     with subtest("a change of the file contexts relabels what it touches, on a switch"):
         # As if the last pass had applied an older policy with a spec of its
         # own for /srv/fc-probe: the switch walks that directory (customizable
