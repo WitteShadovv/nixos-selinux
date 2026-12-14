@@ -177,6 +177,7 @@
           # With checks.domains = "warn" the same system builds, and its activation
           # prints the report it links (once a loop: the report depends on the
           # labels, which depend on what the activation script refers to).
+          # It lists what runs unconfined anyway (libvirt-guests) in domains/unconfined.
           domain-check =
             let
               strict = (minimal system).extendModules {
@@ -198,6 +199,8 @@
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
               grep -q 'selinux/domains/problems' ${warned}/activate
+              # what runs unconfined anyway, as information
+              grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
             '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t
