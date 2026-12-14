@@ -2556,7 +2556,16 @@ in
                 ''}
 
                 full=0
-                if [ ! -e $state/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
+                # `autorelabel` on the kernel command line asks for it for one
+                # boot, as on Fedora (selinux-autorelabel-generator)
+                read -r cmdline < /proc/cmdline
+                case " $cmdline " in
+                  *" autorelabel "* | *" autorelabel="*)
+                    echo "autorelabel on the kernel command line"
+                    full=1
+                    ;;
+                esac
+                if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
                   full=1
                 elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ]; then
                   # A boot without SELinux since the last one with it leaves files

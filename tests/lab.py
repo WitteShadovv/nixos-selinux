@@ -1103,6 +1103,23 @@ def checks():
         assert not unexpected, explain(unexpected)
         print(log)
 
+    with subtest("autorelabel on the kernel command line relabels everything, for that boot"):
+        # as Fedora's selinux-autorelabel-generator takes it
+        machine.shutdown()
+        os.environ["QEMU_KERNEL_PARAMS"] = "autorelabel"
+        try:
+            boot()
+        finally:
+            del os.environ["QEMU_KERNEL_PARAMS"]
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        relabel_log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "autorelabel on the kernel command line" in relabel_log, relabel_log
+        assert "relabelling all file systems" in relabel_log, relabel_log
+        machine.shutdown()
+        boot()
+        relabel_log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "relabelling all file systems" not in relabel_log, relabel_log
+
     with subtest("a boot without SELinux is noticed even without the module's marker"):
         # As if a generation from before SELinux was turned on were booted: no
         # SELinux, and none of the module's units (the marker unit masked).
