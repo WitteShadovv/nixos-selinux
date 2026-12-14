@@ -452,6 +452,8 @@
           # podman, docker and libvirt: containers and guests in container_t and
           # svirt_t, each with categories of its own
           containers = tests.mkContainers "containers";
+          # Fedora's per-package policy modules, their services at work
+          package-modules = tests.mkPackageModules "package-modules";
           # and Xfce on X11 with LightDM
           desktop-xfce = tests.mkXfce "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel
