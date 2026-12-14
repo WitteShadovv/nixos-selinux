@@ -2092,3 +2092,58 @@ each entry with its reason) and fails on anything else; Home Manager's activatio
 cause none at all. CI runs six of them, on both nixpkgs, for every pull request and for
 the weekly policy update; the others, `desktop-staff` (§38) among them, wait for a
 change of the workflow.
+
+## 40. Closing gaps to other distributions (2026-12-14)
+
+The owner asked for a comparison with how other distributions integrate SELinux, and for
+the gaps that are simple and self-contained to be closed. A research agent compared the
+module with Fedora/RHEL (policycoreutils, semanage, fixfiles, setroubleshoot, the RHEL
+system role), openSUSE (Tumbleweed, the Micro family), bootc/ostree, Android, Debian
+(selinux-basics), Gentoo, SENix and Guix; what follows was checked against the code, the
+built policy and the VM before it was relied on.
+
+**Done** (each one what a Fedora tool records, declared; no policy of the module's own):
+
+- *Port labels* (`security.selinux.ports`, `semanage port -a/-m`): written to
+  `ports.local`, which libsemanage puts ahead of the policy's own port labels (it
+  prepends them to the list the kernel searches front to back), so an entry for a port
+  the policy labels already takes its place. Flake check `policy-options` reads the
+  order from the policy (seinfo sorts its output and cannot show it): 8080 is the
+  entry's `http_port_t`, not the policy's `http_cache_port_t`.
+- *Permissive domains* (`security.selinux.permissiveDomains`, `semanage permissive
+  -a`): a module `permissive_<type>` holding `(typepermissive <type>)`, as semanage
+  installs it. Listing a domain Fedora makes permissive already links (`virtqemud_t`).
+- *`autorelabel` on the kernel command line*, as Fedora's
+  selinux-autorelabel-generator takes it: a full pass for that boot.
+- *`pam_selinux` for run0*, as systemd's own PAM file for it has it (nixpkgs defines
+  the service when polkit is on). For other PAM services that start sessions (cockpit,
+  xrdp, lemurs in nixpkgs) the build warns while a login is confined, and
+  `security.selinux.pamServices` adds `pam_selinux` to the ones named. Fedora's
+  cockpit and login stacks have it; GDM's here take it from `login`. The desktop
+  tests start a command as run0 does (`PAMName=systemd-run0`) and find it in
+  `unconfined_u:unconfined_r:unconfined_t`, root's login context. Not run0 itself:
+  `run0 --pipe` hands its stdio to PID 1, and from the test's shell (`initrc_t`)
+  that fails ("Connection reset by peer": `init_t` may not write to `initrc_t`'s
+  pipes or `initrc_tmp_t` files, three AVCs), whatever the PAM service holds.
+- *`selinux-audit` names programs left in `kernel_t`*, which Debian's
+  check-selinux-installation looks for: started before the policy was loaded, never
+  left the kernel's domain. The enforcing test has none.
+- *`/etc/sestatus.conf`*, so that `sestatus -v` shows the contexts of a few files as
+  on Fedora (`/bin/sh`: the link's `bin_t`, and the store file's `shell_exec_t`);
+  without it, it says `Unable to open /etc/sestatus.conf`. No `[process]` section:
+  sestatus finds a process by the exact path of its program, here a store path, and
+  prints names longer than 32 columns straight into their context.
+- *A neverallow check* (flake check `neverallow`): the policy linked again with
+  `expand-check = 1`. Fedora's policy as built breaks 13 of base's neverallow rules,
+  all through allow rules of container-selinux's module; the module's own policy
+  breaks none. With an `allow httpd_t memory_device_t:chr_file read;` in `extraRules`
+  the check fails and names the module's line.
+- *README*: what each Fedora command that changes the policy is here, and that
+  libvirt's guests are not separated by sVirt (nixpkgs builds libvirt without
+  libselinux: no `secdriver_selinux`).
+
+**Not done**, and why: design section 10. Two that were meant to be: audit2allow and
+audit2why, because nixpkgs' `selinux-python` does not build on unstable (libselinux's
+Python bindings fail with Python 3.14: `PyString_FromString` in the SWIG wrapper); and
+a full relabel that keeps customizable types as Fedora's does, a change of behaviour left
+to the owner.

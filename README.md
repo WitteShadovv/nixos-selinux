@@ -195,7 +195,8 @@ Known gaps: tomcat, which Fedora confines, runs unconfined here, on purpose: Nix
 starts it and lays out its files differently, and mapping that would need upkeep (the
 build-time check names it); confined users who may use Nix can undo much
 of their confinement (`nixForConfinedLogins = false` takes Nix away from them);
-desktops other than GNOME and Plasma are untested. Details:
+libvirt's guests are not kept apart by SELinux (sVirt), since nixpkgs builds libvirt
+without its SELinux driver; desktops other than GNOME and Plasma are untested. Details:
 `notes/02-design.md` §6 and §8.
 
 ### Confining your own login
@@ -309,13 +310,30 @@ type the policy does not have, it says it could not check. Denials the policy's
 = true` shows them.
 
 `/etc/selinux` is part of the system generation and read-only, so the usual tools that
-change the installed policy do not work here: `setsebool -P`, `semanage` and
-`audit2allow -M` + `semodule -i`. Their NixOS equivalents: `security.selinux.booleans`,
-`security.selinux.logins`, `security.selinux.policy.extraRules` (policy text, e.g. from
-`audit2allow`; keep it to what you understand) and `security.selinux.policy.extraModules`.
+change the installed policy do not work here. What they record is declared instead, under
+`security.selinux`:
 
-For a lasting workaround set `security.selinux.mode = "permissive"`: everything keeps
-working, and every denial is still logged. Please report what you see with the
+| On Fedora | Here |
+|---|---|
+| `setsebool -P httpd_can_network_connect 1` | `booleans.httpd_can_network_connect = true;` |
+| `semanage login -a -s staff_u alice` | `logins.alice = "staff_u";` |
+| `semanage port -a -t ssh_port_t -p tcp 2222` | `ports = [ { port = 2222; type = "ssh_port_t"; } ];` |
+| `semanage permissive -a httpd_t` | `permissiveDomains = [ "httpd_t" ];` |
+| `semanage fcontext -a -e /var/www /srv/www` | `pathAliases."/srv/www" = "/var/www";` |
+| `semanage fcontext -a -t <type> '<path>'` | `policy.extraFileContexts` (`<path> gen_context(system_u:object_r:<type>,s0)`) |
+| `semodule -i local.pp` | `policy.extraModules = [ ./local.pp ];`, or the rules in `policy.extraRules` |
+| `semodule -DB` | `policy.disableDontaudit = true;` |
+| `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
+
+`extraRules` takes policy text as `audit2allow` prints it (not installed here: nixpkgs'
+`selinux-python` does not build at the moment); keep it to what you understand. Looking
+works as usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`,
+`sestatus -v`, `restorecon -n -v <path>`.
+
+For a lasting workaround make the domain that is refused permissive
+(`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
+(`security.selinux.mode = "permissive"`): everything keeps working, and every denial is
+still logged. Please report what you see with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
 template: the `ausearch` output is usually all it takes to tell a wrong label in this
 module from a known gap.
