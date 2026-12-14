@@ -2558,7 +2558,8 @@ What else had to change to use them here:
   "Allow httpd to can network connect db". Fedora's `make conf` already writes
   `doc/policy.xml` in the policy build; the modules derivation now installs it as Fedora
   does, a small package puts it in the system profile (`pathsToLink` `/share/selinux`),
-  and the two default paths in sepolicy point there.
+  and the paths in sepolicy that name it point there (three files: the booleans, `manpage`,
+  `interface`).
 - *The module store*: libsemanage reads the store below `/var/lib/selinux/<type>`, which
   did not exist (the build's store is in the policy's output). And it opens its lock
   files read-write even to read (`semanage_get_lock`: "Could not open direct read lock
@@ -2575,7 +2576,8 @@ What else had to change to use them here:
   file contexts say (`semanage_read_lock_t`). tmpfiles creates both, as Fedora's package
   ships them, so they are labelled when created.
 - *semanage's writes*: a guard ahead of nixpkgs' wrapper refuses `-a`, `-d`, `-m`, `-D`,
-  `-e`, `--enable`, `--disable`, `import` and `dontaudit` and names the options to set
+  `-e`, `--enable`, `--disable`, `--remove` (and `-r` after `module`, `--range` elsewhere),
+  `import` and `dontaudit` and names the options to set
   (libsemanage would fail anyway, with a message about the store).
 
 One trap found on the way: on the builder (a non-NixOS host, its store writable by root)
@@ -2590,13 +2592,34 @@ prints `allow user_t etc_t:file append;`, `audit2allow -M` makes the module,
 `httpd_can_network_connect_db` for nginx's; `semanage boolean -l` lists the boolean off
 with the policy's description, `semanage port -l -C` the declared 2222, `semanage
 permissive -l` the declared `tftpd_t`, `semanage fcontext -l` `/etc/shadow`; `sepolicy
-booleans -b` describes it; `semanage boolean -m --on ...` fails and names
-`security.selinux.booleans`. `semodule -l` and `chcat -L`
-work too (printed only). The subtest takes 40 s under TCG; no new denial (the test's
-own check of the audit log after it). The whole enforcing test passes with it, the
-second boot finding nothing to relabel. audit2why's advice is Fedora's (`setsebool -P`);
+booleans -b` describes it; `semanage boolean -m --on ...` and `semanage module --remove`
+fail and name `security.selinux.booleans`; `semodule -l` lists `apache`, `chcat -L` the
+translations of `setrans.conf`. `sepolicy manpage -d httpd_t` writes `httpd_selinux.8`
+with the domain's booleans (60 s under TCG). `sepolgen --init` writes the `.te` and `.fc`
+of a skeleton module (it wants `nm` from binutils for the library calls the program
+makes, which is not installed, and goes on without). As the README runs them, a confined
+administrator through sudo (carol: `sysadm_t`, and `semanage_t` from there) gets the
+same from `semanage boolean -l`, `audit2allow -a`, `audit2why -a` and `semodule -l`, with
+no denial logged meanwhile (the first try found nothing: ausearch reads its standard input
+when that is a pipe, and the test gave sudo the password through one, as Fedora would
+too; the test now gives audit2allow and audit2why `/dev/null`). The impermanence test
+(where `/var/lib/selinux` is bind mounted from `/persist`) now checks on its second boot
+that everything in `/var/lib/selinux`, the lock files and the `active` link included,
+has the label the file contexts give it. audit2why's advice is Fedora's (`setsebool -P`);
 here that is `security.selinux.booleans` (README).
 
-Not done: `audit2allow -R` (reference policy interfaces) needs the policy's development
-headers and `sepolgen-ifgen`'s index; the man pages Fedora generates for every domain
-(`sepolicy manpage -a`, `httpd_selinux(8)`) are not built.
+The whole enforcing test passes on the flake's nixos-unstable and on nixos-26.11 (the
+builder's `NIXPKGS=26.11`, as CI overrides it).
+
+Not done:
+
+- `audit2allow -R` (reference policy interfaces), and `sepolicy generate`'s use of the
+  interfaces, need `sepolgen-ifgen`'s index (`/var/lib/sepolgen/interface_info`). The
+  headers it is made from are installed in the policy's output
+  (`usr/share/selinux/targeted/include`, from `make install-headers`). Building the index
+  there and pointing `sepolgen/defaults.py` at it looks cheap: one `sepolgen-ifgen` run
+  and one more substitution. Left for a decision.
+- Building a module from what `sepolgen` writes: its script runs Fedora's
+  `/usr/share/selinux/devel/Makefile`, not installed here.
+- The man pages Fedora generates for every domain (`sepolicy manpage -a`) are not built;
+  `sepolicy manpage -d <domain>` makes one when asked.

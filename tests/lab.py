@@ -1248,9 +1248,40 @@ def checks():
         # what would change the store says what to declare instead
         out = machine.fail("semanage boolean -m --on httpd_can_network_connect_db 2>&1")
         assert "security.selinux.booleans" in out, out
-        # for the record
-        print(machine.succeed("semodule -l 2>&1 | head -5 || true"))
-        print(machine.succeed("chcat -L 2>&1 | head -5 || true"))
+        out = machine.fail("semanage module --remove apache 2>&1")
+        assert "security.selinux.booleans" in out, out
+        out = machine.succeed("semodule -l")
+        assert re.search(r"^apache$", out, re.M), out[:2000]
+        out = machine.succeed("chcat -L")
+        assert re.search(r"^s0-s0:c0\.c1023\s+SystemLow-SystemHigh$", out, re.M), out
+        # a domain's man page, made on demand (Fedora ships them made)
+        machine.succeed("sepolicy manpage -d httpd_t -p /tmp/man")
+        out = machine.succeed("cat /tmp/man/httpd_selinux.8")
+        assert "httpd_can_network_connect_db" in out, out[:2000]
+        # sepolgen (sepolicy generate) writes a policy skeleton; building it
+        # needs Fedora's devel Makefile, which is not installed (README)
+        true_bin = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
+        out = machine.succeed(
+            f"mkdir /tmp/gen && sepolgen --init -n probe -p /tmp/gen {true_bin} 2>&1"
+        )
+        print(out)
+        machine.succeed("test -s /tmp/gen/probe.te && test -s /tmp/gen/probe.fc")
+        # as the README runs them: a confined administrator through sudo
+        # (sysadm_t, and semanage_t for semanage and semodule)
+        since = audit_offset()
+        sudo = f"{SSH} carol@localhost \"echo carol | sudo -S -p ''"
+        out = machine.succeed(f'{sudo} semanage boolean -l"')
+        assert re.search(r"^httpd_can_network_connect_db +\(off", out, re.M), out[:2000]
+        # ausearch reads a pipe on its standard input instead of the log: sudo's
+        # password comes through one here
+        out = machine.succeed(f"{sudo} sh -c 'audit2allow -a </dev/null'\"")
+        assert "allow user_t etc_t:file" in out, out
+        out = machine.succeed(f"{sudo} sh -c 'audit2why -a </dev/null'\"")
+        assert "Missing type enforcement (TE) allow rule" in out, out
+        out = machine.succeed(f'{sudo} semodule -l"')
+        assert re.search(r"^apache$", out, re.M), out[:2000]
+        unexpected = denials(**KNOWN, since=since)
+        assert not unexpected, explain(unexpected)
 
     with subtest("no denials other than the known ones"):
         unexpected = denials(**KNOWN)
@@ -1577,6 +1608,9 @@ def impermanence_checks():
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
         assert label("/var/lib/later/data") == "system_u:object_r:var_lib_t:s0"
+        # what tmpfiles makes there for semanage (lock files, the store link)
+        machine.succeed("test -L /var/lib/selinux/targeted/active")
+        label_audit("/var/lib/selinux")
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
