@@ -768,9 +768,11 @@ with two tiers it does not start.
 are labelled as the shell (3.2), so PID 1 runs them in `initrc_t`, which is unconfined in
 the targeted policy, as Fedora's own init scripts and `ExecStart=/bin/sh` units are. That
 is the price of letting them start the daemon in its domain. Any other domain that runs
-one stays in its own domain, as when it runs bash: a confined daemon cannot use them to
-reach `initrc_t` (log §44). It also means a unit script that pipes into a program
-whose domain only talks to specific callers can be refused: the postfix denials of log
+one goes where it would go by running bash. For `NetworkManager_t` and the other
+confined domains that may run init scripts into `initrc_t`, that is their own domain
+(none has a transition on `shell_exec_t`), so they cannot use them to reach `initrc_t`
+(log §44). It also means a unit script that pipes into a program whose domain only
+talks to specific callers can be refused: the postfix denials of log
 §21 (`postdrop_t`/`postqueue_t` on a pipe from `initrc_t`) came from the test's shell,
 but a NixOS service script piping into `sendmail` would hit the same. The scripts of
 units that run as a login user are the exception: that login's domain, or
