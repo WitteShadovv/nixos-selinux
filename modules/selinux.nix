@@ -2419,6 +2419,19 @@ in
             '';
             "selinux/${cfg.type}".source = policyRoot;
             "selinux/semanage.conf".source = policy.semanageConf;
+            # What `sestatus -v` shows besides the process contexts, as
+            # Fedora's policycoreutils has it: the contexts of a few files (of a
+            # link, and of the store file it leads to). Names longer than its
+            # 32 columns run into their context, so no store paths and no
+            # [process] section (whose entries could only be store paths).
+            "sestatus.conf".text = ''
+              [files]
+              /etc/passwd
+              /etc/shadow
+              /bin/sh
+              /run/current-system/sw/bin/bash
+              /run/current-system/sw/bin/sudo
+            '';
           };
 
           system.systemBuilderCommands = ''
