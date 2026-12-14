@@ -395,6 +395,13 @@ rec {
             enable = true;
             managementPlugin.enable = true;
           };
+          # MariaDB in mysqld_t: its policy is not in selinux-policy but in
+          # mysql-selinux (policy.packageModules), its program found by one
+          # equivalence (modules/selinux.nix). tests/lab.py: checks.
+          mysql = {
+            enable = true;
+            package = pkgs.mariadb;
+          };
         };
         environment.systemPackages = [
           # an AMQP client for the round trip through rabbitmq
