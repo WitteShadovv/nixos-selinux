@@ -2228,13 +2228,17 @@ A comparison with Fedora found that the unit scripts (`script =`, `preStart`, ..
 labelled as init scripts (`initrc_exec_t`) since §13, were a way out of confined
 domains. Queried on the linked policy (`sesearch`, `seinfo`):
 
-- Confined domains with `type_transition <domain> initrc_exec_t:process initrc_t`,
-  `execute` on `initrc_exec_t` and `transition` to `initrc_t` (not in
-  `unconfined_domain_type`): `NetworkManager_t`, `system_dbusd_t`, `logrotate_t`,
-  `apmd_t`, `glusterd_t`, `ricci_modcluster_t`, `ricci_modservice_t`, and the
-  administrator's `sysadm_t`. `dhcpc_t`, `pppd_t`, `systemd_timedated_t` and others
-  may transition but have no such rule and no `setexec`; only `sysadm_t`, `dbadm_t`,
-  `logadm_t`, `run_init_t` and PID 1 have `setexec` as well.
+- 25 domains outside `unconfined_domain_type` may transition to `initrc_t`. All but
+  `run_init_t` have an automatic transition into it (`type_transition`, with `execute`
+  on the file and `initrc_t` allowed to enter through it) on some init script type:
+  `NetworkManager_t`, `system_dbusd_t`, `logrotate_t`, `apmd_t`, `glusterd_t`,
+  `ricci_modcluster_t`, `ricci_modservice_t` and the administrator's `sysadm_t` on
+  `initrc_exec_t` and on all 184 `<service>_initrc_exec_t` types; the others on a few
+  service types each (`dhcpc_t` on `chronyd_`, `nscd_`, `ntpd_` and
+  `ypbind_initrc_exec_t`, `pppd_t` on `pppd_initrc_exec_t`, `virt_qemu_ga_t` on
+  `crond_initrc_exec_t`, ...). Among them only `sysadm_t`, `dbadm_t`, `logadm_t`,
+  `run_init_t` and PID 1 have `setexec`. (`crond_t`, `virtd_t`, `kmod_t`, `rpm_t` and
+  others are in `unconfined_domain_type`, and may do all of this anyway.)
 - `initrc_t` is unconfined. A unit script is bash: it sources `BASH_ENV` and finds its
   programs on the caller's `PATH` (NixOS puts the unit's in `Environment=`).
 - On Fedora, `initrc_exec_t` is on `/etc/rc.d/init.d/*` (nearly empty now),
@@ -2261,6 +2265,12 @@ Options:
   without redefining them.
 - *A constraint: only PID 1 and unconfined domains may enter `initrc_t`*: a new policy
   rule that takes away transitions Fedora grants.
+- *Make the scripts ignore the caller's environment* (reset `PATH`, `unset BASH_ENV` at
+  the top, `#!bash -p`): bash reads `BASH_ENV` and imports exported functions
+  (`BASH_FUNC_*`) before the script's first line, and with `-p` the script still
+  inherits the caller's working directory, file descriptors and limits. And it would
+  mean changing how nixpkgs writes the scripts. The label removes the transition
+  itself, so nothing of the caller's reaches `initrc_t`.
 - *Label the scripts as the shell (`/usr/bin/bash`, `shell_exec_t`)*: the policy has
   `type_transition init_t shell_exec_t:process initrc_t` (a Fedora unit's
   `ExecStart=/bin/sh ...` runs there), so PID 1 still runs them in `initrc_t` and the
@@ -2276,9 +2286,10 @@ bash, in `NetworkManager_t` (exit 43, with `BASH_ENV` and with `PATH`); the prob
 still runs in `initrc_t` from PID 1. The test system's manifest has 4 `initrc_exec_t`
 entries instead of 29: `open_init_pty`, which policycoreutils installs and Fedora labels
 the same, and three SysV scripts of rdma-core (`etc/init.d/{ibacm,iwpmd,srpd}`), which
-the generic path mapping makes init scripts. Both remain ways from `NetworkManager_t`
-and the others into `initrc_t` (`open_init_pty` runs any command it is given), as on a
-Fedora machine with those packages installed.
+the generic rule `<pkg>/etc/x` → `/etc/x` makes init scripts. Both remain ways from
+`NetworkManager_t` and the others into `initrc_t` (`open_init_pty` runs any command it
+is given). Only `open_init_pty` is one on Fedora too: Fedora does not ship rdma-core's
+SysV scripts (its `rdma-core.spec` deletes `%{_initrddir}`).
 
 The whole enforcing test passes with it (`.lab/logs/uscr-after.log`, 2,673 s without
 KVM): daemons in their domains, as the build predicted, and no denials beyond the known
