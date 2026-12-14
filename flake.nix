@@ -39,13 +39,17 @@
     # selinux-policy-targeted)`): security.selinux.policy.packageModules.
     # Unmodified: a release tag of the project where it has one, else the
     # rawhide branch of Fedora's package (dist-git), where the policy lives.
+    # Locked in flake.lock; the weekly policy update moves them.
     # notes/00-research-log.md lists the others and why they are left out.
     mysql-selinux = {
       url = "github:devexp-db/mysql-selinux/1.0.18";
       flake = false;
     };
+    # The branch: Fedora builds v0.0.5 with the two commits made after it
+    # (/usr/bin paths for the daemon, systemd-homed) as patches; until a newer
+    # tag, the branch's head (locked in flake.lock) is what Fedora builds.
     usbguard-selinux = {
-      url = "github:USBGuard/usbguard-selinux/v0.0.5";
+      url = "github:USBGuard/usbguard-selinux/master";
       flake = false;
     };
     flatpak = {
@@ -54,14 +58,6 @@
     };
     cockpit = {
       url = "github:cockpit-project/cockpit/374";
-      flake = false;
-    };
-    passt = {
-      url = "git+https://passt.top/passt?ref=refs/tags/2026_12_04.a39d958&shallow=1";
-      flake = false;
-    };
-    tpm2-abrmd = {
-      url = "github:tpm2-software/tpm2-abrmd/3.1.0";
       flake = false;
     };
     fedora-fail2ban = {
@@ -96,21 +92,7 @@
       module = import ./modules/selinux.nix {
         fedoraPolicySrc = fedora-selinux-policy;
         containerSelinuxSrc = container-selinux;
-        # module name -> the directory with its .te (and .if, .fc)
-        packageModuleSrcs = {
-          mysql = inputs.mysql-selinux;
-          usbguard = inputs.usbguard-selinux;
-          flatpak = "${inputs.flatpak}/selinux";
-          cockpit = "${inputs.cockpit}/selinux";
-          passt = "${inputs.passt}/contrib/selinux";
-          pasta = "${inputs.passt}/contrib/selinux";
-          passt-repair = "${inputs.passt}/contrib/selinux";
-          pesto = "${inputs.passt}/contrib/selinux";
-          tabrmd = "${inputs.tpm2-abrmd}/selinux";
-          fail2ban = inputs.fedora-fail2ban;
-          frr = inputs.fedora-frr;
-          grafana = inputs.fedora-grafana;
-        };
+        packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
       };
 
       # A minimal system with SELinux, to build the policy and to check that the
