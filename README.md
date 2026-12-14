@@ -343,7 +343,8 @@ reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
 and `--json` prints the same as JSON. It makes no guesses: a path it cannot find or a
 type the policy does not have, it says it could not check. Denials the policy's
 `dontaudit` rules hide are not logged at all; `security.selinux.policy.disableDontaudit
-= true` shows them.
+= true` shows them. The enforcing tests switch to such a policy and check that what it
+logs is only denials reviewed as harmless (notes, log §48).
 
 `/etc/selinux` is part of the system generation and read-only, so the usual tools that
 change the installed policy do not work here. What they record is declared instead, under

@@ -135,7 +135,15 @@ def label_audit(paths):
 def audit_offset():
     """Where the audit log ends now (it survives reboots, and denials() reads
     all of it): denials(since=...) then reads only what came after."""
+    audit_not_rotated()
     return int(machine.succeed("stat -c %s /var/log/audit/audit.log").strip())
+
+
+def audit_not_rotated():
+    """denials() reads one file, and offsets into it (audit_offset, SKIP)
+    hold only while auditd has not rotated it (max_log_file, 8 MB by
+    default; the test writes about 2 MB)."""
+    machine.fail("test -e /var/log/audit/audit.log.1")
 
 
 def vm_python():
@@ -236,39 +244,115 @@ def relabel_failures():
     assert out.strip() == "", out[:2000]
 
 
-def denials(exclude, exclude_pairs=(), since=0):
+# The fields of an AVC record: `key=value`, the value quoted, or (the raw log)
+# hex-encoded when it holds a space or other unusual bytes. A D-Bus denial
+# (USER_AVC) has the same fields inside msg='...'.
+AVC = re.compile(r"avc:  denied  \{ ([^}]*)\} for (.*)")
+AVC_FIELD = re.compile(r"(\w+)=(\"[^\"]*\"|[^ '\x1d]+)")
+HEX = re.compile(r"(?:[0-9A-F]{2})+")
+
+
+def parse_avc(line):
+    """An AVC line as a dict: the permissions asked for (a set), the types of
+    the source and target contexts, the class, and the record's other fields
+    (comm, name, path, exe, ...), unquoted and decoded. None for other lines."""
+    m = AVC.search(line)
+    if not m:
+        return None
+    fields = {}
+    # auditd appends its enriched fields (UID="root", ...) after a 0x1d byte
+    for key, value in AVC_FIELD.findall(m.group(2).split("\x1d")[0]):
+        if value.startswith('"'):
+            value = value[1:-1]
+        elif key in ("comm", "name", "path", "exe") and HEX.fullmatch(value):
+            value = bytes.fromhex(value).decode(errors="replace")
+        fields.setdefault(key, value)
+
+    def type_of(key):
+        parts = fields.get(key, "").split(":")
+        return parts[2] if len(parts) > 2 else "?"
+
+    return dict(
+        perms=frozenset(m.group(1).split()),
+        source=type_of("scontext"),
+        target=type_of("tcontext"),
+        tclass=fields.get("tclass", "?"),
+        fields=fields,
+    )
+
+
+ANY = None
+
+
+def expect(source, target, tclass, perms, **fields):
+    """An expected denial: exactly this source type, target type and class,
+    some of these permissions (a space-separated list) and nothing else, and
+    each of `fields` (comm=, name=, ...) exactly as given. A source or target
+    of ANY matches every type: only where that type cannot be known (the
+    transition checks in HIDDEN, a probe of a reused process ID)."""
+    return dict(
+        source=source, target=target, tclass=tclass, perms=frozenset(perms.split()), fields=fields
+    )
+
+
+def expected_by(avc, entries):
+    """The first of `entries` that `avc` (parse_avc) matches, or None."""
+    for e in entries:
+        if (
+            e["source"] in (ANY, avc["source"])
+            and e["target"] in (ANY, avc["target"])
+            and avc["tclass"] == e["tclass"]
+            and avc["perms"] <= e["perms"]
+            and all(avc["fields"].get(k) == v for k, v in e["fields"].items())
+        ):
+            return e
+    return None
+
+
+# Stretches of the audit log (byte offsets) that denials() does not read: the
+# time the system ran with the policy linked without dontaudit rules, whose
+# denials the subtest that switched to it has checked against a list of its own.
+SKIP = []
+
+
+def denials(exclude, expected=(), since=0):
     """AVC denials in the audit log whose source type is not in `exclude` and
-    that do not match an entry (source type, target type, name[, permission])
-    of `exclude_pairs`: a denial the test provokes on purpose, recognised by
-    the name of the file it provokes it with, or one upstream's policy makes
-    on purpose, recognised by the program and the permission. With `since`,
-    only those logged after that byte offset (audit_offset)."""
+    that match no entry of `expected` (expect()): a denial the test provokes
+    on purpose, or one upstream's policy makes on purpose. With `since`, only
+    those logged after that byte offset (audit_offset)."""
+    audit_not_rotated()
     out = machine.succeed(
-        f"tail -c +{since + 1} /var/log/audit/audit.log | grep -a 'avc:  denied' || true"
+        f"tail -c +{since + 1} /var/log/audit/audit.log | grep -ab 'avc:  denied' || true"
     )
     found = []
     # split on newlines only: auditd appends its enriched fields after a 0x1d
     # byte, which str.splitlines() would treat as a line break
-    for line in out.split("\n"):
-        if "avc:  denied" not in line:
+    for entry in out.split("\n"):
+        offset, _, line = entry.partition(":")
+        avc = parse_avc(line)
+        if avc is None:
             continue
-        m = re.search(r"scontext=([^ ']+)", line)
-        parts = m.group(1).split(":") if m else []
-        source = parts[2] if len(parts) > 2 else "?"
-        m = re.search(r"tcontext=([^ ']+)", line)
-        parts = m.group(1).split(":") if m else []
-        target = parts[2] if len(parts) > 2 else "?"
-        asked = line.split("}")[0]
-        provoked = any(
-            source == s
-            and target == t
-            and (f'name="{n}"' in line or f'comm="{n}"' in line or f"/{n}" in line)
-            and all(f" {p} " in asked for p in perms)
-            for s, t, n, *perms in exclude_pairs
-        )
-        if source not in exclude and not provoked:
+        at = since + int(offset)
+        if any(start <= at < end for start, end in SKIP):
+            continue
+        if avc["source"] not in exclude and expected_by(avc, expected) is None:
             found.append(line)
     return found
+
+
+def summary(lines):
+    """Denials, one line per distinct kind: what the allowlists are made of."""
+    kinds = set()
+    for line in lines:
+        avc = parse_avc(line)
+        if avc:
+            f = avc["fields"]
+            extra = " ".join(f"{k}={f[k]}" for k in ("comm", "name") if k in f)
+            kinds.add(
+                f"{avc['source']} {avc['target']}:{avc['tclass']}"
+                f" {{ {' '.join(sorted(avc['perms']))} }} {extra}"
+            )
+    return "\n".join(sorted(kinds))
 
 
 def explain(lines):
@@ -285,58 +369,146 @@ def explain(lines):
     return "\n".join(out)
 
 
-# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Everything
-# else is excluded only for the files the test provokes denials with: bob
-# writing to the probe file, bob messaging systemd-importd, and (two tiers)
-# PostgreSQL and PID 1 refusing to run the program a user built, and PID 1
-# refusing to start the
-# switch-to-configuration of a generation never activated (the switch subtest
-# asserts that refusal; the process is named "(switch-to-con)" at that point).
-# Any other denial of these domains fails the test.
+# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Every
+# other expected denial is one entry of `expected`, matched on its fields
+# exactly (expect()): source and target type, class, permissions, and the
+# file or process name where the type pair alone would say too little. Any
+# other denial fails the test.
 PROBE = "selinux-lab-probe"
 USER_TOOL = "whoami-selinux"
 KNOWN = dict(
     exclude=["dhcpc_hook_t"],
-    exclude_pairs=[
-        ("user_t", "etc_t", PROBE),
-        ("postgresql_t", "nix_store_t", USER_TOOL),
-        ("init_t", "nix_store_t", USER_TOOL),
-        ("init_t", "nix_store_t", "(switch-to-con)"),
-        # bob's D-Bus message the D-Bus subtest provokes (the bus reports it
-        # without the destination's name)
-        ("user_t", "systemd_importd_t", "dbus-broker"),
-        # the build that tries to label its own output (creation context,
-        # setxattrat); the process is the builder, python3
-        ("nix_daemon_t", "nix_daemon_t", "python3"),
-        ("nix_daemon_t", "sshd_exec_t", "by-setxattrat"),
+    expected=[
+        # bob appending to the world-writable probe file of a system type
+        # (the confined-user subtest)
+        expect("user_t", "etc_t", "file", "append", name=PROBE),
+        # Two tiers: PostgreSQL (COPY ... FROM PROGRAM) and PID 1 (systemd-run)
+        # refusing to run the program a user built (nix_store_t), and PID 1
+        # refusing to start the switch-to-configuration of a generation never
+        # activated (the switch subtest asserts that refusal; the process is
+        # named "(switch-to-con)" at that point)
+        expect("postgresql_t", "nix_store_t", "file", "execute", name=USER_TOOL),
+        expect("init_t", "nix_store_t", "file", "execute", name=USER_TOOL),
+        expect("init_t", "nix_store_t", "file", "execute", comm="(switch-to-con)"),
+        # bob's D-Bus message to systemd-importd (the D-Bus subtest)
+        expect("user_t", "systemd_importd_t", "dbus", "send_msg"),
+        # the build that tries to label its own output: the creation context
+        # (/proc/self/attr/fscreate) and setxattrat; the builder is python3
+        expect("nix_daemon_t", "nix_daemon_t", "process", "setfscreate", comm="python3"),
+        expect("nix_daemon_t", "sshd_exec_t", "file", "relabelto", name="by-setxattrat"),
         # Erlang's JIT (asmjit) asks once, at start, for a writable and
         # executable page to learn whether it may have one. Fedora's rabbitmq_t
         # may not (no execmem); the JIT then maps its code twice through shared
         # memory, rabbitmq_tmpfs_t, which the policy provides for. Fedora logs
         # the same denial.
-        ("rabbitmq_t", "rabbitmq_t", "beam.smp", "execmem"),
+        expect("rabbitmq_t", "rabbitmq_t", "process", "execmem", comm="beam.smp"),
         # nixpkgs builds MariaDB with liburing, Fedora with libaio only: at
         # start it asks for an io_uring, which mysql-selinux does not grant,
         # and falls back to libaio, as Fedora's build uses all along. The
         # program is mariadbd, named mysqld when started through that link.
-        ("mysqld_t", "io_uring_t", "mariadbd", "create"),
-        ("mysqld_t", "io_uring_t", "mysqld", "create"),
+        expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mariadbd"),
+        expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mysqld"),
         # The programs of a GNOME session (GTK applications, GNOME Shell,
         # libcamera's camera manager) open /dev/udmabuf, which the seat's user
         # may open, and work without it. Fedora's policy does not let a
         # confined login (staff_t) use it and logs the refusal (log §38).
-        ("staff_t", "dma_device_t", "udmabuf"),
+        expect("staff_t", "dma_device_t", "chr_file", "read write", name="udmabuf"),
         # After the reboot, ibus in a confined session probes (signal 0) the
-        # process ID it recorded for its daemon before, most likely now another
-        # process's (here sshd's); Fedora's policy refuses staff_t that too,
-        # and ibus starts a daemon of its own
-        ("staff_t", "sshd_t", "ibus-daemon", "signull"),
+        # process ID it recorded for its daemon before, by then another
+        # process's (sshd's in the run that found it), and starts a daemon of
+        # its own. Fedora's policy refuses staff_t that signal to most domains.
+        # The target is whoever holds that PID, so it is left open; the
+        # permission (signull: no signal is delivered) and comm stay exact.
+        expect("staff_t", ANY, "process", "signull", comm=".ibus-daemon-wr"),
         # A confined login's crontab (crontab_t) may not read vixie cron's
         # files (var_t), which keeps it from having a crontab, which vixie
         # cron would run unconfined (the crontab subtest provokes it)
-        ("crontab_t", "var_t", "cron.deny"),
+        expect("crontab_t", "var_t", "file", "read", name="cron.deny"),
     ],
 )
+
+# What the policy linked without dontaudit rules logs on top of KNOWN (the
+# nodontaudit subtest, log §48), reviewed: each is a probe or a check whose
+# refusal changes nothing, as its comment says. Most are what Fedora's rules
+# hide on Fedora too; Nix's /dev/kvm probe and nscd on the test's console are
+# particular to NixOS or to the test.
+HIDDEN = [
+    # The kernel asks these two at every change of domain and, when the
+    # policy does not grant them, resets the resource limits and the pending
+    # signals of the new program. Fedora grants them only where a domain needs
+    # to inherit them and does not log the rest. The one entry for any pair of
+    # types: neither depends on a path or label, NixOS' or Fedora's.
+    expect(ANY, ANY, "process", "rlimitinh siginh"),
+    # The third, noatsecure, is listed pair by pair: refused, the new program
+    # runs with AT_SECURE, and glibc ignores the variables it does not trust
+    # (LD_*, TZDIR, LOCPATH, ...; nixpkgs' glibc reads LOCALE_ARCHIVE with
+    # secure_getenv too), which on NixOS is not obviously harmless. The
+    # dontaudit subtest checks that a login shell entered this way still has
+    # its locale (glibc falls back to /run/current-system/sw/lib/locale,
+    # which is also NixOS' LOCALE_ARCHIVE) and that its programs resolve
+    # time zones (the shell sets TZDIR again from /etc/set-environment).
+    # sshd starting a login shell, and unix_chkpwd checking a password:
+    expect("sshd_t", "unconfined_t", "process", "noatsecure"),
+    expect("sshd_t", "user_t", "process", "noatsecure"),
+    expect("sshd_t", "staff_t", "process", "noatsecure"),
+    expect("sshd_t", "chkpwd_t", "process", "noatsecure"),
+    expect("staff_t", "chkpwd_t", "process", "noatsecure"),
+    # the console: agetty starting login(1), which starts the login shell
+    # (with an environment login(1) has cleared) and unix_chkpwd
+    expect("getty_t", "local_login_t", "process", "noatsecure"),
+    expect("local_login_t", "unconfined_t", "process", "noatsecure"),
+    expect("local_login_t", "chkpwd_t", "process", "noatsecure"),
+    # crontab, a setuid wrapper on NixOS (so AT_SECURE regardless)
+    expect("user_t", "crontab_t", "process", "noatsecure"),
+    expect("staff_t", "crontab_t", "process", "noatsecure"),
+    # sudo (setuid, so AT_SECURE regardless), and what sudo runs: sesh into
+    # sysadm_t, unix_chkpwd back into staff_t; sudo resets the environment
+    # for its command anyway
+    expect("staff_t", "staff_sudo_t", "process", "noatsecure"),
+    expect("staff_sudo_t", "sysadm_t", "process", "noatsecure"),
+    expect("staff_sudo_t", "staff_t", "process", "noatsecure"),
+    # dhcpcd running its hook script (dhcpc_hook_t, permissive upstream);
+    # dhcpcd passes what the script needs in variables glibc keeps
+    expect("dhcpc_t", "dhcpc_hook_t", "process", "noatsecure"),
+    # pam_unix reading /etc/shadow, before it falls back to its helper
+    # unix_chkpwd (chkpwd_t): PID 1 opening a user manager's PAM session, sshd
+    # and login(1) a login's
+    expect("init_t", "shadow_t", "file", "read", name="shadow"),
+    expect("sshd_t", "shadow_t", "file", "read", name="shadow"),
+    expect("local_login_t", "shadow_t", "file", "read", name="shadow"),
+    # unix_chkpwd, started by login(1) on the console, inherits the terminal,
+    # which it does not use (the password comes through a pipe)
+    expect("chkpwd_t", "tty_device_t", "chr_file", "read write", comm="unix_chkpwd"),
+    # agetty asks for CAP_CHECKPOINT_RESTORE, which it does without
+    expect("getty_t", "getty_t", "capability2", "checkpoint_restore", comm="agetty"),
+    # journald and importd ask for memory pressure notifications on their
+    # cgroup; without them they do not trim their caches early
+    expect("syslogd_t", "cgroup_t", "file", "write", name="memory.pressure"),
+    expect("systemd_importd_t", "cgroup_t", "file", "write", name="memory.pressure"),
+    # systemd's programs try SO_RCVBUFFORCE (CAP_NET_ADMIN) for a larger
+    # socket buffer, then the ordinary SO_RCVBUF
+    expect("systemd_tmpfiles_t", "systemd_tmpfiles_t", "capability", "net_admin"),
+    expect("systemd_user_runtimedir_t", "systemd_user_runtimedir_t", "capability", "net_admin"),
+    # a confined login's user manager (carol, staff_t) looks at the programs
+    # of systemd's user units for machined and importd, which it may not run
+    expect("staff_t", "systemd_machined_exec_t", "file", "getattr", comm="systemd"),
+    expect("staff_t", "systemd_importd_exec_t", "file", "getattr", comm="systemd"),
+    # bob's user manager (user_t) looking into /proc/<pid> of a process of
+    # another domain (the unit systemd-run starts, unconfined_service_t). The
+    # target is whatever process runs at that moment: should another domain
+    # show up here, the same reasoning holds and the entry may name it too.
+    expect("user_t", "unconfined_service_t", "dir", "search", comm="systemd"),
+    # Nix's client checks whether it may open /dev/kvm (the "kvm" system
+    # feature); a confined login (bob, nixForConfinedLogins) may not, and
+    # builds through the daemon all the same
+    expect("user_t", "kvm_device_t", "chr_file", "read write", comm="nix-store", name="kvm"),
+    expect("user_t", "kvm_device_t", "chr_file", "read write", comm="nix-build", name="kvm"),
+    # NixOS' activation runs glibc's `nscd --invalidate` (update-users-groups.pl),
+    # which enters nscd_t; the switch the test runs from its serial console
+    # hands it the console as stdin and stdout, which nscd_t may not use and
+    # does not need (the kernel hands it /dev/null in their place)
+    expect("nscd_t", "tty_device_t", "chr_file", "read write", comm="nscd"),
+]
 
 
 # What timers start on a real machine hours after boot, which a test that lasts
@@ -439,6 +611,148 @@ DAEMONS = {
 }
 
 
+def rabbitmq_roundtrip():
+    """rabbitmq_t: a queue declared over the management plugin's HTTP API
+    (durable: rabbitmq 4 refuses transient shared queues), a message into it
+    over AMQP and out over HTTP, and rabbitmqctl over Erlang distribution
+    (with the cookie in rabbitmq's home, as nixpkgs' own test runs it).
+    amqpcat retries a failed connection forever: hence timeout."""
+    machine.wait_for_open_port(15672)
+    api = "curl -fsS -u guest:guest -H 'content-type: application/json'"
+    machine.succeed(
+        f"{api} -X PUT -d '{{\"durable\":true}}' http://127.0.0.1:15672/api/queues/%2F/selinux"
+    )
+    machine.succeed(
+        "echo hello-from-amqp | timeout 60 amqpcat --producer"
+        " --uri=amqp://guest:guest@127.0.0.1 --queue selinux"
+    )
+    machine.wait_until_succeeds(
+        f'{api} -d \'{{"count":1,"ackmode":"ack_requeue_false","encoding":"auto"}}\''
+        " http://127.0.0.1:15672/api/queues/%2F/selinux/get | grep hello-from-amqp",
+        timeout=60,
+    )
+    machine.succeed("su -s /bin/sh rabbitmq -c 'rabbitmqctl status' >&2")
+
+
+def console_login():
+    """alice logs in on tty1 (login(1), local_login_t), into her context, and
+    out again."""
+    # a fresh prompt: boot messages may have scrolled the first one away
+    machine.succeed("systemctl restart getty@tty1")
+    machine.wait_until_tty_matches("1", "login: ")
+    machine.send_chars("alice\n")
+    machine.wait_until_tty_matches("1", "Password: ")
+    machine.send_chars("N3w-Passw0rd-xyz\n")
+    machine.wait_until_succeeds("pgrep -t tty1 -u alice -x bash", timeout=300)
+    shell = machine.succeed("pgrep -t tty1 -u alice -x bash").split()[0]
+    ctx = context_of(shell)
+    assert ctx == "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023", ctx
+    login = machine.succeed("pgrep -t tty1 -x login").split()[0]
+    assert ":local_login_t:" in context_of(login), context_of(login)
+    tty = label("/dev/tty1")
+    assert tty == "unconfined_u:object_r:user_tty_device_t:s0", tty
+    machine.send_chars("exit\n")
+    machine.wait_until_fails("pgrep -t tty1 -u alice -x bash", timeout=120)
+    # Let her user manager finish stopping: a switch started while it is
+    # half gone fails to reload her user units ("user activation failed").
+    machine.wait_until_fails("systemctl is-active --quiet user@1000.service", timeout=120)
+    machine.wait_until_fails("test -e /run/user/1000/bus", timeout=120)
+
+
+def user_file(user, path, text):
+    """A file of `user` in their home directory, with the label it would have
+    had had they written it: a confined login may not read what the test's
+    shell writes to /tmp."""
+    machine.succeed(
+        f"cat > {path} <<'EOS'\n{text}EOS\n"
+        f"chown {user}:users {path} && chmod 644 {path} && restorecon {path}"
+    )
+
+
+def exercise_again():
+    """What the test did after boot, once more (the nodontaudit subtest): each
+    daemon restarted (but the audit daemon and the system bus, which
+    reloads), its service used, logins over ssh with sudo and Nix, builds,
+    a program a user added run by users and PID 1, D-Bus and crontab
+    refusals, a console login, and the units the timers start. Not boot, nor
+    the switches and the administrator's rebuild (which would set the system
+    profile to this specialisation). Asserts only what it needs to go on: the
+    denials are what the caller looks at."""
+    for unit, domain in DAEMONS.items():
+        if unit in ("auditd", "dbus-broker"):
+            continue
+        machine.succeed(f"systemctl restart {unit}")
+        wait_unit_context(unit, domain)
+    machine.succeed("systemctl reload dbus-broker.service")
+    for unit in ("login-script-carol", "login-script-bob", "login-program-carol"):
+        machine.succeed(f"systemctl restart {unit}.service")
+    assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
+    assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1:81/")
+    rabbitmq_roundtrip()
+    machine.wait_for_open_port(22)
+    for user in ("alice", "bob", "carol"):
+        machine.succeed(f"{SSH} {user}@localhost 'id -Z; ls /nix/store >/dev/null; bash -c true'")
+    machine.succeed(f"{SSH} carol@localhost \"echo carol | sudo -S -p '' id -Z\"")
+    machine.succeed(
+        f"{SSH} carol@localhost \"echo carol | sudo -S -p '' cat /etc/shadow >/dev/null\""
+    )
+    machine.succeed(f"{SSH} alice@localhost 'echo nodontaudit > g && nix-store --add g'")
+    if CONFINED_NIX:
+        machine.succeed(f"{SSH} bob@localhost 'echo nodontaudit > g && nix-store --add g'")
+    # a sandboxed build each: through the daemon (nix_daemon_t) for alice and,
+    # with Nix for confined logins, bob; in the client itself for carol's sudo
+    # (sysadm_t, root's local store). A name of its own, so that it is built.
+    nix_build = "/run/current-system/sw/bin/nix-build --no-out-link"
+    builds = [("alice", f"{SSH} alice@localhost '{nix_build} {{}}'")]
+    if CONFINED_NIX:
+        builds.append(("bob", f"{SSH} bob@localhost '{nix_build} {{}}'"))
+    builds.append(
+        ("carol", f"{SSH} carol@localhost \"echo carol | sudo -S -p '' {nix_build} {{}}\"")
+    )
+    bash = machine.succeed("readlink -f /run/current-system/sw/bin/bash").strip()
+    bash = bash.rsplit("/bin/", 1)[0]
+    for user, run in builds:
+        expr = f"/home/{user}/nodontaudit.nix"
+        user_file(
+            user,
+            expr,
+            "derivation {\n"
+            f'  name = "nodontaudit-build-{user}";\n'
+            "  system = builtins.currentSystem;\n"
+            f'  builder = "${{builtins.storePath "{bash}"}}/bin/bash";\n'
+            '  args = [ "-c" "echo built > $out" ];\n'
+            "}\n",
+        )
+        out = machine.succeed(run.format(expr))
+        assert machine.succeed(f"cat {out.strip().splitlines()[-1]}").strip() == "built", out
+    # what a user added to the store, run by the users and by PID 1 through
+    # an installed program (the subtest on what a user builds)
+    tool = (
+        machine.succeed(f"{SSH} alice@localhost 'nix-store --add /tmp/u'").strip()
+        + "/bin/whoami-selinux"
+    )
+    for user in ("alice", "bob", "carol"):
+        machine.succeed(f"{SSH} {user}@localhost {tool}")
+    machine.succeed(f"systemd-run --wait --quiet /run/current-system/sw/bin/env {tool}")
+    machine.succeed("systemd-run --wait --quiet /run/current-system/sw/bin/true")
+    # the D-Bus and crontab subtests: alice allowed, bob and carol refused
+    machine.succeed("systemctl start systemd-importd.service")
+    ping = (
+        "busctl --system call org.freedesktop.import1 /org/freedesktop/import1"
+        " org.freedesktop.DBus.Peer Ping"
+    )
+    machine.succeed(f"{SSH} alice@localhost '{ping}'")
+    machine.fail(f"{SSH} bob@localhost '{ping}'")
+    crontab = "echo '0 0 1 1 * true' | crontab - 2>&1"
+    machine.succeed(f'{SSH} alice@localhost "{crontab}"')
+    machine.succeed("crontab -r -u alice")
+    for user in ("bob", "carol"):
+        machine.fail(f'{SSH} {user}@localhost "{crontab}"')
+    console_login()
+    for unit in sorted(TIMER_ALLOW):
+        machine.execute(f"timeout 1800 systemctl start --wait {unit}")
+
+
 def checks():
     with subtest("enforcing, and PID 1 left kernel_t"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -470,26 +784,7 @@ def checks():
         assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
         # haproxy_t binds an http_port_t and connects to nginx's
         assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1:81/")
-        # rabbitmq_t: a queue declared over the management plugin's HTTP API
-        # (durable: rabbitmq 4 refuses transient shared queues), a message into it
-        # over AMQP and out over HTTP, and rabbitmqctl over Erlang distribution
-        # (with the cookie in rabbitmq's home, as nixpkgs' own test runs it).
-        # amqpcat retries a failed connection forever: hence timeout.
-        machine.wait_for_open_port(15672)
-        api = "curl -fsS -u guest:guest -H 'content-type: application/json'"
-        machine.succeed(
-            f"{api} -X PUT -d '{{\"durable\":true}}' http://127.0.0.1:15672/api/queues/%2F/selinux"
-        )
-        machine.succeed(
-            "echo hello-from-amqp | timeout 60 amqpcat --producer"
-            " --uri=amqp://guest:guest@127.0.0.1 --queue selinux"
-        )
-        machine.wait_until_succeeds(
-            f'{api} -d \'{{"count":1,"ackmode":"ack_requeue_false","encoding":"auto"}}\''
-            " http://127.0.0.1:15672/api/queues/%2F/selinux/get | grep hello-from-amqp",
-            timeout=60,
-        )
-        machine.succeed("su -s /bin/sh rabbitmq -c 'rabbitmqctl status' >&2")
+        rabbitmq_roundtrip()
         # mysqld_t: a table written to its database (mysqld_db_t) and read back
         # over its socket in /run/mysqld; the build-time check predicted it
         machine.succeed(
@@ -927,26 +1222,7 @@ def checks():
             assert label(f"{forged}/{f}") == BORN, f"{f}: {label(f'{forged}/{f}')}\n{out}"
 
     with subtest("a console login goes through login(1) into the user's context"):
-        # a fresh prompt: boot messages may have scrolled the first one away
-        machine.succeed("systemctl restart getty@tty1")
-        machine.wait_until_tty_matches("1", "login: ")
-        machine.send_chars("alice\n")
-        machine.wait_until_tty_matches("1", "Password: ")
-        machine.send_chars("N3w-Passw0rd-xyz\n")
-        machine.wait_until_succeeds("pgrep -t tty1 -u alice -x bash", timeout=300)
-        shell = machine.succeed("pgrep -t tty1 -u alice -x bash").split()[0]
-        ctx = context_of(shell)
-        assert ctx == "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023", ctx
-        login = machine.succeed("pgrep -t tty1 -x login").split()[0]
-        assert ":local_login_t:" in context_of(login), context_of(login)
-        tty = label("/dev/tty1")
-        assert tty == "unconfined_u:object_r:user_tty_device_t:s0", tty
-        machine.send_chars("exit\n")
-        machine.wait_until_fails("pgrep -t tty1 -u alice -x bash", timeout=120)
-        # Let her user manager finish stopping: a switch started while it is
-        # half gone fails to reload her user units ("user activation failed").
-        machine.wait_until_fails("systemctl is-active --quiet user@1000.service", timeout=120)
-        machine.wait_until_fails("test -e /run/user/1000/bus", timeout=120)
+        console_login()
 
     with subtest("switching generations switches policy, booleans and labels"):
         postgres = (
@@ -1299,6 +1575,60 @@ def checks():
                 tclass = tcls.group(1) if tcls else "?"
                 bobs.add(f"{ttype}:{tclass} {{ {perms.group(1).strip() if perms else '?'} }}")
         print("user_t was denied:", sorted(bobs))
+        print("denials so far, by kind:\n" + summary(denials(exclude=[])))
+
+    with subtest("what dontaudit rules hide: only denials reviewed as harmless"):
+        # Fedora's policy does not log (dontaudit) denials found harmless on
+        # Fedora, with Fedora's paths and labels; on NixOS' the same rules could
+        # hide a real problem. The same system with the policy linked without
+        # them (tests/lib.nix: nodontaudit; what is allowed does not change,
+        # only what is logged), everything done again: each denial it logs
+        # must be one of HIDDEN or KNOWN.
+        def dontaudit_rules():
+            return int(machine.succeed("sesearch --dontaudit -s init_t | wc -l").strip())
+
+        assert dontaudit_rules() > 0
+        start = audit_offset()
+        launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        nodontaudit = "/run/current-system/specialisation/nodontaudit"
+        machine.succeed(f"{REBUILD} {launcher}{nodontaudit}/bin/switch-to-configuration test")
+        try:
+            assert dontaudit_rules() == 0
+            exercise_again()
+            # sshd's refused noatsecure (HIDDEN) starts each login shell with
+            # AT_SECURE, which makes nixpkgs' glibc ignore LOCALE_ARCHIVE and
+            # drop TZDIR (log §48). The shell itself (the file is sourced, not
+            # run) must still find the locale archive, by glibc's fallback,
+            # and its programs the time zones.
+            machine.succeed("test -s /run/current-system/sw/lib/locale/locale-archive")
+            probe = (
+                "export LC_ALL=en_US.UTF-8\n"
+                "x=$(printf '\\303\\251')\n"
+                'echo "chars=${#x} tzdir=${TZDIR-unset}"\n'
+                "export TZ=Europe/Amsterdam\n"
+                "printf 'shell_tz=%(%Z)T child_tz=%s\\n' 0 \"$(date -d @0 +%Z)\"\n"
+            )
+            for user in ("alice", "bob", "carol"):
+                user_file(user, f"/home/{user}/at-secure", probe)
+                out = machine.succeed(f"{SSH} {user}@localhost '. ~/at-secure 2>&1'")
+                print(f"{user}, AT_SECURE login shell: {out.strip()}")
+                assert "chars=1 " in out and "child_tz=CET" in out, out
+            # The user managers of alice and carol (who do not linger) stop
+            # some seconds after their last session; a switch while one is
+            # half gone fails to reload its units (as in console_login).
+            for user in ("alice", "carol"):
+                uid = machine.succeed(f"id -u {user}").strip()
+                machine.wait_until_fails(f"systemctl is-active --quiet user@{uid}", timeout=120)
+        finally:
+            machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        end = audit_offset()
+        assert dontaudit_rules() > 0
+        logged = denials(exclude=[], since=start)
+        print("without dontaudit rules, by kind:\n" + summary(logged))
+        hidden = denials(exclude=KNOWN["exclude"], expected=KNOWN["expected"] + HIDDEN, since=start)
+        # the other checks of the audit log leave this stretch to this one
+        SKIP.append((start, end))
+        assert not hidden, explain(hidden)
 
     with subtest("booting an older generation resets what the newer one labelled"):
         # Leave the newer generation (gen2, with PostgreSQL) active, then boot. The
@@ -2361,7 +2691,9 @@ def container_checks():
                 f" | grep -q 'name=\"ctr-probe-{engine}\"'",
                 timeout=30,
             )
-            provoked.append(("container_t", host_type, f"ctr-probe-{engine}"))
+            provoked.append(
+                expect("container_t", host_type, "file", "read", name=f"ctr-probe-{engine}")
+            )
 
     with subtest("libvirt: a guest in svirt_t, with categories of its own"):
         machine.wait_for_unit("libvirtd.service")
@@ -2399,12 +2731,12 @@ def container_checks():
         # Fedora's policy lets machined look into a guest's /proc directory
         # when it is svirt_t (KVM), not when it is svirt_tcg_t (no KVM, as in
         # this test): Fedora logs the same denial for such a guest.
-        provoked.append(("systemd_machined_t", "svirt_tcg_t", "systemd-machine", "search"))
+        provoked.append(
+            expect("systemd_machined_t", "svirt_tcg_t", "dir", "search", comm="systemd-machine")
+        )
 
     with subtest("no denials but those provoked, no failed units"):
-        unexpected = denials(
-            exclude=KNOWN["exclude"], exclude_pairs=KNOWN["exclude_pairs"] + provoked
-        )
+        unexpected = denials(exclude=KNOWN["exclude"], expected=KNOWN["expected"] + provoked)
         assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 

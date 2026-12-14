@@ -516,7 +516,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   asserts it).
 - Fedora's Python tools (nixpkgs' `selinux-python`: audit2allow, audit2why, semanage,
   sepolicy, chcat), with libselinux's Python bindings built so that they compile with
-  SWIG 4.4 (log §44). `/var/lib/selinux/<type>/active` (Fedora's path) is a link to
+  SWIG 4.4 (log §47). `/var/lib/selinux/<type>/active` (Fedora's path) is a link to
   the running system's module store, read-only, next to the lock files libsemanage
   writes even to read; semanage's commands that would change it stop and name the
   options to set instead. The policy's `policy.xml` (descriptions of booleans) is in
@@ -854,7 +854,7 @@ tests `image-store`, `image-store-verity`).
 
 **Automated** (`nix build .#checks.x86_64-linux.<name>`, sandboxed, `tests/lab.py`):
 `selinux-fedora-enforcing` (one tier) and `selinux-fedora-enforcing-system-trust` (two
-tiers) run the same 14 groups of assertions. Both pass on the current source: one tier
+tiers) run the same 15 groups of assertions. Both pass on the current source: one tier
 in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 
 | # | Group | Asserts |
@@ -870,9 +870,10 @@ in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 | 9 | optimiser attack | planted copy + `nix-store --optimise`: inode, label and domain of nginx unchanged |
 | 10 | console login | typed on the VM's keyboard: `local_login_t` -> `unconfined_t`, tty relabelled |
 | 11 | switch | started as nixos-rebuild does; policy, boolean, labels and a new confined service (PostgreSQL) follow; PostgreSQL may run a system program, and a user's program only with one tier; switch back |
-| 12 | denials | none except `dhcpc_hook_t` (permissive upstream) and those of the confined user `user_t`, which the test provokes |
+| 12 | denials | none except `dhcpc_hook_t` (permissive upstream) and those on the test's list (`KNOWN` in `tests/lab.py`): the ones the test provokes and ones Fedora logs on Fedora too; each entry names source and target type, class, permissions and, where the types alone say too little, the file or process name, and matches only exactly that |
 | 13 | older generation | boot it after the newer one was active: labels reset, booleans, domains, no denials (shutdown included) |
 | 14 | steady state | second boot writes nothing; what activation re-created is labelled (audit of `/bin`, `/usr`, `/etc`, `/nix/var`); no denials |
+| 15 | hidden denials | after a switch to the same system with the policy linked without `dontaudit` rules (specialisation `nodontaudit`), the daemons restarted and used, logins over ssh with sudo, Nix builds (daemon, and root's local store under sudo), a user's program run by users and PID 1, D-Bus and crontab refusals, a console login, the timers' units: every denial logged is on a reviewed list (`HIDDEN`), none caused by a NixOS path or label; a login shell started with AT_SECURE still finds its locale and time zones (log §48). Boot, switches and the administrator's rebuild run only with `dontaudit` rules loaded |
 
 NixOS' `/etc` overlay and nixos-init have VM tests of their own (3.12, log §33):
 `etc-overlay` runs the groups above on a mutable overlay, then a switch and a reboot;
@@ -893,7 +894,7 @@ sudo.
 |---|---|---|
 | Fedora's policy builds unmodified in the Nix sandbox | derivation | `pkgs/selinux-policy` |
 | labels for 48k-70k entries from unmodified contexts in ~2 s | derivation | `selinux-labels` |
-| nothing NixOS-specific hidden by `dontaudit` | policy linked with `-D` | results `04-*` |
+| nothing NixOS-specific hidden by `dontaudit` | policy linked with `-D` | results `04-*`; since log §48 automated (group 15) |
 | refpolicy and faithful mode under the same mechanism | permissive | results `05-*`, `06-*` |
 | 13 more services: per-service needs as in 3.8 | permissive, then enforcing | results `07-*`, `09-*` to `11-*`, `15-*` to `17-*` |
 | broad system (25 services) under enforcement: 0 denials at boot after the fixes of log §21 (observed; the last raw log kept, `17-*`, predates those fixes and shows 5); function checks and a restart of eleven services; mail delivered by postfix | enforcing | log §16, §21 |
@@ -1041,6 +1042,9 @@ Not tested at all:
   has no service for.
 - **MLS**.
 - The Nix optimiser proposal is a sketch; it was not compiled.
+- **aarch64 in CI**: built only. GitHub's arm runners have no `/dev/kvm`, and the VM
+  tests are too slow without it. aarch64 was booted on a Hetzner CAX machine by hand
+  (log §29), not by a test that runs on every change (log §48).
 
 And a caveat on every "no denials" above: it means none during those tests. 25 services
 were exercised, lightly, in a VM; 204 units were only checked at build time. Each time the test was made stricter it found
