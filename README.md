@@ -360,16 +360,16 @@ sudo audit2allow -a                        # the rules that would allow them
 sudo audit2allow -a -M local               # ... as local.pp, for policy.extraModules
 sudo semanage boolean -l                   # booleans, their values and descriptions
 sudo semanage port -l -C                   # what security.selinux.ports declares
-sudo semodule -l                            # the modules linked into the policy
+sudo semodule -l                           # the modules linked into the policy
 sudo sepolicy booleans -b httpd_can_network_connect
+sudo sepolicy manpage -d httpd_t -p /tmp   # /tmp/httpd_selinux.8, made on demand
 ```
 
-`semanage`'s commands that would change the store (`-a`, `-m`, `-d`, `import`, ...) stop
-with a message that points to the options above. Where audit2why advises `setsebool -P`,
-set the boolean in `security.selinux.booleans`. Also as usual: `getsebool -a`,
-`seinfo --portcon 2222`, `seinfo --permissive`, `sestatus -v`, `restorecon -n -v <path>`.
-`audit2allow -R` (rules as reference policy interfaces) is not available: it needs the
-policy's development headers and `sepolgen-ifgen`'s index of them, which are not installed.
+`semanage`'s commands that would change the store (`-a`, `-m`, `-d`, `import`,
+`module --remove`, ...) stop with a message that points to the options above. Where
+audit2why advises `setsebool -P`, set the boolean in `security.selinux.booleans`. Also as
+usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`, `sestatus -v`,
+`restorecon -n -v <path>`.
 `restorecon` and `matchpathcon` work outside the store only: `/nix/store` is `<<none>>` in
 the file contexts (its labels come from the label manifest each generation carries), so
 they neither check nor fix a store path.
@@ -377,6 +377,18 @@ they neither check nor fix a store path.
 tiers, `sudo selinux-relabel-store /run/current-system --deep` also looks at every entry
 of the system's paths, not only at their top-level label); `selinux-why` compares a
 store file's label with the manifest.
+
+Not available here:
+
+- `audit2allow -R` (rules as reference policy interfaces): it needs `sepolgen-ifgen`'s
+  index of the policy's interfaces (`/var/lib/sepolgen/interface_info`), which is not
+  built. The headers it is made from are in the policy's output.
+- Building what `sepolgen` (`sepolicy generate`) writes: it writes the `.te`, `.if` and
+  `.fc` skeleton of a new policy module, but its build script needs Fedora's
+  `/usr/share/selinux/devel/Makefile`, which is not installed. It also leaves out the
+  library calls it would find with `nm` (binutils), which is not installed either.
+- Fedora's prebuilt man pages for each domain (`sepolicy manpage -a`). Make one with the
+  command above.
 
 For a lasting workaround make the domain that is refused permissive
 (`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
