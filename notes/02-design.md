@@ -989,8 +989,13 @@ non-SELinux generation stay unlabelled when the user boots back.
   - *A full relabel that keeps customizable types.* Fedora's autorelabel runs `fixfiles
     restore`, which leaves the types `customizable_types` names (`container_file_t`,
     `svirt_image_t`, `httpd_user_*`, ...) alone unless `/.autorelabel` holds `-F`; here
-    every full pass forces (`tools/relabel.py`), so a recovery relabel resets podman's
-    `:Z` volumes and a user's `chcon -t`. A change of behaviour: the owner's decision.
+    every full pass forces (`tools/relabel.py`), so a recovery relabel resets a user's
+    `chcon -t`. Kept so (the owner's decision, 2026-12-14): a relabel then repairs every
+    label, also a wrong customizable one (podman's `:Z` on a home directory makes it all
+    `container_file_t`, and Fedora's plain autorelabel leaves that); it resets the user,
+    role and level too; and the labels stay those the build computes. podman labels its
+    `:z`/`:Z` volumes again when a container starts. A label that is to stay is declared
+    (`policy.extraFileContexts`); the README says so.
   - *audit2allow and audit2why installed*: nixpkgs' `selinux-python` does not build on
     unstable (libselinux's Python bindings with Python 3.14); `selinux-why` explains a
     denial.

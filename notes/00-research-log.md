@@ -2145,5 +2145,5 @@ built policy and the VM before it was relied on.
 **Not done**, and why: design section 10. Two that were meant to be: audit2allow and
 audit2why, because nixpkgs' `selinux-python` does not build on unstable (libselinux's
 Python bindings fail with Python 3.14: `PyString_FromString` in the SWIG wrapper); and
-a full relabel that keeps customizable types as Fedora's does, a change of behaviour left
-to the owner.
+a full relabel that keeps customizable types as Fedora's does: the owner kept the forced
+one, since it repairs every label (design section 10).
