@@ -2461,3 +2461,24 @@ spec), so Fedora's MariaDB never asks; nixpkgs' logs `io_uring_queue_init() fail
 with errno -13` and falls back to libaio, what Fedora's uses all along. The test
 accepts that denial, as it accepts rabbitmq's `execmem`; a rule granting io_uring
 would be policy of the module's own, and nothing is lost without it.
+
+VM test `package-modules` (new, one boot, enforcing): fail2ban (`fail2ban_t`) bans an
+address through the firewall (`fail2ban-client set sshd banip`, the rule in the
+ruleset) and lifts the ban; grafana (`grafana_t`) answers `/api/health` with its
+database up; cockpit's TLS front and web service run in `cockpit_ws_t` and serve the
+login page; frr's watchfrr, zebra and ospfd run in `frr_t` and `vtysh` (from root's
+login) talks to them; usbguard (`usbguard_t`) answers `usbguard list-devices`;
+flatpak's system helper, started over D-Bus, runs in `flatpak_helper_t`. No denials,
+no failed units, and `selinux-audit` finds every service where the build predicted it.
+It took five runs: two for usbguard (above), two for a test bug (the quoting of a
+`vtysh` command). frr logs `failed to open database '/var/lib/frr/watchfrr.db'`
+at start: NixOS does not create `/var/lib/frr`; no denial is logged and the daemons
+come up. flatpak is installed as `services.flatpak` installs it, without the desktop
+portal that module insists on (a GTK closure, for a system helper started over D-Bus).
+
+An earlier run of `enforcing` on this branch failed once on a denial nothing else
+showed: carol's service manager (`staff_t`, at its start) refused `setattr` on
+`/run/user/1002/systemd/inaccessible/chr` (`user_tmp_t`). None of the modules added
+here has rules for `staff_t` or for `user_tmp_t` character devices, and adding modules
+removes no rule; two later runs of the test on this branch passed. Unexplained, and
+not shown to happen on the base branch; to be watched.
