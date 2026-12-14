@@ -179,13 +179,24 @@ The options you are most likely to need (all under `security.selinux`):
 | `nixForConfinedLogins` | `false` | the Nix daemon refuses confined logins (through it they could have anything run unconfined); `true` lets them in |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
-| `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one) |
+| `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one); every service that runs unconfined anyway is listed in `$toplevel/selinux/domains/unconfined` |
+| `policy.packageModules` | Fedora's per-package modules | policy modules Fedora ships with the package they confine (MariaDB, fail2ban, ...); `{ cockpit = null; }` leaves one out |
 
 Store files get their type from their name, so any package that ships a program called
 `passwd`, `su`, `mount`, `sshd`, ... gets that program's privileged type.
 `$toplevel/selinux/labels/collisions.tsv` lists every store file that got such a type
 (those programs' exec types and the `*shadow*` types) and marks `COLLISION` where packages
 of different names got the same one. It is a report; nothing fails on it.
+
+Fedora keeps the policy of some services out of selinux-policy, in a package of its own
+that the service's package pulls in: `mysql-selinux` for MariaDB, `fail2ban-selinux`,
+`flatpak-selinux`, `cockpit-ws-selinux`, `passt-selinux` (podman's pasta),
+`tpm2-abrmd-selinux`, `frr-selinux`, `grafana-selinux`, `usbguard-selinux`. Their modules
+are built into the policy here, unmodified, whether the service is enabled or not
+(`policy.packageModules`), so MariaDB runs in `mysqld_t` (VM test), fail2ban in
+`fail2ban_t` and grafana in `grafana_t` (build-time check). usbguard stays unconfined, as
+it does on Fedora: its module labels `/usr/sbin/usbguard-daemon`, a path no lookup reaches
+since Fedora's policy takes `/usr/sbin` for `/usr/bin`.
 
 Known gaps: tomcat, which Fedora confines, runs unconfined here, on purpose: NixOS
 starts it and lays out its files differently, and mapping that would need upkeep (the
@@ -328,6 +339,7 @@ change the installed policy do not work here. What they record is declared inste
 | `semanage fcontext -a -e /var/www /srv/www` | `pathAliases."/srv/www" = "/var/www";` |
 | `semanage fcontext -a -t <type> '<path>'` | `policy.extraFileContexts` (`<path> gen_context(system_u:object_r:<type>,s0)`) |
 | `semodule -i local.pp` | `policy.extraModules = [ ./local.pp ];`, or the rules in `policy.extraRules` |
+| `dnf install mysql-selinux` (a policy module in source form) | `policy.packageModules.foo = ./dir;` (`./dir/foo.te`, and `foo.if`, `foo.fc` if it has them) |
 | `semodule -DB` | `policy.disableDontaudit = true;` |
 | `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
 
