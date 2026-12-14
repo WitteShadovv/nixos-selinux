@@ -2283,13 +2283,17 @@ The module now does the last (`unitScriptFhs`), for NixOS' scripts and for the
 hand-written single-script `ExecStart=` programs that `tools/compute-labels.py` finds.
 No policy rule was added. With it the test's attacker code runs, as it would from any
 bash, in `NetworkManager_t` (exit 43, with `BASH_ENV` and with `PATH`); the probe unit
-still runs in `initrc_t` from PID 1. The test system's manifest has 4 `initrc_exec_t`
-entries instead of 29: `open_init_pty`, which policycoreutils installs and Fedora labels
-the same, and three SysV scripts of rdma-core (`etc/init.d/{ibacm,iwpmd,srpd}`), which
-the generic rule `<pkg>/etc/x` → `/etc/x` makes init scripts. Both remain ways from
-`NetworkManager_t` and the others into `initrc_t` (`open_init_pty` runs any command it
-is given). Only `open_init_pty` is one on Fedora too: Fedora does not ship rdma-core's
-SysV scripts (its `rdma-core.spec` deletes `%{_initrddir}`).
+still runs in `initrc_t` from PID 1. That left 4 `initrc_exec_t` entries in the test
+system's manifest instead of 29: `open_init_pty`, which policycoreutils installs and
+Fedora labels the same, and three SysV scripts of rdma-core
+(`etc/init.d/{ibacm,iwpmd,srpd}`), which the generic rule `<pkg>/etc/x` → `/etc/x`
+made init scripts. Fedora does not ship those (its `rdma-core.spec` deletes
+`%{_initrddir}`), and NixOS never runs a package's SysV scripts (its systemd has no
+SysV generator). So `tools/compute-labels.py` now looks up a package's `etc/init.d`
+and `etc/rc.d` under `/usr/share/etc` (`usr_t`, so the default type), a general layout
+rule, not a policy rule. Not under `/usr/etc`: Fedora's `file_contexts.subs_dist`
+aliases that to `/etc`, so they stayed `initrc_exec_t` on a first try. `open_init_pty` stays as on Fedora: it runs any command it is
+given in `initrc_t`, from the domains above.
 
 The whole enforcing test passes with it (`.lab/logs/uscr-after.log`, 2,673 s without
 KVM): daemons in their domains, as the build predicted, and no denials beyond the known

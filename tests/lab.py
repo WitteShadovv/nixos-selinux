@@ -560,6 +560,17 @@ def checks():
         # its own domain
         out = machine.succeed("journalctl -b -o cat -u unit-script-probe.service")
         assert "context: system_u:system_r:initrc_t:" in out, out
+        # Nor through a package's SysV init scripts, which NixOS never runs and
+        # Fedora does not ship (tools/compute-labels.py: INIT_DIRS). The test
+        # system has some (rdma-core's, in the closure of the system path).
+        sysv = machine.succeed(
+            "while read -r p; do for d in $p/etc/init.d $p/etc/rc.d; do"
+            " [ -d $d ] && find $d -type f; done; done"
+            " < /run/current-system/selinux/labels/trusted-paths; true"
+        ).split()
+        print(f"SysV init scripts in the store: {sysv}")
+        for p in sysv:
+            assert "initrc_exec_t" not in label(p), f"{p}: {label(p)}"
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")

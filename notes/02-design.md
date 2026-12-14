@@ -121,6 +121,7 @@ is the same code `restorecon` runs):
 |---|---|---|
 | `<pkg>/bin/x`, `<pkg>/lib/y`, `<pkg>/share/z` | `/usr/bin/x`, `/usr/lib/y`, `/usr/share/z` | generic |
 | `<pkg>/etc/y` | `/etc/y` | generic |
+| `<pkg>/etc/init.d/x`, `<pkg>/etc/rc.d/x` (SysV init scripts) | `/usr/share/etc/...`, a plain file | generic (NixOS runs no SysV scripts) |
 | source of `environment.etc.<n>` | `/etc/<n>` | `config.environment.etc` |
 | `unit-foo.service/foo.service` | `/usr/lib/systemd/system/foo.service` | `config.systemd.units` |
 | `unit-script-foo-start/bin/foo-start` | `/usr/bin/bash` (the shell that runs it) | `config.systemd.services.*.jobScripts` |
@@ -771,8 +772,10 @@ is the price of letting them start the daemon in its domain. Any other domain th
 one goes where it would go by running bash. For `NetworkManager_t` and the other
 confined domains that may run init scripts into `initrc_t`, that is their own domain
 (none has a transition on `shell_exec_t`), so they cannot use them to reach `initrc_t`
-(log §44). It also means a unit script that pipes into a program whose domain only
-talks to specific callers can be refused: the postfix denials of log
+(log §44). Packages' SysV init scripts, which the generic `/etc` rule would make init
+scripts, are looked up under `/usr/share/etc` for the same reason (3.2). It also means a
+unit script that pipes into a program whose domain only talks to specific callers can be
+refused: the postfix denials of log
 §21 (`postdrop_t`/`postqueue_t` on a pipe from `initrc_t`) came from the test's shell,
 but a NixOS service script piping into `sendmail` would hit the same. The scripts of
 units that run as a login user are the exception: that login's domain, or
