@@ -26,8 +26,10 @@ What differs from Fedora by default, and why (details: `notes/02-design.md` §6)
 - **Only the system counts as installed software** (`store.trust = "system"`), as on
   Fedora only what root installed does: what a user adds to the store is `nix_store_t`
   until a system generation containing it is activated, and a confined daemon does not
-  execute it. Each switch labels the new paths of its closure. `store.trust =
-  "everything"` makes every store path installed software, so switches skip that work.
+  execute it. Each switch labels the new paths of its closure, and the first boot labels
+  all of it, in the initrd: for a desktop (about 120,000 files) a few minutes in a VM
+  without KVM, much less on hardware. `store.trust = "everything"` makes every store path
+  installed software, so switches skip that work.
   (`"system"` is the default since December 2026; a machine that had the old default
   relabels its store once, at the first boot after the upgrade.)
 - **Transitions under NoNewPrivileges are allowed for everything but login users**
