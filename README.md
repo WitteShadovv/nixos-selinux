@@ -28,9 +28,9 @@ What differs from Fedora by default, and why (details: `notes/02-design.md` §6)
 
 The policy is a Fedora release tag (Fedora's rawhide line, because NixOS ships newer
 software than the latest released Fedora). A weekly workflow moves it to the newest tag
-that is a week old, runs all of CI on it (builds, and the VM tests of a server, GNOME and
-Plasma) and opens a pull request with the result and what changes in the compiled policy
-(`sediff`); it is merged by hand, after a look at the new rules.
+that is a week old, runs all of CI on it (every build and VM test) and opens a pull
+request with the result and what changes in the compiled policy (`sediff`); it is
+merged by hand, after a look at the new rules.
 
 ## Quick start
 
@@ -190,13 +190,17 @@ of different names got the same one. It is a report; nothing fails on it.
 
 Fedora keeps the policy of some services out of selinux-policy, in a package of its own
 that the service's package pulls in: `mysql-selinux` for MariaDB, `fail2ban-selinux`,
-`flatpak-selinux`, `cockpit-ws-selinux`, `passt-selinux` (podman's pasta),
-`tpm2-abrmd-selinux`, `frr-selinux`, `grafana-selinux`, `usbguard-selinux`. Their modules
-are built into the policy here, unmodified, whether the service is enabled or not
-(`policy.packageModules`), so MariaDB runs in `mysqld_t` (VM test), fail2ban in
-`fail2ban_t` and grafana in `grafana_t` (build-time check). usbguard stays unconfined, as
-it does on Fedora: its module labels `/usr/sbin/usbguard-daemon`, a path no lookup reaches
-since Fedora's policy takes `/usr/sbin` for `/usr/bin`.
+`flatpak-selinux`, `cockpit-ws-selinux`, `frr-selinux`, `grafana-selinux`,
+`usbguard-selinux`. Their modules are built into the policy here, unmodified, whether the
+service is enabled or not (`policy.packageModules`), so these services run in Fedora's
+domains: MariaDB in `mysqld_t` (VM test `enforcing`), fail2ban, grafana, cockpit, frr,
+usbguard and flatpak's system helper (VM test `package-modules`) in theirs. MariaDB's
+server and usbguard's rule files need a path equivalence each in the module, as NixOS
+puts them elsewhere. `tpm2-abrmd-selinux` and `passt-selinux` (podman's pasta) are left
+out: nixpkgs' tpm2-abrmd is a wrapper script its domain may not run, and nixpkgs'
+`pasta` is a symlink to `passt`, so it would get passt's label, not pasta's
+(notes/02-design.md §8). Evaluating the flake fetches these sources too, cockpit's and
+flatpak's whole trees (about 40 MB) among them.
 
 Known gaps: tomcat, which Fedora confines, runs unconfined here, on purpose: NixOS
 starts it and lays out its files differently, and mapping that would need upkeep (the
