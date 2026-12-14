@@ -2859,12 +2859,23 @@ in
                   # boot entry is written before activation, so it stays.)
                   _selinux_failed=
                   if ${pkgs.policycoreutils}/bin/load_policy; then
-                    # A reload keeps the running boolean values; make them what this
-                    # generation declares.
-                    ${pkgs.policycoreutils}/bin/setsebool $(< $systemConfig/selinux/policy/booleans) || {
-                      echo "SELinux: setting the booleans failed" >&2
-                      _selinux_failed=1
-                    }
+                    # A reload keeps the running boolean values. Set those whose
+                    # value this generation declares differently from the one
+                    # switched from (or whose default the new policy changed: the
+                    # list has every boolean's value in the linked policy); a
+                    # boolean set at run time (setsebool without -P) that neither
+                    # touches stays until the next boot, as on Fedora. Rolling back
+                    # compares the same way. /run/current-system is still the
+                    # generation switched from: activation moves it last.
+                    _selinux_prev=/run/current-system/selinux/policy/booleans
+                    [ -e "$_selinux_prev" ] || _selinux_prev=/dev/null
+                    _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || true)
+                    if [ -n "$_selinux_booleans" ]; then
+                      ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans || {
+                        echo "SELinux: setting the booleans failed; to set them all: setsebool \$(< $systemConfig/selinux/policy/booleans)" >&2
+                        _selinux_failed=1
+                      }
+                    fi
                     # With the /etc overlay, activation has mounted the new image, whose
                     # entries have their labels already: this labels the upper
                     # directory's files, through the overlay (which keeps their labels

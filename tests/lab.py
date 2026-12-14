@@ -1055,6 +1055,28 @@ def checks():
             )
             print(machine.succeed(f"journalctl -o cat -u {unit} | grep selinux-apply-labels"))
 
+    with subtest("a switch keeps a boolean set at run time, unless it changes that boolean"):
+        # As on Fedora, setsebool without -P lasts until the next boot; a switch
+        # sets only the booleans whose declared value changes.
+        def boolean(name):
+            return machine.succeed(f"getsebool {name}").strip().split()[-1]
+
+        booted = "/run/booted-system/specialisation"
+        launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        machine.succeed("setsebool httpd_can_network_relay on")
+        # the same generation again: policy loaded anew, no boolean set
+        machine.succeed("/run/current-system/bin/switch-to-configuration test")
+        assert boolean("httpd_can_network_relay") == "on"
+        # httpd_can_network_connect declared on: that one is set, the other kept
+        machine.succeed(f"{rebuild} {launcher}{booted}/gen2/bin/switch-to-configuration test")
+        assert boolean("httpd_can_network_connect") == "on"
+        assert boolean("httpd_can_network_relay") == "on"
+        # and back: off again, as the booted generation declares
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        assert boolean("httpd_can_network_connect") == "off"
+        assert boolean("httpd_can_network_relay") == "on"
+        machine.succeed("setsebool httpd_can_network_relay off")
+
     with subtest("a change of the file contexts relabels what it touches, on a switch"):
         # As if the last pass had applied an older policy with a spec of its
         # own for /srv/fc-probe: the switch walks that directory (customizable
