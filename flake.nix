@@ -196,6 +196,68 @@
               if grep -E 'lonely@|autovt@' ${report}/report.txt; then exit 1; fi
               touch $out
             '';
+          # Port labels and permissive domains go where semanage puts them
+          # (ports.local, a permissive_<type> module), and the policy has them:
+          # a port label of its own ahead of the policy's for the same port.
+          policy-options =
+            let
+              policy =
+                ((minimal system).extendModules {
+                  modules = [
+                    {
+                      security.selinux.ports = [
+                        {
+                          port = 2222;
+                          type = "ssh_port_t";
+                        }
+                        {
+                          port = 8080;
+                          type = "http_port_t";
+                        }
+                        {
+                          port = "60000-60010";
+                          protocol = "udp";
+                          type = "ntp_port_t";
+                        }
+                      ];
+                      # virtqemud_t: Fedora's policy makes it permissive already
+                      security.selinux.permissiveDomains = [
+                        "httpd_t"
+                        "virtqemud_t"
+                      ];
+                    }
+                  ];
+                }).config.security.selinux.policy.package;
+              python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
+              portType = pkgs.writeText "port-type.py" ''
+                import sys
+
+                import setools
+
+                proto, port = sys.argv[2], int(sys.argv[3])
+                for pc in setools.SELinuxPolicy(sys.argv[1]).portcons():
+                    if str(pc.protocol) == proto and pc.ports.low <= port <= pc.ports.high:
+                        print(pc.context.type_)
+                        break
+              '';
+            in
+            pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ]; } ''
+              p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
+              seinfo "$p" --portcon 2222 | tee ports
+              grep -q 'portcon tcp 2222 system_u:object_r:ssh_port_t:s0' ports
+              seinfo "$p" --portcon 60005 | grep -q 'portcon udp 60000-60010 system_u:object_r:ntp_port_t:s0'
+              # the port's type as the kernel sees it: the first entry in the
+              # policy that matches (seinfo sorts them)
+              kernel_type() { ${python}/bin/python3 -I ${portType} "$p" "$@"; }
+              test "$(kernel_type tcp 8080)" = http_port_t
+              test "$(kernel_type tcp 22)" = ssh_port_t
+              test "$(kernel_type tcp 2222)" = ssh_port_t
+              seinfo "$p" --permissive | tee permissive
+              grep -qw httpd_t permissive
+              # Fedora's own permissive domains are still there
+              test "$(grep -c '_t$' permissive)" -gt 1
+              touch $out
+            '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
           assertions =
