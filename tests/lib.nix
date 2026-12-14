@@ -99,6 +99,8 @@ rec {
               "plasma"
             else if nodes.machine.virtualisation.podman.enable then
               "containers"
+            else if nodes.machine.services.fail2ban.enable then
+              "package-modules"
             else if nodes.machine.services.xserver.desktopManager.xfce.enable then
               "xfce"
             else if store.readOnlyImage then
@@ -774,6 +776,39 @@ rec {
           copyToRoot = [ pkgs.busybox ];
           config.Cmd = [ "/bin/sh" ];
         };
+      }
+    );
+
+  # The services Fedora confines with a policy module of the package's own
+  # (policy.packageModules; MariaDB is in mkEnforcing),
+  # each doing what it is there for. tests/lab.py: package_module_checks.
+  mkPackageModules =
+    name:
+    mkLab name (
+      { lib, pkgs, ... }:
+      {
+        security.selinux.mode = "enforcing";
+        services = {
+          # the sshd jail, banning through the firewall (nixos-fw)
+          fail2ban.enable = true;
+          grafana = {
+            enable = true;
+            settings = {
+              server.http_addr = "127.0.0.1";
+              # the module insists on one; a test machine's
+              security.secret_key = "selinux-test-only";
+            };
+          };
+          cockpit.enable = true;
+          frr.ospfd.enable = true;
+          usbguard.enable = true;
+        };
+        # What services.flatpak installs, without the desktop portal it
+        # insists on (a GTK closure, for a system helper started over D-Bus)
+        environment.systemPackages = [ pkgs.flatpak ];
+        services.dbus.packages = [ pkgs.flatpak ];
+        systemd.packages = [ pkgs.flatpak ];
+        virtualisation.memorySize = lib.mkForce 2048;
       }
     );
 
