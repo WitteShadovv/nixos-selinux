@@ -2303,3 +2303,115 @@ no init script label, and the enforcing test (`uscr-fix2-enforcing`, 2,464 s),
 `enforcing-trust-everything` (`uscr-fix2-trust-everything`, 2,134 s), `etc-overlay`
 (`uscr-fix2-etc-overlay`, 2,578 s) and `domain-check` (`uscr-fix2-domain-check`) pass, with
 the same single kind of denial as before (nginx `name_connect`).
+
+## 45. Fedora's per-package policy modules (2026-12-14)
+
+A comparison with Fedora (`.lab/critique-2026-12-14.json`) found MariaDB in `initrc_t`
+and fail2ban, grafana and usbguard in `unconfined_service_t`, where a Fedora machine with
+the same package confines them, and the build-time check silent about it: it compares
+with the linked policy, which had no `mysqld_t`. Fedora has moved the policy of a number
+of services out of `selinux-policy` into packages of their own, which the service's
+package pulls in (`Requires: (mysql-selinux if selinux-policy-targeted)`); `selinux-policy`
+keeps only their interfaces, "left over for backwards compatibility" (`mysql.if`, ...,
+21 such `.if` files without a `.te` in v45.27). Section 1 of the design called fail2ban
+unconfined "exactly as on Fedora"; that was true of `selinux-policy` alone, not of a
+Fedora machine with fail2ban installed.
+
+*Which.* packages.fedoraproject.org lists about 80 subpackages named `*-selinux`; their
+spec files (src.fedoraproject.org, rawhide, 2026-12-14) say where each policy comes from
+and whether the package pulls it in. Built in now (`policy.packageModules`, one flake
+input each, unmodified), those that confine something NixOS has a service for and that
+Fedora installs with it:
+
+| module(s) | source, pinned | licence | Fedora installs it with | NixOS |
+|---|---|---|---|---|
+| mysql | github devexp-db/mysql-selinux, tag 1.0.18 (Fedora's) | GPL-3.0-only | mariadb, mysql (`Requires … if selinux-policy-targeted`) | `services.mysql` |
+| fail2ban | Fedora's fail2ban package (dist-git, rawhide) | GPL-2.0-or-later (the package's) | fail2ban-server (`Requires … if`) | `services.fail2ban` |
+| usbguard | github USBGuard/usbguard-selinux, tag v0.0.5 (Fedora's) | GPL-2.0-or-later | usbguard (`Requires … if`) | `services.usbguard` |
+| flatpak | github flatpak/flatpak, tag 1.19.4 (Fedora rawhide's), `selinux/` | LGPL-2.1-or-later | flatpak (`Requires … if`) | `services.flatpak` |
+| cockpit | github cockpit-project/cockpit, tag 374 (Fedora's), `selinux/` | LGPL-2.1-or-later | cockpit-ws (`Requires … if`) | `services.cockpit` |
+| passt, pasta, passt-repair, pesto | passt.top/passt, tag 2026_12_04.a39d958 (Fedora's), `contrib/selinux/` | GPL-2.0-or-later | passt (`Requires … if`), which podman pulls in (through containers-common-extra) | podman's network (pasta) |
+| tabrmd | github tpm2-software/tpm2-abrmd, tag 3.1.0, `selinux/` | BSD-2-Clause | tpm2-abrmd (`Requires … if`) | `security.tpm2.abrmd` |
+| frr | Fedora's frr package (dist-git, rawhide) | GPL-2.0-or-later (the package's) | frr (`Requires … if`) | `services.frr` |
+| grafana | Fedora's grafana package (dist-git, rawhide) | AGPL-3.0-only (the package's) | grafana (`Requires`) | `services.grafana` |
+
+tpm2-abrmd: Fedora builds its 2.3.1 module with one patch (`fwupd_dbus_chat`); the
+project's 3.1.0 has that line upstream, and is the version nixpkgs packages.
+
+Left out, and why:
+
+- *swtpm* (libvirt's TPM): its file contexts are a template (`swtpm.fc.in`, `@prefix@`)
+  that its autotools build fills in; using it means a substitution step of our own.
+- *xrdp*: `xrdp.te` is a few allow rules for `unconfined_service_t` (transition to
+  `unconfined_t`, `oddjob_mkhomedir_exec_t` as entrypoint); it confines nothing, xrdp
+  runs unconfined on Fedora too, and Fedora only recommends it. The comparison's claim
+  that Fedora confines xrdp is wrong.
+- *greetd*: only file contexts (`xdm_exec_t` and friends); the module's `.te` is a line
+  Fedora's spec writes. *ly*: a `.te` and `.fc` in dist-git, for a display manager the
+  tests do not cover. Both candidates for later.
+- *linuxptp*, *pcp*, *nbdkit*, *keylime*, *fapolicyd*, *snapd*, *tigervnc* (vncserver),
+  *bluechi*, *trafficserver*, *xrootd*, *nfs-ganesha*, *vsomeip3*, *waydroid*, *mlmmj*,
+  *dnsconfd* and others: software NixOS has no service for.
+- *ceph*: a NixOS service exists, but the policy is in Ceph's source tree, a download
+  of hundreds of megabytes for one module.
+- *bitcoin-core*, *radicale*, *nagios*, *nrpe*, *pure-ftpd*, *crossfire*: niche, or only
+  suggested by the package (radicale), or EPEL-only (nrpe).
+- *memcached*, *smartmontools*, *zabbix*, *openwsman*, *drbd*: their package modules have
+  the name of a module `selinux-policy` still has, and replace it at priority 200 when
+  installed. `selinux-policy`'s own already confines these services; taking the
+  packages' versions instead is a separate decision.
+- *Fedora infrastructure and RPM tooling*: copr, dist-git, cobbler, kiwi, osbuild,
+  freeipa, rhc, resalloc, dnfdaemon, rpm-plugin-selinux, ec2-instance-connect, adcli,
+  cepces, localkdc and the like.
+
+*Building them.* First as `container` is built, dropped into the tree: frr's `.if`
+carries guarded copies (`ifndef`) of two `sysnetwork` interfaces for older policies,
+the tree reads `.if` files sorted by name, frr's copy came first, and `sysnetwork`'s
+own was then a duplicate definition, which the build treats as fatal. Fedora builds
+them with the development Makefile against the installed headers, where the module's
+`.if` is read after all headers; the policy derivation does the same now, after taking
+the left-over `.if` of each module out of the headers (the module's own replaces it, as
+installing the package does on Fedora). That Makefile fixes its tool paths
+(`CHECKMODULE :=`): given on its command line, with `-M` as for `mcs`. All 12 modules
+compile without a warning and link; `seinfo` has `mysqld_t`, `fail2ban_t`, `usbguard_t`,
+`flatpak_helper_t`, `cockpit_ws_t`, `pasta_t`, `tabrmd_t`, `frr_t`, `grafana_t`. The
+neverallow check still counts 13 rules broken, all container-selinux's: these modules
+break none.
+
+*File contexts.* The generic store mapping finds most of them: fail2ban
+(`bin/fail2ban-server`), grafana (`bin/grafana`), cockpit (`libexec/cockpit-ws`,
+`cockpit-session`), flatpak (`libexec/flatpak-system-helper`), pasta and passt
+(`bin/`), tpm2-abrmd (3.1.0 labels `/usr/bin/tpm2-abrmd`), frr (`libexec/frr/*`, where
+nixpkgs installs its daemons). Two do not:
+
+- MariaDB: nixpkgs has `bin/mysqld` (a link to `bin/mariadbd`); mysql-selinux labels
+  `/usr/libexec/mysqld`, `/usr/libexec/mariadbd` and `/usr/sbin/mariadbd`. One
+  equivalence in the module's list of package layouts, next to openldap's and
+  rabbitmq's: `bin/mysqld` is `/usr/libexec/mysqld` (also for MySQL).
+- usbguard: the module labels `/usr/sbin/usbguard-daemon` only. Fedora's policy has
+  `/usr/sbin /usr/bin` in `file_contexts.subs_dist` (the merged `/usr/sbin`): a lookup of
+  `/usr/sbin/x` is a lookup of `/usr/bin/x`, and no `/usr/sbin` entry is ever reached
+  (`matchpathcon /usr/sbin/usbguard-daemon`: `bin_t`). The same holds on Fedora, where
+  the package now installs `/usr/bin/usbguard-daemon`: usbguard runs unconfined there
+  too, until usbguard-selinux follows the merge. No equivalence can help; left as is.
+  The build-time check reports it (`UPSTREAM-POLICY usbguard.service`), a warning, not
+  an error.
+
+*Measured.* The service matrix (prototype/nixos/service-matrix.nix, 216 services, the
+flake's nixpkgs), built with and without `policy.packageModules`: three services change,
+`mysql.service` `initrc_t` → `mysqld_t`, `fail2ban.service` and `grafana.service`
+`unconfined_service_t` → `fail2ban_t`, `grafana_t`; nothing else. Unconfined
+(`unconfined_service_t` or `initrc_t`) 47 → 44. The check now lists those in
+`$toplevel/selinux/domains/unconfined`, as information: units Fedora also runs
+unconfined (nm-online, fstrim, thermald, the module's own scripts), services Fedora has
+no policy for (mosquitto, rspamd, kea, node_exporter, netdata), tomcat, usbguard, xrdp.
+
+*Run.* VM test `enforcing`, with MariaDB added (`services.mysql`, `pkgs.mariadb`):
+`mysql.service` runs in `mysqld_t`, as the build-time check predicted, `/var/lib/mysql`
+is `mysqld_db_t`, and a table is written and read back over the socket. One denial,
+twice per boot: `mysqld_t` may not create an `io_uring` (`anon_inode`, `io_uring_t`).
+nixpkgs builds MariaDB with liburing, Fedora with libaio only (no liburing in its
+spec), so Fedora's MariaDB never asks; nixpkgs' logs `io_uring_queue_init() failed
+with errno -13` and falls back to libaio, what Fedora's uses all along. The test
+accepts that denial, as it accepts rabbitmq's `execmem`; a rule granting io_uring
+would be policy of the module's own, and nothing is lost without it.

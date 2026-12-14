@@ -13,16 +13,19 @@ not. The chronological record, including dead ends and my own bugs, is
 ```
 
 - NixOS boots in **enforcing** mode with **Fedora's targeted policy, unmodified**: built
-  from Fedora's source as Fedora's spec builds it, plus one module of NixOS rules. The one
-  deviation in the build: container-selinux's `container` module is enabled in the same
-  build (Fedora ships it as a separate package).
+  from Fedora's source as Fedora's spec builds it, plus one module of NixOS rules. The
+  deviations in the build: container-selinux's `container` module is enabled in the same
+  build (Fedora ships it as a separate package), and the modules Fedora ships with the
+  package of the service they confine (`mysql-selinux`, `fail2ban-selinux`, ...) are
+  built in whether the service is enabled or not (3.1, `policy.packageModules`).
 - Services Fedora has policy for run in Fedora's domains, as long as their programs get
   the upstream label (most do with no per-package work; not all, see 6 and 8).
   Seen under enforcement in their upstream domains (observed in the labs; a full process
   listing was not kept, the build-time prediction for each is in results `23`): sshd, nginx, chronyd, cron, atd,
   dbus-broker, journald, rsyslog, logind, udevd, auditd, nscd (nsncd), NetworkManager,
-  avahi, CUPS, unbound, PostgreSQL, redis, memcached. What upstream has no policy for
-  (fail2ban) runs unconfined, exactly as on Fedora.
+  avahi, CUPS, unbound, PostgreSQL, redis, memcached, MariaDB (VM test `enforcing`).
+  fail2ban and grafana are predicted to run in theirs (3.11); usbguard runs unconfined, as on
+  Fedora (8).
 - Logins (ssh, console, su, sudo) get `unconfined_u:unconfined_r:unconfined_t`, as on
   Fedora. Users can be mapped to confined SELinux users (`user_u`, `staff_u`); by
   default they can still use Nix, which undoes much of their confinement;
@@ -36,7 +39,8 @@ not. The chronological record, including dead ends and my own bugs, is
 - A service whose NixOS module does things differently from upstream is adapted with a
   line or two in that module (3.8). Of the 26 services and base components in that table,
   15 needed nothing, 3 only a generic mechanism, 6 a line or two, one (postfix, which
-  relocates everything) about ten, and one (fail2ban) has no upstream policy.
+  relocates everything) about ten, and one (fail2ban) has its policy in a package of
+  its own, built in as Fedora's package would install it.
 - Optionally (`store.trust = "system"`), only what an activated system generation
   contains counts as installed software; what users build is a type of its own that
   confined daemons cannot execute (3.3, 6).
@@ -95,6 +99,17 @@ Pitfalls found by building it (all handled in the derivation):
 - tool paths must come from the environment, because Fedora's Makefile does
   `CHECKMODULE += -M` without `override`;
 - Fedora's base module needs `container.{te,if,fc}` from `containers/container-selinux`;
+- Fedora's per-package modules (`mysql-selinux`, ...; `policy.packageModules`, one flake
+  input each) cannot join the tree as `container` does: frr's `.if` carries guarded
+  copies of interfaces of `sysnetwork`, for older policies, and the tree reads its
+  `.if` files sorted by name, so frr's copy comes first and the real one is then a
+  duplicate, a fatal error. They are built as their packages build them, with the
+  policy's development Makefile against its installed headers, where a module's own
+  `.if` is read last; the `.if` that selinux-policy keeps for each ("left over for
+  backwards compatibility") is taken out of the headers first, as the module's own
+  replaces it, as installing the package does on Fedora. The development Makefile
+  fixes its tool paths (`CHECKMODULE :=`), so they are given on its command line,
+  with `-M` as for `mcs`;
 - Fedora's `modules.conf` has no trailing newline (appending a line silently drops its
   last module);
 - libsemanage must be told where `setfiles`, `sefcontext_compile`, `load_policy` and the
@@ -430,7 +445,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 | only a generic mechanism of the module | atd (unit script labelled as the shell), dhcpcd (NNP; its hook domain is permissive upstream), nginx (private `/tmp` clean-up) |
 | one line in "its" module | nsncd (hook 1), auditd (hook 4, one rule), avahi (one tmpfiles line), NetworkManager with openresolv (hook 4, one rule), CUPS (hooks 2 and 3), scripted networking (one file context, one tmpfiles line) |
 | more than that | postfix, about ten lines: three aliases, hook 3, a tmpfiles line, one named type transition for the directory its setup script re-creates on every start, three allow rules (log §21) |
-| no upstream policy, runs unconfined | fail2ban |
+| policy in a package of its own (`policy.packageModules`), nothing else | fail2ban (build-time check only) |
 | NixOS-owned policy | nix-daemon (own domain, unconfined) |
 
 ### 3.9 Users
@@ -488,6 +503,14 @@ Checked against the VM: on the base and the 25-service system every daemon is pr
 in the domain observed under enforcement; with the unit-script rule of 3.2 undone it
 flags atd and seven others (log §22). It found one case nobody had noticed: the firewall
 (see 8).
+
+The check compares with the policy that is linked, so a service whose policy is not in
+it looks fine to it; with Fedora's per-package modules built in (3.1) MariaDB, fail2ban
+and grafana are no longer such services. What runs unconfined anyway, in
+`unconfined_service_t` or as an init script (`initrc_t`), is listed in
+`$toplevel/selinux/domains/unconfined` (unit, domain, type, program), as information:
+44 of the service matrix's 216 services, many of them Fedora runs the same way
+(log §44).
 
 Its counterpart at run time, `selinux-audit`, compares the domains services really run
 in with that prediction, and names every program left in `kernel_t` (started before the
@@ -952,8 +975,15 @@ Not tested at all:
 - **Wrappers around confined programs.** Works when the domain may re-execute its own
   entrypoint type (PostgreSQL). A shell wrapper needs the domain to run a shell. A
   build-time check with `sesearch` could warn; not implemented.
-- **Packages that ship their own policy module** (fail2ban, flatpak, cockpit, ...):
-  `policy.extraModules` exists, nothing populates it.
+- **Fedora's per-package policy modules** (`policy.packageModules`): only MariaDB's was
+  run (VM test `enforcing`); fail2ban and grafana are checked at build time, flatpak's
+  system helper, cockpit, pasta, tpm2-abrmd and frr not even that. usbguard's labels
+  `/usr/sbin/usbguard-daemon`, which no lookup reaches (Fedora's policy takes
+  `/usr/sbin` for `/usr/bin`): unconfined here and, with the same files, on Fedora.
+  Left out (log §44): swtpm's (file contexts filled in by its build), xrdp's (a few
+  allow rules for `unconfined_service_t`, nothing confined), greetd's (only file
+  contexts, its module source written by Fedora's spec), and those for software NixOS
+  has no service for.
 - **MLS**.
 - The Nix optimiser proposal is a sketch; it was not compiled.
 
