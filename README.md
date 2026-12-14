@@ -116,6 +116,10 @@ of memory or loses power) is counted: after three passes that failed or never fi
 gives up, writes `/var/lib/selinux/relabel-gave-up`, and root's shells warn until a pass
 asked for with `touch /.autorelabel` goes through. `autorelabel` on the kernel command line
 (edit the entry in the boot menu) asks for one too, for that boot only, as on Fedora.
+A full pass sets every label to what the policy says, as `fixfiles -F onboot` does on
+Fedora: one set with `chcon` does not survive it, also not one of the types Fedora's
+relabel keeps (`customizable_types`, such as `container_file_t`). Declare a label that
+is to stay in `policy.extraFileContexts` (below).
 
 When a policy update changes the file contexts, each switch and boot relabels what the
 change touches (the directories the changed specs can match) and nothing else. A change
