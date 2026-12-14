@@ -786,6 +786,12 @@ let
         # UNCONFINED and DENIED are what the check is for; UNRESOLVED (a unit
         # naming a program that does not exist) cannot start at all.
         grep -E '^(UNCONFINED|DENIED) ' $out/report.txt > $out/problems || true
+        # Information, not a problem: every service that runs unconfined, in
+        # the domain of a service the policy has nothing for or as an init
+        # script (unit, domain, type, program)
+        awk -F '\t' 'NF == 4 && ($2 == "unconfined_service_t" || $2 == "initrc_t")' \
+          $out/report.txt > $out/unconfined
+        echo "selinux: $(wc -l < $out/unconfined) service(s) run unconfined (unconfined_service_t, initrc_t): $out/unconfined"
         n=$(wc -l < $out/problems)
         ${lib.optionalString (cfg.checks.domains == "error") ''
           if [ "$n" != 0 ]; then
