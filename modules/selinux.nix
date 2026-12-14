@@ -16,6 +16,9 @@
 {
   fedoraPolicySrc,
   containerSelinuxSrc,
+  # Fedora's per-package policy modules: { <module> = <directory>; }
+  # (policy.packageModules)
+  packageModuleSrcs ? { },
   refpolicySrc ? null,
 }:
 {
@@ -399,6 +402,7 @@ let
       else
         (if refpolicySrc != null then refpolicySrc else pkgs.selinux-refpolicy.src);
     inherit containerSelinuxSrc;
+    packageModules = lib.filterAttrs (_: dir: dir != null) cfg.policy.packageModules;
     inherit (cfg.policy) flavor;
     name = cfg.type;
     version = cfg.policy.flavor;
@@ -1273,6 +1277,29 @@ in
         default = [ ];
         description = "Additional compiled policy modules (.cil or .pp) to link into the policy.";
       };
+      packageModules = mkOption {
+        type = types.attrsOf (types.nullOr types.path);
+        example = lib.literalExpression ''
+          {
+            # leave one out
+            cockpit = null;
+            # or add one in source form: ./policy/foo.te (and foo.if, foo.fc)
+            foo = ./policy;
+          }
+        '';
+        description = ''
+          Policy modules that Fedora ships in packages of their own rather
+          than in selinux-policy, and installs with the package they confine
+          (mysql-selinux with MariaDB, fail2ban-selinux, usbguard-selinux,
+          flatpak-selinux, cockpit-ws-selinux, passt-selinux, tpm2-abrmd-selinux,
+          frr-selinux, grafana-selinux): module name, and the directory with
+          its `.te` (and `.if`, `.fc` if it has them). All of them are built
+          into the policy by default, unmodified, whether the service is
+          enabled or not, as their types are on Fedora once the package is
+          installed. Set one to `null` to leave it out, or the whole option to
+          `lib.mkForce { }`. Only with `policy.flavor = "fedora"`.
+        '';
+      };
       package = mkOption {
         type = types.package;
         readOnly = true;
@@ -1703,6 +1730,9 @@ in
 
   config = lib.mkMerge [
     {
+      # one by one, so that setting one to null leaves the others
+      security.selinux.policy.packageModules = lib.mapAttrs (_: lib.mkDefault) packageModuleSrcs;
+
       # In every system that has the module, SELinux on or off (in nixpkgs: in
       # every system). A machine that once ran with SELinux and is now booted
       # without it creates files without labels; mark it so that the next boot
@@ -2194,6 +2224,15 @@ in
           ++ lib.optional config.services.openldap.enable {
             path = "${config.services.openldap.package}/libexec/slapd";
             fhs = "/usr/sbin/slapd";
+          }
+          # The server is bin/mysqld in nixpkgs (MariaDB: a link to bin/mariadbd);
+          # Fedora installs it as /usr/libexec/mysqld or /usr/libexec/mariadbd,
+          # mysqld_exec_t in mysql-selinux (policy.packageModules), whose
+          # /usr/sbin entries no lookup reaches (Fedora's policy takes /usr/sbin
+          # for /usr/bin).
+          ++ lib.optional config.services.mysql.enable {
+            path = "${config.services.mysql.package}/bin/mysqld";
+            fhs = "/usr/libexec/mysqld";
           }
           # nixpkgs installs rabbitmq as upstream's `make install` lays it out, the
           # package being its Erlang application directory (RMQ_ERLAPP_DIR), which
