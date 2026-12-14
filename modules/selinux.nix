@@ -1006,22 +1006,24 @@ let
       libselinuxPython.py
     ]
     ++ lib.filter (p: (p.pname or "") != "libselinux") old.pythonPath;
-    postPatch = old.postPatch + ''
+    postPatch = (old.postPatch or "") + ''
       substituteInPlace sepolgen/src/sepolgen/audit.py \
         --replace-fail /sbin/ausearch ${lib.getBin pkgs.audit}/bin/ausearch
       substituteInPlace sepolgen/src/sepolgen/module.py \
         --replace-fail /usr/bin/checkmodule ${pkgs.checkpolicy}/bin/checkmodule \
         --replace-fail /usr/bin/semodule_package ${pkgs.semodule-utils}/bin/semodule_package
-      substituteInPlace sepolicy/sepolicy/__init__.py sepolicy/sepolicy/manpage.py \
-        --replace-fail '="/usr/share/selinux/devel/policy.xml"' '="/run/current-system/sw/share/selinux/devel/policy.xml"'
+      substituteInPlace sepolicy/sepolicy/{__init__,manpage,interface}.py \
+        --replace-fail /usr/share/selinux/devel/policy.xml /run/current-system/sw/share/selinux/devel/policy.xml
     '';
-    postFixup = old.postFixup + ''
+    postFixup = (old.postFixup or "") + ''
       # ahead of the wrapper's own lines (which run the program)
       cat > guard <<'EOF'
       for arg in "$@"; do
         case "$arg" in
-          -a | --add | -d | --delete | -m | --modify | -D | --deleteall | -e | --enable | --disable)
+          -a | --add | -d | --delete | -m | --modify | -D | --deleteall | -e | --enable | --disable | --remove)
             write=1 ;;
+          # --remove for module; --range elsewhere, where it comes with -a or -m
+          -r) if [ "''${1-}" = module ]; then write=1; fi ;;
         esac
       done
       case "''${1-}" in import | dontaudit) write=1 ;; esac
