@@ -1655,6 +1655,15 @@ def desktop_checks():
             )
             assert "staff_u:unconfined_r:unconfined_t:" in out, out
 
+    with subtest("run0's PAM service opens root's login context, as systemd's has it"):
+        # What run0 runs, as it starts it (PAMName=systemd-run0). Not run0
+        # itself: it hands its stdio to PID 1, and init_t may not write to the
+        # pipes and files of the test's shell (initrc_t), so it would fail here
+        # for that alone.
+        machine.succeed("systemd-run --unit=run0-pam -p PAMName=systemd-run0 --wait id -Z")
+        out = machine.succeed("journalctl -o cat -u run0-pam | grep -m1 '_u:'")
+        assert ":unconfined_r:unconfined_t:" in out, out
+
     with subtest("apps start, in the session's domain"):
         for proc, launch in apps.items():
             machine.succeed(as_alice(launch) + " >/dev/null 2>&1 &")

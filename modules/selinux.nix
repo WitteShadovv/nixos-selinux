@@ -1430,6 +1430,21 @@ in
       '';
     };
 
+    pamServices = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "cockpit" ];
+      description = ''
+        Further PAM services whose sessions get the login's SELinux context,
+        as those of `login`, `sshd`, systemd's user manager and `run0` do
+        here (and every login's on Fedora): pam_selinux's session rules are
+        added to them. A session opened without them does not get the
+        login's context, whatever the login's SELinux user; the build warns
+        of a service that starts sessions without them when
+        {option}`security.selinux.logins` confines anyone.
+      '';
+    };
+
     nixForConfinedLogins = mkOption {
       type = types.bool;
       default = true;
@@ -2307,6 +2322,26 @@ in
             lib.optional config.services.cron.enable
               "security.selinux: services.cron (vixie cron) cannot run a user's crontab in the user's SELinux domain; user jobs run as system_cronjob_t. Prefer systemd timers for user jobs."
             ++
+              # A login's session that does not pass pam_selinux does not get
+              # the login's context (only what the opener's domain leads to): a
+              # confined login is not confined as such there. (Services that
+              # take their session rules from another one, as GDM's take
+              # login's, are not marked startSession and not looked at.)
+              lib.optionals (confinedLogins != [ ]) (
+                map
+                  (
+                    name:
+                    "security.selinux: the PAM service ${name} starts sessions without pam_selinux, so they do not get the login's SELinux context: the confined logins (${lib.concatStringsSep ", " confinedLogins}) are not confined as their SELinux user there. Add it to security.selinux.pamServices for them to get it, as on Fedora, or keep them from logging in through it."
+                  )
+                  (
+                    lib.attrNames (
+                      lib.filterAttrs (
+                        _: s: (s.enable or true) && s.startSession && !lib.hasInfix "pam_selinux.so" (toString s.text)
+                      ) config.security.pam.services
+                    )
+                  )
+              )
+            ++
               lib.optional (config.nix.enable && !nixDomain)
                 "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."
             ++
@@ -2418,7 +2453,8 @@ in
                 };
               };
             in
-            {
+            lib.genAttrs cfg.pamServices (_: selinuxRules [ "open" ])
+            // {
               systemd-user = selinuxRules [
                 "nottys"
                 "open"
@@ -2428,6 +2464,9 @@ in
                 "open"
                 "env_params"
               ];
+              # run0's sessions, as systemd's own PAM file for it has them
+              # (src/run/systemd-run0.in); NixOS defines the service with polkit
+              systemd-run0 = lib.mkIf config.security.polkit.enable (selinuxRules [ "open" ]);
               # For systemd (PAMName=), in the units of login users that run nothing
               # but their own scripts (loginContextUnits): the context the login
               # gets, and nothing else of a session (no pam_env, no loginuid, no

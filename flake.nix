@@ -312,6 +312,23 @@
             assert lets { nix.settings.allowed-users = [ "*" ]; };
             assert lets { nix.settings.trusted-users = [ "@wheel" ]; };
             assert lets { nix.settings.extra-allowed-users = [ "dave" ]; };
+            # A PAM service that starts sessions without pam_selinux is named
+            # while anyone is confined; security.selinux.pamServices adds it.
+            # run0 (with polkit) has it as login and sshd do.
+            assert
+              let
+                pamWarnings =
+                  extra: lib.filter (lib.hasInfix "starts sessions without pam_selinux") (confined extra).warnings;
+                cockpit = {
+                  services.cockpit.enable = true;
+                  security.polkit.enable = true;
+                };
+                added = lib.recursiveUpdate cockpit { security.selinux.pamServices = [ "cockpit" ]; };
+              in
+              pamWarnings { } == [ ]
+              && map (lib.hasInfix "PAM service cockpit ") (pamWarnings cockpit) == [ true ]
+              && pamWarnings added == [ ]
+              && lib.hasInfix "pam_selinux.so" (confined cockpit).security.pam.services.systemd-run0.text;
             pkgs.runCommand "selinux-assertions" { } "touch $out";
           # nixpkgs' perlless profile, the usual base of an image-based system:
           # an /etc overlay, userborn, and a system build that fails if a
