@@ -24,8 +24,8 @@ not. The chronological record, including dead ends and my own bugs, is
   listing was not kept, the build-time prediction for each is in results `23`): sshd, nginx, chronyd, cron, atd,
   dbus-broker, journald, rsyslog, logind, udevd, auditd, nscd (nsncd), NetworkManager,
   avahi, CUPS, unbound, PostgreSQL, redis, memcached, MariaDB (VM test `enforcing`).
-  fail2ban and grafana are predicted to run in theirs (3.11); usbguard runs unconfined, as on
-  Fedora (8).
+  Under enforcement too, with Fedora's per-package modules (3.1): fail2ban, grafana,
+  cockpit, frr, usbguard and flatpak's system helper (VM test `package-modules`).
 - Logins (ssh, console, su, sudo) get `unconfined_u:unconfined_r:unconfined_t`, as on
   Fedora. Users can be mapped to confined SELinux users (`user_u`, `staff_u`); by
   default they can still use Nix, which undoes much of their confinement;
@@ -109,7 +109,8 @@ Pitfalls found by building it (all handled in the derivation):
   backwards compatibility") is taken out of the headers first, as the module's own
   replaces it, as installing the package does on Fedora. The development Makefile
   fixes its tool paths (`CHECKMODULE :=`), so they are given on its command line,
-  with `-M` as for `mcs`;
+  with `-M` as for `mcs`. A derivation of their own, on a copy of the headers: leaving
+  one out recompiles only them, not the policy's ~400 modules;
 - Fedora's `modules.conf` has no trailing newline (appending a line silently drops its
   last module);
 - libsemanage must be told where `setfiles`, `sefcontext_compile`, `load_policy` and the
@@ -445,7 +446,8 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 | only a generic mechanism of the module | atd (unit script labelled as the shell), dhcpcd (NNP; its hook domain is permissive upstream), nginx (private `/tmp` clean-up) |
 | one line in "its" module | nsncd (hook 1), auditd (hook 4, one rule), avahi (one tmpfiles line), NetworkManager with openresolv (hook 4, one rule), CUPS (hooks 2 and 3), scripted networking (one file context, one tmpfiles line) |
 | more than that | postfix, about ten lines: three aliases, hook 3, a tmpfiles line, one named type transition for the directory its setup script re-creates on every start, three allow rules (log §21) |
-| policy in a package of its own (`policy.packageModules`), nothing else | fail2ban (build-time check only) |
+| policy in a package of its own (`policy.packageModules`), nothing else | fail2ban, grafana, cockpit, frr, flatpak's system helper |
+| that, and equivalences for NixOS' paths | MariaDB (its server), usbguard (its rule files in `/var/lib/usbguard`) |
 | NixOS-owned policy | nix-daemon (own domain, unconfined) |
 
 ### 3.9 Users
@@ -509,7 +511,7 @@ it looks fine to it; with Fedora's per-package modules built in (3.1) MariaDB, f
 and grafana are no longer such services. What runs unconfined anyway, in
 `unconfined_service_t` or as an init script (`initrc_t`), is listed in
 `$toplevel/selinux/domains/unconfined` (unit, domain, type, program), as information:
-44 of the service matrix's 216 services, many of them Fedora runs the same way
+47 of the service matrix's 224 units, many of them Fedora runs the same way
 (log §44).
 
 Its counterpart at run time, `selinux-audit`, compares the domains services really run
@@ -975,12 +977,22 @@ Not tested at all:
 - **Wrappers around confined programs.** Works when the domain may re-execute its own
   entrypoint type (PostgreSQL). A shell wrapper needs the domain to run a shell. A
   build-time check with `sesearch` could warn; not implemented.
-- **Fedora's per-package policy modules** (`policy.packageModules`): only MariaDB's was
-  run (VM test `enforcing`); fail2ban and grafana are checked at build time, flatpak's
-  system helper, cockpit, pasta, tpm2-abrmd and frr not even that. usbguard's labels
-  `/usr/sbin/usbguard-daemon`, which no lookup reaches (Fedora's policy takes
-  `/usr/sbin` for `/usr/bin`): unconfined here and, with the same files, on Fedora.
-  Left out (log §44): swtpm's (file contexts filled in by its build), xrdp's (a few
+- **Fedora's per-package policy modules** (`policy.packageModules`): each confined
+  service was run once, doing its main job (log §44), not every feature: cockpit's
+  login and its bridge, fail2ban's other actions, flatpak installing anything, frr with
+  a real routing set-up were not. Against nixos-26.11 (what CI also builds) they were
+  not run here.
+  Left out (log §44): tpm2-abrmd's, because nixpkgs starts `bin/tpm2-abrmd`, a
+  makeWrapper script that runs `.tpm2-abrmd-wrapped`: the script gets
+  `tabrmd_exec_t`, the program `bin_t`, so the daemon's domain would have to run a
+  shell, which it may not (the build-time check says DENIED and fails the build).
+  Labelling such a `.X-wrapped` program like its script would be a general rule of
+  the store labelling, not written (owner's decision). passt's (passt, pasta,
+  passt-repair, pesto): nixpkgs installs `bin/pasta` as a symlink to `bin/passt`, as
+  passt's Makefile does, so podman's pasta runs `passt_exec_t` and is not confined by
+  `pasta.te` (Fedora's spec copies the binary for this reason); the module would
+  confine only a `passt` started directly, which nothing here does or tests. Making
+  nixpkgs copy it would be an override of one package (owner's decision). swtpm's (file contexts filled in by its build), xrdp's (a few
   allow rules for `unconfined_service_t`, nothing confined), greetd's (only file
   contexts, its module source written by Fedora's spec), and those for software NixOS
   has no service for.
