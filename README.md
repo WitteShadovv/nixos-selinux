@@ -39,10 +39,13 @@ What differs from Fedora by default, and why (details: `notes/02-design.md` §6)
   confined user (`logins`) they all share that user's domain.
 
 The policy is a Fedora release tag (Fedora's rawhide line, because NixOS ships newer
-software than the latest released Fedora). A weekly workflow moves it to the newest tag
-that is a week old, runs all of CI on it (every build and VM test) and opens a pull
-request with the result and what changes in the compiled policy (`sediff`); it is
-merged by hand, after a look at the new rules.
+software than the latest released Fedora). A weekly workflow moves it, container-selinux and
+the per-package modules (`policy.packageModules`) to their newest tags that are a week
+old, and the per-package modules without a usable tag (fail2ban's, frr's and grafana's,
+kept in Fedora's packages, and usbguard's) to the newest commit of their branch, without
+that delay. It runs all of CI on the result (every build and VM test) and opens a pull
+request with it and with what changes in the compiled policy (`sediff`); it is merged by
+hand, after a look at the new rules.
 
 ## Quick start
 
