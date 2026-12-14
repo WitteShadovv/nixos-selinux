@@ -2049,6 +2049,115 @@ def image_checks():
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
 
+# A container's or guest's context: its type, and the two categories that keep
+# it apart from the others (system_u:system_r:container_t:s0:c12,c345).
+MCS = re.compile(r"^system_u:system_r:(\w+):s0:c(\d+),c(\d+)$")
+
+
+def container_checks():
+    """podman, docker and libvirt (tests/lib.nix, mkContainers): each
+    container and guest in its own type with categories of its own, what it
+    is given labelled for it, and what it is not given refused by SELinux."""
+    with subtest("the boot: no denials, no failed units"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.wait_until_succeeds("! systemctl is-system-running | grep -q starting", timeout=900)
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+    provoked = []
+
+    for engine in ("podman", "docker"):
+        with subtest(f"{engine}: a container in container_t, with categories of its own"):
+            machine.succeed(f"{engine} load -i /etc/containers-probe.tar")
+            run = f"{engine} run --rm --network none"
+            ctx = machine.succeed(f"{run} probe:latest cat /proc/self/attr/current").strip("\0\n ")
+            m = MCS.match(ctx)
+            assert m and m.group(1) == "container_t", ctx
+            # a volume given with :Z is relabelled for that container alone
+            vol = f"/srv/{engine}-vol"
+            machine.succeed(f"mkdir -p {vol}")
+            out = machine.succeed(
+                f"{run} -v {vol}:/v:Z probe:latest"
+                " sh -c 'cat /proc/self/attr/current; echo; echo x > /v/f'"
+            ).strip("\0\n ")
+            m = MCS.match(out)
+            assert m, out
+            want = f"system_u:object_r:container_file_t:s0:c{m.group(2)},c{m.group(3)}"
+            assert label(f"{vol}/f") == want, (label(f"{vol}/f"), want)
+            assert label(vol) == want, (label(vol), want)
+            # a host directory given without :Z keeps its label; root in the
+            # container may read it as far as permissions go, the policy not
+            probe = f"/srv/{engine}-host/ctr-probe-{engine}"
+            machine.succeed(f"mkdir -p {os.path.dirname(probe)} && echo secret > {probe}")
+            host_type = label(probe).split(":")[2]
+            out = machine.fail(
+                f"{run} -v {os.path.dirname(probe)}:/h probe:latest cat /h/ctr-probe-{engine} 2>&1"
+            )
+            assert "Permission denied" in out, out
+            machine.wait_until_succeeds(
+                "grep -a 'avc:  denied' /var/log/audit/audit.log"
+                " | grep 'scontext=system_u:system_r:container_t'"
+                f" | grep -q 'name=\"ctr-probe-{engine}\"'",
+                timeout=30,
+            )
+            provoked.append(("container_t", host_type, f"ctr-probe-{engine}"))
+
+    with subtest("libvirt: a guest in svirt_t, with categories of its own"):
+        machine.wait_for_unit("libvirtd.service")
+        # virsh as an administrator runs it: from root's login (unconfined_t),
+        # not from the test's shell (initrc_t), from which it enters virsh_t
+        machine.succeed(
+            "mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519"
+            " && cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys"
+        )
+        root = f"{SSH} root@localhost"
+        assert ":unconfined_t:" in machine.succeed(f"{root} id -Z"), "root's login"
+        machine.succeed(
+            "cat > /tmp/probe.xml <<'EOF'\n"
+            "<domain type='qemu'>\n"
+            "  <name>probe</name>\n"
+            "  <memory unit='MiB'>32</memory>\n"
+            "  <os><type arch='x86_64' machine='pc'>hvm</type></os>\n"
+            "  <devices><graphics type='vnc' autoport='yes' listen='127.0.0.1'/></devices>\n"
+            "</domain>\n"
+            "EOF"
+        )
+        status, out = machine.execute(
+            f"{root} 'virsh define /tmp/probe.xml && virsh start probe' 2>&1"
+        )
+        if status != 0:
+            print(machine.succeed("journalctl -b -u libvirtd -o cat | tail -30"))
+            print(explain(denials(**KNOWN)))
+        assert status == 0, out
+        dominfo = machine.succeed(f"{root} virsh dominfo probe")
+        print(dominfo)
+        assert "selinux" in machine.succeed(f"{root} virsh capabilities"), (
+            "no SELinux driver in libvirt"
+        )
+        pid = machine.wait_until_succeeds("pgrep -f 'guest=probe' | head -1", timeout=120).strip()
+        ctx = context_of(pid)
+        m = MCS.match(ctx)
+        assert m and m.group(1) in ("svirt_t", "svirt_tcg_t"), ctx
+        print(machine.succeed(f"{root} 'virsh dumpxml probe' | grep -A3 seclabel"))
+        machine.succeed(f"{root} 'virsh destroy probe && virsh undefine probe'")
+        # Fedora's policy lets machined look into a guest's /proc directory
+        # when it is svirt_t (KVM), not when it is svirt_tcg_t (no KVM, as in
+        # this test): Fedora logs the same denial for such a guest.
+        provoked.append(("systemd_machined_t", "svirt_tcg_t", "systemd-machine", "search"))
+
+    with subtest("no denials but those provoked, no failed units"):
+        unexpected = denials(
+            exclude=KNOWN["exclude"], exclude_pairs=KNOWN["exclude_pairs"] + provoked
+        )
+        assert not unexpected, explain(unexpected)
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+    with subtest("services run in the domains the build predicted (selinux-audit)"):
+        status, out = machine.execute("selinux-audit")
+        print(out)
+        assert "MISMATCH" not in out, out
+
+
 prepare_disk()
 boot()
 
@@ -2062,6 +2171,7 @@ SUITES = {
     "etc-overlay-immutable": etc_overlay_immutable_checks,
     "nixos-init": nixos_init_checks,
     "image": image_checks,
+    "containers": container_checks,
 }
 if LAB:
     serve(LAB)
