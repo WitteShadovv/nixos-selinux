@@ -1,5 +1,8 @@
-# Weekly: move the Fedora policy to Fedora's newest release tag, test it with
-# all of CI (ci.yml, every build and VM test), and open a pull request from the
+# Weekly: move the Fedora policy to Fedora's newest release tag, and the
+# policies that come from elsewhere (container-selinux, and the per-package
+# modules of policy.packageModules: their projects' newest release tags, or the
+# rawhide branch of Fedora's package where the policy has no project of its
+# own), test it with all of CI (ci.yml, every build and VM test), and open a pull request from the
 # branch policy-update with what changes on machines (tools/policy-diff.py:
 # the file contexts, so what the next switch relabels, booleans and types),
 # what changes in the compiled policy (sediff) and whether CI passed. Nothing
@@ -16,7 +19,8 @@
 # Release tags, not the rawhide branch: a tag is a version Fedora built and
 # shipped (to rawhide), after its own checks; a branch head is any commit. A tag
 # is taken only once it is seven days old, so that a broken release has time
-# to be followed by a fix.
+# to be followed by a fix. (Fedora's packages have no tags: what their rawhide
+# branch has, which is what Fedora builds.)
 name: Policy update
 on:
   schedule:
@@ -37,47 +41,76 @@ jobs:
       contents: write # push the branch policy-update
     outputs:
       sha: ${{ steps.bump.outputs.sha }}
-      tag: ${{ steps.bump.outputs.tag }}
-      previous: ${{ steps.bump.outputs.previous }}
+      summary: ${{ steps.bump.outputs.summary }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-      - name: Find a newer release tag and update flake.nix and flake.lock
+      - name: Find newer release tags and update flake.nix and flake.lock
         id: bump
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          repo=https://github.com/fedora-selinux/selinux-policy
-          current=$(sed -n 's|.*url = "github:fedora-selinux/selinux-policy/\(v[0-9.]*\)";.*|\1|p' flake.nix)
-          [ -n "$current" ] || { echo "::error::no release tag of the policy in flake.nix"; exit 1; }
-          # commits and tags only, no file contents: enough for the tag dates
-          git clone -q --bare --filter=tree:0 "$repo" "$RUNNER_TEMP/policy.git"
           cutoff=$(( $(date +%s) - 7 * 86400 ))
-          latest=$(git -C "$RUNNER_TEMP/policy.git" for-each-ref refs/tags \
-              --format='%(refname:short) %(creatordate:unix)' \
-            | awk -v c="$cutoff" '$1 ~ /^v[0-9]+\.[0-9]+(\.[0-9]+)?$/ && $2 <= c {print $1}' \
-            | sort -V | tail -n 1)
-          echo "current $current, newest tag at least seven days old: ${latest:-none}"
-          if [ -z "$latest" ] || [ "$latest" = "$current" ] \
-            || [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)" = "$current" ]; then
+          changes=()
+          # Every policy source pinned to a release tag: flake input, the URL
+          # in flake.nix up to the tag, the repository, the tags that are releases.
+          while read -r input prefix repo pattern; do
+            line=$(grep -F "url = \"$prefix" flake.nix) \
+              || { echo "::error::no release tag of $input in flake.nix"; exit 1; }
+            current=${line#*"$prefix"}
+            current=${current%%[\"&]*}
+            # commits and tags only, no file contents: enough for the tag dates
+            rm -rf "$RUNNER_TEMP/repo.git"
+            git clone -q --bare --filter=tree:0 "$repo" "$RUNNER_TEMP/repo.git"
+            latest=$(git -C "$RUNNER_TEMP/repo.git" for-each-ref refs/tags \
+                --format='%(refname:short) %(creatordate:unix)' \
+              | re=$pattern awk -v c="$cutoff" '$1 ~ ENVIRON["re"] && $2 <= c {print $1}' \
+              | sort -V | tail -n 1)
+            echo "$input: current $current, newest tag at least seven days old: ${latest:-none}"
+            if [ -z "$latest" ] || [ "$latest" = "$current" ] \
+              || [ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)" = "$current" ]; then
+              continue
+            fi
+            content=$(cat flake.nix)
+            printf '%s\n' "${content//"$prefix$current"/"$prefix$latest"}" > flake.nix
+            nix flake update "$input"
+            changes+=("$input $current -> $latest")
+          done <<'EOF'
+          fedora-selinux-policy github:fedora-selinux/selinux-policy/ https://github.com/fedora-selinux/selinux-policy ^v[0-9]+\.[0-9]+(\.[0-9]+)?$
+          container-selinux github:containers/container-selinux/ https://github.com/containers/container-selinux ^v[0-9]+\.[0-9]+\.[0-9]+$
+          mysql-selinux github:devexp-db/mysql-selinux/ https://github.com/devexp-db/mysql-selinux ^[0-9]+\.[0-9]+\.[0-9]+$
+          usbguard-selinux github:USBGuard/usbguard-selinux/ https://github.com/USBGuard/usbguard-selinux ^v[0-9]+\.[0-9]+\.[0-9]+$
+          flatpak github:flatpak/flatpak/ https://github.com/flatpak/flatpak ^[0-9]+\.[0-9]+\.[0-9]+$
+          cockpit github:cockpit-project/cockpit/ https://github.com/cockpit-project/cockpit ^[0-9]+(\.[0-9]+)?$
+          tpm2-abrmd github:tpm2-software/tpm2-abrmd/ https://github.com/tpm2-software/tpm2-abrmd ^[0-9]+\.[0-9]+\.[0-9]+$
+          passt git+https://passt.top/passt?ref=refs/tags/ https://passt.top/passt ^[0-9]+_[0-9]+_[0-9]+\.[0-9a-f]+$
+          EOF
+          # The policies kept in Fedora's packages (dist-git) have no tags: the
+          # newest commit of the rawhide branch.
+          for input in fedora-fail2ban fedora-frr fedora-grafana; do
+            before=$(jq -r ".nodes[\"$input\"].locked.rev" flake.lock)
+            nix flake update "$input"
+            after=$(jq -r ".nodes[\"$input\"].locked.rev" flake.lock)
+            [ "$before" = "$after" ] || changes+=("$input ${before:0:7} -> ${after:0:7}")
+          done
+          if [ "${#changes[@]}" = 0 ]; then
             echo "nothing to do"
             exit 0
           fi
-          sed -i "s|github:fedora-selinux/selinux-policy/$current\"|github:fedora-selinux/selinux-policy/$latest\"|" flake.nix
-          nix flake update fedora-selinux-policy
+          summary=$(printf '%s, ' "${changes[@]}")
+          summary=${summary%, }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -q -am "flake: Fedora policy $current -> $latest" \
+          git commit -q -am "flake: policy sources: $summary" \
             -m "Proposed by the weekly policy update."
           git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" \
             HEAD:refs/heads/policy-update
           {
             echo "sha=$(git rev-parse HEAD)"
-            echo "tag=$latest"
-            echo "previous=$current"
+            echo "summary=$summary"
           } >> "$GITHUB_OUTPUT"
 
   pull-request:
@@ -99,8 +132,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.propose.outputs.sha }}
-          TAG: ${{ needs.propose.outputs.tag }}
-          PREVIOUS: ${{ needs.propose.outputs.previous }}
+          SUMMARY: ${{ needs.propose.outputs.summary }}
         run: |
           set -euo pipefail
           # the policy package of a commit (from the binary cache, mostly)
@@ -145,7 +177,7 @@ jobs:
           budget=$((60000 - $(wc -c < "$RUNNER_TEMP/machines") - $(wc -c < "$RUNNER_TEMP/stats")))
           [ "$budget" -gt 0 ] || budget=0
           {
-            echo "The weekly policy update: Fedora's policy $PREVIOUS -> $TAG ($SHA)."
+            echo "The weekly policy update ($SHA): $SUMMARY."
             echo
             echo "All of CI (ci.yml) runs on this commit, started by the update:"
             echo "its checks below, ci-result the one that sums them up."
@@ -171,7 +203,7 @@ jobs:
             echo '</details>'
           } > "$RUNNER_TEMP/body"
           cat "$RUNNER_TEMP/body" >> "$GITHUB_STEP_SUMMARY"
-          title="flake: Fedora policy $PREVIOUS -> $TAG"
+          title="flake: policy sources: $SUMMARY"
           # one pull request for the branch: last week's, if still open, is updated
           number=$(gh pr list --head policy-update --state open --json number --jq '.[0].number')
           if [ -n "$number" ]; then
