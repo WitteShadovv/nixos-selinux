@@ -71,7 +71,9 @@ jobs:
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
             ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy" \
             ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.domain-templates" \
-            ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions"
+            ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions" \
+            ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
+            ".#checks.$SYSTEM.neverallow"
 
   build-aarch64:
     strategy:
@@ -90,7 +92,9 @@ jobs:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
-        test: [enforcing, enforcing-system-trust, impermanence, first-switch, desktop, desktop-plasma]
+        test: [enforcing, enforcing-trust-everything, impermanence, first-switch, desktop, desktop-staff,
+               desktop-plasma, desktop-xfce, containers, etc-overlay, etc-overlay-immutable, nixos-init,
+               image-store, image-store-verity]
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     env:
@@ -123,6 +127,12 @@ jobs:
         with:
           name: ${{ vars.CACHIX_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Allow user namespaces in builds
+        # The image tests' image.repart runs systemd-repart under
+        # `unshare --map-root-user` in the build sandbox; Ubuntu 24.04 keeps user
+        # namespaces from programs without an AppArmor profile.
+        if: env.HAVE_KVM == '1' && startsWith(matrix.test, 'image-store')
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Boot enforcing and run the checks of tests/lab.py
         if: env.HAVE_KVM == '1'
         run: |
