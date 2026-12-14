@@ -464,6 +464,17 @@ rec {
             login-program-carol = lib.recursiveUpdate (oneshot "carol") {
               serviceConfig.ExecStart = "${pkgs.nginx}/bin/nginx -v";
             };
+            # A system unit's script, which a confined domain runs with an
+            # environment of its choosing (tests/lab.py: the subtest on unit
+            # scripts). It runs a program by name, from the unit's PATH.
+            unit-script-probe = {
+              wantedBy = [ "multi-user.target" ];
+              serviceConfig = {
+                Type = "oneshot";
+                RemainAfterExit = true;
+              };
+              script = "${context}; date";
+            };
           };
         nix.optimise.automatic = true;
         specialisation = lib.mkMerge [

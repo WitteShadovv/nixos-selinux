@@ -525,6 +525,15 @@ let
     exit 0
   '';
 
+  # What a unit's shell script is, as a path on Fedora: the shell itself
+  # (shell_exec_t). Not an init script (/etc/rc.d/init.d, initrc_exec_t): PID 1
+  # enters initrc_t from both, but Fedora also lets several confined daemons
+  # (NetworkManager_t, system_dbusd_t, logrotate_t, ...) enter initrc_t, which
+  # is unconfined, by running an init script, and a unit script takes PATH and
+  # BASH_ENV from whoever runs it. Every transition the policy keys on a shell
+  # is one that domain already has by running bash.
+  unitScriptFhs = "/usr/bin/bash";
+
   # Services whose script is a program of its own, not an init script: it
   # runs in the generic service domain, with no onward transitions. For a
   # script that does what no single domain of Fedora's does, where entering
@@ -613,22 +622,21 @@ let
       path = "${u.unit}";
       fhs = "/usr/lib/systemd/user";
     }) (lib.filterAttrs (_: u: u.enable or true) config.systemd.user.units)
-    # The shell scripts NixOS generates for `script`, `preStart`, ... are this
-    # distribution's init scripts. Labelled like init scripts they run in
-    # initrc_t, and a daemon they start enters its own domain; left as ordinary
-    # programs they run in the generic service domain, which has no onward
-    # transitions, and the daemon would silently stay unconfined. Except
-    # scriptsAsPrograms: programs of their own, or a login user's.
+    # The shell scripts NixOS generates for `script`, `preStart`, ... are
+    # labelled as the shell that runs them (unitScriptFhs). PID 1 runs a shell
+    # in initrc_t, as it runs a unit's `ExecStart=/bin/sh ...` on Fedora, and a
+    # daemon the script starts enters its own domain; left as ordinary programs
+    # they would run in the generic service domain, which has no onward
+    # transitions, and the daemon would silently stay unconfined. Any other
+    # domain runs a shell in its own domain (or where it runs bash anyway).
+    # Except scriptsAsPrograms: programs of their own, or a login user's.
     ++ lib.concatLists (
       lib.mapAttrsToList (
         name: svc:
         map (script: {
           path = "${script}";
           fhs =
-            if lib.elem name scriptsAsPrograms then
-              "/usr/libexec/${baseNameOf "${script}"}"
-            else
-              "/etc/rc.d/init.d/${baseNameOf "${script}"}";
+            if lib.elem name scriptsAsPrograms then "/usr/libexec/${baseNameOf "${script}"}" else unitScriptFhs;
         }) (lib.toList (svc.jobScripts or [ ]))
       ) (lib.filterAttrs (_: svc: svc.enable or true) config.systemd.services)
     )
@@ -723,6 +731,7 @@ let
           --equiv $equiv \
           --wrappers $wrappers \
           --units ${config.system.build.etc}/etc/systemd/system \
+          --unit-script-fhs ${unitScriptFhs} \
           ${
             lib.concatMapStringsSep " " (
               n: "--program-unit ${lib.escapeShellArg "${n}.service"}"

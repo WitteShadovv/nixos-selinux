@@ -513,6 +513,54 @@ def checks():
             "login-program-carol.service"
         ]
 
+    with subtest("a confined daemon cannot leave its domain through a unit's script"):
+        # A unit's script, run by a confined daemon with an environment of the
+        # attacker's choosing: BASH_ENV (sourced before the script) or PATH
+        # (the script runs `date` by name). NetworkManager_t, one of the
+        # confined domains Fedora lets run init scripts in initrc_t, stands in
+        # for a compromised daemon: a copy of bash labelled as its program.
+        # The payload reports the domain it runs in (42: initrc_t, unconfined;
+        # 43: any other). modules/selinux.nix: unit scripts are labelled as the
+        # shell they are, which PID 1 runs in initrc_t and every other domain
+        # in its own.
+        script = machine.succeed(
+            "systemctl show -P ExecStart unit-script-probe.service"
+            " | grep -o '/nix/store/[^ ;]*' | head -n 1"
+        ).strip()
+        payload = (
+            "read -r c < /proc/self/attr/current; case $c in *:initrc_t:*) exit 42;; esac; exit 43"
+        )
+        attack = "/tmp/unit-script-attack"
+        machine.succeed(
+            f"mkdir -p {attack}/bin"
+            " && bash=$(readlink -f /run/current-system/sw/bin/bash)"
+            f" && cp $bash {attack}/daemon"
+            f" && echo '{payload}' > {attack}/env"
+            f" && printf '#!%s\\n%s\\n' $bash '{payload}' > {attack}/bin/date"
+            f" && chmod +x {attack}/bin/date"
+            f" && chcon -R -t bin_t {attack}"
+            f" && chcon -t NetworkManager_exec_t {attack}/daemon"
+        )
+
+        def as_daemon(command):
+            return machine.execute(
+                f"runcon system_u:system_r:NetworkManager_t:s0 {attack}/daemon -c '{command}'"
+                " </dev/null >/dev/null 2>&1"
+            )[0]
+
+        assert as_daemon("[[ $(< /proc/self/attr/current) == *:NetworkManager_t:* ]]") == 0
+        for env in (f"BASH_ENV={attack}/env", f"PATH={attack}/bin"):
+            status = as_daemon(f"{env} exec {script}")
+            print(f"{script} with {env}: exit {status}")
+            assert status != 42, f"with {env}, {script} ran the attacker's code in initrc_t"
+            assert status == 43, f"with {env}, {script} did not run the attacker's code"
+        machine.succeed(f"rm -r {attack}")
+        assert ":shell_exec_t:" in label(script), label(script)
+        # PID 1 still runs it in initrc_t, from which a daemon it starts enters
+        # its own domain
+        out = machine.succeed("journalctl -b -o cat -u unit-script-probe.service")
+        assert "context: system_u:system_r:initrc_t:" in out, out
+
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
 
