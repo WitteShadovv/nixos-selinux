@@ -332,9 +332,24 @@ Every later boot: 2 to 3 s, read-only.
 
 ### 3.6 Switch, rollback, nixos-rebuild
 
-Activation, when SELinux is live: `load_policy`; `setsebool` with the new generation's
-full boolean list (the kernel keeps running boolean values across a reload); `setfiles`
-on `/etc`; apply the new manifest. Rolling back is the same with the old generation.
+Activation, when SELinux is live: `load_policy`; `setsebool` for the booleans whose
+value in the new generation's linked policy differs from the one in the generation
+switched from (the kernel keeps running boolean values across a reload, so the others
+keep theirs: a `setsebool` without `-P` lasts until the next boot, as on Fedora, unless
+a switch changes that boolean's declared value or its default in the policy); `setfiles`
+on `/etc` and what a change of the file contexts touches (`relabel --since`); apply the
+new manifest; set the mode. Rolling back is the same with the old generation. Without
+`/run/current-system/selinux/policy/booleans` (a generation from before this module) all
+booleans are set.
+
+A step that fails is reported, the steps after it still run, and the snippet fails, so
+that `switch-to-configuration` exits non-zero (with `switch`, the boot entry is written
+before activation and stays). If the policy does not load, nothing but `/etc`'s labels
+is touched. Lenient on purpose: single files `relabel --since` cannot label (listed in
+`relabel-failures`, as at boot, 3.4), file-context changes too broad for a switch
+(`relabel-pending`), and home directories that do not exist. After a failed `setsebool`
+a switch to the same generation sets nothing (it compares with itself); the message
+names the command that sets them all.
 Booting an older generation from the boot loader goes through 3.5 with that generation's
 manifest (tested: 12 labels reset, 3 set, 2 s).
 
@@ -892,6 +907,17 @@ Known defects and limits of the prototype:
   labelling of a large store (millions of files, two tiers with canonical links) is
   measured to be too slow.
 - Login mappings need static uids.
+- **Inner store labels are re-checked only in part.** Every run of the labeller looks
+  at each store path's top-level label (the "done" marker) and at every manifest entry;
+  the entries inside a path whose top-level label is right are looked at only with two
+  tiers and `--deep` (switch, after the optimiser, `selinux-pre-switch`), and then only
+  for a missing or untrusted label. Nothing re-checks them at boot. A post-boot `--deep`
+  pass was considered (log §44) and not added: it would cost a walk of every file of the
+  closure on every boot, with one tier it checks nothing, and the cases it would catch
+  that a switch or the optimiser's run does not catch are an offline edit of the store
+  or a `nix-store --optimise` by hand (`selinux-relabel-store` afterwards, README). An
+  inner label of neither tier's type (one that a build running in root's domain wrote
+  itself) is not reset by `--deep` either.
 - **NixOS' `/etc` overlay** (3.12): on an immutable `/etc` nothing can write to
   `/etc/ssh`, so sshd's host keys have to be kept elsewhere (`services.openssh.hostKeys`)
   with `/etc/ssh`'s labels (`pathAliases`). A switch mounts `/etc` anew, and overlayfs
