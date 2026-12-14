@@ -2177,3 +2177,35 @@ The VM test `enforcing` now runs the defaults; `enforcing-system-trust` became
 
 Not worse than Fedora, so left: unit scripts run in `initrc_t`, as unconfined as
 Fedora's `unconfined_service_t`; tomcat, which only a rule naming it would confine.
+
+## 42. Containers and guests (2026-12-14)
+
+The owner asked for the gaps that a module can close; containers and virtual machines
+were the largest.
+
+- *podman* needed nothing: nixpkgs links it with libselinux, and containers.conf labels
+  by default.
+- *docker* needs `selinux-enabled` in daemon.json; the NixOS module does not set it, the
+  module now does (`lib.mkDefault`). moby needs no `selinux` build tag (go-selinux has
+  not needed one since 1.9).
+- *libvirt*: nixpkgs builds it with `mesonAutoFeatures = "disabled"` and only the
+  AppArmor driver. The module builds it with libselinux, `-Dselinux=enabled` and
+  `-Dsecdriver_selinux=enabled` (`virtualisation.libvirtd.package`, `lib.mkDefault`);
+  the build took a minute and a half on the 16-core builder, its own tests included.
+  NixOS' libvirtd unit has PID 1 create `/var/log/libvirt/qemu` (`LogsDirectory=`):
+  `init_t` may not add to `virt_log_t`, so `libvirtd-config.service` failed at boot
+  (`add_name`). Fedora ships the directory in its package; the module has tmpfiles
+  create it, which labels it, instead of a policy rule.
+
+The VM test `containers` (enforcing, offline, image from `dockerTools`): podman and
+docker run a container in `container_t:s0:cN,cM`; a `:Z` volume and what the container
+writes there become `container_file_t` with the same categories; a host file handed in
+without `:Z` (`var_t`) is refused by the policy (`read` denied, root inside). A libvirt
+guest without a disk, TCG, runs as `svirt_tcg_t:s0:c92,c619`, its image label
+`svirt_image_t` with the same categories (`virsh dumpxml`). One denial remains, Fedora's
+own: machined may search the `/proc` directory of an `svirt_t` guest but not of an
+`svirt_tcg_t` one (sesearch); with KVM guests are `svirt_t`. The test accepts it.
+
+virsh is run from root's login (`unconfined_t`), as an administrator runs it: from the
+test's shell (`initrc_t`) it enters `virsh_t`, which may neither read the shell's
+`/tmp` nor message polkit, which says nothing about a real machine.
