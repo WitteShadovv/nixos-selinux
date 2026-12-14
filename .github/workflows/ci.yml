@@ -104,7 +104,7 @@ jobs:
       matrix:
         nixpkgs: [unstable, "26.11"]
         test: [enforcing, enforcing-trust-everything, impermanence, first-switch, desktop, desktop-staff,
-               desktop-plasma, desktop-xfce, containers, etc-overlay, etc-overlay-immutable, nixos-init,
+               desktop-plasma, desktop-xfce, containers, package-modules, etc-overlay, etc-overlay-immutable, nixos-init,
                image-store, image-store-verity]
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
