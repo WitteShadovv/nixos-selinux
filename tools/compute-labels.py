@@ -130,6 +130,16 @@ class Equivalences:
 
 UNIT_DIRS = (("/share/systemd/user", "/lib/systemd/user"),)
 
+# A package's SysV init scripts (etc/init.d, etc/rc.d/init.d, etc/rc.d/rc*).
+# NixOS never runs them (its systemd has no SysV generator, and nothing links
+# them into /etc), and Fedora's packages delete them or do not ship them.
+# Looked up as /etc/..., each would be initrc_exec_t or a
+# <service>_initrc_exec_t, which confined domains (NetworkManager_t, dhcpc_t,
+# ...) may run to enter initrc_t, which is unconfined: a way out that a Fedora
+# system does not have. Looked up as /usr/share/etc/... they are plain files
+# (not /usr/etc, which Fedora's file_contexts.subs_dist makes /etc).
+INIT_DIRS = ("/etc/init.d", "/etc/rc.d")
+
 
 def fhs_path(rel, top_is_dir, top_exec):
     """Translate a path relative to a store path root into its FHS equivalent,
@@ -143,6 +153,8 @@ def fhs_path(rel, top_is_dir, top_exec):
         # A single-file store path (writeShellScript, writeText, ...). It has no
         # FHS shape; classify by the exec bit, which is the only thing we know.
         return "/usr/bin/nix-store-file" if top_exec else "/usr/share/nix-store-file"
+    if any(rel == d or rel.startswith(d + "/") for d in INIT_DIRS):
+        return "/usr/share" + rel
     if rel == "/etc" or rel.startswith("/etc/"):
         return rel
     # systemd also looks for user units in $XDG_DATA_DIRS/systemd/user, and
