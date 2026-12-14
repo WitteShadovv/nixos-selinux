@@ -177,6 +177,8 @@ The options you are most likely to need (all under `security.selinux`):
 | `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing |
 | `booleans` | `{ }` | Fedora's booleans, e.g. `{ httpd_can_network_connect = true; }` |
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
+| `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
+| `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
 | `nixForConfinedLogins` | `true` | `false`: the Nix daemon refuses those users (through it they could have anything run unconfined) |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |

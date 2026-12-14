@@ -468,6 +468,14 @@ def checks():
         )
         machine.succeed("su -s /bin/sh rabbitmq -c 'rabbitmqctl status' >&2")
 
+    with subtest("port labels and permissive domains, as semanage records them"):
+        # sshd_t binds 2222 because security.selinux.ports labels it ssh_port_t
+        machine.wait_for_open_port(2222, timeout=60)
+        assert "ssh_port_t" in machine.succeed("seinfo --portcon 2222")
+        # the loaded policy: the module's permissive domain, and Fedora's own
+        out = machine.succeed("seinfo --permissive")
+        assert "tftpd_t" in out and "virtqemud_t" in out, out
+
     with subtest("units of login users: a script runs as the login, a program as itself"):
         # modules/selinux.nix: loginContextUnits. pam_selinux gives the script
         # the context of the login from the policy (contexts/users/<SELinux
