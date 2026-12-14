@@ -142,12 +142,6 @@
         let
           system = pkgs.stdenv.hostPlatform.system;
           tests = import ./tests/lib.nix { inherit pkgs nixpkgs module; };
-          trustEverything = tests.mkEnforcing "enforcing-trust-everything" {
-            security.selinux = {
-              store.trust = "everything";
-              nixForConfinedLogins = true;
-            };
-          };
         in
         {
           # evaluates and builds a whole system with SELinux (no VM)
@@ -439,10 +433,12 @@
         // lib.optionalAttrs (system == "x86_64-linux") {
           # the looser settings: one tier of store trust, and Nix for logins
           # mapped to confined SELinux users
-          enforcing-trust-everything = trustEverything;
-          # its old name, which CI's workflow still lists; goes once the
-          # workflow names enforcing-trust-everything
-          enforcing-system-trust = trustEverything;
+          enforcing-trust-everything = tests.mkEnforcing "enforcing-trust-everything" {
+            security.selinux = {
+              store.trust = "everything";
+              nixForConfinedLogins = true;
+            };
+          };
           # GNOME on Wayland, GDM autologin: session, apps and desktop services
           # in their domains, no denials across a reboot.
           desktop = tests.mkDesktop "enforcing";
