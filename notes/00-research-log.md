@@ -2327,18 +2327,46 @@ Fedora installs with it:
 |---|---|---|---|---|
 | mysql | github devexp-db/mysql-selinux, tag 1.0.18 (Fedora's) | GPL-3.0-only | mariadb, mysql (`Requires … if selinux-policy-targeted`) | `services.mysql` |
 | fail2ban | Fedora's fail2ban package (dist-git, rawhide) | GPL-2.0-or-later (the package's) | fail2ban-server (`Requires … if`) | `services.fail2ban` |
-| usbguard | github USBGuard/usbguard-selinux, tag v0.0.5 (Fedora's) | GPL-2.0-or-later | usbguard (`Requires … if`) | `services.usbguard` |
+| usbguard | github USBGuard/usbguard-selinux, branch master (26f532d: Fedora's v0.0.5 and the two commits its spec applies as patches) | GPL-2.0-or-later | usbguard (`Requires … if`) | `services.usbguard` |
 | flatpak | github flatpak/flatpak, tag 1.19.4 (Fedora rawhide's), `selinux/` | LGPL-2.1-or-later | flatpak (`Requires … if`) | `services.flatpak` |
 | cockpit | github cockpit-project/cockpit, tag 374 (Fedora's), `selinux/` | LGPL-2.1-or-later | cockpit-ws (`Requires … if`) | `services.cockpit` |
-| passt, pasta, passt-repair, pesto | passt.top/passt, tag 2026_12_04.a39d958 (Fedora's), `contrib/selinux/` | GPL-2.0-or-later | passt (`Requires … if`), which podman pulls in (through containers-common-extra) | podman's network (pasta) |
-| tabrmd | github tpm2-software/tpm2-abrmd, tag 3.1.0, `selinux/` | BSD-2-Clause | tpm2-abrmd (`Requires … if`) | `security.tpm2.abrmd` |
 | frr | Fedora's frr package (dist-git, rawhide) | GPL-2.0-or-later (the package's) | frr (`Requires … if`) | `services.frr` |
 | grafana | Fedora's grafana package (dist-git, rawhide) | AGPL-3.0-only (the package's) | grafana (`Requires`) | `services.grafana` |
 
-tpm2-abrmd: Fedora builds its 2.3.1 module with one patch (`fwupd_dbus_chat`); the
-project's 3.1.0 has that line upstream, and is the version nixpkgs packages.
+usbguard: Fedora's spec takes the tag v0.0.5 and applies `selinux-bin-sbin.patch`
+(`/usr/bin/usbguard-daemon` and `/usr/bin/usbguard-dbus` as `usbguard_exec_t`) and
+`selinux-homed.patch`; both are upstream commits after v0.0.5, the branch's head. The
+first version of this section pinned v0.0.5 and concluded that usbguard runs unconfined
+on Fedora too; that was wrong, found by review.
 
 Left out, and why:
+
+- *passt* (passt, pasta, passt-repair, pesto; passt.top/passt, `contrib/selinux/`,
+  GPL-2.0-or-later; Fedora's passt-selinux, which podman pulls in through
+  containers-common-extra): built and linked at first, then taken out. Rootful podman
+  does not use pasta (`pasta networking is only supported for rootless mode`); rootless
+  podman from alice's login (VM test `containers`, a first version of the subtest) set
+  up the container's network, but no process ran in `pasta_t`. nixpkgs installs
+  `bin/pasta` as a symlink to `bin/passt` (passt's Makefile does), so what runs is
+  labelled `passt_exec_t` (`/usr/bin/passt`); `pasta.te` has its transitions for
+  `pasta_exec_t` only. Fedora's spec copies the binary instead ("we need actual copies
+  for SELinux file contexts to work as intended"). So on NixOS the modules would not
+  confine podman's pasta, only a `passt` started directly (from `unconfined_t`), which
+  nothing tested does. An override of nixpkgs' passt that copies the binary would make
+  it work; that is per-package work, left to the owner.
+- *tpm2-abrmd* (`tabrmd`; github tpm2-software/tpm2-abrmd, `selinux/`, BSD-2-Clause):
+  built and linked at first, then taken out. nixpkgs wraps the daemon (`wrapProgram`,
+  for `LD_LIBRARY_PATH`): `bin/tpm2-abrmd` is a bash script that execs
+  `bin/.tpm2-abrmd-wrapped`. The script gets `tabrmd_exec_t` (`/usr/bin/tpm2-abrmd`),
+  the program `bin_t`, so `tpm2-abrmd.service` would enter `tabrmd_t` in the script and
+  then have to run bash, which `tabrmd_t` may not: the build-time check says `DENIED
+  tpm2-abrmd.service: tabrmd_t may not execute its interpreter (shell_exec_t)` and,
+  with its default `checks.domains = "error"`, fails the build of any system with
+  `security.tpm2.abrmd.enable`. Without the module it runs unconfined, as before. The
+  store labelling keeps a launcher's type when its target is generic
+  (`tools/compute-labels.py`);
+  giving a `.X-wrapped` program the type of its script instead would be a general
+  labelling rule, left to the owner.
 
 - *swtpm* (libvirt's TPM): its file contexts are a template (`swtpm.fc.in`, `@prefix@`)
   that its autotools build fills in; using it means a substitution step of our own.
@@ -2372,39 +2400,57 @@ them with the development Makefile against the installed headers, where the modu
 `.if` is read after all headers; the policy derivation does the same now, after taking
 the left-over `.if` of each module out of the headers (the module's own replaces it, as
 installing the package does on Fedora). That Makefile fixes its tool paths
-(`CHECKMODULE :=`): given on its command line, with `-M` as for `mcs`. All 12 modules
-compile without a warning and link; `seinfo` has `mysqld_t`, `fail2ban_t`, `usbguard_t`,
-`flatpak_helper_t`, `cockpit_ws_t`, `pasta_t`, `tabrmd_t`, `frr_t`, `grafana_t`. The
+(`CHECKMODULE :=`): given on its command line, with `-M` as for `mcs`. They are a
+derivation of their own on a copy of the installed headers, so that leaving one out
+does not compile the policy's ~400 modules again (it did in the first version, where
+they were built inside the policy's module derivation). All 7 modules compile without
+a warning and link; `seinfo` has `mysqld_t`, `fail2ban_t`, `usbguard_t`,
+`flatpak_helper_t`, `cockpit_ws_t`, `frr_t`, `grafana_t`. The
 neverallow check still counts 13 rules broken, all container-selinux's: these modules
 break none.
 
-*File contexts.* The generic store mapping finds most of them: fail2ban
-(`bin/fail2ban-server`), grafana (`bin/grafana`), cockpit (`libexec/cockpit-ws`,
-`cockpit-session`), flatpak (`libexec/flatpak-system-helper`), pasta and passt
-(`bin/`), tpm2-abrmd (3.1.0 labels `/usr/bin/tpm2-abrmd`), frr (`libexec/frr/*`, where
-nixpkgs installs its daemons). Two do not:
+*File contexts.* The generic store mapping finds the programs of all but one, as the
+service matrix (below) and the VM tests show: fail2ban (`bin/fail2ban-server`), grafana
+(`bin/grafana`), cockpit (`libexec/cockpit-tls`, `cockpit-ws`), flatpak
+(`libexec/flatpak-system-helper`), usbguard (`bin/usbguard-daemon`), frr
+(`libexec/frr/frrinit.sh`, which starts the daemons from there). The one that does not,
+and one service whose files are elsewhere:
 
 - MariaDB: nixpkgs has `bin/mysqld` (a link to `bin/mariadbd`); mysql-selinux labels
   `/usr/libexec/mysqld`, `/usr/libexec/mariadbd` and `/usr/sbin/mariadbd`. One
   equivalence in the module's list of package layouts, next to openldap's and
   rabbitmq's: `bin/mysqld` is `/usr/libexec/mysqld` (also for MySQL).
-- usbguard: the module labels `/usr/sbin/usbguard-daemon` only. Fedora's policy has
-  `/usr/sbin /usr/bin` in `file_contexts.subs_dist` (the merged `/usr/sbin`): a lookup of
-  `/usr/sbin/x` is a lookup of `/usr/bin/x`, and no `/usr/sbin` entry is ever reached
-  (`matchpathcon /usr/sbin/usbguard-daemon`: `bin_t`). The same holds on Fedora, where
-  the package now installs `/usr/bin/usbguard-daemon`: usbguard runs unconfined there
-  too, until usbguard-selinux follows the merge. No equivalence can help; left as is.
-  The build-time check reports it (`UPSTREAM-POLICY usbguard.service`), a warning, not
-  an error.
+- usbguard: NixOS keeps its rules and IPC access files in `/var/lib/usbguard`
+  (`services.usbguard.ruleFile`, `StateDirectory=`), Fedora in `/etc/usbguard`
+  (`usbguard_rules_t`, `usbguard_conf_t`). In `var_lib_t` the daemon could not read
+  its rules (`FileRuleSet loading: /var/lib/usbguard/rules.conf: Permission denied`,
+  VM test) and did not start. Aliasing the whole directory (`pathAliases`) broke
+  systemd's `StateDirectory=` set-up in `usbguard_conf_t` (`Failed to set up special
+  execution directory in /var/lib: Permission denied`); two `fileAliases` for what is
+  in it, `rules.conf` and `IPCAccessControl.d`, work. Like MariaDB's, they name a
+  service in the module.
 
-*Measured.* The service matrix (prototype/nixos/service-matrix.nix, 216 services, the
-flake's nixpkgs), built with and without `policy.packageModules`: three services change,
-`mysql.service` `initrc_t` → `mysqld_t`, `fail2ban.service` and `grafana.service`
-`unconfined_service_t` → `fail2ban_t`, `grafana_t`; nothing else. Unconfined
-(`unconfined_service_t` or `initrc_t`) 47 → 44. The check now lists those in
+*Measured.* The service matrix (prototype/nixos/service-matrix.nix), with cockpit,
+flatpak, frr (ospfd) and tpm2-abrmd added: 224 units, the prototype's nixpkgs. The
+prototype flake takes the module sources from the module's flake (an input
+`path:..`), so `nix build ./prototype#service-matrix-domains` has them; without them:
+`nix build --impure --expr` on the same configuration with
+`policy.packageModules = lib.mkForce { }` (`extendModules`). Eight units change,
+nothing else: `mysql.service` `initrc_t` → `mysqld_t`; `fail2ban`, `grafana`,
+`usbguard`, `frr`, `flatpak-system-helper`, `cockpit` and `cockpit-wsinstance-http`
+from `unconfined_service_t` to `fail2ban_t`, `grafana_t`, `usbguard_t`, `frr_t`,
+`flatpak_helper_t` and `cockpit_ws_t` (twice). `cockpit-issue.service` goes from
+`unconfined_service_t` to `initrc_t` (the module labels its script `shell_exec_t`, as
+Fedora's does: unconfined either way). Unconfined (`unconfined_service_t` or
+`initrc_t`) 55 → 47; no warnings and no errors are added. The check lists those 47 in
 `$toplevel/selinux/domains/unconfined`, as information: units Fedora also runs
-unconfined (nm-online, fstrim, thermald, the module's own scripts), services Fedora has
-no policy for (mosquitto, rspamd, kea, node_exporter, netdata), tomcat, usbguard, xrdp.
+unconfined (nm-online, fstrim, thermald, cockpit's socket helpers, the module's own
+scripts), services Fedora has no policy for (mosquitto, rspamd, kea, node_exporter,
+netdata), tomcat, xrdp, tpm2-abrmd (above).
+
+Grafana: Fedora's package also runs `semanage port -a -t grafana_port_t -p tcp 3000`
+after installing. Not mirrored, and not needed: tcp/3000 is `ntop_port_t`, which
+`grafana_t` may bind as well (the VM test's grafana listens there).
 
 *Run.* VM test `enforcing`, with MariaDB added (`services.mysql`, `pkgs.mariadb`):
 `mysql.service` runs in `mysqld_t`, as the build-time check predicted, `/var/lib/mysql`
