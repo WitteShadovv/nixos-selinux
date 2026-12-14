@@ -358,11 +358,18 @@ change the installed policy do not work here. What they record is declared inste
 | `dnf install mysql-selinux` (a policy module in source form) | `policy.packageModules.foo = ./dir;` (`./dir/foo.te`, and `foo.if`, `foo.fc` if it has them) |
 | `semodule -DB` | `policy.disableDontaudit = true;` |
 | `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
+| `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value |
 
 `extraRules` takes policy text as `audit2allow` prints it (not installed here: nixpkgs'
 `selinux-python` does not build at the moment); keep it to what you understand. Looking
 works as usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`,
-`sestatus -v`, `restorecon -n -v <path>`.
+`sestatus -v`, `restorecon -n -v <path>`. Outside the store, that is: `/nix/store` is
+`<<none>>` in the file contexts (its labels come from the label manifest each generation
+carries), so `restorecon` and `matchpathcon` neither check nor fix a store path.
+`sudo selinux-relabel-store` applies the running generation's manifest again (with two
+tiers, `sudo selinux-relabel-store /run/current-system --deep` also looks at every entry
+of the system's paths, not only at their top-level label); `selinux-why` compares a
+store file's label with the manifest.
 
 For a lasting workaround make the domain that is refused permissive
 (`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
