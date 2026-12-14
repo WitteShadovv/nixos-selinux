@@ -2531,3 +2531,72 @@ about the store's labels.
   would catch only what a switch or the optimiser's own run does not: an offline edit, a
   `nix-store --optimise` by hand. It also does not reset an inner label of neither
   tier's type. Recorded as a known gap (design 8) instead.
+
+## 47. audit2allow, audit2why, semanage and sepolicy (2026-12-14)
+
+nixpkgs' `selinux-python` (audit2allow, audit2why, semanage, sepolicy, chcat) failed to
+build on unstable and on 26.11 alike (both built on the builder). Not Python 3.14 itself:
+libselinux's Python bindings, which it needs, call `PyString_FromString` in three
+typemaps of `selinuxswig_python.i`. SWIG used to define that name for Python 3 (as
+`PyUnicode_FromString`); SWIG 4.4 dropped it, and nixpkgs has 4.5.1. The wrapper then
+fails with an implicit declaration and five `PyList_SetItem` errors that follow from it.
+libsemanage's bindings and setools build as they are.
+
+The module builds the bindings itself (`libselinux.override { enablePython = true; }`,
+the three calls renamed to `PyUnicode_FromString`, a no-op once upstream does the same)
+and gives `selinux-python` those instead of nixpkgs' (`overrideAttrs`, `pythonPath`).
+What else had to change to use them here:
+
+- *FHS paths*: `audit2allow -a`/`-b` run `/sbin/ausearch`; `audit2allow -M` runs
+  `/usr/bin/checkmodule` and `/usr/bin/semodule_package`. Replaced by store paths.
+- *audit2why and sepolgen* are links to audit2allow and sepolicy, which tell what to do
+  by the name they run as. nixpkgs' Python wrapper sets that name to the target's, so
+  `audit2why` behaved as `audit2allow` (printed rules, no explanation); found on the
+  builder. Now two small scripts: `audit2allow -w`, `sepolicy generate`.
+- *Descriptions of booleans*: sepolicy and semanage read them from
+  `/usr/share/selinux/devel/policy.xml`; without it every boolean is described as
+  "Allow httpd to can network connect db". Fedora's `make conf` already writes
+  `doc/policy.xml` in the policy build; the modules derivation now installs it as Fedora
+  does, a small package puts it in the system profile (`pathsToLink` `/share/selinux`),
+  and the two default paths in sepolicy point there.
+- *The module store*: libsemanage reads the store below `/var/lib/selinux/<type>`, which
+  did not exist (the build's store is in the policy's output). And it opens its lock
+  files read-write even to read (`semanage_get_lock`: "Could not open direct read lock
+  ... Read-only file system" with `store-root` pointed at the store itself, the first
+  attempt). Now tmpfiles makes `/var/lib/selinux/<type>` a directory and `active` in it a
+  link to the running system's store (`/run/current-system/selinux/policy/...`): the lock
+  files are written next to it, the store stays read-only (libsemanage's access check
+  then says read, not write). The link cannot name the policy's store path directly: the
+  policy build looks at every `/etc` entry (`subsCandidates`), and `tmpfiles.d` is one,
+  so the module would depend on itself; Determinate Nix's evaluator did not report the
+  cycle but hung (twice, 20 minutes each, before the cause was found).
+- *The lock files*: created by semanage in that directory, they took its type
+  (`semanage_store_t`), and the next boot's check found them labelled otherwise than the
+  file contexts say (`semanage_read_lock_t`). tmpfiles creates both, as Fedora's package
+  ships them, so they are labelled when created.
+- *semanage's writes*: a guard ahead of nixpkgs' wrapper refuses `-a`, `-d`, `-m`, `-D`,
+  `-e`, `--enable`, `--disable`, `import` and `dontaudit` and names the options to set
+  (libsemanage would fail anyway, with a message about the store).
+
+One trap found on the way: on the builder (a non-NixOS host, its store writable by root)
+running audit2allow as root wrote `__pycache__` into the bindings' store path, which then
+failed `nix-store --verify --check-contents` in the VM image built from it. Repaired by
+rebuilding the two paths (`nix-store --realise --repair`); a NixOS store is read-only.
+
+The enforcing test now runs them against the denial it provokes (bob appending to
+`/etc/selinux-lab-probe`) and the httpd line `selinux-why` is given: `audit2allow -a`
+prints `allow user_t etc_t:file append;`, `audit2allow -M` makes the module,
+`audit2why` says "Missing type enforcement (TE) allow rule" for bob's and names
+`httpd_can_network_connect_db` for nginx's; `semanage boolean -l` lists the boolean off
+with the policy's description, `semanage port -l -C` the declared 2222, `semanage
+permissive -l` the declared `tftpd_t`, `semanage fcontext -l` `/etc/shadow`; `sepolicy
+booleans -b` describes it; `semanage boolean -m --on ...` fails and names
+`security.selinux.booleans`. `semodule -l` and `chcat -L`
+work too (printed only). The subtest takes 40 s under TCG; no new denial (the test's
+own check of the audit log after it). The whole enforcing test passes with it, the
+second boot finding nothing to relabel. audit2why's advice is Fedora's (`setsebool -P`);
+here that is `security.selinux.booleans` (README).
+
+Not done: `audit2allow -R` (reference policy interfaces) needs the policy's development
+headers and `sepolgen-ifgen`'s index; the man pages Fedora generates for every domain
+(`sepolicy manpage -a`, `httpd_selinux(8)`) are not built.

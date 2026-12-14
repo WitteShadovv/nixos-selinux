@@ -194,6 +194,9 @@ let
 
       # Files the distribution installs by hand next to the generated ones.
       install -Dm0644 config/file_contexts.subs_dist $out/etc/selinux/${name}/contexts/files/file_contexts.subs_dist
+      # The documentation of every module and boolean, which `make conf` built
+      # (Fedora installs it there; sepolicy and semanage read the booleans' descriptions)
+      install -Dm0644 doc/policy.xml $out/usr/share/selinux/devel/policy.xml
     ''
     + lib.optionalString isFedora ''
       install -Dm0644 dist/targeted/setrans.conf $out/etc/selinux/${name}/setrans.conf

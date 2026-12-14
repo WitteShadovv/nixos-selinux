@@ -514,6 +514,13 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   the policy keeps from vixie cron's `/var/cron` (`var_t`, no entry of Fedora's), so
   `crontab` cannot read `cron.deny` and lets only root in (log §41; the enforcing test
   asserts it).
+- Fedora's Python tools (nixpkgs' `selinux-python`: audit2allow, audit2why, semanage,
+  sepolicy, chcat), with libselinux's Python bindings built so that they compile with
+  SWIG 4.4 (log §44). `/var/lib/selinux/<type>/active` (Fedora's path) is a link to
+  the running system's module store, read-only, next to the lock files libsemanage
+  writes even to read; semanage's commands that would change it stop and name the
+  options to set instead. The policy's `policy.xml` (descriptions of booleans) is in
+  the system profile, where the patched sepolicy looks for it.
 
 ### 3.11 Build-time check: which domain each service will run in
 
@@ -1103,14 +1110,9 @@ non-SELinux generation stay unlabelled when the user boots back.
     role and level too; and the labels stay those the build computes. podman labels its
     `:z`/`:Z` volumes again when a container starts. A label that is to stay is declared
     (`policy.extraFileContexts`); the README says so.
-  - *audit2allow and audit2why installed*: nixpkgs' `selinux-python` does not build on
-    unstable (libselinux's Python bindings with Python 3.14); `selinux-why` explains a
-    denial.
   - *`semanage user -m -R` (roles of SELinux users, `users.local`)*: nobody has asked.
   - *Disabling a policy module (`semodule -d`)*: modules use each other's types (pki
     tomcat's); worth it with a real need.
-  - *`semodule -l`, `semanage ... -l`*: want to lock the read-only store; with SELinux
-    userspace 3.12 (section 9).
   - *setroubleshoot*: its advice (`setsebool -P`, `semanage`) does not apply here.
   - *restorecond*: its watch list names paths; `relabelAfterSetup` instead.
   - *pam_namespace* (polyinstantiated `/tmp`, in Fedora's login and sshd stacks): NixOS'

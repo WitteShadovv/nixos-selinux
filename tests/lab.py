@@ -1210,6 +1210,48 @@ def checks():
         }, r
         assert r["verdict"] == ["boolean"], r
 
+    with subtest("audit2allow, audit2why, semanage and sepolicy against this layout"):
+        # audit2allow -a: the whole audit log, through ausearch. bob appending
+        # to the probe file is among it, as the rule that would allow it
+        out = machine.succeed("audit2allow -a")
+        assert re.search(r"allow user_t etc_t:file (append|\{[^}]* append[ }])", out), out
+        # -M: the module that rule makes, for policy.extraModules
+        machine.succeed(
+            f"cd /tmp && ausearch -m avc -ts boot --raw | grep 'name=\"{PROBE}\"'"
+            " | audit2allow -M probe && test -s probe.pp"
+        )
+        assert "allow user_t etc_t:file" in machine.succeed("cat /tmp/probe.te")
+        # audit2why, against the loaded policy: no rule for bob's access; the
+        # boolean selinux-why found for nginx's (/tmp/why.log, written above)
+        out = machine.succeed(
+            f"ausearch -m avc -ts boot --raw | grep 'name=\"{PROBE}\"' | audit2why"
+        )
+        print(out)
+        assert "Missing type enforcement (TE) allow rule" in out, out
+        out = machine.succeed("grep httpd_t /tmp/why.log | audit2why")
+        print(out)
+        assert "httpd_can_network_connect_db" in out, out
+        # semanage reads the store the build made: booleans (with the policy's
+        # descriptions, policy.xml), the port label and the permissive domain
+        # this test declares, the file contexts
+        out = machine.succeed("semanage boolean -l")
+        (line,) = [x for x in out.splitlines() if x.startswith("httpd_can_network_connect_db ")]
+        print(line)
+        assert "(off  ,  off)" in line and "databases" in line, line
+        out = machine.succeed("semanage port -l -C")
+        assert re.search(r"ssh_port_t\s+tcp\s+2222", out), out
+        assert "tftpd_t" in machine.succeed("semanage permissive -l")
+        out = machine.succeed("semanage fcontext -l")
+        assert re.search(r"^/etc/shadow.*shadow_t", out, re.M), out[:2000]
+        out = machine.succeed("sepolicy booleans -b httpd_can_network_connect_db")
+        assert "databases" in out, out
+        # what would change the store says what to declare instead
+        out = machine.fail("semanage boolean -m --on httpd_can_network_connect_db 2>&1")
+        assert "security.selinux.booleans" in out, out
+        # for the record
+        print(machine.succeed("semodule -l 2>&1 | head -5 || true"))
+        print(machine.succeed("chcat -L 2>&1 | head -5 || true"))
+
     with subtest("no denials other than the known ones"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
