@@ -2496,7 +2496,8 @@ about the store's labels.
   set, the rest still labelled), and the snippet fails at the end:
   `switch-to-configuration` exits non-zero. With `switch` the boot entry has been written
   before activation (switch-to-configuration-ng installs the boot loader first), so it
-  stays; the comment had said otherwise. `relabel --since` exited 0 also when setfiles
+  stays; the comment had said otherwise (nh runs `test` first and adds the boot entry
+  only after it succeeded, so there it does not). `relabel --since` exited 0 also when setfiles
   itself failed (it then records nothing, so the next run tries again); it now exits 1,
   which the boot ignores as before (`|| true`) and a switch reports. Lenient as before:
   files that alone refuse a label (`relabel-failures`), changes too broad for a switch
@@ -2510,10 +2511,15 @@ about the store's labels.
   the link last); that covers a changed declaration and a changed default of a new
   policy. VM test `enforcing`: `httpd_can_network_relay` set at run time stays on across
   a switch to the same generation, to `gen2` (which sets `httpd_can_network_connect`, and
-  that one changes) and back (which turns that one off again). After a failed `setsebool`
-  a switch to the same generation compares with itself and sets nothing; the message
-  names the command that sets them all. `selinux-why` now says "until the next boot, or
-  a switch that changes its declared value".
+  that one changes) and back (which turns that one off again). A review found the hole in
+  this: activation moves `/run/current-system` also when the snippet fails, so after a
+  switch whose policy did not load (or whose `setsebool` failed) the next switch to the
+  same generation compared with booleans never applied, set nothing and exited 0. Such a
+  switch now leaves `/run/selinux-booleans-unapplied`, and the next one sets all
+  booleans and removes it. VM test `enforcing`: `load_policy` replaced by `false` for a
+  switch to `gen2` (fails, `httpd_can_network_connect` stays off), then `gen2` again
+  (on), then back (off, marker gone). `selinux-why` now says "until the next boot, or a
+  switch that changes its value or default".
 - *`restorecon` on the store.* The README listed `restorecon -n -v` without saying that
   `/nix/store` is `<<none>>` in the file contexts; it now says so, and names
   `selinux-relabel-store`.

@@ -2856,8 +2856,13 @@ in
                   # reported, the steps after it still run (the mode is still set,
                   # the rest is still labelled), and the snippet fails at the end, so
                   # that switch-to-configuration exits non-zero. (With `switch` the
-                  # boot entry is written before activation, so it stays.)
+                  # boot entry is written before activation, so it stays; nh runs
+                  # `test` first and adds no boot entry then.)
                   _selinux_failed=
+                  # Set when this generation's booleans are not applied (the policy
+                  # did not load, or setsebool failed): /run/current-system names it
+                  # all the same, so the next switch must not compare with it.
+                  _selinux_unapplied=/run/selinux-booleans-unapplied
                   if ${pkgs.policycoreutils}/bin/load_policy; then
                     # A reload keeps the running boolean values. Set those whose
                     # value this generation declares differently from the one
@@ -2866,15 +2871,17 @@ in
                     # boolean set at run time (setsebool without -P) that neither
                     # touches stays until the next boot, as on Fedora. Rolling back
                     # compares the same way. /run/current-system is still the
-                    # generation switched from: activation moves it last.
+                    # generation switched from: activation moves it last. After a
+                    # switch whose booleans were not applied, all are set.
                     _selinux_prev=/run/current-system/selinux/policy/booleans
-                    [ -e "$_selinux_prev" ] || _selinux_prev=/dev/null
+                    [ -e "$_selinux_prev" ] && [ ! -e "$_selinux_unapplied" ] || _selinux_prev=/dev/null
                     _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || true)
-                    if [ -n "$_selinux_booleans" ]; then
-                      ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans || {
-                        echo "SELinux: setting the booleans failed; to set them all: setsebool \$(< $systemConfig/selinux/policy/booleans)" >&2
-                        _selinux_failed=1
-                      }
+                    if [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
+                      rm -f "$_selinux_unapplied"
+                    else
+                      echo "SELinux: setting the booleans failed (the next switch sets them all)" >&2
+                      : > "$_selinux_unapplied"
+                      _selinux_failed=1
                     fi
                     # With the /etc overlay, activation has mounted the new image, whose
                     # entries have their labels already: this labels the upper
@@ -2911,6 +2918,7 @@ in
                     }
                   else
                     echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
+                    : > "$_selinux_unapplied"
                     # What activation has just written to /etc carries the label it
                     # inherited (a symlink below /etc/selinux: selinux_config_t,
                     # which programs may not read as a link): label it anyway.

@@ -344,12 +344,22 @@ booleans are set.
 
 A step that fails is reported, the steps after it still run, and the snippet fails, so
 that `switch-to-configuration` exits non-zero (with `switch`, the boot entry is written
-before activation and stays). If the policy does not load, nothing but `/etc`'s labels
-is touched. Lenient on purpose: single files `relabel --since` cannot label (listed in
-`relabel-failures`, as at boot, 3.4), file-context changes too broad for a switch
-(`relabel-pending`), and home directories that do not exist. After a failed `setsebool`
-a switch to the same generation sets nothing (it compares with itself); the message
-names the command that sets them all.
+before activation and stays; nh runs `test` first and then adds no boot entry). If the
+policy does not load, nothing but `/etc`'s labels is touched. Lenient on purpose: single
+files `relabel --since` cannot label (listed in `relabel-failures`, as at boot, 3.4),
+file-context changes too broad for a switch (`relabel-pending`), and home directories
+that do not exist. Not lenient: a file below `/etc`, `/bin` or `/usr/bin` that refuses
+its label fails every switch until it is fixed. Those are what activation has just
+written and what the new generation's services read at once, and a wrong label there
+is no stale leftover of an old policy but a broken generation; the switch's message
+says which step failed, and setfiles names the file.
+
+Activation moves `/run/current-system` to the new generation also when the snippet
+fails, so after a switch whose booleans were not applied (the policy did not load, or
+`setsebool` failed) it names booleans that are not the running ones. Such a switch
+leaves `/run/selinux-booleans-unapplied`; while it exists, the next switch sets all
+booleans (a `setsebool` without `-P` from before is then reset) and removes it once that
+worked. It lives in `/run`, so a boot, which sets all booleans anyway, clears it.
 Booting an older generation from the boot loader goes through 3.5 with that generation's
 manifest (tested: 12 labels reset, 3 set, 2 s).
 

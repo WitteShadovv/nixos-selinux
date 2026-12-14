@@ -734,7 +734,7 @@ def render(r):
         )
         lines.append(f"  => setsebool {names} would allow this (now {now})")
         lines.append(
-            "     until the next boot, or a switch that changes its declared value;"
+            "     until the next boot, or a switch that changes its value or default;"
             f" to keep it: {keep}"
         )
     if "booleans" in r and not r["booleans"]:

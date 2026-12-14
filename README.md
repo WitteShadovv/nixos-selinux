@@ -106,7 +106,10 @@ and colmena. auditd is switched on, as on Fedora.
 
 Generations that have SELinux share their labels: switching between them, or booting an
 older one, labels the store paths that are new to it and relabels only what a change of
-the file contexts touches (below), never everything (VM test `enforcing`).
+the file contexts touches (below), never everything (VM test `enforcing`). A switch
+whose SELinux steps fail (the policy does not load, booleans or labels cannot be set)
+still does the steps that can be done, says what failed and exits non-zero, so
+`nixos-rebuild` reports the failure.
 
 To go back, boot an older generation. The next boot with SELinux relabels everything if
 a boot in between ran without it: a generation with this module marks that itself, and
@@ -346,7 +349,7 @@ change the installed policy do not work here. What they record is declared inste
 | `dnf install mysql-selinux` (a policy module in source form) | `policy.packageModules.foo = ./dir;` (`./dir/foo.te`, and `foo.if`, `foo.fc` if it has them) |
 | `semodule -DB` | `policy.disableDontaudit = true;` |
 | `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
-| `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value |
+| `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value or its default in the policy |
 
 `extraRules` takes policy text as `audit2allow` prints it (not installed here: nixpkgs'
 `selinux-python` does not build at the moment); keep it to what you understand. Looking
