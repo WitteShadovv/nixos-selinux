@@ -2623,3 +2623,102 @@ Not done:
   `/usr/share/selinux/devel/Makefile`, not installed here.
 - The man pages Fedora generates for every domain (`sepolicy manpage -a`) are not built;
   `sepolicy manpage -d <domain>` makes one when asked.
+
+## 48. What dontaudit rules hide, checked by the tests; an exact denial list (2026-12-14)
+
+A critical comparison with Fedora found two weaknesses in the tests' denial checks. The
+enforcing test VM carried a specialisation with the policy linked without `dontaudit`
+rules (`nodontaudit`), but nothing switched to it: §12(a) had looked once, by hand. And
+the list of expected denials matched an entry if its name appeared anywhere in the AVC
+line and, for most entries, whatever the permission: `("nix_daemon_t", "nix_daemon_t",
+"python3")` accepted every denial of the Nix daemon's domain to itself by any `python3`.
+
+**The list** (`KNOWN` in `tests/lab.py`) now parses each AVC record into its fields
+(source and target type, class, permissions, `comm`, `name`, ...; quoted, or hex-encoded
+as auditd writes unusual values) and matches an entry only if type, type and class are
+equal, the denied permissions are among the entry's, and each field the entry names
+(`name=` or `comm=`) is equal. Every entry now names its permissions. A run that kept
+the old matching as a fallback and printed each line it alone accepted printed none, so
+the names and permissions taken from the old entries were right (`execute` for the
+user's program and the switch, `setfscreate` and `relabelto` for the forged build,
+`send_msg` for bob's D-Bus message, `append` for the probe file, `read` for
+`cron.deny`); that output is not in the logs kept (not checkable now). One entry leaves
+its target open: ibus in a confined desktop session probes (signal 0) the process ID its
+daemon had before a reboot, which by then belongs to whatever process got it (`sshd_t`
+in the run that found it), so the entry fixes `staff_t`, `process`, `signull` and the
+program (`.ibus-daemon-wr`), not the target. The container test's own entries use the
+same form.
+
+**Hidden denials.** A subtest of `enforcing` and `enforcing-trust-everything` (and of
+`etc-overlay`, which runs the same checks) switches to `nodontaudit` (checked: `sesearch
+--dontaudit` finds none), restarts the daemons the test checks (but auditd and the
+system bus, which reloads), uses nginx, haproxy and RabbitMQ, logs alice, bob and carol
+in over ssh, has carol `sudo`, adds to the store as alice (and bob, where confined
+logins may use Nix), builds a derivation through the daemon as alice (and bob) and in
+root's local store under carol's `sudo` (`sysadm_t`), runs a program a user added to the
+store as each login and through PID 1, repeats the D-Bus and crontab refusals and the
+console login, starts the timers' units, and switches back. What is allowed does not
+change, only what is logged. Not repeated: boot, the switches between generations and
+the administrator's rebuild (it would set the system profile to the specialisation);
+they run only with `dontaudit` rules loaded. The runs logged these kinds of denial
+(bob's Nix only where confined logins may use it). The first runs exercised less (no
+builds, console login, D-Bus or crontab) and did not show the console's, crontab's and
+importd's entries:
+
+| denial | what it is |
+|---|---|
+| `process { rlimitinh siginh }`, many pairs of domains | checked at every change of domain; refused, the kernel resets limits and pending signals |
+| `process { noatsecure }`: `sshd_t` to the login domains and `chkpwd_t`; `getty_t` to `local_login_t`, which to `unconfined_t` and `chkpwd_t`; `staff_t` to `chkpwd_t`, `staff_sudo_t` and `crontab_t`, `user_t` to `crontab_t`; `staff_sudo_t` to `staff_t` and `sysadm_t`; `dhcpc_t` to `dhcpc_hook_t` | refused, the new program runs with AT_SECURE (below) |
+| `init_t`, `sshd_t`, `local_login_t` read `shadow_t` (`/etc/shadow`) | pam_unix tries the file, then its helper `unix_chkpwd` |
+| `chkpwd_t` read write `tty_device_t` | `unix_chkpwd` started by login(1) inherits the console; the password comes through a pipe |
+| `getty_t` `capability2 checkpoint_restore` | agetty asks, and does without |
+| `syslogd_t`, `systemd_importd_t` write `cgroup_t` `memory.pressure` | memory pressure notifications |
+| `capability net_admin` of `systemd_tmpfiles_t`, `systemd_user_runtimedir_t` | `SO_RCVBUFFORCE`, then `SO_RCVBUF` |
+| `staff_t` getattr `systemd_machined_exec_t`, `systemd_importd_exec_t` | carol's user manager looks at the programs of systemd's user units |
+| `user_t` search `unconfined_service_t` `/proc/<pid>` | bob's user manager and the unit `systemd-run` started |
+| `user_t` read write `kvm_device_t` (`/dev/kvm`), `nix-store`, `nix-build` | Nix probes for the `kvm` feature; the daemon builds |
+| `nscd_t` read/write `tty_device_t` | activation's `nscd --invalidate`, from a switch the test runs on its serial console |
+
+**noatsecure on NixOS.** With AT_SECURE glibc's loader removes the variables it does not
+trust from the new program's environment (`LD_*`, `TZDIR`, `LOCPATH`, `GCONV_PATH`,
+...), and nixpkgs' glibc reads `LOCALE_ARCHIVE` with `secure_getenv`. On Fedora these
+variables are not set and the paths are fixed, so the refusal changes nothing there; on
+NixOS it could. What happens to a login shell sshd starts this way: glibc falls back to
+`/run/current-system/sw/lib/locale/locale-archive`, which is the value NixOS gives
+`LOCALE_ARCHIVE` anyway; and the shell reads `/etc/set-environment` (for a command over
+ssh too: NixOS' bash sources its bashrc then), which sets `TZDIR` again for the programs
+it starts. The subtest checks this as alice, bob and carol, in the shell that was
+started with AT_SECURE: with `LC_ALL=en_US.UTF-8` it counts a two-byte UTF-8 character
+as one, and `date` finds `Europe/Amsterdam`. In both enforcing runs all three printed
+`chars=1 tzdir=/etc/zoneinfo` and `CET` for the shell's own `printf '%(%Z)T'` as for
+`date`: the archive glibc falls back to is the same file, and `TZDIR` is set again
+before anything uses it. login(1) on the console clears the environment of the shell it
+starts anyway; what sudo runs gets an environment sudo has reset; sudo and crontab are
+setuid, so AT_SECURE applies to them whatever the policy says; unix_chkpwd and dhcpcd's
+hook script need none of these variables. What stays different from Fedora: a program
+started with AT_SECURE that itself resolves a zone name in `TZ` before anything has set
+`TZDIR` again does not find it, as glibc's built-in directory, `/usr/share/zoneinfo`,
+does not exist on NixOS; none in these tests does, and a login shell sets `TZDIR` first.
+So the entries name each pair, and a new pair fails the test until someone has looked at
+it.
+
+So there was nothing to fix in the module. Most of these are what Fedora's rules hide on
+Fedora too; Nix's `/dev/kvm` probe and nscd on the test's console are particular to
+NixOS or to the test, and probes all the same. The list is `HIDDEN` in `tests/lab.py`,
+an entry per kind with its reason; the subtest fails on anything else.
+
+The other checks read the whole audit log since the first boot, which now holds this
+stretch: they skip it (`SKIP`, by byte offset), as the subtest has checked it. The
+offsets hold only while auditd has not rotated the log (8 MB by default; the test writes
+about 2 MB), so each read first checks that `audit.log.1` does not exist.
+
+**aarch64.** `checks.aarch64-linux.enforcing` exists and evaluates, but nothing runs it:
+GitHub's arm runners have no `/dev/kvm`, and a TCG run of an aarch64 VM on the x86
+builder would emulate another architecture (much slower than the x86 runs without KVM,
+which already take 40 minutes). What a booted test needs is an aarch64 machine with KVM:
+a dedicated Ampere server, or a self-hosted runner on one. Hetzner's CAX machines are
+virtual machines themselves; whether they offer nested KVM was not checked. The test
+script has no x86 assumption on that path (the libvirt guest, `arch='x86_64'`, is in the
+container test, which is x86-only). The aarch64 kernel is built with `SECURITY_SELINUX`
+(§29) and is not in the cache on most revisions: about an hour on the builder per
+nixpkgs revision.
