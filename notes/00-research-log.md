@@ -2482,3 +2482,46 @@ showed: carol's service manager (`staff_t`, at its start) refused `setattr` on
 here has rules for `staff_t` or for `user_tmp_t` character devices, and adding modules
 removes no rule; two later runs of the test on this branch passed. Unexplained, and
 not shown to happen on the base branch; to be watched.
+
+## 46. A live switch that fails says so; runtime booleans survive it (2026-12-14)
+
+A comparison with Fedora found three things about the live switch (design 3.6) and one
+about the store's labels.
+
+- *Failures.* The activation snippet's comment said that a failed snippet fails the
+  switch, but only a policy that did not load did: `setsebool`, `setfiles` on `/etc`,
+  `relabel --since`, the store labeller and the write of the mode each ended in `||
+  echo`, which NixOS' activation (an `ERR` trap that marks the snippet failed) does not
+  count. Now each failure is reported, the steps after it still run (the mode is still
+  set, the rest still labelled), and the snippet fails at the end:
+  `switch-to-configuration` exits non-zero. With `switch` the boot entry has been written
+  before activation (switch-to-configuration-ng installs the boot loader first), so it
+  stays; the comment had said otherwise. `relabel --since` exited 0 also when setfiles
+  itself failed (it then records nothing, so the next run tries again); it now exits 1,
+  which the boot ignores as before (`|| true`) and a switch reports. Lenient as before:
+  files that alone refuse a label (`relabel-failures`), changes too broad for a switch
+  (`relabel-pending`), home directories that do not exist. VM test `enforcing`: with the
+  permissive generation's labeller replaced by `false`, the switch fails, says
+  `labelling the new closure failed`, and the mode is permissive all the same.
+- *Booleans.* Every switch ran `setsebool` with the whole list, so a `setsebool` without
+  `-P` lasted until the next switch, not until the next boot as on Fedora. Now a switch
+  sets only the booleans whose value in the new generation's linked policy differs from
+  the one in `/run/current-system` (still the generation switched from: activation moves
+  the link last); that covers a changed declaration and a changed default of a new
+  policy. VM test `enforcing`: `httpd_can_network_relay` set at run time stays on across
+  a switch to the same generation, to `gen2` (which sets `httpd_can_network_connect`, and
+  that one changes) and back (which turns that one off again). After a failed `setsebool`
+  a switch to the same generation compares with itself and sets nothing; the message
+  names the command that sets them all. `selinux-why` now says "until the next boot, or
+  a switch that changes its declared value".
+- *`restorecon` on the store.* The README listed `restorecon -n -v` without saying that
+  `/nix/store` is `<<none>>` in the file contexts; it now says so, and names
+  `selinux-relabel-store`.
+- *Inner store labels at boot* (not changed). The labeller looks at each path's
+  top-level label and at every manifest entry on every run; inside a path only with two
+  tiers and `--deep`. Measured in the enforcing test (TCG, 754 trusted paths): a run
+  without `--deep` 1.2 s, with it 11.2 s, both finding nothing. A `--deep` pass after
+  every boot would cost that walk on every boot, would check nothing with one tier, and
+  would catch only what a switch or the optimiser's own run does not: an offline edit, a
+  `nix-store --optimise` by hand. It also does not reset an inner label of neither
+  tier's type. Recorded as a known gap (design 8) instead.
