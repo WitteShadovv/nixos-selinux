@@ -2209,3 +2209,15 @@ own: machined may search the `/proc` directory of an `svirt_t` guest but not of 
 virsh is run from root's login (`unconfined_t`), as an administrator runs it: from the
 test's shell (`initrc_t`) it enters `virsh_t`, which may neither read the shell's
 `/tmp` nor message polkit, which says nothing about a real machine.
+
+## 43. Xfce (2026-12-14)
+
+- *Xfce on X11 with LightDM* (VM test `desktop-xfce`, the GNOME and Plasma tests'
+  checks): the session (`xfce4-panel`) and the apps (xfce4-terminal, Thunar, Mousepad,
+  started by alice's user manager on her X display) run in her login's context
+  (`unconfined_u:unconfined_r:unconfined_t`); LightDM in `xdm_t`, NetworkManager,
+  polkit, udisks, upower and accounts-daemon in Fedora's domains; printing, Bluetooth,
+  home-manager's activation, the timers' jobs and a reboot without a denial. LightDM's
+  PAM services (`lightdm`, `lightdm-autologin`) take their session rules from `login`
+  (`session include login`), so `pam_selinux` sets the context as for a console login.
+  Nothing in the module had to change.

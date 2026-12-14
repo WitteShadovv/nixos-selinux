@@ -1598,8 +1598,9 @@ def nixos_init_checks():
 
 def desktop_checks():
     """A desktop with autologin of alice: GNOME on Wayland with GDM (Fedora
-    Workstation) or Plasma 6 on Wayland with SDDM (Fedora KDE); printing to a
-    PDF queue; Bluetooth with the kernel's virtual controller."""
+    Workstation), Plasma 6 on Wayland with SDDM (Fedora KDE) or Xfce on X11
+    with LightDM (Fedora's Xfce spin); printing to a PDF queue; Bluetooth with
+    the kernel's virtual controller."""
     uid = machine.succeed("id -u alice").strip()
     env = (
         f"XDG_RUNTIME_DIR=/run/user/{uid} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"
@@ -1644,6 +1645,23 @@ def desktop_checks():
             "kgx": "gapplication launch org.gnome.Console",
             "nautilus": "gapplication launch org.gnome.Nautilus",
             "gnome-text-editor": "gapplication launch org.gnome.TextEditor",
+        }
+    elif DESKTOP == "xfce":
+        shell = "xfce4-panel"
+        # the desktop (icons, background) is the last part the session starts
+        ready = "pgrep -u alice -x '\\.?xfdesktop(-wr.*)?'"
+        # started by alice's user manager on her X display; the X authority
+        # file is the one her session got from LightDM
+        # (no single quotes: as_alice puts the command in them)
+        x = (
+            "--setenv=DISPLAY=:0 --setenv=XAUTHORITY=$(xargs -0 -n1"
+            " < /proc/$(pgrep -u alice -n xfce4-session)/environ"
+            " | grep ^XAUTHORITY= | cut -d= -f2-)"
+        )
+        apps = {
+            "xfce4-terminal": f"systemd-run --user --collect {x} xfce4-terminal",
+            "thunar": f"systemd-run --user --collect {x} thunar",
+            "mousepad": f"systemd-run --user --collect {x} mousepad",
         }
     else:
         shell = "plasmashell"
@@ -1779,7 +1797,7 @@ def desktop_checks():
         # puts in XDG_DATA_DIRS
         pkg = machine.succeed(
             "dirname $(dirname $(readlink -f"
-            " $(command -v gnome-text-editor || command -v dolphin)))"
+            " $(command -v gnome-text-editor || command -v dolphin || command -v thunar)))"
         ).strip()
         machine.succeed(f"test -d {pkg}/share/dbus-1/services -a -d {pkg}/share/applications")
         machine.succeed(f"su - alice -c 'nix-env --set {pkg}'")
@@ -2166,6 +2184,7 @@ SUITES = {
     "": checks,
     "gnome": desktop_checks,
     "plasma": desktop_checks,
+    "xfce": desktop_checks,
     "impermanence": impermanence_checks,
     "etc-overlay": etc_overlay_checks,
     "etc-overlay-immutable": etc_overlay_immutable_checks,

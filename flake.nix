@@ -401,6 +401,8 @@
           # podman, docker and libvirt: containers and guests in container_t and
           # svirt_t, each with categories of its own
           containers = tests.mkContainers "containers";
+          # and Xfce on X11 with LightDM
+          desktop-xfce = tests.mkXfce "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel
           impermanence = tests.mkImpermanence "impermanence";
           # NixOS' /etc overlay with userborn: mutable (the enforcing test on
