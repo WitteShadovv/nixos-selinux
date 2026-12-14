@@ -537,7 +537,7 @@ and grafana are no longer such services. What runs unconfined anyway, in
 `unconfined_service_t` or as an init script (`initrc_t`), is listed in
 `$toplevel/selinux/domains/unconfined` (unit, domain, type, program), as information:
 47 of the service matrix's 224 units, many of them Fedora runs the same way
-(log §44).
+(log §45).
 
 Its counterpart at run time, `selinux-audit`, compares the domains services really run
 in with that prediction, and names every program left in `kernel_t` (started before the
@@ -922,7 +922,7 @@ Known defects and limits of the prototype:
   the entries inside a path whose top-level label is right are looked at only with two
   tiers and `--deep` (switch, after the optimiser, `selinux-pre-switch`), and then only
   for a missing or untrusted label. Nothing re-checks them at boot. A post-boot `--deep`
-  pass was considered (log §44) and not added: it would cost a walk of every file of the
+  pass was considered (log §46) and not added: it would cost a walk of every file of the
   closure on every boot, with one tier it checks nothing, and the cases it would catch
   that a switch or the optimiser's run does not catch are an offline edit of the store
   or a `nix-store --optimise` by hand (`selinux-relabel-store` afterwards, README). An
@@ -1014,11 +1014,11 @@ Not tested at all:
   entrypoint type (PostgreSQL). A shell wrapper needs the domain to run a shell. A
   build-time check with `sesearch` could warn; not implemented.
 - **Fedora's per-package policy modules** (`policy.packageModules`): each confined
-  service was run once, doing its main job (log §44), not every feature: cockpit's
+  service was run once, doing its main job (log §45), not every feature: cockpit's
   login and its bridge, fail2ban's other actions, flatpak installing anything, frr with
   a real routing set-up were not. Against nixos-26.11 (what CI also builds) they were
   not run here.
-  Left out (log §44): tpm2-abrmd's, because nixpkgs starts `bin/tpm2-abrmd`, a
+  Left out (log §45): tpm2-abrmd's, because nixpkgs starts `bin/tpm2-abrmd`, a
   makeWrapper script that runs `.tpm2-abrmd-wrapped`: the script gets
   `tabrmd_exec_t`, the program `bin_t`, so the daemon's domain would have to run a
   shell, which it may not (the build-time check says DENIED and fails the build).
