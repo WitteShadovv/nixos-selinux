@@ -3190,6 +3190,8 @@ non-VM checks (`assertions`, `policy-options`, `domain-check`, `neverallow`,
 
 ## 49. aarch64 boots in CI, under TCG (2026-12-16)
 
+## 49. aarch64 in CI, under TCG (2026-12-16)
+
 §48 left `checks.aarch64-linux.enforcing` evaluated but never run: GitHub's arm runners
 (`ubuntu-24.04-arm`) have no `/dev/kvm`. What a run without KVM needs, checked in
 nixpkgs (the flake's lock and nixos-26.11):
@@ -3198,9 +3200,11 @@ nixpkgs (the flake's lock and nixos-26.11):
   `-machine virt,gic-version=max,accel=kvm:tcg -cpu max`: no KVM, then TCG. On aarch64
   hosts that is software emulation of the same architecture, not of another one (which
   is what §48 had ruled out). `-cpu max` emulated pointer authentication with QARMA5 in
-  older QEMU, which is slow under TCG; QEMU 11.1 (`qemu_test` here) has the property
-  `backcompat-pauth-default-use-qarma5`, i.e. current machine types no longer default to
-  it, so nothing is set for that.
+  older QEMU, which is slow under TCG. Both nixpkgs have QEMU 11.1.2 for aarch64; in its
+  source, `target/arm/cpu64.c` uses the faster implementation-defined algorithm when no
+  `pauth-*` property is given, unless `backcompat-pauth-default-use-qarma5` is set, and
+  `hw/core/machine.c` sets that only for machine types up to 9.2 (`hw_compat_9_2`).
+  `-machine virt` is 11.1, so nothing is set for that.
 - **Nix** only needs `kvm` in `system-features`: the test derivation requires
   `kvm nixos-test` and checks nothing else. The runner gets the same Nix settings as the
   x86_64 ones. This machine runs the x86_64 tests that way, without KVM.
@@ -3209,21 +3213,31 @@ nixpkgs (the flake's lock and nixos-26.11):
   labels the whole store (here, x86_64 under TCG: 136 to 157 s in earlier logs, so 300 s
   is not far off on a slower runner). `boot()` in `tests/lab.py` now waits first for the
   console line `Switching root.` (or `emergency mode`), up to `BOOT_TIMEOUT` (3600 s), and
-  only then for the shell. Every test's every boot prints that line (checked in the
+  only then for the shell. Every boot of every test prints that line (checked in the
   logs of enforcing, etc-overlay with eleven boots, impermanence, nixos-init, image-store
-  and the desktops); an initrd that fails still fails after the 300 s as before.
-- **The global timeout** of the lab tests rises from 2 h to 5 h (`tests/lib.nix`):
-  the enforcing test takes 50 to 70 min on this machine (x86_64, TCG, 8 cores shared
-  with another test VM; 70 min in the run below); a 4-vCPU arm runner may take two to
-  three times that, not measured. The CI job allows 6 h, GitHub's limit.
+  and the desktops; only enforcing was run with the change). An initrd that reaches
+  emergency mode still fails after the 300 s; one that hangs before either line (a stuck
+  labeller, a kernel panic) now fails after `BOOT_TIMEOUT` instead.
+- **The global timeout** of the lab tests is 5 h on aarch64 and stays 2 h on x86_64
+  (`tests/lib.nix`): the enforcing test takes 50 to 70 min on this machine (x86_64, TCG,
+  8 cores shared with another test VM); a 4-vCPU arm runner may take two to three times
+  that, not measured. The CI job allows 6 h, GitHub's limit.
 
 The CI job `vm-tests-aarch64` (separate `ci:` commit) runs the enforcing test only,
-against unstable and 26.11, after `build-aarch64` (whose results Cachix then holds). The
-VM keeps its 2 cores and 1.5 GB.
+against unstable and 26.11, after `build-aarch64`, which pushes the kernel, systemd and
+SELinux userland to Cachix when `CACHIX_NAME` is set (the test VM uses the same
+derivations). Without that cache the job builds them itself first, on 4 vCPUs (the
+kernel alone about an hour), and that time comes out of the same 6 h. The VM keeps its
+2 cores and 1.5 GB.
+
+It is not a merge gate: `ci-result` (on main) does not list it, so a failure shows on a
+pull request but does not block it, until the job has been seen passing. To make it one,
+add `vm-tests-aarch64` to `ci-result`'s `needs`. The weekly policy-update pull request
+waits for all of `ci.yml`, so it now opens up to 6 h later; a failing aarch64 run makes
+it say "CI did not pass on this commit" (it still opens).
 
 Verified here: the aarch64 check evaluates; the changed `boot()` on x86_64 under TCG
 (log `arm-enforcing-1`, exit 0, 4190 s of test script): all ten boots waited for the
 line (184.8 s on the first boot, which labels the store; 24.6 to 37.8 s on the nine
-later ones), and the shell then came up in 16.6 to 58.8 s, well within 300 s. Only CI shows how long the aarch64 run takes and whether it
-passes. `ci-result` (on main, not yet on this branch) must list `vm-tests-aarch64` in
-its `needs` once the two meet.
+later ones), and the shell then came up in 16.6 to 58.8 s, well within 300 s. Only CI
+shows how long the aarch64 run takes and whether it passes.
