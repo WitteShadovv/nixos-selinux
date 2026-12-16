@@ -420,6 +420,13 @@ KNOWN = dict(
         # The target is whoever holds that PID, so it is left open; the
         # permission (signull: no signal is delivered) and comm stay exact.
         expect("staff_t", ANY, "process", "signull", comm=".ibus-daemon-wr"),
+        # A confined login's user manager (systemd, staff_t) checks with signal
+        # 0 whether a process of its session is still there; when that is a
+        # FUSE helper, fusermount (which runs in mount_t), Fedora's policy lets
+        # staff_t send mount_t signal and sigkill but not signull, and logs it.
+        # Whether the check falls into the helper's lifetime is a matter of
+        # timing (seen in CI under KVM, 2026-12-16).
+        expect("staff_t", "mount_t", "process", "signull", comm="systemd"),
         # A confined login's crontab (crontab_t) may not read vixie cron's
         # files (var_t), which keeps it from having a crontab, which vixie
         # cron would run unconfined (the crontab subtest provokes it)
