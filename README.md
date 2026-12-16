@@ -38,6 +38,11 @@ What differs from Fedora by default, and why (details: `notes/02-design.md` §6)
 - **Desktop applications are not confined per application**, as on Fedora: with a
   confined user (`logins`) they all share that user's domain.
 
+What differs from NixOS without SELinux, besides the labels: `/usr/share/zoneinfo` exists,
+a link to `/etc/zoneinfo`. Most domain transitions start the new program with AT_SECURE,
+and glibc then ignores `TZDIR`; it looks a zone name in `TZ` up in that directory instead
+(not on an image whose `/usr` is the read-only verity store).
+
 The policy is a Fedora release tag (Fedora's rawhide line, because NixOS ships newer
 software than the latest released Fedora). A weekly workflow moves it, container-selinux and
 the per-package modules (`policy.packageModules`) to their newest tags that are a week
@@ -352,8 +357,10 @@ turns the store labelling at boot and on a switch off.
 
 Not covered: a squashfs store (mksquashfs cannot label from file contexts; `image.repart`
 refuses it), specialisations inside an image (it carries the default system's labels
-only), and a read-only root holding `/etc` (that needs `system.etc.overlay`, see
-above; the two together are not tested). Details: `notes/02-design.md` §3.13 and §8.
+only), a read-only root holding `/etc` (that needs `system.etc.overlay`, see
+above; the two together are not tested), and `/usr/share/zoneinfo` on the verity store
+(its `/usr` is read-only: a program started with AT_SECURE does not find a zone name).
+Details: `notes/02-design.md` §3.13 and §8.
 
 ## When something is denied
 

@@ -2814,3 +2814,54 @@ type the loaded policy does not know (gen2's own now), `setfiles` refuses them a
 (`line 6299 has invalid context`). The link kept its label, and the generators of the
 daemon-reload after it were denied. That branch now uses the file contexts of the system
 switched from, which go with the policy that is still loaded.
+
+## 49. Time zones for programs started with AT_SECURE (2026-12-16)
+
+§48 left one difference from Fedora: a program that a domain transition starts with
+AT_SECURE (the policy refuses `noatsecure` for most pairs) and that resolves a zone name
+in `TZ` itself, before anything has set `TZDIR` again, does not find it. The owner
+approved a small layout fix.
+
+**Where glibc looks.** glibc's loader removes `TZDIR` from the environment of a program
+started with AT_SECURE. `tzfile.c` then looks a relative name up in its built-in
+directory, `zonedir`; nixpkgs' glibc (2.44-57 here) is built with
+`makeFlags = [ ... "zonedir=/usr/share/zoneinfo" ... ]` (`common.nix`), and
+`/usr/share/zoneinfo` is the only zoneinfo string in its `libc.so.6` (next to
+`/etc/localtime`). NixOS does not have that directory; it sets `TZDIR=/etc/zoneinfo`
+instead. A name glibc does not find as a file it parses as a POSIX `TZ` string:
+`Europe/Amsterdam` becomes UTC with the abbreviation `Europe`. On the build host (NixOS,
+without SELinux) `env -u TZDIR TZ=Europe/Amsterdam date +%Z` prints `Europe`.
+
+**The fix**: a tmpfiles line, `L /usr/share/zoneinfo - - - - /etc/zoneinfo`, when SELinux
+is enabled. tmpfiles creates `/usr/share` (mkdirat_parents_label: `usr_t`) and the link
+with the label the file contexts give it, `locale_t` (Fedora: `/usr/share/zoneinfo(/.*)?
+system_u:object_r:locale_t:s0`, the same entry Fedora's tzdata files get). `L` rather
+than `L+`: whatever already exists there is left alone. With a tmpfs root (impermanence)
+tmpfiles makes it again on every boot, after the policy is loaded; the `/etc` overlay
+does not touch `/usr`. Not on the verity store (`image.repart.verityStore`), whose `/usr`
+is the read-only image: tmpfiles would fail there, and nixpkgs leaves out `/usr/bin/env`
+there for the same reason; such an image keeps the difference (`notes/02-design.md`
+§8). The link names `/etc/zoneinfo`, not a store path, so it follows
+`environment.etc.zoneinfo` and never changes. No policy rule: a program reads the path
+and label Fedora has, the same way (through `/usr/share`, `usr_t`). The link then leads
+to `/etc/zoneinfo` (`etc_t`, a link) and the store's tzdata, which a program that reads
+time zones on NixOS reads already.
+
+**The check.** The AT_SECURE subtest (§48) now reads the auxiliary vector of the login
+shell (`/proc/$$/auxv`, entry 23, AT_SECURE) and requires `1`, and in a subshell
+without `TZDIR` sets `TZ=Europe/Amsterdam` and prints the shell's own `%(%Z)T` for time 0,
+which must be `CET`. The subshell is a fork of the AT_SECURE shell, so glibc's secure
+mode still applies there.
+
+Results (logs in `.lab/logs`):
+
+- without the link (`zone-prefix-enforcing`, the module of `origin/importable-flake`
+  and the new check): alice's login shell printed
+  `at_secure=1 chars=1 tzdir=/etc/zoneinfo`, `builtin_tz=Europe`, `shell_tz=CET
+  child_tz=CET`, and the test stopped there, exit 1, at the new assertion: the
+  AT_SECURE shell without `TZDIR` took the zone for UTC named `Europe`;
+- with it, `enforcing` (`zone-enforcing`): exit 0; alice, bob and carol each printed
+  `at_secure=1 chars=1 tzdir=/etc/zoneinfo`, `builtin_tz=CET`, `shell_tz=CET
+  child_tz=CET`. The label audit over `/usr` (restorecon -R -n), the unlabelled-file
+  scan, the relabel checks and the second boot passed unchanged;
+- `etc-overlay` (`zone-etc-overlay`): exit 0, the same lines.
