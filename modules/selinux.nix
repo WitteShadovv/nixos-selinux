@@ -2617,7 +2617,15 @@ in
             "f /var/lib/selinux/${cfg.type}/semanage.read.LOCK 0600 root root -"
             "f /var/lib/selinux/${cfg.type}/semanage.trans.LOCK 0600 root root -"
             "L+ /var/lib/selinux/${cfg.type}/active - - - - /run/current-system/selinux/policy/var/lib/selinux/${cfg.type}/active"
-          ];
+          ]
+          # Time zones where glibc looks without TZDIR (its zonedir, which
+          # nixpkgs leaves at /usr/share/zoneinfo). Most domain transitions run
+          # the new program with AT_SECURE, and glibc's loader then drops TZDIR
+          # (NixOS: /etc/zoneinfo) from its environment: a zone name in TZ
+          # would resolve to nothing (UTC). Labelled locale_t by tmpfiles, as
+          # Fedora's file contexts say; an existing file there is left alone
+          # ("L", not "L+"). Not on the verity store, whose /usr is read-only.
+          ++ lib.optional (!verityStore) "L /usr/share/zoneinfo - - - - /etc/zoneinfo";
 
           system.systemBuilderCommands = ''
             mkdir -p $out/selinux
