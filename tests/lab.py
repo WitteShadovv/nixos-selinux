@@ -51,8 +51,8 @@ def boot():
     # The driver waits 300 s for the root shell, initrd included. Without KVM
     # the initrd alone can take longer: on the first boot it labels the whole
     # store (aarch64 in CI runs under TCG). Wait for the switch to the real
-    # root first; an initrd that fails ends in emergency mode, and the 300 s
-    # then apply as before.
+    # root first. An initrd that reaches emergency mode still fails after the
+    # 300 s; one that hangs before either line fails after BOOT_TIMEOUT.
     machine.wait_for_console_text(r"Switching root\.|emergency mode", timeout=BOOT_TIMEOUT)
     machine.wait_for_unit("multi-user.target", timeout=BOOT_TIMEOUT)
 
