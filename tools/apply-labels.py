@@ -42,6 +42,20 @@ What it does, in order:
    inode. With two tiers the same is done, during step 1, for every regular
    file of a trusted path.
 
+A context that the loaded policy does not know is deferred. The manifest of
+a generation whose policy brings new types is applied before that policy is
+loaded (selinux-pre-switch, with two tiers), and the kernel refuses such a
+context (EINVAL). Each special context is checked with the kernel before it is
+set (or, where that cannot be asked, the refusal counts). The path keeps the
+label it has (for a path new to the store the one it was born with, with two
+tiers the untrusted one), is not recorded as applied (a label an earlier run
+gave it stays on record), and gets its label from the next run after that
+policy is loaded: the activation of the generation, or its next boot (in the
+initrd, before any policy is loaded, every context is accepted). Every
+manifest context is one of that generation's policy (checked when the manifest
+is built), so a refusal of a context that the loaded policy does know, or one
+without a loaded policy, is still an error.
+
 Idempotent; a second run performs only reads.
 """
 
@@ -55,6 +69,7 @@ import sys
 import time
 
 XATTR = "security.selinux"
+SELINUXFS = "/sys/fs/selinux"
 
 
 # Without a loaded policy a file that was never labelled has no xattr (ENODATA).
@@ -83,6 +98,23 @@ def type_of(ctx):
 
 def setcon(path, ctx):
     os.setxattr(path, XATTR, ctx.encode(), follow_symlinks=False)
+
+
+def policy_knows(ctx):
+    """Whether the loaded policy knows ctx, asked the way libselinux asks it
+    (security_check_context): True or False, or None where it cannot be asked
+    (no policy loaded, or not permitted)."""
+    try:
+        fd = os.open(os.path.join(SELINUXFS, "context"), os.O_RDWR)
+    except OSError:
+        return None
+    try:
+        os.write(fd, ctx.encode() + b"\0")
+        return True
+    except OSError as e:
+        return False if e.errno == errno.EINVAL else None
+    finally:
+        os.close(fd)
 
 
 def _nar_str(b):
@@ -288,16 +320,45 @@ def main():
         stale_reset=0,
         hardlink_conflicts=0,
         empty_skipped=0,
+        deferred=0,
     )
     stats.update(raised_paths=0, lowered_paths=0, repaired_paths=0, deep_paths=0)
     if two_tier:
         stats.update(trusted=len(trusted))
 
+    # path -> its context, which the loaded policy does not know (see the top)
+    deferred = {}
+    known = {}
+
     def set_label(path, ctx):
+        """Label path; False if deferred."""
         if args.verbose:
             print(f"{path}: {getcon(path)} -> {ctx}")
-        if not args.dry_run:
+        if args.dry_run:
+            return True
+        # Asked first: the kernel refuses an unknown context only after an
+        # audited check of mac_admin (which would force it in unmapped).
+        if ctx not in known:
+            # (the store's own contexts need no asking)
+            known[ctx] = True if ctx in (default, untrusted) else policy_knows(ctx)
+        if known[ctx] is False:
+            deferred[path] = ctx
+            return False
+        try:
             setcon(path, ctx)
+        except OSError as e:
+            # Where the policy could not be asked, the refusal is the answer
+            # while one is loaded: for this attribute EINVAL means just that.
+            # Without a loaded policy every context is accepted.
+            if not (
+                e.errno == errno.EINVAL
+                and known[ctx] is None
+                and os.path.exists(os.path.join(SELINUXFS, "enforce"))
+            ):
+                raise
+            deferred[path] = ctx
+            return False
+        return True
 
     links = os.path.join(args.store, ".links")
     register = args.register_links and not args.dry_run
@@ -454,18 +515,26 @@ def main():
             if cur is None:
                 set_label(p, default)
             continue
-        if cur is not None and cur != default and p not in old:
-            # Not ours and not default: most likely a hard link shared with a
-            # path that wants a different label.
-            if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
-                stats["hardlink_conflicts"] += 1
-                print(
-                    f"warning: {p} (nlink={st.st_nlink}) is {cur}, wanted {ctx}; "
-                    f"hard link shared with a differently labelled path",
-                    file=sys.stderr,
-                )
-        set_label(p, ctx)
+        if not set_label(p, ctx):
+            continue
         stats["special_set"] += 1
+        # Not ours and neither tier's label: most likely a hard link shared
+        # with a path that wants a different label. (A file new to the store
+        # has the label it was born with, with two tiers the untrusted one,
+        # and the optimiser may have linked it to its entry in .links.)
+        if (
+            cur is not None
+            and type_of(cur) not in (default_type, untrusted_type)
+            and p not in old
+            and stat.S_ISREG(st.st_mode)
+            and st.st_nlink > 1
+        ):
+            stats["hardlink_conflicts"] += 1
+            print(
+                f"warning: {p} (nlink={st.st_nlink}) was {cur}, wanted {ctx}; "
+                f"hard link shared with a differently labelled path",
+                file=sys.stderr,
+            )
 
     # 4. make the special files the optimiser's canonical copies
     if register:
@@ -478,6 +547,8 @@ def main():
                     registered[p] = int(ino)
         now = {}
         for p, ctx in manifest.items():
+            if p in deferred:
+                continue  # entered once it has its label
             try:
                 st = os.lstat(p)
             except FileNotFoundError:
@@ -498,12 +569,28 @@ def main():
         write_state(reg_state, "".join(f"{ino}\t{p}\n" for p, ino in sorted(now.items())))
 
     if not args.dry_run:
-        write_state(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(manifest.items())))
+        # A deferred path is not done, so not recorded as applied; the label
+        # an earlier run gave it stays on record while the path still has it,
+        # for step 2 of a later run to reset.
+        applied = {p: ctx for p, ctx in manifest.items() if p not in deferred}
+        for p in deferred:
+            if p in old and getcon(p) == old[p]:
+                applied[p] = old[p]
+        write_state(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(applied.items())))
         if record_mode is not None:
             write_state(args.tiers_state, record_mode + "\n")
 
+    stats["deferred"] = len(deferred)
     stats["seconds"] = round(time.time() - t0, 2)
     print("selinux-apply-labels: " + " ".join(f"{k}={v}" for k, v in stats.items()))
+    if deferred:
+        types = sorted({type_of(c) for c in deferred.values()})
+        print(
+            f"selinux-apply-labels: {len(deferred)} path(s) deferred: the loaded policy "
+            f"does not know {', '.join(types)}; they are labelled once the policy that "
+            "does is loaded (the generation's activation, or its next boot)",
+            file=sys.stderr,
+        )
 
 
 if __name__ == "__main__":

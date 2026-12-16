@@ -496,11 +496,35 @@ rec {
           {
             # A second generation in the same image, to test switch and rollback:
             # one more upstream-confined daemon, one more package, a policy change.
-            gen2.configuration = {
-              services.postgresql.enable = true;
-              environment.systemPackages = [ pkgs.hello ];
-              security.selinux.booleans.httpd_can_network_connect = true;
-            };
+            gen2.configuration =
+              let
+                # a program labelled with a type that only gen2's policy has, as
+                # a policy update brings them (a new per-package module):
+                # labelled before the switch, while the running policy does not
+                # know the type (tests/lab.py)
+                probe = pkgs.writeShellScriptBin "selinux-lab-new-type" "echo new type";
+              in
+              {
+                services.postgresql.enable = true;
+                environment.systemPackages = [ pkgs.hello ];
+                security.selinux = {
+                  booleans.httpd_can_network_connect = true;
+                  policy.extraRules = ''
+                    type selinux_lab_new_t;
+                    type selinux_lab_new_exec_t;
+                    init_daemon_domain(selinux_lab_new_t, selinux_lab_new_exec_t)
+                  '';
+                  policy.extraFileContexts = ''
+                    /usr/libexec/selinux-lab-new-type	--	gen_context(system_u:object_r:selinux_lab_new_exec_t,s0)
+                  '';
+                  fhsEquivalents = [
+                    {
+                      path = "${probe}/bin/selinux-lab-new-type";
+                      fhs = "/usr/libexec/selinux-lab-new-type";
+                    }
+                  ];
+                };
+              };
             # Same system, policy linked without dontaudit rules: shows what
             # enforcing mode denies silently.
             nodontaudit.configuration = {
