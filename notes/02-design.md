@@ -1213,8 +1213,9 @@ Not tested at all:
   (log §49).
 - **MLS**.
 - The Nix optimiser proposal is a sketch; it was not compiled.
-- **aarch64 in CI**: only the `enforcing` test boots, under TCG (GitHub's arm runners
-  have no `/dev/kvm`); the desktop, container, image and other layout tests run on
+- **aarch64 in CI**: CI is set up to boot only the `enforcing` test, under TCG
+  (GitHub's arm runners have no `/dev/kvm`); not yet seen passing, and it is not a merge
+  gate (not in `ci-result`); the desktop, container, image and other layout tests run on
   x86_64 only (log §49). aarch64 was also booted on a Hetzner CAX machine by hand
   (log §29).
 
