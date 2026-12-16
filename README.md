@@ -411,6 +411,7 @@ Fedora's tools for looking are installed and read this system's policy and store
 sudo audit2why -a                          # each denial: missing rule, boolean, or constraint
 sudo audit2allow -a                        # the rules that would allow them
 sudo audit2allow -a -M local               # ... as local.pp, for policy.extraModules
+sudo audit2allow -a -R                     # ... as calls of the policy's interfaces
 sudo semanage boolean -l                   # booleans, their values and descriptions
 sudo semanage port -l -C                   # what security.selinux.ports declares
 sudo semodule -l                           # the modules linked into the policy
@@ -433,9 +434,9 @@ store file's label with the manifest.
 
 Not available here:
 
-- `audit2allow -R` (rules as reference policy interfaces): it needs `sepolgen-ifgen`'s
-  index of the policy's interfaces (`/var/lib/sepolgen/interface_info`), which is not
-  built. The headers it is made from are in the policy's output.
+- `audit2allow -R -M` (a module made of interface calls): it builds the module with
+  Fedora's `/usr/share/selinux/devel/Makefile`, which is not installed. Put what
+  `audit2allow -R` prints in `policy.extraRules` instead.
 - Building what `sepolgen` (`sepolicy generate`) writes: it writes the `.te`, `.if` and
   `.fc` skeleton of a new policy module, but its build script needs Fedora's
   `/usr/share/selinux/devel/Makefile`, which is not installed. It also leaves out the

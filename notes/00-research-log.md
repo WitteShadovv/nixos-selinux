@@ -2943,3 +2943,61 @@ the test's boots (`comm=mariadbd` once, `comm=mysqld` twice), each start of Mari
 logging `errno -13` and `innodb_use_native_aio=OFF` (11 starts), and the new assertion
 holds. VM test `package-modules` passes (log `mdbu-pkgmods`); MariaDB is not in it, it
 was run as the brief asked, to show nothing else moved. Not run against nixos-26.11.
+
+## 49. audit2allow -R: the index of the policy's interfaces (2026-12-16)
+
+`audit2allow -R` writes the rules it finds as calls of the policy's interfaces
+(`files_rw_etc_files(user_t)` instead of `allow user_t etc_t:file { ... };`). It reads
+them from `sepolgen-ifgen`'s index of every interface in the policy's headers, with the
+types each attribute in them stands for, read off a binary policy; Fedora writes it to
+`/var/lib/sepolgen/interface_info` when selinux-policy-devel is installed (§47: left
+for a decision).
+
+The policy package now builds it (`passthru.interfaceInfo`): `sepolgen-ifgen` over the
+headers the modules were built against (`make install-headers`, in the modules'
+output; they have container-selinux's `container.if` and the NixOS add-on module's), with
+the attributes of the linked policy. A per-package module's `.if` (§45) takes the place
+of selinux-policy's copy of it, in `include/distributed`, where its Fedora package
+installs it, as for building the module: the index has `grafana_*`, `frr_*` and
+`usbguard_*` interfaces, which selinux-policy does not, and cockpit's 13 instead of
+selinux-policy's 16. A header it cannot parse it leaves out and goes on; the build
+prints which (none for Fedora's headers, its own and the packages') and fails only if
+the index is empty. 15771 interfaces, 3.2 MB; the build takes about 6 s here
+(`nix build --rebuild`, 8 cores), and is done again when the linked policy changes.
+The index is reproducible (`--rebuild` found no difference).
+
+Where audit2allow finds it: sepolgen's `defaults.py` names one data directory for the
+index and for `perm_map` (which nixpkgs installs in selinux-python's output, so
+`audit2allow -R` lacked it too). Two substitutions in `selinuxPython`: the directory is
+the package's own (`perm_map`), the index is `/run/current-system/selinux/interface_info`,
+a link the system's top level gets next to `selinux/policy`. Not in the system profile,
+where `policy.xml` is: the first attempt did that, and evaluation found infinite
+recursion; the policy looks at every `/etc` entry (`subsCandidates`), dbus' among them,
+whose configuration names the system profile, which would then name the policy. The
+index's store path is not in the label manifest, so it keeps `nix_store_t`, which every
+domain may read.
+
+Checked by hand first, outside a VM: the index made from the built policy, and a denial
+of `user_t` appending to an `etc_t` file and one of `httpd_t` connecting to a
+`postgresql_port_t` port, gave `files_rw_etc_files(user_t)` and
+`corenet_tcp_connect_postgresql_port(httpd_t)` with a `require` block. That output as
+`policy.extraRules` builds (the add-on module is compiled with the policy's macros) and
+the linked policy has `allow user_t etc_t:file { append write };` and the rest.
+
+The enforcing test now runs `audit2allow -R -a` as root and as carol through sudo
+(`sysadm_t`), expects a `files_*etc_files(user_t)` call for bob's denial, with no other
+denial logged meanwhile, and looks for container-selinux's and grafana's interfaces in
+the index.
+
+Still not available: `audit2allow -R -M` builds its module with Fedora's
+`/usr/share/selinux/devel/Makefile` (and `make`), as `sepolgen`'s build script does;
+README says to put what `-R` prints in `policy.extraRules`.
+
+The enforcing test passes on nixos-26.11. On the flake's nixos-unstable its
+audit2allow subtest passes too, and the test then fails in "no denials other than the
+known ones" on `staff_t` (carol's user manager) refused `setattr` on a `user_tmp_t`
+character device `chr` in a tmpfs; an unchanged checkout of the branch this started
+from fails the same way on unstable, so that is not from this change. Root's
+`audit2allow -R -a` takes about 11 s under TCG and prints, among the calls for the
+other denials the test provokes, `files_rw_etc_files(user_t)` for bob's and
+`kernel_io_uring_use(mysqld_t)` from mysql-selinux's interfaces.
