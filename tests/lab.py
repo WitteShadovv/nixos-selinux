@@ -1642,15 +1642,20 @@ def checks():
             assert dontaudit_rules() == 0
             exercise_again()
             # sshd's refused noatsecure (HIDDEN) starts each login shell with
-            # AT_SECURE, which makes nixpkgs' glibc ignore LOCALE_ARCHIVE and
-            # drop TZDIR (log §48). The shell itself (the file is sourced, not
-            # run) must still find the locale archive, by glibc's fallback,
-            # and its programs the time zones.
+            # AT_SECURE (auxv entry 23), which makes nixpkgs' glibc ignore
+            # LOCALE_ARCHIVE and drop TZDIR (log §48). The shell itself (the
+            # file is sourced, not run) must still find the locale archive, by
+            # glibc's fallback, and its programs the time zones. Without
+            # TZDIR, as the shell had it before /etc/set-environment set it
+            # again, it must find a zone name in glibc's own directory,
+            # /usr/share/zoneinfo (the module links it to /etc/zoneinfo).
             machine.succeed("test -s /run/current-system/sw/lib/locale/locale-archive")
             probe = (
+                "secure=$(od -An -v -tu8 -w16 /proc/$$/auxv | awk '$1 == 23 { print $2 }')\n"
                 "export LC_ALL=en_US.UTF-8\n"
                 "x=$(printf '\\303\\251')\n"
-                'echo "chars=${#x} tzdir=${TZDIR-unset}"\n'
+                'echo "at_secure=$secure chars=${#x} tzdir=${TZDIR-unset}"\n'
+                "(unset TZDIR; export TZ=Europe/Amsterdam; printf 'builtin_tz=%(%Z)T\\n' 0)\n"
                 "export TZ=Europe/Amsterdam\n"
                 "printf 'shell_tz=%(%Z)T child_tz=%s\\n' 0 \"$(date -d @0 +%Z)\"\n"
             )
@@ -1658,7 +1663,8 @@ def checks():
                 user_file(user, f"/home/{user}/at-secure", probe)
                 out = machine.succeed(f"{SSH} {user}@localhost '. ~/at-secure 2>&1'")
                 print(f"{user}, AT_SECURE login shell: {out.strip()}")
-                assert "chars=1 " in out and "child_tz=CET" in out, out
+                assert "at_secure=1 chars=1 " in out, out
+                assert "builtin_tz=CET" in out and "child_tz=CET" in out, out
             # The user managers of alice and carol (who do not linger) stop
             # some seconds after their last session; a switch while one is
             # half gone fails to reload its units (as in console_login).
