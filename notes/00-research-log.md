@@ -2458,7 +2458,8 @@ is `mysqld_db_t`, and a table is written and read back over the socket. One deni
 twice per boot: `mysqld_t` may not create an `io_uring` (`anon_inode`, `io_uring_t`).
 nixpkgs builds MariaDB with liburing, Fedora with libaio only (no liburing in its
 spec), so Fedora's MariaDB never asks; nixpkgs' logs `io_uring_queue_init() failed
-with errno -13` and falls back to libaio, what Fedora's uses all along. The test
+with errno -13` and falls back to libaio, what Fedora's uses all along (wrong: it has
+no libaio and runs without native AIO, §49). The test
 accepts that denial, as it accepts rabbitmq's `execmem`; a rule granting io_uring
 would be policy of the module's own, and nothing is lost without it.
 
@@ -2868,3 +2869,66 @@ Results (logs in `.lab/logs`):
 - `impermanence` (`zone-impermanence`, tmpfs root: tmpfiles makes the link on every
   boot): exit 0. That test has no AT_SECURE check and audits labels only under
   `/var/lib/selinux`; its scan for unlabelled files found none.
+
+## 49. MariaDB and io_uring, checked against Fedora's sources (2026-12-16)
+
+§45 accepted one denial for MariaDB, `mysqld_t` creating an io_uring (`anon_inode`,
+`io_uring_t`), and said nixpkgs' MariaDB then falls back to libaio, as Fedora's uses.
+The first half holds; the second does not.
+
+*Fedora.* The unversioned `mariadb` package is retired in rawhide ("retired in favor of
+versioned package 'mariadb10.11'"); `mariadb12.3` is the default stream
+(`mariadb_default 1` in its spec), with `mariadb10.11` and `mariadb11.8` beside it. None
+of the three specs (src.fedoraproject.org, rpms/mariadb{10.11,11.8,12.3}, rawhide)
+has liburing among its BuildRequires or a `WITH_URING` option; all have
+`BuildRequires: libaio-devel`. The built `mariadb-server` 12.3.4-4.fc46 (rawhide,
+mdapi) requires `libaio.so.1` and nothing of liburing, and requires
+`(mysql-selinux >= 1.0.10 if selinux-policy-targeted)`. So Fedora's MariaDB never asks
+for an io_uring and uses native AIO through libaio.
+
+*Policy.* mysql-selinux (devexp-db/mysql-selinux, all branches, master at 1014b7f of
+2026-05-04, one commit after the pinned 1.0.18, a file context for `auth_pam_tool`)
+mentions io_uring nowhere, in no commit; no issue or pull request there mentions it.
+selinux-policy (fedora-selinux/selinux-policy, main at 5cf7161 of 2026-12-15) grants
+io_uring per domain with `kernel_io_uring_use`: `named_t`, `ndc_t`, `mpd_t`, `virtd_t`,
+`sssd_t`, `setroubleshootd_t`, `insights_core_t`, `staff_t` and `samba` (pull requests
+#2337, #2600, #2095, #2024, #2112), plus `unconfined_domain_type`. Every domain gets the
+type transition to `io_uring_t` (`kernel_io_uring_domtrans(domain)` in `domain.te`), no
+more. No boolean or tunable mentions io_uring. Red Hat's bugzilla has no report of a
+MariaDB or `mysqld_t` io_uring denial. A newer mysql-selinux or a Fedora boolean that
+would allow it does not exist.
+
+*nixpkgs.* `pkgs/servers/sql/mariadb/default.nix` adds `liburing` for 10.6 and later on
+Linux and `libaio` only for older versions, so nixpkgs' MariaDB (11.4.13 here) has
+io_uring and not libaio. MariaDB's `tpool/aio_linux.cc`: when io_uring cannot be set up,
+it prints "create_uring failed: falling back to libaio" and tries libaio only
+`#ifdef HAVE_LIBAIO`; without it no AIO implementation is returned. The journal of the
+VM test shows the consequence after the message:
+
+    [Warning] mysqld: io_uring_queue_init() failed with errno -13
+    create_uring failed: falling back to libaio
+    [Warning] InnoDB: native AIO failed: falling back to innodb_use_native_aio=OFF
+
+So nixpkgs' MariaDB under Fedora's policy works, but InnoDB does its I/O through its
+own threads, where Fedora's uses libaio. `innodb_linux_aio=aio` (MariaDB 11.4 has the
+variable) does not help: with no libaio in the build it gives no AIO either.
+
+*Options, and the choice.* A rule allowing `mysqld_t` io_uring would be policy of the
+module's own for one domain, which the owner's rules exclude. A Fedora boolean or a newer
+upstream module that grants it: none (above). A configuration default that avoids the
+denial (`innodb_use_native_aio=0`) would only hide the denial: the I/O path stays
+the same, still not Fedora's, and a hardcoded MariaDB setting in the module. Building
+MariaDB with libaio instead of liburing would match Fedora, but it is an override of one
+package and a rebuild of MariaDB for every user. So nothing changes in the module; what
+changes is the description: the test's comment, README, and a gap in
+notes/02-design.md §8. The enforcing test now also asserts the outcome
+(`innodb_use_native_aio` is `OFF`): a policy or package change that gives MariaDB native
+AIO again fails that assertion and makes someone revisit the accepted denial.
+An administrator who wants io_uring for MariaDB can add `kernel_io_uring_use(mysqld_t)`
+through `policy.extraRules`; that was not tested here.
+
+*Run.* VM test `enforcing` passes (log `mdbu-enforcing`): the denial, three times over
+the test's boots (`comm=mariadbd` once, `comm=mysqld` twice), each start of MariaDB
+logging `errno -13` and `innodb_use_native_aio=OFF` (11 starts), and the new assertion
+holds. VM test `package-modules` passes (log `mdbu-pkgmods`); MariaDB is not in it, it
+was run as the brief asked, to show nothing else moved. Not run against nixos-26.11.
