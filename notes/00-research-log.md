@@ -2886,13 +2886,16 @@ mdapi) requires `libaio.so.1` and nothing of liburing, and requires
 `(mysql-selinux >= 1.0.10 if selinux-policy-targeted)`. So Fedora's MariaDB never asks
 for an io_uring and uses native AIO through libaio.
 
-*Policy.* mysql-selinux (devexp-db/mysql-selinux, all branches, master at 1014b7f of
-2026-05-04, one commit after the pinned 1.0.18, a file context for `auth_pam_tool`)
-mentions io_uring nowhere, in no commit; no issue or pull request there mentions it.
-selinux-policy (fedora-selinux/selinux-policy, main at 5cf7161 of 2026-12-15) grants
-io_uring per domain with `kernel_io_uring_use`: `named_t`, `ndc_t`, `mpd_t`, `virtd_t`,
-`sssd_t`, `setroubleshootd_t`, `insights_core_t`, `staff_t` and `samba` (pull requests
-#2337, #2600, #2095, #2024, #2112), plus `unconfined_domain_type`. Every domain gets the
+*Policy.* mysql-selinux (devexp-db/mysql-selinux) has nothing newer than the pin: tag
+1.0.18, which flake.lock pins, is commit 1014b7f, and that is master's tip (`git
+ls-remote`). `git log --all -G io_uring` and `git grep` over every branch (master,
+pull_from_selinux-policy, refactoring) find io_uring nowhere; no issue or pull request
+there mentions it. selinux-policy (fedora-selinux/selinux-policy, main at 5cf7161 of
+2026-12-15) grants io_uring per domain with `kernel_io_uring_use`; `git grep` there
+lists `named_t`, `ndc_t`, `mpd_t`, `smbd_t`, `sssd_t`, `setroubleshootd_t`,
+`insights_core_t`, `virtd_t`, `virt_domain`, `virtqemud_t`, `virtstoraged_t`,
+`staff_t`, `sysadm_t` and `unconfined_domain_type` (pull requests #2337, #2600, #2095,
+#2024 and #2112 added some of them). Every domain gets the
 type transition to `io_uring_t` (`kernel_io_uring_domtrans(domain)` in `domain.te`), no
 more. No boolean or tunable mentions io_uring. Red Hat's bugzilla has no report of a
 MariaDB or `mysqld_t` io_uring denial. A newer mysql-selinux or a Fedora boolean that
@@ -2924,8 +2927,16 @@ changes is the description: the test's comment, README, and a gap in
 notes/02-design.md §8. The enforcing test now also asserts the outcome
 (`innodb_use_native_aio` is `OFF`): a policy or package change that gives MariaDB native
 AIO again fails that assertion and makes someone revisit the accepted denial.
-An administrator who wants io_uring for MariaDB can add `kernel_io_uring_use(mysqld_t)`
-through `policy.extraRules`; that was not tested here.
+An administrator who wants io_uring for MariaDB can add this to `policy.extraRules`:
+
+    gen_require(`
+    	type mysqld_t;
+    ')
+    kernel_io_uring_use(mysqld_t)
+
+The `gen_require` is needed: without it checkmodule stops with "unknown type mysqld_t"
+and the system does not build. Both forms were checked by building the policy only (the
+second builds), not in a VM.
 
 *Run.* VM test `enforcing` passes (log `mdbu-enforcing`): the denial, three times over
 the test's boots (`comm=mariadbd` once, `comm=mysqld` twice), each start of MariaDB
