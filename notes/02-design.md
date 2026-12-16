@@ -284,6 +284,13 @@ Stock tools and the unmodified contexts:
   and home directories it has just made (recognised by having no label). Forgetting
   `/bin/sh` breaks every confined daemon that runs a shell, from the second boot on
   (log §21);
+- `/usr/share/zoneinfo`, a link to `/etc/zoneinfo` made by tmpfiles (`locale_t`, as the
+  file contexts say). It is glibc's built-in zone directory (nixpkgs builds glibc with
+  `zonedir=/usr/share/zoneinfo`), where a program looks a zone name in `TZ` up when
+  `TZDIR` is not set. NixOS sets `TZDIR` instead; but most domain transitions start the
+  new program with AT_SECURE (the policy refuses `noatsecure`), glibc's loader then
+  drops `TZDIR`, and such a program took `TZ=Europe/Amsterdam` for UTC (log §49). Not on
+  the verity store, whose `/usr` is read-only (8);
 - one line in `file_contexts.local`, `/etc/.* -l etc_t`, makes every symlink below `/etc`
   generic while regular files keep `shadow_t`, `selinux_config_t`, etc. (entries from later
   context files take precedence; checked against libselinux);
@@ -627,7 +634,7 @@ label it, so the image writer does, from the same manifest (log §34):
 - **The verity store** is mounted at `/usr` and its `nix/store` bind mounted to
   `/nix/store`: an alias `/usr/nix = /nix` (`fileAliases`, in `file_contexts.subs`) makes
   `/usr/nix/store/...` look up as the store, in mkfs.erofs and in `restorecon` alike.
-  `/usr` itself is `usr_t`.
+  `/usr` itself is `usr_t`. Being read-only, it gets no `/usr/share/zoneinfo` link (3.4).
 - **At run time** (`store.readOnlyImage`, derived: the file system the store is on is
   erofs or squashfs, following bind mounts, or `verityStore` is on): no `selinux-label`
   in the initrd, no store labelling on a switch or after the optimiser, no pre-switch
@@ -873,7 +880,7 @@ in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 | 12 | denials | none except `dhcpc_hook_t` (permissive upstream) and those on the test's list (`KNOWN` in `tests/lab.py`): the ones the test provokes and ones Fedora logs on Fedora too; each entry names source and target type, class, permissions and, where the types alone say too little, the file or process name, and matches only exactly that |
 | 13 | older generation | boot it after the newer one was active: labels reset, booleans, domains, no denials (shutdown included) |
 | 14 | steady state | second boot writes nothing; what activation re-created is labelled (audit of `/bin`, `/usr`, `/etc`, `/nix/var`); no denials |
-| 15 | hidden denials | after a switch to the same system with the policy linked without `dontaudit` rules (specialisation `nodontaudit`), the daemons restarted and used, logins over ssh with sudo, Nix builds (daemon, and root's local store under sudo), a user's program run by users and PID 1, D-Bus and crontab refusals, a console login, the timers' units: every denial logged is on a reviewed list (`HIDDEN`), none caused by a NixOS path or label; a login shell started with AT_SECURE still finds its locale and time zones (log §48). Boot, switches and the administrator's rebuild run only with `dontaudit` rules loaded |
+| 15 | hidden denials | after a switch to the same system with the policy linked without `dontaudit` rules (specialisation `nodontaudit`), the daemons restarted and used, logins over ssh with sudo, Nix builds (daemon, and root's local store under sudo), a user's program run by users and PID 1, D-Bus and crontab refusals, a console login, the timers' units: every denial logged is on a reviewed list (`HIDDEN`), none caused by a NixOS path or label; a login shell started with AT_SECURE still finds its locale and time zones, a zone name also without `TZDIR` (log §48, §49). Boot, switches and the administrator's rebuild run only with `dontaudit` rules loaded |
 
 NixOS' `/etc` overlay and nixos-init have VM tests of their own (3.12, log §33):
 `etc-overlay` runs the groups above on a mutable overlay, then a switch and a reboot;
@@ -1011,6 +1018,9 @@ Not tested at all:
     the store partition is;
   - a read-only root with `/etc` in it: NixOS then needs `system.etc.overlay` (3.12);
     the two together are not tested.
+  - on the **verity store**, `/usr` is the read-only image and has no `/usr/share/zoneinfo`
+    (3.4): a program started with AT_SECURE does not find a zone name in `TZ` (it gets
+    UTC). An image could carry the link in its `/usr` partition; not done.
 - **`system.etc.overlay`, `system.nixos-init`**: supported and tested (3.12, log §33), but
   not with systemd-sysusers in place of userborn: it is set up the same way, but creates
   no normal users, and the test system has some. Nor userborn's static mode (its files

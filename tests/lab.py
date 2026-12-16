@@ -460,7 +460,8 @@ HIDDEN = [
     # dontaudit subtest checks that a login shell entered this way still has
     # its locale (glibc falls back to /run/current-system/sw/lib/locale,
     # which is also NixOS' LOCALE_ARCHIVE) and that its programs resolve
-    # time zones (the shell sets TZDIR again from /etc/set-environment).
+    # time zones (the shell sets TZDIR again from /etc/set-environment), and
+    # that without TZDIR glibc finds them in its own /usr/share/zoneinfo.
     # sshd starting a login shell, and unix_chkpwd checking a password:
     expect("sshd_t", "unconfined_t", "process", "noatsecure"),
     expect("sshd_t", "user_t", "process", "noatsecure"),
