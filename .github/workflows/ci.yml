@@ -86,6 +86,43 @@ jobs:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
     steps: *build-steps
 
+  # GitHub's arm runners have no /dev/kvm (2026-12): QEMU falls back to TCG
+  # (software emulation, same architecture), which the "kvm" system feature
+  # does not prevent (qemu-common.nix: accel=kvm:tcg). The enforcing test only:
+  # under TCG it takes hours, not minutes.
+  vm-tests-aarch64:
+    needs: build-aarch64
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        test: [enforcing]
+        runner: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+      TEST: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - uses: cachix/cachix-action@3ba601ff5bbb07c7220846facfa2cd81eeee15a1 # v16
+        if: vars.CACHIX_NAME != ''
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Boot enforcing under TCG and run the checks of tests/lab.py
+        run: |
+          NIXPKGS=""
+          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST"
+
   vm-tests-x86_64:
     needs: build-x86_64
     strategy:
@@ -105,9 +142,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Enable KVM
-        # Without KVM a VM test would not finish in time; fail rather than skip, so
-        # that a green run means the tests ran. (GitHub's arm64 runners have no
-        # /dev/kvm, 2026-12, which is why aarch64 is only built here.)
+        # Without KVM each of these tests takes up to hours; fail rather than skip,
+        # so that a green run means the tests ran. (aarch64 runs the enforcing
+        # test only, under TCG: vm-tests-aarch64.)
         run: |
           if [ -e /dev/kvm ]; then
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
