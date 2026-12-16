@@ -1050,6 +1050,16 @@ Not tested at all:
   allow rules for `unconfined_service_t`, nothing confined), greetd's (only file
   contexts, its module source written by Fedora's spec), and those for software NixOS
   has no service for.
+- **MariaDB without native AIO.** nixpkgs builds MariaDB (10.6 and later) with liburing
+  and without libaio; Fedora builds it with libaio and without liburing. At start
+  nixpkgs' MariaDB asks for an io_uring, which neither `mysql-selinux` nor
+  selinux-policy grants `mysqld_t` (Fedora grants io_uring per domain, to bind, mpd,
+  samba, sssd and a few others; there is no boolean for it). The denial is logged at
+  each start, and InnoDB runs with `innodb_use_native_aio=OFF`: its I/O goes through its
+  own threads, where Fedora's uses libaio. It works (VM test `enforcing`), but is not
+  Fedora's I/O path. Making it Fedora's would take a rebuild of MariaDB with libaio (an
+  override of one package) or a rule for `mysqld_t` of the module's own; neither is done
+  (log §49).
 - **MLS**.
 - The Nix optimiser proposal is a sketch; it was not compiled.
 - **aarch64 in CI**: built only. GitHub's arm runners have no `/dev/kvm`, and the VM
