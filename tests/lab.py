@@ -427,6 +427,13 @@ KNOWN = dict(
         # Whether the check falls into the helper's lifetime is a matter of
         # timing (seen in CI under KVM, 2026-12-16).
         expect("staff_t", "mount_t", "process", "signull", comm="systemd"),
+        # A confined login's user manager makes its placeholder device node
+        # (/run/user/<uid>/systemd/inaccessible/chr, user_tmp_t) and then sets
+        # its mode; Fedora's policy lets confined logins create such nodes and
+        # read their attributes, not set them, and logs it. Only when that
+        # directory is set up anew, so not in every run (seen 2026-12-16).
+        expect("staff_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
+        expect("user_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
         # A confined login's crontab (crontab_t) may not read vixie cron's
         # files (var_t), which keeps it from having a crontab, which vixie
         # cron would run unconfined (the crontab subtest provokes it)
