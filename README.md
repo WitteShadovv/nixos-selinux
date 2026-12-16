@@ -120,9 +120,10 @@ or boot the previous generation. Then `ausearch -m avc -ts boot` shows what was 
 
 Supported: NixOS 26.11 and unstable on x86_64-linux and aarch64-linux. CI runs the VM
 tests on x86_64 (a server system, two store-trust settings, GNOME, KDE Plasma and Xfce desktops
-with printing and Bluetooth). On aarch64 CI only builds: GitHub's arm runners have no KVM.
-aarch64 was installed on a cloud machine instead (Hetzner) and deployed to with deploy-rs
-and colmena. auditd is switched on, as on Fedora.
+with printing and Bluetooth). On aarch64 CI boots the server system only (test
+`enforcing`): GitHub's arm runners have no KVM, and QEMU emulates the CPU there (TCG),
+which is slow. aarch64 was also installed on a cloud machine (Hetzner) and deployed to
+with deploy-rs and colmena. auditd is switched on, as on Fedora.
 
 Generations that have SELinux share their labels: switching between them, or booting an
 older one, labels the store paths that are new to it and relabels only what a change of
