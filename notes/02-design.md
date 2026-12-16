@@ -1213,9 +1213,10 @@ Not tested at all:
   (log §49).
 - **MLS**.
 - The Nix optimiser proposal is a sketch; it was not compiled.
-- **aarch64 in CI**: built only. GitHub's arm runners have no `/dev/kvm`, and the VM
-  tests are too slow without it. aarch64 was booted on a Hetzner CAX machine by hand
-  (log §29), not by a test that runs on every change (log §48).
+- **aarch64 in CI**: only the `enforcing` test boots, under TCG (GitHub's arm runners
+  have no `/dev/kvm`); the desktop, container, image and other layout tests run on
+  x86_64 only (log §49). aarch64 was also booted on a Hetzner CAX machine by hand
+  (log §29).
 
 And a caveat on every "no denials" above: it means none during those tests. 25 services
 were exercised, lightly, in a VM; 204 units were only checked at build time. Each time the test was made stricter it found

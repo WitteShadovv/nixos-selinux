@@ -53,9 +53,11 @@ rec {
     name: extraConfig:
     pkgs.testers.runNixOSTest {
       name = "selinux-${name}";
-      # Without KVM a desktop takes a long time to settle; with KVM (CI)
-      # everything is done in minutes.
-      globalTimeout = 7200;
+      # Without KVM a desktop takes a long time to settle, and the enforcing
+      # test takes 50 to 70 min on x86_64 (TCG, 8 cores); aarch64 runs it
+      # under TCG in CI, on a smaller runner. With KVM everything is done in
+      # minutes.
+      globalTimeout = 18000;
       nodes.machine =
         { ... }:
         {
