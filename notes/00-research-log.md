@@ -2722,3 +2722,95 @@ script has no x86 assumption on that path (the libvirt guest, `arch='x86_64'`, i
 container test, which is x86-only). The aarch64 kernel is built with `SECURITY_SELINUX`
 (§29) and is not in the cache on most revisions: about an hour on the builder per
 nixpkgs revision.
+
+## 49. A new policy's types, labelled before that policy is loaded (2026-12-16)
+
+A real machine with `store.trust = "system"` stopped in `nh os boot --update`: the update
+added Fedora's per-package modules (§45), and the pre-switch labelling (§41: the new
+closure is labelled by the running system's labeller before PID 1 runs anything of it)
+died on `flatpak-system-helper` with `OSError: [Errno 22] Invalid argument` from
+`setxattr`. No boot entry was written. Before that the labeller also warned about unit
+files (`nix-daemon.service (nlink=2) is ...nix_store_t..., wanted
+...systemd_unit_file_t...; hard link shared with a differently labelled path`).
+
+**The cause.** The kernel refuses to set `security.selinux` to a context that the loaded
+policy does not know (`EINVAL`), unless the caller has `CAP_MAC_ADMIN` and the policy
+grants it `mac_admin` (then the context is stored unmapped). The pre-switch runs while
+the old policy is still loaded. Fedora's flatpak module defines the helper's type
+(`flatpak_helper_exec_t`); the running policy did not have it yet. The domains the
+pre-switch runs in (`init_t`, `initrc_t`, `unconfined_service_t`) do not have
+`mac_admin`, and the refused check is audited (no `dontaudit` for it): in enforcing mode
+each such file also leaves an AVC denial. Activation does it in the right order
+(`load_policy`, then label), and so does the initrd, which labels before any policy is
+loaded and so accepts any context.
+
+**The change** (`tools/apply-labels.py`). Before a special label is set, its context is
+checked against the loaded policy the way libselinux checks one
+(`/sys/fs/selinux/context`, `security:check_context`, which those three domains have),
+so an unknown one is never written and leaves no denial. If the policy does not know it,
+the path is deferred. Where the check cannot be made (no permission), a refusal with
+`EINVAL` is taken as the answer while a policy is loaded: for this attribute, it means
+exactly that. A deferred path:
+
+- keeps the label it has. For a path new to the store, that is the label it was born
+  with, with two tiers the untrusted one, so nothing executes it as installed software
+  in the meantime;
+- is not recorded as applied, and not entered as the optimiser's canonical copy. If
+  an earlier generation gave it a special label it still has, that entry stays on
+  record, so that a later generation that no longer wants it resets it (found by an
+  independent review: without it, a `boot` to a generation that is never booted, then
+  a switch to a third, left such a label behind);
+- is counted in one line (`N path(s) deferred: the loaded policy does not know <types>`).
+
+The run exits 0. Every other error is still fatal, and so is an `EINVAL` for a context
+the loaded policy does know. Labels are compared with what is on disk on every run, so
+the next run after the new policy is loaded applies them: activation with `switch`,
+the initrd at the next boot with `boot`.
+
+A context that the new policy does not know either cannot reach the labeller: the
+manifest's build now fails if it names a type that its own policy does not define
+(`seinfo -t`; by construction it never does).
+
+**The warnings** were a separate thing and harmless. A file of a new store path is born
+with the untrusted label, and with `auto-optimise-store` it is a hard link to its entry
+in `.links` from the start (`nlink=2`). The warning is meant for a file that shares its
+inode with a path that wants a *different special* label, so it now leaves out a file
+whose current label is either tier's default. It is also printed only once the label is
+actually set.
+
+**Machines that already run an older labeller.** The pre-switch is a drop-in of the
+running system, so the first rebuild after this change still runs the old labeller and
+still stops. That labeller had already raised the whole new closure to trusted (its step
+1) before it died in step 3, so running the new generation's `switch-to-configuration`
+directly, once, works (README). So does the rebuild in permissive mode: the pre-switch
+runs as root (`+`), and in permissive mode the `mac_admin` check passes, so the kernel
+stores the unknown context unmapped (it reads as `unlabeled_t` until the policy that
+knows it is loaded). A run of the enforcing test with the labeller from before showed
+all three: the pre-switch failed with the machine's traceback; after `setenforce 0` it
+exited 0 and the probe read `unlabeled_t`; and the direct `switch-to-configuration`
+(checked in a second run) labelled it.
+
+**Tests.**
+
+- `tests/applier-tiers.sh` simulates a loaded policy that refuses a type, both with the
+  kernel's check and with the check denied. It checks that the path is deferred, that
+  the rest is labelled, that the deferred path is not recorded as applied, that a
+  refusal of a known context is still an error, and that the path is labelled once the
+  type is known. The labeller from before fails it with the traceback from the machine.
+- In the enforcing test, `gen2` brings a type of its own (`extraRules`,
+  `extraFileContexts`) and a program labelled with it (`fhsEquivalents`). Before the
+  switch the test runs gen2's `dry-activate` through the same transient unit: that is
+  the pre-switch without activation, which is what `boot` leaves until the next boot. It
+  checks that the deferral line appears, that the program keeps its birth label and is
+  not recorded, and that the rest of gen2 is labelled. After the real switch, the
+  program has the new type.
+
+**Found by the new test: a switch whose policy does not load.** The enforcing test also
+switches to gen2 with `load_policy` made to fail. Activation then labels `/etc` anyway,
+so that the links it has just written there do not keep the label they inherited
+(`/etc/selinux/config`: `selinux_config_t`, which `systemd-fstab-generator` may not read
+as a link). It did that with the new generation's file contexts, and once those name a
+type the loaded policy does not know (gen2's own now), `setfiles` refuses them altogether
+(`line 6299 has invalid context`). The link kept its label, and the generators of the
+daemon-reload after it were denied. That branch now uses the file contexts of the system
+switched from, which go with the policy that is still loaded.

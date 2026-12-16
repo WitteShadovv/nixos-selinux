@@ -99,4 +99,110 @@ want "$S"/bbb-user/bin/hello bin_t
 # a top that looks done is not walked: what lies below it stays (the relabel
 # that damages a store labels the top as well)
 want "$S"/aaa-sys/bin/tool default_t
+
+# A loaded policy that does not know a type of the manifest (the manifest of a
+# generation whose policy brings it, applied before that policy is loaded):
+# the kernel refuses the context with EINVAL, and so does its check of the
+# context (CHECK=kernel), or the check cannot be made (CHECK=denied). Which
+# type it does not know is made up (REFUSE): a real one, so that the last
+# step, with that type known, also works where this runs with SELinux on.
+loaded() {
+  CHECK=$1 REFUSE=$2 python3 -I - "$AP" --store "$S" --state "$PWD"/state \
+    --tiers-state "$PWD"/tiers --manifest manifest --default-context "$T" <<'PY'
+import errno, os, runpy, sys
+
+refuse = os.environ["REFUSE"].encode()
+known = os.environ.get("KNOWN", "").encode()
+real_setxattr, real_open, real_write, real_exists = os.setxattr, os.open, os.write, os.path.exists
+checks = set()
+
+
+def setxattr(path, name, value, *a, **kw):
+    if name == "security.selinux" and (refuse in value or (known and known in value)):
+        raise OSError(errno.EINVAL, "Invalid argument", path)
+    return real_setxattr(path, name, value, *a, **kw)
+
+
+def open_(path, *a, **kw):
+    if path == "/sys/fs/selinux/context":
+        if os.environ["CHECK"] == "denied":
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        fd = real_open("/dev/null", os.O_WRONLY)
+        checks.add(fd)
+        return fd
+    return real_open(path, *a, **kw)
+
+
+def write(fd, data):
+    if fd in checks and refuse in data:
+        raise OSError(errno.EINVAL, "Invalid argument")
+    return real_write(fd, data)
+
+
+os.setxattr, os.open, os.write = setxattr, open_, write
+os.path.exists = lambda p: p == "/sys/fs/selinux/enforce" or real_exists(p)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+}
+mkdir -p "$S"/ccc-new/bin
+echo new > "$S"/ccc-new/bin/new
+echo daemon > "$S"/ccc-new/bin/daemon
+NEW=system_u:object_r:xdm_exec_t:s0
+printf '%s\t%s\n' "$NEW" "$S"/ccc-new/bin/new system_u:object_r:sshd_exec_t:s0 "$S"/ccc-new/bin/daemon > manifest
+run > /dev/null
+setfattr -h -n security.selinux -v "$U" "$S"/ccc-new/bin/new # as born with two tiers
+
+for check in kernel denied; do
+  echo "== a type the loaded policy does not know (check: $check): deferred"
+  out=$(loaded $check :xdm_exec_t: 2> err | tail -1)
+  echo "$out"
+  cat err
+  case "$out" in *" deferred=1 "*) ;; *)
+    echo "FAIL: not deferred"
+    exit 1
+    ;;
+  esac
+  grep -q "1 path(s) deferred: the loaded policy does not know xdm_exec_t" err || {
+    echo "FAIL: no summary"
+    exit 1
+  }
+  want "$S"/ccc-new/bin/new nix_store_t # left as it was
+  want "$S"/ccc-new/bin/daemon sshd_exec_t
+  if grep -q /ccc-new/bin/new state; then
+    echo "FAIL: a deferred path recorded as applied"
+    exit 1
+  fi
+  grep -q /ccc-new/bin/daemon state
+done
+
+echo "== a context refused although the loaded policy knows it: an error"
+setfattr -h -n security.selinux -v "$T" "$S"/ccc-new/bin/daemon
+if KNOWN=:sshd_exec_t: loaded kernel :xdm_exec_t: > /dev/null 2>&1; then
+  echo "FAIL: accepted"
+  exit 1
+fi
+
+echo "== a deferred path keeps the label an earlier generation gave it on record"
+OLD=system_u:object_r:sshd_exec_t:s0
+setfattr -h -n security.selinux -v "$OLD" "$S"/ccc-new/bin/new
+printf '%s\t%s\n' "$OLD" "$S"/ccc-new/bin/new > state
+cp manifest manifest.gen2
+loaded kernel :xdm_exec_t: > /dev/null 2> /dev/null
+want "$S"/ccc-new/bin/new sshd_exec_t
+grep -q "^$OLD	$S/ccc-new/bin/new$" state || {
+  echo "FAIL: the earlier label is no longer on record"
+  exit 1
+}
+# a later generation without the path resets it
+: > manifest
+run > /dev/null
+want "$S"/ccc-new/bin/new bin_t
+cp manifest.gen2 manifest
+
+echo "== the policy that knows it loaded: labelled"
+run > /dev/null
+want "$S"/ccc-new/bin/new xdm_exec_t
+want "$S"/ccc-new/bin/daemon sshd_exec_t
+grep -q /ccc-new/bin/new state
 echo "OK"

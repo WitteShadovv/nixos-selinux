@@ -1257,7 +1257,39 @@ def checks():
         if TWO_TIER:
             other = rebuild.replace("--unit=nixos-rebuild-", "--unit=other-")
             machine.fail(f"{other} {stc}")
+        # gen2's policy defines a type the running one does not, and a program
+        # of gen2 is labelled with it. selinux-pre-switch labels gen2 while the
+        # running policy is loaded, which refuses that context: the program is
+        # left as it is, the rest is labelled, and the switch goes on. What
+        # `boot` leaves (dry-activate: the pre-switch, no activation): the
+        # program keeps its label from birth (with two tiers the untrusted one)
+        # and is not recorded as labelled; the next boot labels it in the
+        # initrd, before any policy is loaded.
+        new_type = "system_u:object_r:selinux_lab_new_exec_t:s0"
+        probe = machine.succeed(
+            "ls -d /nix/store/*-selinux-lab-new-type/bin/selinux-lab-new-type"
+        ).strip()
+
+        def loaded_types():
+            return machine.succeed("seinfo -t").split()
+
+        assert "selinux_lab_new_exec_t" not in loaded_types()
+        assert label(probe) == BORN, label(probe)
+        dry = stc.replace(" test", " dry-activate")
+        machine.succeed(f"{rebuild} {dry}")
+        if TWO_TIER:
+            log = machine.succeed(
+                "journalctl -o cat -u nixos-rebuild-switch-to-configuration | tail -30"
+            )
+            assert "1 path(s) deferred" in log and "selinux_lab_new_exec_t" in log, log
+            assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
+        assert label(probe) == BORN, label(probe)
+        machine.fail(f"grep -F {probe} /nix/var/nix/selinux/applied")
         machine.succeed(f"{rebuild} {stc}")
+        # the switch: activation loads gen2's policy, then labels
+        assert "selinux_lab_new_exec_t" in loaded_types()
+        assert label(probe) == new_type, label(probe)
+        machine.succeed(f"grep -F {probe} /nix/var/nix/selinux/applied")
         assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("on")
         machine.wait_for_unit("postgresql.service")
