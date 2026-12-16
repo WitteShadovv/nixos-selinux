@@ -749,6 +749,14 @@ let
           --collisions $out/collisions.tsv \
           --top 400 > /dev/null
         head -8 $out/stats.txt
+        # Every type of the manifest is one of this policy. The labeller relies
+        # on it: a context that the loaded policy refuses is deferred until this
+        # policy is loaded (tools/apply-labels.py).
+        seinfo -t "$policy" | sed -n 's/^[[:space:]]\+\([A-Za-z0-9_]\+\)$/\1/p' > all-types
+        if cut -f1 $out/manifest.tsv | cut -d: -f3 | sort -u | grep -v -x -F -f all-types; then
+          echo "the label manifest names types the policy does not define (above)" >&2
+          exit 1
+        fi
       '';
 
   # Which domain each service will run in, predicted from the units, the
@@ -1055,7 +1063,9 @@ let
   # selinux-pre-switch: the closure of the system whose switch-to-configuration
   # the transient unit is about to run, labelled with its own manifest by the
   # running system's labeller (this system's own would make the system depend
-  # on itself).
+  # on itself). The running policy is still loaded: a label whose type only
+  # the new policy defines is deferred (tools/apply-labels.py), and applied by
+  # the new system's activation after it loads that policy, or at its boot.
   preSwitch = pkgs.writeShellScript "selinux-pre-switch" ''
     unit=nixos-rebuild-switch-to-configuration.service
     exec_start=$(${config.systemd.package}/bin/systemctl show -P ExecStart "$unit")
@@ -3008,8 +3018,14 @@ in
                     : > "$_selinux_unapplied"
                     # What activation has just written to /etc carries the label it
                     # inherited (a symlink below /etc/selinux: selinux_config_t,
-                    # which programs may not read as a link): label it anyway.
-                    ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || true
+                    # which programs may not read as a link): label it anyway, with
+                    # the file contexts of the policy still loaded (the system
+                    # switched from, still /run/current-system). setfiles refuses
+                    # file contexts that name a type the loaded policy lacks, as
+                    # the new ones do after a policy update brought types.
+                    _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
+                    [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
+                    ${setfiles} -F -q "$_selinux_fc" /etc /bin /usr/bin || true
                     _selinux_failed=1
                   fi
                   # (a plain failing command: activation's ERR trap marks the snippet

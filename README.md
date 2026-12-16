@@ -114,6 +114,34 @@ whose SELinux steps fail (the policy does not load, booleans or labels cannot be
 still does the steps that can be done, says what failed and exits non-zero, so
 `nixos-rebuild` reports the failure.
 
+A generation whose policy brings new types (a policy update, a per-package module added)
+is labelled before the switch, while the running policy, which does not know them, is
+still loaded. The files of those types are left as they are for that moment, so with
+`store.trust = "system"` they keep the untrusted label they were born with. They get
+their own labels once the new policy is loaded: during activation with `switch`, or at
+the next boot with `boot`. The labeller says how many it left (`... path(s) deferred`).
+**Upgrading from a version before this** (2026-12-16) with `store.trust = "system"`: the
+first rebuild still runs the old labeller, which stops at the first such file
+(`OSError: [Errno 22] Invalid argument`), and no boot entry is written. Run that one
+rebuild in permissive mode: the labeller runs as root, and in permissive mode the kernel
+stores a label it does not know yet as it is (until the new policy is loaded it reads
+as `unlabeled_t`).
+
+```sh
+sudo setenforce 0
+sudo nixos-rebuild boot ...    # or nh os boot ..., or switch
+sudo setenforce 1
+```
+
+Or, without permissive mode: the failed run has labelled the new closure apart from those
+files, so its switch can be run directly, once:
+
+```sh
+# the path from "SELinux: labelling /nix/store/...-nixos-system-... before switching to it"
+sudo nix-env -p /nix/var/nix/profiles/system --set /nix/store/...-nixos-system-...
+sudo /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # or switch
+```
+
 To go back, boot an older generation. The next boot with SELinux relabels everything if
 a boot in between ran without it: a generation with this module marks that itself, and
 for one from before SELinux was turned on the journal's record of that boot tells (with
