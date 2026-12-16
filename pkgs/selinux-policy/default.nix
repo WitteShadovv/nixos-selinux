@@ -75,6 +75,9 @@
   # Domains made permissive one by one (what `semanage permissive -a` installs):
   # [ "httpd_t" ]
   permissiveDomains ? [ ],
+  # selinux-python, to index the policy's interfaces (passthru.interfaceInfo);
+  # null: no index
+  selinuxPython ? null,
 }:
 
 assert lib.elem flavor [
@@ -258,6 +261,33 @@ let
         '') packageModuleNames}
       '';
 
+  # What `audit2allow -R` and `sepolicy generate` read to express rules as the
+  # policy's interfaces: sepolgen-ifgen's index of every interface in the
+  # headers (Fedora: /var/lib/sepolgen/interface_info, made when
+  # selinux-policy-devel is installed), with the linked policy's attributes.
+  # The headers are those the modules were built against; a per-package
+  # module's .if takes the place of selinux-policy's copy (in
+  # include/distributed, where its package installs it), as when the module is
+  # built (packageModulesPp).
+  interfaceInfo = runCommand "selinux-policy-${flavor}-${name}-interface-info-${version}" { } ''
+    cp -r --no-preserve=mode ${modules}/usr/share/selinux/${name}/include include
+    ${lib.concatStrings (
+      lib.mapAttrsToList (n: dir: ''
+        rm -f include/*/${n}.if
+        if [ -e ${dir}/${n}.if ]; then
+          install -Dm0644 ${dir}/${n}.if include/distributed/${n}.if
+        fi
+      '') (lib.optionalAttrs isFedora packageModules)
+    )}
+    # It leaves out a file it cannot parse and goes on (exit status 1 if
+    # the last one failed); like Fedora, accept that, but show which.
+    ${selinuxPython}/bin/sepolgen-ifgen -v -i include -o $out \
+      -p ${linked}/etc/selinux/${name}/policy/policy.* \
+      --attr-helper ${selinuxPython}/bin/sepolgen-ifgen-attr-helper > ifgen.log || true
+    grep -E "^(could not|failed|error)" ifgen.log >&2 || true
+    grep -q "^\[InterfaceVector " $out
+  '';
+
   semanageConf = writeText "semanage.conf" ''
     module-store = direct
     expand-check = 0
@@ -301,7 +331,8 @@ let
             semanageConf
             ;
           policyRoot = "etc/selinux/${name}";
-        };
+        }
+        // lib.optionalAttrs (selinuxPython != null) { inherit interfaceInfo; };
       }
       ''
         mkdir -p $out
