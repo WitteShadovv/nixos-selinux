@@ -1551,6 +1551,15 @@ def checks():
             " | audit2allow -M probe && test -s probe.pp"
         )
         assert "allow user_t etc_t:file" in machine.succeed("cat /tmp/probe.te")
+        # -R: the same as calls of the policy's interfaces, from the index the
+        # build made of them (policy.interfaceInfo), which has container-selinux's
+        # and the per-package modules' (grafana's is not in selinux-policy)
+        out = machine.succeed("audit2allow -R -a")
+        print(out)
+        assert re.search(r"^files_\w*etc_files\(user_t\)$", out, re.M), out
+        index = "/run/current-system/selinux/interface_info"
+        machine.succeed(f"grep -q '^\\[InterfaceVector container_runtime_domtrans ' {index}")
+        machine.succeed(f"grep -q '^\\[InterfaceVector grafana_' {index}")
         # audit2why, against the loaded policy: no rule for bob's access; the
         # boolean selinux-why found for nginx's (/tmp/why.log, written above)
         out = machine.succeed(
@@ -1606,6 +1615,8 @@ def checks():
         # password comes through one here
         out = machine.succeed(f"{sudo} sh -c 'audit2allow -a </dev/null'\"")
         assert "allow user_t etc_t:file" in out, out
+        out = machine.succeed(f"{sudo} sh -c 'audit2allow -R -a </dev/null'\"")
+        assert re.search(r"^files_\w*etc_files\(user_t\)$", out, re.M), out
         out = machine.succeed(f"{sudo} sh -c 'audit2why -a </dev/null'\"")
         assert "Missing type enforcement (TE) allow rule" in out, out
         out = machine.succeed(f'{sudo} semodule -l"')

@@ -401,7 +401,7 @@ let
         fedoraPolicySrc
       else
         (if refpolicySrc != null then refpolicySrc else pkgs.selinux-refpolicy.src);
-    inherit containerSelinuxSrc;
+    inherit containerSelinuxSrc selinuxPython;
     packageModules = lib.filterAttrs (_: dir: dir != null) cfg.policy.packageModules;
     inherit (cfg.policy) flavor;
     name = cfg.type;
@@ -1020,6 +1020,12 @@ let
       substituteInPlace sepolgen/src/sepolgen/module.py \
         --replace-fail /usr/bin/checkmodule ${pkgs.checkpolicy}/bin/checkmodule \
         --replace-fail /usr/bin/semodule_package ${pkgs.semodule-utils}/bin/semodule_package
+      # perm_map where nixpkgs installs it; the index of the policy's
+      # interfaces (audit2allow -R) where the running system links it
+      # (policy.interfaceInfo, systemBuilderCommands)
+      substituteInPlace sepolgen/src/sepolgen/defaults.py \
+        --replace-fail 'return "/var/lib/sepolgen"' 'return "${placeholder "out"}/var/lib/sepolgen"' \
+        --replace-fail 'return data_dir() + "/interface_info"' 'return "/run/current-system/selinux/interface_info"'
       substituteInPlace sepolicy/sepolicy/{__init__,manpage,interface}.py \
         --replace-fail /usr/share/selinux/devel/policy.xml /run/current-system/sw/share/selinux/devel/policy.xml
     '';
@@ -2633,6 +2639,10 @@ in
             ln -s ${applyLabels} $out/selinux/apply-labels
             ln -s ${relabel} $out/selinux/relabel
             ln -s ${policy} $out/selinux/policy
+            # what audit2allow -R reads (selinuxPython). Not in the system
+            # profile: the policy looks at every /etc entry, dbus' included,
+            # whose configuration names the profile; a cycle.
+            ln -s ${policy.interfaceInfo} $out/selinux/interface_info
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains
