@@ -402,10 +402,12 @@ KNOWN = dict(
         # memory, rabbitmq_tmpfs_t, which the policy provides for. Fedora logs
         # the same denial.
         expect("rabbitmq_t", "rabbitmq_t", "process", "execmem", comm="beam.smp"),
-        # nixpkgs builds MariaDB with liburing, Fedora with libaio only: at
-        # start it asks for an io_uring, which mysql-selinux does not grant,
-        # and falls back to libaio, as Fedora's build uses all along. The
-        # program is mariadbd, named mysqld when started through that link.
+        # nixpkgs builds MariaDB with liburing and without libaio, Fedora with
+        # libaio and without liburing (log §49). At start nixpkgs' asks for an
+        # io_uring, which neither mysql-selinux nor selinux-policy grants
+        # mysqld_t, and InnoDB goes on without native AIO
+        # (innodb_use_native_aio=OFF, checked below). The program is mariadbd,
+        # named mysqld when started through that link.
         expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mariadbd"),
         expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mysqld"),
         # The programs of a GNOME session (GTK applications, GNOME Shell,
@@ -808,6 +810,11 @@ def checks():
             ' INSERT INTO selinux.t VALUES ("hello-from-mariadb")\''
         )
         assert "hello-from-mariadb" in machine.succeed("mysql -N -e 'SELECT s FROM selinux.t'")
+        # the outcome of the io_uring denial in KNOWN: no native AIO (Fedora's
+        # MariaDB has it, through libaio); a policy or package that changes
+        # that fails here, so the comment in KNOWN gets revisited
+        aio = machine.succeed("mysql -N -e \"SHOW GLOBAL VARIABLES LIKE 'innodb_use_native_aio'\"")
+        assert aio.split() == ["innodb_use_native_aio", "OFF"], aio
         report = json.loads(machine.succeed("cat /run/current-system/selinux/domains/report.json"))
         assert report["mysql.service"]["domain"] == "mysqld_t", report["mysql.service"]
         assert "system_u:object_r:mysqld_db_t:s0" in machine.succeed("ls -dZ /var/lib/mysql")

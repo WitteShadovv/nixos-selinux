@@ -247,7 +247,9 @@ service is enabled or not (`policy.packageModules`), so these services run in Fe
 domains: MariaDB in `mysqld_t` (VM test `enforcing`), fail2ban, grafana, cockpit, frr,
 usbguard and flatpak's system helper (VM test `package-modules`) in theirs. MariaDB's
 server and usbguard's rule files need a path equivalence each in the module, as NixOS
-puts them elsewhere. `tpm2-abrmd-selinux` and `passt-selinux` (podman's pasta) are left
+puts them elsewhere. nixpkgs builds MariaDB with liburing instead of Fedora's libaio;
+`mysqld_t` may not use io_uring, so each start logs a denial and InnoDB runs without
+native AIO (`innodb_use_native_aio=OFF`, notes/02-design.md §8). `tpm2-abrmd-selinux` and `passt-selinux` (podman's pasta) are left
 out: nixpkgs' tpm2-abrmd is a wrapper script its domain may not run, and nixpkgs'
 `pasta` is a symlink to `passt`, so it would get passt's label, not pasta's
 (notes/02-design.md §8). Evaluating the flake fetches these sources too, cockpit's and
