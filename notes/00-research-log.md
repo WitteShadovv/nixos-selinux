@@ -3239,3 +3239,56 @@ Verified here: the aarch64 check evaluates; the changed `boot()` on x86_64 under
 line (184.8 s on the first boot, which labels the store; 24.6 to 37.8 s on the nine
 later ones), and the shell then came up in 16.6 to 58.8 s, well within 300 s. Only CI
 shows how long the aarch64 run takes and whether it passes.
+
+## 60. chrony's dispatcher script below a persisted `/etc/NetworkManager` (2026-12-17)
+
+The desktop (enforcing, impermanence) logged 15 denials
+`chronyd_t NetworkManager_dispatcher_custom_t:unix_dgram_socket sendto` at boot.
+chronyc, run by chrony's NetworkManager dispatcher script, got no answer and retried
+until it gave up, and `NetworkManager-dispatcher.service` was busy for about a minute,
+so the other dispatcher scripts waited.
+
+**The type of the script, not a missing rule.** In Fedora's policy (sesearch on the
+built policy) `NetworkManager_dispatcher_t` enters `NetworkManager_dispatcher_chronyc_t`
+on `NetworkManager_dispatcher_chronyc_script_t`, and that domain enters `chronyc_t` on
+`chronyc_exec_t`; chronyd may answer `chronyc_t`. On `NetworkManager_dispatcher_script_t`
+the dispatcher enters `NetworkManager_dispatcher_custom_t` instead, which chronyd may not
+answer. The module already gives NixOS' name of the script (`03userscriptNNNN`) Fedora's
+type through `fileAliases` (§23). So the script on the desktop had the wrong type.
+
+**Why.** The desktop's impermanence persists `/etc/NetworkManager/`. impermanence mounts
+a persisted directory in the initrd only if it is in `utils.pathsNeededForBoot`, which
+`/etc/NetworkManager` is not; otherwise it uses a mount unit after the initrd. So the
+script that runs is the copy a switch wrote into the persisted directory: NixOS installs
+dispatcher scripts with a mode, so activation copies them. After activation the switch
+ran `setfiles` on `/etc`, and `setfiles` does not cross mount points. The new copy kept
+the type a new file gets from its directory (`NetworkManager_dispatcher_script_t`; in
+the test, where activation had just made `dispatcher.d` itself, `NetworkManager_etc_t`).
+The next boot's initrd does not see the persisted directory, and `relabel --since` labels
+only bind mounts that are new, so the wrong type stayed.
+
+**Fix, no rule and no name.** At a switch, the module now also names each writable file
+system mounted below `/etc` that keeps labels (`/proc/mounts`; the types of
+`tools/relabel.py`'s `LABELLED`, and tmpfs) as a `setfiles` walk of its own
+(`etcMounts`). Fedora's contexts and the existing alias then decide the type. This works
+for any file system mounted below `/etc`, not just NetworkManager's. Not done: the same at
+boot, for a file system mounted below `/etc` in the initrd. impermanence does not do that,
+and it was not tested (design §8).
+
+**The general mapping asked about** (each `networking.networkmanager.dispatcherScripts`
+source to `/usr/lib/NetworkManager/dispatcher.d/<name>`) would not help. Fedora's
+contexts name exact files (`20-chrony-onoffline`, `20-chrony-dhcp`, `11-dhclient`,
+`04-iscsi`, `30-winbind`, ...). nixpkgs names chrony's store path `10-chrony-onoffline`,
+so no context matches it. NixOS installs every script as `03userscriptNNNN`, and it is
+the copy in `/etc`, not the store path, that the dispatcher runs. So chrony keeps its
+alias by name (§23).
+
+**Test** (`impermanence`): `/etc/NetworkManager` is persisted with a mount unit, as
+impermanence makes it, and NetworkManager and chrony are on. After a switch, and again
+after the next boot, the script must have Fedora's type. `nmcli networking off` and
+`on` must run chronyc in `chronyc_t` (audit watch on its executable), with no denial
+and done within 30 s. Logs: `nmd-old-impermanence-3` (old module, same test: exit 1, the
+script `NetworkManager_etc_t` after the switch); `nmd-new-impermanence-3` (exit 0;
+chronyc done 0.9 s after the switch and 1.7 s after the reboot, all 8 runs in
+`chronyc_t`). On the desktop, the first switch to this generation corrects the copy in
+the persisted directory.
