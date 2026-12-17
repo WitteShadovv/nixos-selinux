@@ -73,7 +73,7 @@ jobs:
             ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.domain-templates" \
             ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions" \
             ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
-            ".#checks.$SYSTEM.neverallow"
+            ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers"
 
   build-aarch64:
     strategy:
