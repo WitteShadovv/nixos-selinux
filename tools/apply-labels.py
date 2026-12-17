@@ -343,7 +343,8 @@ def main():
     known = {}
 
     def set_label(path, ctx):
-        """Label path; False if deferred."""
+        """Label path; False if deferred (then in `deferred`) or if the path is
+        gone (collected meanwhile)."""
         if args.verbose:
             print(f"{path}: {getcon(path)} -> {ctx}")
         if args.dry_run:
@@ -425,7 +426,7 @@ def main():
     trusted_inodes = set()
     if lower:
         for top in trusted:
-            for p in walk(top):
+            for p in (top, *walk(top)):
                 try:
                     st = os.lstat(p)
                 except FileNotFoundError:
@@ -498,6 +499,15 @@ def main():
                 set_label(p, want)
                 stats["bulk_files"] += 1
         # top-level last: its label is the "this path has been done" marker
+        # (a single-file path that is one inode with a trusted file is shared
+        # like an entry above)
+        if lower_:
+            try:
+                tst = os.lstat(top)
+            except FileNotFoundError:
+                continue  # collected meanwhile
+            if (tst.st_dev, tst.st_ino) in trusted_inodes:
+                continue
         if top not in manifest and (cur is None or type_of(cur) != type_of(want)):
             set_label(top, want)
             stats["bulk_files"] += 1
