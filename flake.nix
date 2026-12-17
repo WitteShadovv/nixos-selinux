@@ -146,6 +146,16 @@
         {
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
+          # The build probes' system call numbers (tests/lab.py), against the
+          # kernel headers of both architectures the VM tests run on (log §61).
+          syscall-numbers =
+            pkgs.runCommand "selinux-syscall-numbers" { nativeBuildInputs = [ pkgs.python3 ]; }
+              ''
+                python3 -I ${./tests/syscall-numbers.py} ${./tests/lab.py} \
+                  x86_64=${pkgs.pkgsCross.gnu64.linuxHeaders} \
+                  aarch64=${pkgs.pkgsCross.aarch64-multiplatform.linuxHeaders}
+                touch $out
+              '';
           # The build-time domain check fails the build when a service would
           # run outside the domain upstream has for it. libvirt-guests is one
           # the check reports and the module accepts (Fedora runs that script

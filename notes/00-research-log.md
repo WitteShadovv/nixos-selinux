@@ -3545,3 +3545,25 @@ after the network came back; the script `NetworkManager_dispatcher_script_t`);
 the reboot, all 8 runs in `chronyc_t`). A machine that already has the wrong copy keeps
 it until a `switch` or `test` with SELinux live: `boot` and a reboot do not touch the
 persisted directory.
+
+## 61. aarch64 in CI: the build probes used x86_64's system call numbers (2026-12-17)
+
+The first runs of `vm-tests-aarch64` (§55) failed on both nixpkgs branches after about
+18 min of test script, in "a build runs confined (nix_build_t)": the probes printed
+`userfaultfd:ENOSYS key:ENOSYS`. The probe builder called `userfaultfd`, `keyctl` and
+`add_key` by number, with x86_64's numbers (323, 250, 248). aarch64 uses the generic
+table (282, 219, 217): 323 and 250 call nothing there. Not a policy matter; every check
+before it passed under TCG. (The job's log had looked empty: the Cachix push of its post
+step filled the 5000 lines the log reader returns; it now pulls only.)
+
+Fixed in `tests/lab.py`: `SYSCALL_NUMBERS` per architecture, picked by `uname -m` in the
+build. Calls from 424 up (`io_uring_setup` 425, `setxattrat` 463) are the same on every
+architecture and stay as they are. A new non-VM check, `syscall-numbers`, compares the
+table with the kernel headers of both architectures (`pkgsCross.gnu64` and
+`pkgsCross.aarch64-multiplatform` `linuxHeaders`); with aarch64 given x86_64's numbers
+it fails on all three. Looked for the same mistake elsewhere: the libvirt guest of the
+containers test was written for x86_64 (`arch='x86_64' machine='pc'`); it now takes the
+host's architecture (`virt` on aarch64; that test does not run on aarch64 in CI, so
+this is untested there). The other hard-coded numbers hold on both: the btrfs ioctls
+in `tools/relabel.py` (x86_64 and aarch64 share the generic `_IOC` encoding), the mount
+flags, and the little-endian struct layouts there and in `tools/apply-labels.py`.
