@@ -127,6 +127,10 @@ rec {
   # reset the host's booleans, not change the host's mode. Here the host runs
   # permissive with a boolean set at run time; the target (an enforcing
   # specialisation of it, so that its closure is on the disk) is entered.
+  # Then, on the host itself: an IN_NIXOS_ENTER left in the environment does
+  # not skip a switch, and a mode set at run time survives a failed switch
+  # (load_policy fails) that would not have changed the mode, while one that
+  # had to change it leaves that to the next switch.
   nixosEnter = pkgs.testers.runNixOSTest {
     name = "selinux-nixos-enter";
     globalTimeout = 7200;
@@ -145,7 +149,7 @@ rec {
     testScript =
       { nodes, ... }:
       ''
-        import os, subprocess
+        import os, re, subprocess
         os.makedirs(machine.state_dir, exist_ok=True)
         disk = os.path.join(machine.state_dir, os.path.basename("${nodes.machine.virtualisation.diskImage}"))
         subprocess.run(["${pkgs.qemu_test}/bin/qemu-img", "create", "-f", "qcow2", "-b",
@@ -153,14 +157,22 @@ rec {
         machine.start()
         machine.wait_for_unit("multi-user.target", timeout=3600)
 
+        # every check is run, and all that fail are reported at the end
+        problems = []
+
+        def check(ok, msg):
+            if not ok:
+                print("PROBLEM", msg)
+                problems.append(msg)
+
         def state():
             return {
                 "enforce": machine.succeed("cat /sys/fs/selinux/enforce").strip(),
                 "bool": machine.succeed("getsebool httpd_can_network_connect").strip(),
                 "loads": machine.succeed("ausearch -m MAC_POLICY_LOAD 2>/dev/null | grep -c MAC_POLICY_LOAD || true").strip(),
-                "kloads": machine.succeed("journalctl -k -o cat | grep -ci 'policy capability' || true").strip(),
             }
 
+        skipped = "SELinux: not the running system"
         machine.succeed("setsebool httpd_can_network_connect 1")
         before = state()
         print("BEFORE", before)
@@ -170,18 +182,76 @@ rec {
             " && mount --bind /nix /mnt/nix"
         )
         target = machine.succeed("readlink -f /run/current-system/specialisation/target").strip()
-        status, out = machine.execute(f"nixos-enter --root /mnt --system {target} -c 'echo entered' 2>&1", timeout=3000)
+        # nixos-enter runs the activation with IN_NIXOS_ENTER=1; the command
+        # runs it again without it, as `switch-to-configuration` typed in a
+        # shell inside does: there only / against /proc/1/root tells
+        status, out = machine.execute(
+            f"nixos-enter --root /mnt --system {target}"
+            f" -c '{target}/sw/bin/env -u IN_NIXOS_ENTER {target}/activate' 2>&1",
+            timeout=3000,
+        )
         print("NIXOS-ENTER", status, out)
-        status2, after_raw = machine.execute("cat /sys/fs/selinux/enforce; echo; getsebool httpd_can_network_connect")
-        print("AFTER-RAW", status2, after_raw)
+        # the mode first: with the old code it is the target's (enforcing),
+        # and the commands after it need permissive
+        enforce = machine.succeed("cat /sys/fs/selinux/enforce").strip()
         machine.execute("setenforce 0")
         after = state()
-        after["enforce"] = after_raw.split()[0]
+        after["enforce"] = enforce
         print("AFTER", after)
-        assert after["enforce"] == before["enforce"], f"nixos-enter changed the host's mode: {before} -> {after}"
-        assert after["bool"] == before["bool"], f"nixos-enter reset the host's boolean: {before} -> {after}"
-        assert after["loads"] == before["loads"], f"nixos-enter loaded a policy into the host: {before} -> {after}"
-        assert "SELinux: not the running system" in out, out
+        check(after["enforce"] == before["enforce"], f"nixos-enter changed the host's mode: {before} -> {after}")
+        check(after["bool"] == before["bool"], f"nixos-enter reset the host's boolean: {before} -> {after}")
+        check(after["loads"] == before["loads"], f"nixos-enter loaded a policy into the host: {before} -> {after}")
+        check(out.count(skipped) == 2, out)
+
+        def activate(system, env=""):
+            loads = state()["loads"]
+            status, out = machine.execute(f"{env} {system}/activate 2>&1", timeout=3000)
+            print("ACTIVATE", env, system, status, out)
+            return out, state()["loads"] != loads
+
+        def without_policy_load(system):
+            # the activation's load_policy fails, as in the enforcing test
+            m = re.search(r"(/nix/store/[^ ;]*/bin/load_policy)", machine.succeed(f"cat {system}/activate"))
+            assert m, "no load_policy in the activation script"
+            machine.succeed(f"mount --bind /run/current-system/sw/bin/false {m.group(1)}")
+            try:
+                out, loaded = activate(system)
+            finally:
+                machine.succeed(f"umount {m.group(1)}")
+            assert not loaded and "the new policy did not load" in out, out
+
+        host = machine.succeed("readlink -f /run/current-system").strip()
+
+        # On the running system an IN_NIXOS_ENTER left over in the
+        # environment does not make the switch skip.
+        out, loaded = activate(host, "IN_NIXOS_ENTER=1")
+        check(skipped not in out and loaded, out)
+
+        # A mode set at run time (here enforcing, against the declared
+        # permissive) survives a failed switch to a generation of the same
+        # mode, and the switch after it, which sets all booleans.
+        machine.succeed("setenforce 1")
+        without_policy_load(host)
+        machine.succeed("test -e /run/selinux-booleans-unapplied && test ! -e /run/selinux-mode-unapplied")
+        out, loaded = activate(host)
+        enforce = machine.succeed("cat /sys/fs/selinux/enforce").strip()
+        machine.succeed("setenforce 0")
+        check(loaded and enforce == "1", f"the mode set at run time did not stay: {enforce}\n{out}")
+        check("the mode set at run time stays" in out, out)
+        machine.succeed("test ! -e /run/selinux-booleans-unapplied")
+
+        # A failed switch that had to change the mode (to the enforcing
+        # target) leaves that to the switch after it.
+        without_policy_load(target)
+        machine.succeed("test -e /run/selinux-mode-unapplied")
+        assert machine.succeed("cat /sys/fs/selinux/enforce").strip() == "0"
+        out, loaded = activate(target)
+        enforce = machine.succeed("cat /sys/fs/selinux/enforce").strip()
+        machine.succeed("setenforce 0")
+        check(loaded and enforce == "1", f"the mode was not set: {enforce}\n{out}")
+        machine.succeed("test ! -e /run/selinux-mode-unapplied")
+        activate(host)
+        assert not problems, problems
       '';
   };
 
