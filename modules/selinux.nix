@@ -3222,11 +3222,17 @@ in
                 fi
               ''
               + ''
+                # / is not the root of the running system (a chroot). Where
+                # /proc/1/root cannot be read (no /proc), nixos-enter's variable
+                # decides; where it can, the variable is ignored (one left over
+                # in a shell of the running system would skip the switch).
+                _selinux_init_root=$(stat -L -c %d:%i /proc/1/root 2>/dev/null) || _selinux_init_root=
                 if [ -e /sys/fs/selinux/enforce ] && {
-                  [ -n "''${IN_NIXOS_ENTER:-}" ] ||
-                  # / is not the root of the running system (a chroot): the
-                  # comparison is skipped where /proc/1/root cannot be read
-                  [ "$(stat -L -c %d:%i /proc/1/root 2>/dev/null || stat -c %d:%i /)" != "$(stat -c %d:%i /)" ]
+                  if [ -n "$_selinux_init_root" ]; then
+                    [ "$_selinux_init_root" != "$(stat -c %d:%i /)" ]
+                  else
+                    [ -n "''${IN_NIXOS_ENTER:-}" ]
+                  fi
                 }; then
                   # Another installation, entered with nixos-enter (as nixos-install
                   # does) or in a chroot: /sys is the running system's, and so is
@@ -3250,20 +3256,23 @@ in
                   # boot entry is written before activation, so it stays; nh runs
                   # `test` first and adds no boot entry then.)
                   _selinux_failed=
-                  # Set when this generation's booleans or mode are not applied (the
-                  # policy did not load, setsebool failed, the mode could not be
-                  # set): /run/current-system names it all the same, so the next
-                  # switch must not compare with it.
+                  # Set when this generation's booleans are not applied (the policy
+                  # did not load, or setsebool failed): /run/current-system names
+                  # it all the same, so the next switch must not compare with it.
                   _selinux_unapplied=/run/selinux-booleans-unapplied
                   # file systems mounted below /etc, which setfiles walks only when
                   # named (etcMounts)
                   mapfile -t _selinux_etc_mounts < <(
                     ${etcMounts}
                   )
+                  # The same for the mode, set only when a switch had to change it
+                  # and did not, so that a mode set at run time also survives a
+                  # failed switch that would have left it as it was.
+                  _selinux_mode_unapplied=/run/selinux-mode-unapplied
                   # The mode the generation switched from declares (none: one from
                   # before it was recorded, or not applied).
                   _selinux_prev_mode=
-                  if [ ! -e "$_selinux_unapplied" ] && [ -e /run/current-system/selinux/mode ]; then
+                  if [ ! -e "$_selinux_mode_unapplied" ] && [ -e /run/current-system/selinux/mode ]; then
                     _selinux_prev_mode=$(cat /run/current-system/selinux/mode)
                   fi
                   if ${pkgs.policycoreutils}/bin/load_policy; then
@@ -3320,17 +3329,20 @@ in
                     # run time (setenforce, enforcing=0 on the kernel command line)
                     # lasts until the next boot, as on Fedora.
                     if [ "$_selinux_prev_mode" != ${cfg.mode} ]; then
-                      echo ${modeBit} > /sys/fs/selinux/enforce || {
-                        echo "SELinux: setting the mode failed" >&2
-                        : > "$_selinux_unapplied"
+                      if echo ${modeBit} > /sys/fs/selinux/enforce; then
+                        rm -f "$_selinux_mode_unapplied"
+                      else
+                        echo "SELinux: setting the mode failed (the next switch sets it)" >&2
+                        : > "$_selinux_mode_unapplied"
                         _selinux_failed=1
-                      }
+                      fi
                     elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
                       echo "SELinux: the mode set at run time stays; the configuration says ${cfg.mode} (setenforce ${modeBit}, or the next boot)" >&2
                     fi
                   else
                     echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
                     : > "$_selinux_unapplied"
+                    [ "$_selinux_prev_mode" = ${cfg.mode} ] || : > "$_selinux_mode_unapplied"
                     # What activation has just written to /etc carries the label it
                     # inherited (a symlink below /etc/selinux: selinux_config_t,
                     # which programs may not read as a link): label it anyway, with

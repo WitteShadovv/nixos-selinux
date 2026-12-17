@@ -3344,3 +3344,25 @@ the host's state is unchanged and the message is printed.
 
 No policy rule was added. The `nixos-enter` check runs in CI through a separate `ci:`
 commit.
+
+**After the review of these fixes.** [verified] Three changes. (1) The chroot test
+decides first: the snippet reads `/proc/1/root` and compares it with `/`; only where that
+link cannot be read does `IN_NIXOS_ENTER` decide. Before, the variable alone skipped the
+live branch, so one left over in a shell of the running system made a switch report
+success without loading the policy, and the `/proc/1/root` comparison was never what the
+test exercised. (2) A failed switch no longer ends a mode set at run time when it would
+not have changed the mode: the mode has its own marker, `/run/selinux-mode-unapplied`,
+left only when the switch had to change the mode and could not (policy not loaded, or
+the write failed); `/run/selinux-booleans-unapplied` is about booleans only again.
+(3) README and 3.6 state when a switch still sets the mode (first switch from a
+generation without `selinux/mode`, a switch to such a generation, the switch after one
+that had to change the mode and could not); section 8 lists a chroot without `/proc` as
+a gap. The `nixos-enter` test now also runs the activation inside without
+`IN_NIXOS_ENTER`, then on the host: activation with a leftover `IN_NIXOS_ENTER=1`, a
+failed switch (load_policy bind-mounted to `false`) of the same mode after `setenforce 1`
+followed by a good one, and a failed switch to the enforcing target followed by a good
+one; it collects all failed checks before failing. On the branch's previous code (log
+`fixact-r2-old-nixos-enter`, exit 1): the leftover variable skipped the switch, the mode
+set at run time went back to 0 after the failed switch, and no mode marker existed. With
+the change: `fixact-r2-nixos-enter` exit 0 (227 s of test script); `fixact-r2-enforcing`
+exit 0 (3990 s; all three mode cases stay Permissive).
