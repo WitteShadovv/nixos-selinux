@@ -1559,6 +1559,35 @@ def checks():
     with subtest("a console login goes through login(1) into the user's context"):
         console_login()
 
+    if TWO_TIER:
+        with subtest("the pre-switch: no start timeout, and systems without the module"):
+            # The drop-in's ExecStartPre= counts against the unit's start
+            # timeout (systemd's default 90 s, 300 s in test VMs), which
+            # nixos-rebuild and nh leave as it is; a long pre-switch (a large
+            # update, a slow disk, a wait for another labeller) would be killed
+            # and the switch never run.
+            machine.succeed(
+                "systemd-run --collect --quiet --service-type=exec"
+                " --unit=nixos-rebuild-switch-to-configuration"
+                " /run/current-system/sw/bin/sleep 600"
+            )
+            timeout = machine.succeed(
+                "systemctl show -P TimeoutStartUSec nixos-rebuild-switch-to-configuration"
+            ).strip()
+            machine.succeed("systemctl stop nixos-rebuild-switch-to-configuration")
+            print("the pre-switch's start timeout:", timeout)
+            assert timeout == "infinity", timeout
+            # A system without the module (turning it off, a rollback to a
+            # generation from before it) has no labels of its own, and its
+            # bin/switch-to-configuration, a file of that system, was born
+            # untrusted: the pre-switch trusts its closure all the same.
+            nosel = machine.succeed("readlink -f /run/current-system/specialisation/nosel").strip()
+            machine.succeed(f"test ! -e {nosel}/selinux")
+            nosel_stc = f"{nosel}/bin/switch-to-configuration"
+            assert label(nosel_stc) == BORN, label(nosel_stc)
+            machine.succeed(f"{REBUILD} {nosel_stc} dry-activate")
+            assert label(nosel_stc) == "system_u:object_r:bin_t:s0", label(nosel_stc)
+
     with subtest("switching generations switches policy, booleans and labels"):
         postgres = (
             machine.succeed("ls -d /nix/store/*-postgresql-1*[0-9] | head -1").strip()
@@ -1597,12 +1626,45 @@ def checks():
         assert "selinux_lab_new_exec_t" not in loaded_types()
         assert label(probe) == BORN, label(probe)
         dry = stc.replace(" test", " dry-activate")
+        # The labels of the running system that differ from its manifest
+        # (empty files, for instance, never get theirs).
+        machine.succeed(
+            "cat > /tmp/mismatched.py <<'EOF'\n"
+            "import os, sys\n"
+            "bad = []\n"
+            "for line in open(sys.argv[1]):\n"
+            "    ctx, p = line.rstrip('\\n').split('\\t', 1)\n"
+            "    try:\n"
+            "        cur = os.getxattr(p, 'security.selinux', follow_symlinks=False)\n"
+            "    except OSError:\n"
+            "        continue\n"
+            "    if cur.rstrip(b'\\0').decode() != ctx:\n"
+            "        bad.append(p)\n"
+            "print(len(bad), *sorted(bad)[:20])\n"
+            "EOF"
+        )
+
+        def mismatched():
+            return machine.succeed(
+                f"{vm_python()}/bin/python3 -I /tmp/mismatched.py"
+                " /run/current-system/selinux/labels/manifest.tsv"
+            ).split()
+
+        before = mismatched()
         machine.succeed(f"{rebuild} {dry}")
         if TWO_TIER:
             log = machine.succeed(
                 "journalctl -o cat -u nixos-rebuild-switch-to-configuration | tail -30"
             )
             assert "1 path(s) deferred" in log and "selinux_lab_new_exec_t" in log, log
+            # `boot` (dry-activate: the pre-switch, no activation): the
+            # running system goes on running, and keeps every label it has;
+            # gen2's activation, or its boot, resets what it does not want
+            stats = [line for line in log.splitlines() if " stale_reset=" in line][-1]
+            after = mismatched()
+            print("running system's labels not its manifest's, before and after:", before, after)
+            assert " stale_reset=0 " in stats, stats
+            assert after[0] == before[0], f"running system's labels reset: {after}"
             assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         assert label(probe) == BORN, label(probe)
         machine.fail(f"grep -F {probe} /nix/var/nix/selinux/applied")
@@ -1634,6 +1696,9 @@ def checks():
             assert ":postgresql_t:" in out, out
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
+        # the program of the type that the policy loaded now does not know
+        # (it would read as unlabeled_t): reset, as it is on record
+        assert label(probe) == "system_u:object_r:bin_t:s0", label(probe)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         assert label(sshd) == "system_u:object_r:sshd_exec_t:s0"
 
