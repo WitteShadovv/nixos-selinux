@@ -228,6 +228,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
 | `nixForConfinedLogins` | `false` | the Nix daemon refuses confined logins (through it they could have anything run unconfined); `true` lets them in |
+| `nixBuildDomain` | `true` | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6) |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one); every service that runs unconfined anyway is listed in `$toplevel/selinux/domains/unconfined` |
@@ -293,8 +294,9 @@ follow `~/.nix-profile` to the services of her profile (`notes/00-research-log.m
 One denial stays, Fedora's own: GNOME's programs are refused `/dev/udmabuf`
 (`dma_device_t`), and work without it.
 
-The Nix daemon refuses her (`nixForConfinedLogins = false`, the default): its builds are
-not confined, so through it she could have anything run. Her `sudo` keeps Nix, as root
+The Nix daemon refuses her (`nixForConfinedLogins = false`, the default): its builds run
+in `nix_build_t`, which may read the whole store and use the network, and the daemon
+itself is unconfined, so through it she would get more than `user_t` may do. Her `sudo` keeps Nix, as root
 does whatever it is mapped to, so she upgrades with `sudo nixos-rebuild switch` or `sudo
 nh os switch -R` (nh refuses root without `-R`). `nixForConfinedLogins = true` lets her
 use the daemon and undoes much of her confinement; she needs it for a profile of her own
@@ -496,7 +498,7 @@ path, and write them as ordinary xattrs from the initrd before the policy is loa
 A prototype doing this boots NixOS 26.11 in **enforcing** mode with **Fedora's targeted
 policy unmodified**; daemons run in the domains Fedora gives them; the NixOS-specific
 policy for the base system is 12 rule statements, 8 lines giving the Nix daemon a domain of
-its own, and 15 file-context lines.
+its own, 58 confining its builds (`nix_build_t`, `nix_hook_t`), and 16 file-context lines.
 
 Verified in NixOS VM tests, on GNOME, Plasma and Xfce, with podman, and on cloud VMs (Hetzner,
 x86_64 and aarch64) with six different file system layouts; not yet on bare metal or by

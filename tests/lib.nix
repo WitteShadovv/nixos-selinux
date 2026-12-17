@@ -352,6 +352,11 @@ rec {
           ];
           permissiveDomains = [ "tftpd_t" ];
         };
+        # A hook the Nix daemon runs itself after each build: like the build
+        # hook it is not a build (nixBuildDomain), it records its domain.
+        nix.settings.post-build-hook = pkgs.writeShellScript "post-build-hook" ''
+          tr -d '\0' < /proc/self/attr/current > /run/post-build-hook.context
+        '';
         # NixOS' man page cache, built by a service at boot (rsync and mandb in
         # one script); the man pages only, not the NixOS manual
         documentation = {

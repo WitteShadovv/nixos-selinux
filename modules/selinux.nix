@@ -50,6 +50,8 @@ let
 
   # A domain of its own for the Nix daemon (see the policy text below).
   nixDomain = isFedora && config.nix.enable && cfg.nixDaemonDomain;
+  # Builds in a confined domain of their own (nix_build_t).
+  nixBuildDomain = nixDomain && cfg.nixBuildDomain;
 
   # login mappings that name a user (not `__default__`, not a `%group`)
   userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
@@ -117,6 +119,11 @@ let
       /usr/bin/nix-daemon	--	gen_context(system_u:object_r:nix_daemon_exec_t,s0)
     ''}
     /nix/var/log(/.*)?		gen_context(system_u:object_r:var_log_t,s0)
+    ${lib.optionalString nixBuildDomain ''
+      # Builds' directories (build-dir): what the build makes, like the
+      # sandbox's chroot in the store, is born with a new store path's type.
+      /nix/var/nix/builds(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
+    ''}
 
     # Symlinks into the store that everything resolves.
     /run/current-system	-l	gen_context(system_u:object_r:${storeType},s0)
@@ -339,6 +346,97 @@ let
       # its clients, which those users may not do themselves.
       stream_connect_pattern({ user_usertype staff_usertype sysadm_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
     ''
+    + lib.optionalString nixBuildDomain ''
+
+      ########################################
+      # Builds. Whatever the daemon executes leaves its domain: a builder for
+      # nix_build_t, confined below, the daemon's own program for nix_hook_t,
+      # unconfined like the daemon. Nix starts every builder with
+      # no_new_privs (allow-new-privileges = false), and under no_new_privs an
+      # exec may only enter a domain nnp_transition allows: nix_build_t
+      # (nixos_builds.cil). So a builder that executes nix (to load a library
+      # of its choosing into it) fails, while the build hook (nix
+      # __build-remote, remote builds), which Nix starts without
+      # no_new_privs, runs unconfined. nixos_builds.cil also refuses the daemon
+      # any exec without a transition.
+      type nix_build_t;
+      type nix_hook_t;
+      domain_type(nix_build_t)
+      domain_type(nix_hook_t)
+      role system_r types { nix_build_t nix_hook_t };
+
+      gen_require(`
+      	attribute entry_type, systemd_unit_file_type;
+      	type abrt_helper_exec_t, container_runtime_exec_t;
+      ')
+      domain_entry_file(nix_hook_t, nix_daemon_exec_t)
+      unconfined_domain(nix_hook_t)
+      type_transition nix_daemon_t nix_daemon_exec_t:process nix_hook_t;
+      allow nix_daemon_t nix_hook_t:process transition;
+
+      # A builder is a program in the store, labelled as whatever it is. The
+      # two types left out have a transition from nix_daemon_t already
+      # (unconfined_domain); nixos_builds.cil refuses it.
+      allow nix_build_t { entry_type nix_store_t }:file entrypoint;
+      type_transition nix_daemon_t { entry_type nix_store_t -nix_daemon_exec_t -abrt_helper_exec_t -container_runtime_exec_t }:process nix_build_t;
+      allow nix_daemon_t nix_build_t:process transition;
+      allow nix_daemon_t nix_build_t:process2 nnp_transition;
+      allow nix_build_t nix_daemon_t:fd use;
+      allow nix_build_t nix_daemon_t:fifo_file rw_fifo_file_perms;
+      allow nix_build_t nix_daemon_t:process sigchld;
+
+      # Its own processes: anything but choosing labels or another domain.
+      allow nix_build_t self:process ~{ transition dyntransition setcurrent setexec setfscreate setkeycreate setsockcreate };
+      allow nix_build_t self:{ fifo_file sem shm msgq msg } *;
+      allow nix_build_t self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket icmp_socket netlink_route_socket } *;
+      allow nix_build_t self:{ cap_userns cap2_userns user_namespace } *;
+
+      # Read and run the store (its labels: 3.2 of the design); write in what
+      # is born in the store (its output, the sandbox's chroot) and in its
+      # build directory (/nix/var/nix/builds, labelled the same).
+      corecmd_exec_all_executables(nix_build_t)
+      domain_read_all_entry_files(nix_build_t)
+      systemd_read_unit_files(nix_build_t)
+      files_read_kernel_modules(nix_build_t)
+      can_exec(nix_build_t, nix_store_t)
+      list_dirs_pattern(nix_build_t, ${storeType}, ${storeType})
+      read_lnk_files_pattern(nix_build_t, ${storeType}, ${storeType})
+      files_search_var_lib(nix_build_t)
+      manage_dirs_pattern(nix_build_t, ${newPathType}, ${newPathType})
+      manage_files_pattern(nix_build_t, ${newPathType}, ${newPathType})
+      manage_lnk_files_pattern(nix_build_t, ${newPathType}, ${newPathType})
+      manage_fifo_files_pattern(nix_build_t, ${newPathType}, ${newPathType})
+      manage_sock_files_pattern(nix_build_t, ${newPathType}, ${newPathType})
+      allow nix_build_t ${newPathType}:file { execute execute_no_trans map };
+
+      # What the sandbox provides: /dev (null, zero, full, random, urandom,
+      # tty, kvm for the "kvm" system feature, a tmpfs on /dev/shm, a devpts
+      # of its own), /proc, /sys; the network (fixed-output derivations; the
+      # others get a network namespace of their own) and name lookups.
+      dev_rw_null(nix_build_t)
+      dev_rw_zero(nix_build_t)
+      dev_read_rand(nix_build_t)
+      dev_read_urand(nix_build_t)
+      dev_rw_kvm(nix_build_t)
+      dev_read_sysfs(nix_build_t)
+      term_use_controlling_term(nix_build_t)
+      term_use_generic_ptys(nix_build_t)
+      term_use_ptmx(nix_build_t)
+      fs_manage_tmpfs_dirs(nix_build_t)
+      fs_manage_tmpfs_files(nix_build_t)
+      fs_map_tmpfs_files(nix_build_t)
+      fs_read_cgroup_files(nix_build_t)
+      fs_getattr_all_fs(nix_build_t)
+      kernel_read_system_state(nix_build_t)
+      kernel_read_all_sysctls(nix_build_t)
+      corenet_tcp_connect_all_ports(nix_build_t)
+      corenet_tcp_bind_generic_node(nix_build_t)
+      corenet_udp_bind_generic_node(nix_build_t)
+      corenet_tcp_bind_all_unreserved_ports(nix_build_t)
+      corenet_udp_bind_all_unreserved_ports(nix_build_t)
+      sysnet_dns_name_resolve(nix_build_t)
+      auth_read_passwd(nix_build_t)
+    ''
     + lib.optionalString isFedora ''
 
       # pam_lastlog2 keeps an SQLite database. nixpkgs' SQLite syncs the
@@ -360,22 +458,24 @@ let
     + cfg.policy.extraRules
   );
 
-  # Builders run in the Nix daemon's domain, which is unconfined, and Nix keeps
-  # a security.selinux xattr on what a build leaves in its output. Without
-  # these constraints any user could have the daemon build a path whose files
-  # carry a type of the user's choosing (an entrypoint, or the trusted store
-  # type), which voids both store tiers. Nix's seccomp filter refuses only
-  # setxattr and its two siblings, not setxattrat, io_uring or a creation
-  # context written to /proc/self/attr/fscreate (an ordinary write); a
-  # constraint refuses the permission itself, whatever the system call, and
+  # Nix keeps a security.selinux xattr on what a build leaves in its output.
+  # Without these constraints any user could have the daemon build a path
+  # whose files carry a type of the user's choosing (an entrypoint, or the
+  # trusted store type), which voids both store tiers. Nix's seccomp filter
+  # refuses only setxattr and its two siblings, not setxattrat, io_uring or a
+  # creation context written to /proc/self/attr/fscreate (an ordinary write);
+  # a constraint refuses the permission itself, whatever the system call, and
   # holds against every allow rule (unconfined_domain grants all of these).
-  # The daemon itself never relabels (Nix does not use libselinux). A module
-  # of its own because only CIL modules can carry constraints.
+  # They hold for the daemon, and with nixBuildDomain for the build and hook
+  # domains. The daemon itself never relabels (Nix does not use libselinux).
+  # A module of its own because only CIL modules can carry constraints.
   nixBuilds = pkgs.writeTextDir "nixos_builds.cil" ''
+    (typeattribute nixos_nix_domain)
+    (typeattributeset nixos_nix_domain (nix_daemon_t ${lib.optionalString nixBuildDomain "nix_build_t nix_hook_t"}))
     ; no labelling: neither choosing an object's label ...
     ${lib.concatMapStrings
       (c: ''
-        (constrain (${c} (relabelto)) (neq t1 nix_daemon_t))
+        (constrain (${c} (relabelto)) (neq t1 nixos_nix_domain))
       '')
       [
         "file"
@@ -388,11 +488,26 @@ let
       ]
     }
     ; ... nor the label of what it creates
-    (constrain (process (setfscreate)) (neq t1 nix_daemon_t))
+    (constrain (process (setfscreate)) (neq t1 nixos_nix_domain))
     ; and no way out into a domain without these constraints (the policy lets
-    ; nix_daemon_t enter container_runtime_t, which is unconfined, by running
-    ; a container runtime)
-    (constrain (process (transition dyntransition)) (or (neq t1 nix_daemon_t) (eq t2 nix_daemon_t)))
+    ; the unconfined nix_daemon_t and nix_hook_t enter container_runtime_t,
+    ; also unconfined, by running a container runtime)
+    ${
+      if nixBuildDomain then
+        ''
+          (constrain (process (transition dyntransition)) (or (neq t1 nixos_nix_domain) (or (eq t1 t2) (and (eq t1 nix_daemon_t) (eq t2 (nix_build_t nix_hook_t))))))
+          ; Builders run with no_new_privs: they may enter nix_build_t, and
+          ; nothing else (nix_hook_t is unconfined)
+          (constrain (process2 (nnp_transition)) (or (neq t1 nix_daemon_t) (eq t2 nix_build_t)))
+          ; and whatever the daemon (or a builder before its exec) executes
+          ; leaves nix_daemon_t: a program with no transition does not run
+          (constrain (file (execute_no_trans)) (neq t1 nix_daemon_t))
+        ''
+      else
+        ''
+          (constrain (process (transition dyntransition)) (or (neq t1 nix_daemon_t) (eq t2 nix_daemon_t)))
+        ''
+    }
   '';
 
   policy = pkgs.callPackage ../pkgs/selinux-policy {
@@ -1508,6 +1623,30 @@ in
       '';
     };
 
+    nixBuildDomain = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Run what the Nix daemon executes for a build (the builder and every
+        process it starts) in a confined domain, `nix_build_t`, instead of the
+        daemon's own. A build may read and run the store, write what is born
+        in the store (its output) and its build directory, use the devices of
+        Nix's sandbox and the network (fixed-output derivations); it may not
+        read home directories, `/root` or other system files outside the
+        store, signal or trace processes other than its own, change labels or
+        the policy, or use capabilities outside its user namespace. The build
+        hook (remote builds) stays unconfined. Needs `nixDaemonDomain`, and
+        `allow-new-privileges` left off (the default): without
+        `no_new_privs` a builder could start the unconfined hook domain.
+
+        `pre-build-hook`, `post-build-hook` and `diff-hook` given as store
+        paths run unconfined, as the build hook; elsewhere they do not run.
+        Programs that need files outside the store and the build directory,
+        made visible with `sandbox-paths` or by building without the sandbox,
+        are refused them.
+      '';
+    };
+
     relabelBeforeStart = mkOption {
       type = types.attrsOf (types.listOf types.str);
       default = { };
@@ -1904,6 +2043,10 @@ in
             {
               assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";
               message = "security.selinux.store.trust = \"system\" is only implemented for the Fedora policy with uniform labelling.";
+            }
+            {
+              assertion = nixBuildDomain -> !(config.nix.settings.allow-new-privileges or false);
+              message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false: builders started without no_new_privs could enter the unconfined domain of the build hook.";
             }
           ]
           ++ lib.mapAttrsToList (name: _: {
@@ -2354,7 +2497,26 @@ in
           ++ lib.optional nixDomain {
             path = "${config.nix.package.out}/bin/nix";
             fhs = "/usr/bin/nix-daemon";
-          };
+          }
+          # Hooks the daemon runs itself, outside any build: labelled as its
+          # program, they run as the build hook does (nix_hook_t), not as a
+          # build (nixBuildDomain).
+          ++ lib.optionals nixBuildDomain (
+            map
+              (hook: {
+                path = toString hook;
+                fhs = "/usr/bin/nix-daemon";
+              })
+              (
+                lib.filter (hook: lib.hasPrefix "${builtins.storeDir}/" (toString hook)) (
+                  map (key: config.nix.settings.${key} or "") [
+                    "pre-build-hook"
+                    "post-build-hook"
+                    "diff-hook"
+                  ]
+                )
+              )
+          );
         }
         {
 
