@@ -2977,6 +2977,13 @@ whose configuration names the system profile, which would then name the policy. 
 index's store path is not in the label manifest, so it keeps `nix_store_t`, which every
 domain may read.
 
+sepolicy reads the same index (`sepolicy interface -l`, and `sepolicy generate`'s
+`corenet_*` lookups), but first calls `gen_interfaces()`, which compares the index's
+mtime with that of `/usr/share/selinux/default/include`; that does not exist here, so it
+asked a non-root user to run `/usr/bin/sepolgen-ifgen` and, as root, ran that missing
+path. A third substitution makes `gen_interfaces()` return at once: the index is built
+with the policy.
+
 Checked by hand first, outside a VM: the index made from the built policy, and a denial
 of `user_t` appending to an `etc_t` file and one of `httpd_t` connecting to a
 `postgresql_port_t` port, gave `files_rw_etc_files(user_t)` and
@@ -2993,11 +3000,17 @@ Still not available: `audit2allow -R -M` builds its module with Fedora's
 `/usr/share/selinux/devel/Makefile` (and `make`), as `sepolgen`'s build script does;
 README says to put what `-R` prints in `policy.extraRules`.
 
-The enforcing test passes on nixos-26.11. On the flake's nixos-unstable its
-audit2allow subtest passes too, and the test then fails in "no denials other than the
-known ones" on `staff_t` (carol's user manager) refused `setattr` on a `user_tmp_t`
-character device `chr` in a tmpfs; an unchanged checkout of the branch this started
-from fails the same way on unstable, so that is not from this change. Root's
-`audit2allow -R -a` takes about 11 s under TCG and prints, among the calls for the
+The enforcing test also runs `sepolicy interface -l` as root and expects
+`files_rw_etc_files` in its list (6 s under TCG).
+
+`policy.flavor = "refpolicy"` gets the index as well (every system links it): built
+from refpolicy's headers outside a VM, it has 9461 interfaces (1.8 MB) and
+`sepolgen-ifgen` parsed every header. No VM test covers that flavor.
+
+The enforcing test passes on nixos-26.11 and on the flake's nixos-unstable. Root's
+`audit2allow -R -a` takes about 10 s under TCG and prints, among the calls for the
 other denials the test provokes, `files_rw_etc_files(user_t)` for bob's and
-`kernel_io_uring_use(mysqld_t)` from mysql-selinux's interfaces.
+`kernel_io_uring_use(mysqld_t)` (selinux-policy's kernel interface, for
+mysql-selinux's domain). A first run on unstable, on a branch point before 1198e24,
+failed on the intermittent `staff_t` `setattr` denial on the `user_tmp_t` node `chr`
+that 1198e24 expects; the branch is now on top of it.
