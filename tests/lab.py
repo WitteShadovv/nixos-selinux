@@ -692,6 +692,17 @@ HIDDEN = [
     # target is whatever process runs at that moment: should another domain
     # show up here, the same reasoning holds and the entry may name it too.
     expect("user_t", "unconfined_service_t", "dir", "search", comm="systemd"),
+    # The user managers of confined logins (bob, user_t; carol, staff_t) look
+    # at the attributes of every device node they get to know, the flash
+    # memory of QEMU's aarch64 machine (virt: /dev/mtd0, fixed_disk_device_t)
+    # among them; a confined login may not, and needs nothing from it. Only on
+    # aarch64 (x86_64's machine has no such device; seen in CI, log §62).
+    expect(
+        "user_t", "fixed_disk_device_t", "chr_file", "getattr", comm="systemd", path="/dev/mtd0"
+    ),
+    expect(
+        "staff_t", "fixed_disk_device_t", "chr_file", "getattr", comm="systemd", path="/dev/mtd0"
+    ),
     # Nix's client checks whether it may open /dev/kvm (the "kvm" system
     # feature); a confined login (bob, nixForConfinedLogins) may not, and
     # builds through the daemon all the same
