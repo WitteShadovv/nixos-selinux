@@ -370,6 +370,113 @@ def explain(lines):
     return "\n".join(out)
 
 
+# A builder (the confined-build subtest) doing what builds and their test
+# suites do beyond reading the store and writing their output: work in the
+# build directory, set up an io_uring, a userfaultfd, a key, and nested
+# namespaces as bubblewrap does (a user, mount and network namespace, a
+# tmpfs and a bind mount in it, port 80 bound there). Each probe prints ok or
+# the errno it got.
+BUILD_PROBES = r"""
+import ctypes, errno, os, socket, subprocess
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+
+
+def err():
+    return errno.errorcode.get(ctypes.get_errno(), str(ctypes.get_errno()))
+
+
+def fd_probe(*args):
+    fd = libc.syscall(*[ctypes.c_long(a) if isinstance(a, int) else a for a in args])
+    if fd < 0:
+        return err()
+    os.close(fd)
+    return "ok"
+
+
+r = []
+work = os.path.join(os.environ["TMPDIR"], "probe")
+os.mkdir(work)
+prog = os.path.join(work, "prog")
+with open(prog, "w") as f:
+    f.write("#!" + os.environ["sh"] + "/bin/sh\necho ran\n")
+os.chmod(prog, 0o755)
+ran = subprocess.run([prog], capture_output=True).stdout
+r.append("builddir:" + ("ok" if ran == b"ran\n" else repr(ran)))
+r.append("io_uring:" + fd_probe(425, 4, ctypes.create_string_buffer(120)))
+r.append("userfaultfd:" + fd_probe(323, os.O_CLOEXEC | 1))
+# a session keyring of its own (keyctl JOIN_SESSION_KEYRING), a key in it
+key = libc.syscall(ctypes.c_long(250), ctypes.c_long(1), None)
+if key >= 0:
+    key = libc.syscall(
+        ctypes.c_long(248), b"user", b"probe", b"value", ctypes.c_long(5), ctypes.c_long(-3)
+    )
+r.append("key:" + ("ok" if key >= 0 else err()))
+
+
+def nested():
+    uid, gid = os.getuid(), os.getgid()
+    os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS | os.CLONE_NEWNET | os.CLONE_NEWPID)
+    for name, text in (("setgroups", "deny"), ("uid_map", f"0 {uid} 1"), ("gid_map", f"0 {gid} 1")):
+        with open(f"/proc/self/{name}", "w") as f:
+            f.write(text)
+    res = []
+    mnt = os.path.join(work, "tmpfs")
+    os.mkdir(mnt)
+    ok = libc.mount(b"none", mnt.encode(), b"tmpfs", 0, None) == 0
+    res.append("mount:" + ("ok" if ok else err()))
+    bind = os.path.join(work, "bind")
+    os.mkdir(bind)
+    ok = libc.mount(os.environ["sh"].encode(), bind.encode(), None, 4096 | 16384, None) == 0
+    res.append("bind:" + ("ok" if ok else err()))
+    try:
+        socket.socket().bind(("0.0.0.0", 80))
+        res.append("port80:ok")
+    except OSError as e:
+        res.append("port80:" + errno.errorcode[e.errno])
+    # /proc of the new PID namespace, mounted by its first process
+    proc = os.path.join(work, "proc")
+    os.mkdir(proc)
+    pid = os.fork()
+    if pid == 0:
+        ok = libc.mount(b"proc", proc.encode(), b"proc", 0, None) == 0
+        os._exit(0 if ok else ctypes.get_errno())
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    res.append("proc:" + ("ok" if status == 0 else errno.errorcode.get(status, str(status))))
+    return res
+
+
+pid = os.fork()
+if pid == 0:
+    try:
+        res = nested()
+    except OSError as e:
+        res = ["userns:" + errno.errorcode[e.errno]]
+    with open(os.path.join(work, "nested"), "w") as f:
+        f.write(" ".join(res))
+    os._exit(0)
+os.waitpid(pid, 0)
+with open(os.path.join(work, "nested")) as f:
+    r.append(f.read())
+with open(os.environ["out"], "w") as f:
+    f.write(" ".join(r) + "\n")
+"""
+BUILD_PROBES_EXPECTED = (
+    "builddir:ok io_uring:ok userfaultfd:ok key:ok mount:ok bind:ok port80:ok proc:ok"
+)
+# A builder that compiles and runs a C program with make and gcc in the
+# build directory.
+BUILD_CC = r"""set -eu
+export PATH=$cc/bin:$make/bin:$coreutils/bin
+mkdir "$TMPDIR/src"
+cd "$TMPDIR/src"
+printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > hello.c
+printf 'hello: hello.c\n\tgcc -O2 -o $@ $<\n' > Makefile
+make
+./hello > "$out"
+"""
+
 # dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Every
 # other expected denial is one entry of `expected`, matched on its fields
 # exactly (expect()): source and target type, class, permissions, and the
@@ -1261,7 +1368,18 @@ def checks():
         python = vm_python()
         nix = machine.succeed("readlink -f /run/current-system/sw/bin/nix").strip()
         nix = nix.rsplit("/bin/", 1)[0]
+        bash = machine.succeed("readlink -f /run/current-system/sw/bin/bash").strip()
+        bash = bash.rsplit("/bin/", 1)[0]
+        # a C compiler, make and coreutils (tests/lib.nix: selinux-lab-cc)
+        tools = dict(
+            line.split("=", 1) for line in machine.succeed("cat /etc/selinux-lab-cc").split()
+        )
         reached = hashlib.sha256(b"reached\n").hexdigest()
+        machine.succeed(
+            f"cat > /tmp/probes.py <<'EOS'\n{BUILD_PROBES}EOS\n"
+            f"cat > /tmp/cc.sh <<'EOS'\n{BUILD_CC}EOS\n"
+            "chmod 644 /tmp/probes.py /tmp/cc.sh"
+        )
         machine.succeed(
             "cat > /tmp/confined.py <<'EOS'\n"
             "import errno, os, socket\n"
@@ -1294,11 +1412,17 @@ def checks():
             "  builder = {\n"
             f'    python = "${{builtins.storePath "{python}"}}/bin/python3";\n'
             f'    nix = "${{builtins.storePath "{nix}"}}/bin/nix";\n'
+            f'    cc = "${{builtins.storePath "{bash}"}}/bin/bash";\n'
             "  }.${builder};\n"
             '  args = if builder == "nix" then [ "--version" ]\n'
-            '    else [ "-I" "-c" (builtins.readFile ./confined.py) ];\n'
+            '    else if builder == "cc" then [ "-c" (builtins.readFile ./cc.sh) ]\n'
+            '    else [ "-I" "-c" (builtins.readFile\n'
+            '      (if mode == "probes" then ./probes.py else ./confined.py)) ];\n'
+            f'  sh = "${{builtins.storePath "{bash}"}}";\n'
             "  inherit mode paths;\n"
-            "} // (if fixed then {\n"
+            '} // (if builder == "cc" then {\n'
+            + "".join(f'  {k} = builtins.storePath "{v}";\n' for k, v in sorted(tools.items()))
+            + "} else { }) // (if fixed then {\n"
             '  outputHashMode = "flat";\n'
             '  outputHashAlgo = "sha256";\n'
             f'  outputHash = "{reached}";\n'
@@ -1337,6 +1461,37 @@ def checks():
             " --argstr mode hook --argstr builder nix 2>&1'"
         )
         assert "executing" in out, out
+        # What real builds do, with the sandbox (alice) and without it (root):
+        # work in the build directory (a directory, a program run from it),
+        # the kernel interfaces test suites use (BUILD_PROBES), and a C
+        # program compiled with make and gcc in the build directory.
+        for user, extra in (
+            ("alice", ""),
+            ("root", "--option sandbox false --argstr tag -nosandbox"),
+        ):
+            out = build(f"--argstr mode probes {extra}", user=user)
+            print(f"{user}, probes: {result(out)}")
+            assert result(out) == BUILD_PROBES_EXPECTED, out
+            out = build(f"--argstr builder cc --argstr mode cc {extra}", user=user)
+            assert result(out) == "compiled", out
+        # nix run by another service as root (here a unit's script, in
+        # initrc_t, and a program PID 1 starts, in unconfined_service_t): not
+        # in nix_daemon_t, so what it executes (builtins.exec here; git for
+        # fetchGit, programs of nix run and nix shell) is not a build either.
+        machine.succeed("systemctl start selinux-lab-nix-client.service")
+        script = machine.succeed("cat /run/selinux-lab-nix-client").strip()
+        # (not --pipe: PID 1 does not take over the test driver's descriptors)
+        machine.succeed(
+            "systemd-run --wait --quiet"
+            " -p StandardOutput=truncate:/run/selinux-lab-nix-client-direct"
+            " /run/current-system/sw/bin/nix-instantiate"
+            " --eval --option allow-unsafe-native-code-during-evaluation true"
+            " /etc/selinux-lab-nix-client.nix"
+        )
+        direct = machine.succeed("cat /run/selinux-lab-nix-client-direct").strip()
+        print(f"nix in a unit's script: {script}; started by PID 1: {direct}")
+        assert script == '"initrc_t initrc_t"', script
+        assert direct == '"unconfined_service_t unconfined_service_t"', direct
         # Files outside the store, readable as far as the file modes go (the
         # build user reads them outside the build): not in the sandbox, and
         # refused by the policy without it.
