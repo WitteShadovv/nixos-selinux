@@ -1586,7 +1586,7 @@ def checks():
     if TWO_TIER:
         with subtest("the pre-switch: no start timeout, and systems without the module"):
             # The drop-in's ExecStartPre= counts against the unit's start
-            # timeout (systemd's default 90 s, 300 s in test VMs), which
+            # timeout (systemd's default 90 s, 15 min in this VM: lab-vm.nix), which
             # nixos-rebuild and nh leave as it is; a long pre-switch (a large
             # update, a slow disk, a wait for another labeller) would be killed
             # and the switch never run.

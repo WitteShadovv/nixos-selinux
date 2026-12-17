@@ -222,7 +222,10 @@ Rust in a real implementation). It needs neither a loaded policy nor libselinux,
    kernel answers with that instead of an error.)
 2. **Stale.** Labels that an earlier run applied and the current manifest no longer wants
    are reset (needed for rollback: otherwise a file could keep a type the older policy
-   does not define, which the kernel treats as unlabelled).
+   does not define, which the kernel treats as unlabelled). A file on record that reads
+   as unlabelled is reset as well: after a switch back to a policy without its type,
+   that is what the kernel reports for it. `selinux-pre-switch` skips this step
+   (`--add-only`, 3.6), and keeps the record of earlier runs besides what it applied.
 3. **Specials.** Each manifest entry is compared with what is on disk and fixed if it
    differs. An empty file never gets a special label (all empty files are one inode in an
    optimised store).
@@ -243,7 +246,11 @@ defaults:
 - `bin_t` is given, recursively, to the paths in `trusted-paths` plus the system itself
   and what its top-level links point to, the first time a system containing them is
   activated (step 1 does this "raising"; the top-level label is again the marker);
-- nothing is ever lowered: a path that an activated system contained stays `bin_t`;
+- nothing is ever lowered: a path that an activated system contained stays `bin_t`.
+  The exception is the first boot with two tiers after one (in the initrd): what
+  one tier labelled `bin_t` outside the booted closure is lowered once, apart from a file
+  that is one inode with a file of the closure (the optimiser's doing; also when the
+  path outside is a single file);
 - step 4 covers every regular file of a raised path, so that the optimiser cannot swap a
   system file for an identical untrusted one. `--deep` (used on switch and after the
   optimiser) re-checks every entry of every trusted path.
@@ -424,6 +431,22 @@ system's labeller, which is what its activation would do a moment later. Only wh
 start units gets there, the same who may activate a system. (An earlier version set
 `NIXOS_REBUILD_NO_SYSTEMD_RUN=1` instead; nixos-rebuild reads that where it runs, so sudo
 and `--target-host` lost it.)
+
+nixos-rebuild runs `boot`, `test` and `dry-activate` through the same unit, and a switch
+can fail before its activation: the system that runs keeps running then, until the next
+boot. So the pre-switch only adds labels (`--add-only`): it resets none (step 2 is
+skipped, and step 1 leaves a path alone that still carries the label on record), and
+leaves the running system's labels on record. The activation that follows a `switch` or `test`, and
+the initrd at the next boot, label with the whole manifest of the system that then runs
+and reset what is stale. A label the two systems give one path differently is set to the
+new system's by the pre-switch (the old system's program then runs in the new type's
+domain until the switch); not seen in practice, where an update gives a program a new
+store path. A system without the module (it is turned off, or a generation from before
+it) has no labels of its own; its closure (`nix-store -qR`) is raised all the same, so
+that PID 1 executes its `switch-to-configuration`. The drop-in sets
+`TimeoutStartSec=infinity`: the pre-switch counts against the unit's start timeout
+(systemd's default 90 s; nixos-rebuild and nh set none), and labelling a large update, or
+waiting for another labeller, can take longer.
 
 ### 3.7 The NixOS add-on policy, in full
 
@@ -833,7 +856,12 @@ paths of a closure (and hashes them once unless `auto-optimise-store` already ha
 PID 1 does not execute a never-activated system's `switch-to-configuration`: the module's
 drop-in for nixos-rebuild's transient unit labels the new closure first
 (`selinux-pre-switch`, with the running system's labeller), so `nixos-rebuild` works
-unchanged, locally, through sudo and with `--target-host`.
+unchanged, locally, through sudo and with `--target-host`. It trusts the closure of
+whatever system the unit is to switch to, one without the module included: whoever may
+start that unit may activate any system anyway. It only adds labels (3.6), so a `boot`
+or `dry-activate` leaves the running system's daemons their entrypoint types; before,
+it reset those that the new system did not label, and a daemon restarted before the
+reboot ran as `unconfined_service_t` (log §56).
 
 **Executing and mapping `bin_t`.** The add-on lets every domain execute and `mmap` with
 `PROT_EXEC` any `bin_t` file, because uniform labelling gives libraries that type (on
@@ -1174,6 +1202,19 @@ Known defects and limits of the prototype:
   `container_runtime_exec_t` to any package's `bin/runc`, `bin/crun`, `bin/docker*`,
   `bin/lxc-*` and `libexec/docker/*`, a few more programs than Fedora has. Checked with
   `sesearch`/`seinfo` on the built policy; not run in a VM.
+- **What the pre-switch changes for the running system.** It never resets a label (3.6),
+  but a path that both the running and the new system contain and label differently gets
+  the new label before the switch, or for good with `boot` until the reboot. Not seen in
+  practice (an update gives a program a new store path); not tested. The optimiser's
+  `selinux-relabel-store` after a `boot` resets the labels that only the system to be
+  booted wants; that boot labels them again in the initrd.
+- **The store labeller's robustness** (found in review, log §56, not fixed): file names
+  with a newline or tab break the manifest format (no store path in the test systems has
+  one); a labeller killed between the two steps of making a file a link to its canonical
+  copy leaves a `.tmp-selinux-link-<pid>` in that store path; it walks the store by path
+  name, so with `--force` a build that swaps a directory of its own output for a symlink
+  while the walk runs could redirect a label outside the store; and an I/O or permission
+  error on one store entry stops the whole run.
 - **Inner store labels are re-checked only in part.** Every run of the labeller looks
   at each store path's top-level label (the "done" marker) and at every manifest entry;
   the entries inside a path whose top-level label is right are looked at only with two

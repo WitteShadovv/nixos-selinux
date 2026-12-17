@@ -3240,6 +3240,121 @@ line (184.8 s on the first boot, which labels the store; 24.6 to 37.8 s on the n
 later ones), and the shell then came up in 16.6 to 58.8 s, well within 300 s. Only CI
 shows how long the aarch64 run takes and whether it passes.
 
+## 56. The store labeller and the pre-switch, after an adversarial review (2026-12-17)
+
+An adversarial testing round (six lenses, each reproducing what it found) reported
+defects in `tools/apply-labels.py` and in `selinux-pre-switch`, the module's drop-in for
+nixos-rebuild's transient unit (§41, §49). No policy rule was added or changed.
+
+**The pre-switch reset the running system's labels** (high; found by four lenses,
+reproduced in the VM). nixos-rebuild(-ng) runs `switch`, `boot`, `test` and
+`dry-activate` through the same unit (`--unit=nixos-rebuild-switch-to-configuration`),
+so the pre-switch runs for all four, and a switch can also fail before its activation.
+The labeller's step 2 reset every label on record that the new manifest did not have,
+and the record was then the new manifest alone. After `boot` the old system goes on
+running until the reboot: an update that gives a daemon a new store path left the
+running daemon `bin_t`, and a restart ran it as `unconfined_service_t` (seen with nginx
+and sshd; a confined login over that sshd could not start its shell). The stock enforcing
+test showed it too, without asserting on it: gen2's `dry-activate` logged
+`stale_reset=5` (log `nixc2-enforcing`).
+
+Now the pre-switch passes `--add-only`: step 2 is skipped, and the record keeps the
+entries of earlier runs besides what this run applied (the new manifest wins for a path
+both have; so does the record of canonical links). The runs that know which system runs
+reset what is stale, as before: the activation after `switch` or `test`, and the initrd
+at the next boot, both without the flag. The optimiser's `selinux-relabel-store` after a
+`boot` resets what only the system to be booted wants; its boot labels it again.
+§49's deferral is unchanged: a deferred path's earlier label stays on record. Left: a
+path that both systems contain and label differently gets the new label from the
+pre-switch (not seen; an update gives a program a new store path).
+
+**A recorded label whose type the loaded policy no longer knows** (medium, unit). After
+a switch back to a policy without a type, the kernel reports a file of that type as
+`unlabeled_t` to whoever lacks `mac_admin`, so `getcon()` returned None, step 2 compared
+None with the recorded context and left the file alone, and the record dropped it: the
+file kept the unmapped context until a `--force`. Step 2 now also resets a file on record
+that reads as unlabeled. That is safe because step 1 has run first: a store path with no
+label at all has been labelled by then (its top-level entry carries none either), so a
+file on record that still reads as unlabeled has a type the policy does not know. With
+the pre-switch adding only, this case now also arises with two tiers (the pre-switch of
+the older system no longer resets the file while the newer policy is still loaded), so
+the two fixes belong together.
+
+**Lowering kept optimised user files trusted** (medium, unit). On the first boot with
+two tiers after one, files outside the booted closure are lowered to `nix_store_t`, but
+every file with more than one link was skipped, meant for a file the optimiser made one
+inode with a system file. With `auto-optimise-store` every file has a second link, its
+entry in `/nix/store/.links`, so user files kept `bin_t` for good. Now, only when
+lowering, the labeller first collects the inodes of the trusted paths' files that have
+more than one link, and skips only those. A review of that fix found the same gap one
+level up: an untrusted store path that is a single file (`nix-store --add`) got its own
+label without that check, so a system file the optimiser had made one inode with it was
+lowered along with it, and the boot (no `--deep`) never raised it again. The trusted
+paths' own top-level entries now count among those inodes as well, and such an untrusted
+single-file path keeps its label.
+
+**The pre-switch ran under the unit's start timeout** (medium; mechanism confirmed on
+systemd, not seen in a VM). An `ExecStartPre=` counts against `TimeoutStartSec=`
+(systemd's default 90 s; nixos-rebuild and nh set none; NixOS' test VMs use 300 s, this
+project's lab VM 15 min). A
+pre-switch that hashes a large update for the canonical links, on a slow disk, or that
+waits for another labeller's lock was killed, and the switch never ran. Measured by the
+reviewers: about 2 s per GB of new store content on an SSD with a warm cache (18 GB in
+35 s), 10 s for a 2.7 GB closure. The drop-in now sets `TimeoutStartSec=infinity`; the
+switch itself (`ExecStart=`, `Type=exec`) was never under that timeout.
+
+**Systems without the module** (medium; code-confirmed). A target without
+`selinux/labels/manifest.tsv` (the module turned off, a generation from before it) made
+the pre-switch exit 0, and with two tiers PID 1 then refused its
+`bin/switch-to-configuration`, a file of that never-activated system: turning the module
+off with `nixos-rebuild boot` failed. The pre-switch now raises that system's closure
+(`nix-store -qR`) with an empty manifest, the same trust decision as for a system with
+the module (who may start the unit may activate any system), and only for a path that
+ends in `/bin/switch-to-configuration` in the store.
+
+The first VM run of these changes (log `fixlab-enforcing`) failed: the `nosel`
+specialisation's dry-activate changed three of the running system's labels. `--add-only`
+skipped step 2, but step 1 still set a trusted path's top-level entry to the default, and
+"repaired" a single-file path whose type is neither tier's, whenever the new manifest
+lacked it. A system without the module (empty manifest) shares such paths with the
+running one (`post-build-hook`, `selinux-store-suid`, `selinux-inactive`, which have types
+of their own). With `--add-only`, step 1 now also leaves alone every path on record that
+still carries the recorded label.
+
+**A path collected meanwhile** (low). A path that the garbage collector removed between
+the labeller's read and its write ended the run with `FileNotFoundError`; now it is
+skipped. The other low findings are listed in the design notes' section 8 and not fixed:
+file names with a newline in the manifest format, a `.tmp-selinux-link-<pid>` left by a
+labeller killed inside the canonical-link step, the walk by path name (with `--force`, a
+build swapping a directory of its output for a symlink), and one unreadable store entry
+stopping the whole run.
+
+**Upgrading.** The pre-switch is the running system's: the first rebuild onto this
+version still runs the old one, with its resets.
+
+**Tests.** `tests/applier-tiers.sh` (`just test-applier`) gained a test for each change
+to the labeller; each fails with that change reverted (the pre-switch test without the
+skip of step 2 and without the kept record, separately; the single-file lowering and the
+kept recorded labels in step 1 each against the commit before). In the VM test
+`enforcing` (two tiers): before gen2's `dry-activate`, a transient unit of the
+pre-switch's name shows `TimeoutStartUSec=infinity`; a specialisation `nosel` (SELinux
+off) is dry-activated through the same unit, its `switch-to-configuration` born
+`nix_store_t` and `bin_t` afterwards, and the running system's labels that differ from
+its manifest are the same before and after; gen2's dry-activate logs `stale_reset=0` and
+leaves the same; after the switch back from gen2, gen2's program of the type only gen2's
+policy has is `bin_t` again (in `enforcing-trust-everything` too, one tier).
+
+Results: `enforcing` passes (log `fixlab-enforcing-2`), `enforcing-trust-everything`
+passes (log `fixlab-trust-everything`; the switch back relabelled the `unlabeled_t`
+program without a denial). On the code before these changes, with the new assertions
+turned into printed checks (log `fixlab-oldcode-enforcing`, stopped after them), every
+one failed: the start timeout was `15min` (the lab VM's default), the `nosel`
+dry-activate failed with `Unable to locate executable ... Permission denied` (status
+203), its `switch-to-configuration` stayed `nix_store_t`, gen2's dry-activate logged
+`stale_reset=5` and left four of the running system's labels reset (unit files of
+`mandb`, `nix-daemon`, `dbus-broker`, ...), and the program of the unknown type stayed
+`unlabeled_t` after the switch back.
+
 ## 57. The live-switch snippet after an adversarial review: run-time mode, nixos-enter (2026-12-17)
 
 Two findings of the adversarial round on the activation snippet's live branch
