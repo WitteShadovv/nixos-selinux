@@ -1358,6 +1358,27 @@ let
   # directory, whose own work/ each mount of the overlay makes anew (in the
   # initrd: without a label).
   etcRelabel = if !etcOverlay.enable then [ "/etc" ] else lib.optional etcOverlay.mutable etcRw;
+  # setfiles does not cross mount points (it walks with
+  # SELINUX_RESTORECON_XDEV), and a switch also writes to file systems mounted
+  # below /etc: a directory impermanence persists, such as /etc/NetworkManager,
+  # where activation copies NetworkManager's dispatcher scripts anew. A new
+  # file there gets its directory's type (NetworkManager_dispatcher_script_t,
+  # or NetworkManager_etc_t in a dispatcher.d activation has just made; not
+  # the script's own), and keeps it, as the next boot's initrd does not see
+  # it (impermanence mounts the directory after the initrd). This prints
+  # those mount points, to be walked each on its own: those that are writable
+  # and of a file system that keeps labels (tools/relabel.py's LABELLED, and
+  # tmpfs). One whose name /proc/mounts had to escape (a space) is left out.
+  etcMounts = ''
+    while read -r _ _target _fstype _opts _; do
+      case "$_target" in /etc/*) ;; *) continue ;; esac
+      case "$_target" in *\\*) continue ;; esac
+      case ",$_opts," in *,ro,*) continue ;; esac
+      case " ext2 ext3 ext4 xfs btrfs f2fs bcachefs zfs jfs tmpfs " in
+        *" $_fstype "*) echo "$_target" ;;
+      esac
+    done < /proc/mounts
+  '';
 
   # NixOS' own image of /etc (nixos/modules/system/etc/etc.nix), from the
   # definitions of system.build: the one below must be the same, but for the
@@ -3214,6 +3235,11 @@ in
                   # did not load, or setsebool failed): /run/current-system names it
                   # all the same, so the next switch must not compare with it.
                   _selinux_unapplied=/run/selinux-booleans-unapplied
+                  # file systems mounted below /etc, which setfiles walks only when
+                  # named (etcMounts)
+                  mapfile -t _selinux_etc_mounts < <(
+                    ${etcMounts}
+                  )
                   if ${pkgs.policycoreutils}/bin/load_policy; then
                     # A reload keeps the running boolean values. Set those whose
                     # value this generation declares differently from the one
@@ -3238,7 +3264,7 @@ in
                     # entries have their labels already: this labels the upper
                     # directory's files, through the overlay (which keeps their labels
                     # in memory), and copies nothing up.
-                    ${setfiles} -F -q ${fileContexts} /etc /bin /usr/bin || {
+                    ${setfiles} -F -q ${fileContexts} /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || {
                       echo "SELinux: relabelling /etc failed" >&2
                       _selinux_failed=1
                     }
@@ -3279,7 +3305,7 @@ in
                     # the new ones do after a policy update brought types.
                     _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
                     [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
-                    ${setfiles} -F -q "$_selinux_fc" /etc /bin /usr/bin || true
+                    ${setfiles} -F -q "$_selinux_fc" /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || true
                     _selinux_failed=1
                   fi
                   # (a plain failing command: activation's ERR trap marks the snippet

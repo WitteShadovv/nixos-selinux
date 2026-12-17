@@ -21,7 +21,7 @@ rec {
       # image is the persistent volume, and these the sources of its bind
       # mounts (a file of a service's, unlabelled like all of the image)
       populateImageCommands = ''
-        mkdir -p ./files/persist/var/lib/bound ./files/var/log ./files/var/lib/selinux \
+        mkdir -p ./files/persist/var/lib/bound ./files/var/log ./files/var/lib/selinux ./files/etc/NetworkManager \
           ./files/var/lib/later ./files/run/later
         echo data > ./files/var/lib/later/data
         echo data > ./files/run/later/data
@@ -160,9 +160,9 @@ rec {
   # A tmpfs root with impermanence's layout, as on a real machine: the image
   # is the persistent volume, at /persist; the store and /var/log are bind
   # mounted out of it in the initrd, /var/lib/selinux (the module's record of
-  # the one-off relabel), a service's directory and one below /run only after
-  # it, as mount units the way impermanence declares persisted directories
-  # (not in fileSystems). tests/lab.py: impermanence_checks.
+  # the one-off relabel), a service's directory, one below /run and one below
+  # /etc only after it, as mount units the way impermanence declares persisted
+  # directories (not in fileSystems). tests/lab.py: impermanence_checks.
   mkImpermanence =
     name:
     mkLab name (
@@ -197,6 +197,11 @@ rec {
           "/nix" = bind "/persist/nix" { neededForBoot = true; };
           "/var/log" = bind "/persist/var/log" { neededForBoot = true; };
         };
+        # chrony's NetworkManager dispatcher script (test-system.nix enables
+        # chrony), copied by a switch into the persisted /etc/NetworkManager
+        networking.networkmanager.enable = true;
+        networking.useDHCP = lib.mkForce false;
+        system.switch.enable = true;
         # what impermanence generates (a trailing slash included)
         systemd.mounts =
           map
@@ -213,6 +218,9 @@ rec {
               "/var/lib/selinux"
               "/var/lib/later"
               "/run/later"
+              # as on the desktop where chrony's dispatcher script was found
+              # with the wrong type
+              "/etc/NetworkManager"
             ];
       }
     );
