@@ -1203,7 +1203,12 @@ def checks():
             f"{SSH} carol@localhost \"echo carol | sudo -S -p '' cat /etc/shadow >/dev/null\""
         )
         # ... and administers NixOS from there: build, set the system profile,
-        # switch, as `sudo nixos-rebuild switch` does (tests/lib.nix: admin-rebuild)
+        # switch, as `sudo nixos-rebuild switch` does (tests/lib.nix: admin-rebuild).
+        # alice's user manager (she does not linger) stops some seconds after
+        # her last session; a switch while it is half gone fails to reload its
+        # units, "user activation for alice failed" (as in console_login).
+        uid = machine.succeed("id -u alice").strip()
+        machine.wait_until_fails(f"systemctl is-active --quiet user@{uid}", timeout=120)
         since = audit_offset()
         rebuild = "/run/current-system/sw/bin/admin-rebuild"
         out = machine.succeed(
