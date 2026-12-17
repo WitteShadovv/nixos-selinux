@@ -280,14 +280,18 @@ Stock tools and the unmodified contexts:
   (`/var/lib/selinux`) is read and written at such a mount's source. A btrfs subvolume
   that is not a mount point has a device number of its own as well, where setfiles stops,
   and is not in mountinfo: the pass lists the subvolumes (the ioctls `btrfs subvolume
-  list` uses) and walks each at the path where it is seen; a read-only one (a snapshot)
-  cannot take labels and is left out, with a line in the log (log §59). File systems
+  list` uses) and walks each at the path where it is seen; a read-only one cannot take
+  labels, and a snapshot (one with a parent UUID) keeps the labels of what it was taken
+  of, as on Fedora: both are left out, with a line in the log (log §59). File systems
   mounted only after the initrd (a `/home` partition not needed for boot, ZFS datasets
   that `zfs-mount.service` mounts) are walked by `selinux-relabel-mounts.service` in
   the same boot, after `local-fs.target` and before `sysinit.target`, where Fedora's
-  `selinux-autorelabel` relabels all file systems: once after every full pass, kept
+  `selinux-autorelabel` relabels all file systems: once per boot (`RemainAfterExit`, so
+  that a live switch, which starts `sysinit.target` again, does not walk what has been
+  mounted by hand since), once after every full pass, kept
   track of by statvfs' fsid and path (`/var/lib/selinux/relabelled-mounts`), so that a
-  file system mounted for the first time is walked once too. The store labeller in turn
+  file system mounted for the first time is walked once too. A walk that fails is not
+  tried again; it writes `relabel-gave-up`, which root's logins warn about. The store labeller in turn
   treats a store path whose label is neither tier's type as not done, and relabels it;
 - every boot: `setfiles` over what activation re-creates before any policy exists, where
   a new file gets no label at all: `/etc`, `/var/lib/nixos`, `/bin/sh`, `/usr/bin/env`,
@@ -1236,11 +1240,25 @@ Not tested at all:
   so setfiles walks into them; read in its source, not run.)
 - **File systems mounted after the initrd** (3.4) are labelled when
   `selinux-relabel-mounts.service` runs, after `local-fs.target`. One mounted later
-  than that (`nofail`, which local-fs.target does not wait for, `x-systemd.automount`,
-  or by hand) is walked at the first boot that has it mounted by then; until then its
-  files keep the labels they have. A file system whose fsid changes (XFS and f2fs make
-  it from the device number) is walked again, once. A change of the file contexts that
-  the boot's `--since` finds below such a file system is applied there by the same unit.
+  than that (`nofail`, which local-fs.target does not wait for, or by hand) is walked at
+  the first boot that has it mounted by then; until then its files keep the labels they
+  have. One with `x-systemd.automount` is never walked (at that point only its autofs
+  mount point is there): `restorecon -R <mount point>` by hand. A file system whose fsid
+  changes is walked again, once. One made anew on the same device at the same path is
+  not, where the fsid is the device number (XFS, f2fs; ext4's comes from the UUID,
+  btrfs' from the subvolume): restored from a backup without labels, it keeps
+  `unlabeled_t` until `touch /.autorelabel` or `restorecon -R`. Non-legacy ZFS datasets
+  are covered by reasoning only, not by a test: `zfs-mount.service` is ordered before
+  `local-fs.target`. A change of the file contexts that the boot's `--since` finds below
+  such a file system is applied there by the same unit, not in a snapshot or read-only
+  subvolume.
+- **btrfs subvolumes that are not snapshots** are labelled by the path where they are
+  seen. That is what the file contexts say for that path, but a container engine's
+  btrfs storage keeps its image layers in such subvolumes (docker:
+  `/var/lib/docker/btrfs/subvolumes/*`; the first layer of an image is made empty, the
+  others are snapshots): a full pass gives the first `container_var_lib_t`, where
+  Fedora, whose setfiles stops at subvolumes, leaves the label the engine set. Not
+  tested.
 - **Image-based systems** (3.13): an erofs store built by `image.repart`, as a partition of
   its own or as the verity `/usr`, is verified enforcing in a VM across a reboot (VM tests
   `image-store`, `image-store-verity`). Not covered:

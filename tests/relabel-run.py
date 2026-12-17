@@ -9,9 +9,12 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 - immutable files whose names hold a newline or bytes that are not UTF-8 are
   labelled with the flag lifted, and the pass goes through
 - --since: a setfiles that fails makes it exit 1 and record nothing
+- a setfiles that cannot be started (an argument list too long) fails the
+  pass; relabel.py does not crash
 - --late (the running system): the file systems the initrd did not mount,
   once after each full pass, and a change of the file contexts in them that
-  the initrd's --since could not reach"""
+  the initrd's --since could not reach; one that fails is not tried again,
+  and root's logins say so (relabel-gave-up)"""
 
 import json
 import os
@@ -142,6 +145,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not has(state, "relabel-gave-up")
     print("ok   after three passes that never finished it gives up without walking")
 
+    # setfiles cannot be started (here: not there; E2BIG the same): a failed
+    # pass, counted, not a crash
+    state = os.path.join(tmp, "s6")
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", tmp + "/none"]
+        + ["--lsattr", true, "--chattr", true, "--state", state],
+        input=mountinfo,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 1 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
+    print("ok   a setfiles that cannot be started fails the pass")
+
     # immutable files with odd names: the flag lifted, labelled, set again
     state = os.path.join(tmp, "s4")
     r = run(state, "odd", odd=True)
@@ -230,5 +247,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go("--since") == []
     assert late() == [f"-q {home}/x"], late
     assert late() == []
+    # a walk that fails: once all the same, and root's logins say so until a
+    # full pass goes through
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    failing = os.path.join(tmp, "setfiles-fail")
+    with open(failing, "w") as f:
+        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 1\n")
+    os.chmod(failing, 0o755)
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", failing]
+        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        input=system,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+    assert home in read(state, "relabel-gave-up"), r.stderr
+    assert late() == []
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
     print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
 print("OK")

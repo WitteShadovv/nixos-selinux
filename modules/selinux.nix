@@ -2862,10 +2862,15 @@ in
             };
             serviceConfig = {
               Type = "oneshot";
+              # Once per boot: a live switch starts sysinit.target again, which
+              # would start an exited oneshot again and walk whatever has been
+              # mounted by hand since (a disk to repair, a backup).
+              RemainAfterExit = true;
               # a large /home takes minutes
               TimeoutStartSec = "infinity";
               StandardOutput = "journal+console";
             };
+            restartIfChanged = false;
             # (the policy is built from the units: not this generation's path)
             script = "/run/current-system/selinux/relabel --late --sysroot / < /proc/self/mountinfo";
           };
@@ -3446,7 +3451,7 @@ in
               echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: touch /.autorelabel and reboot" >&2
             fi
             if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-gave-up ]; then
-              echo "WARNING: the SELinux relabel of all file systems failed repeatedly and was given up (/var/lib/selinux/relabel-gave-up); files may lack labels: touch /.autorelabel and reboot to try again" >&2
+              echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels: touch /.autorelabel and reboot to try again" >&2
             fi
             if [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
