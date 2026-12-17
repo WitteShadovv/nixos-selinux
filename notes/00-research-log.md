@@ -2865,3 +2865,6 @@ Results (logs in `.lab/logs`):
   child_tz=CET`. The label audit over `/usr` (restorecon -R -n), the unlabelled-file
   scan, the relabel checks and the second boot passed unchanged;
 - `etc-overlay` (`zone-etc-overlay`): exit 0, the same lines.
+- `impermanence` (`zone-impermanence`, tmpfs root: tmpfiles makes the link on every
+  boot): exit 0. That test has no AT_SECURE check and audits labels only under
+  `/var/lib/selinux`; its scan for unlabelled files found none.
