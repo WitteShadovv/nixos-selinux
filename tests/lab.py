@@ -1,5 +1,6 @@
-# NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, NEW_PATH_TYPE (the type a
-# store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
+# NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, EXTRA_DISKS (images for
+# the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts),
+# NEW_PATH_TYPE (the type a store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
 # (security.selinux.nixForConfinedLogins), ALICE_SEUSER (the SELinux user alice
 # logs in as) and DESKTOP (run the desktop checks
 # instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
@@ -42,6 +43,22 @@ def prepare_disk():
         subprocess.run(
             [QEMU_IMG, "create", "-f", "qcow2", "-b", ROOT_IMAGE, "-F", "raw", disk]
             + ([size] if size else []),
+            check=True,
+        )
+    # what the VM's empty disks hold (qemu-vm.nix makes one only where none is)
+    for i, image in enumerate(EXTRA_DISKS):
+        subprocess.run(
+            [
+                QEMU_IMG,
+                "create",
+                "-f",
+                "qcow2",
+                "-b",
+                image,
+                "-F",
+                "raw",
+                os.path.join(machine.state_dir, f"empty{i}.qcow2"),
+            ],
             check=True,
         )
 
@@ -2399,6 +2416,101 @@ def impermanence_checks():
         unlabeled_scan()
 
 
+def relabel_mounts_checks():
+    """File systems made before SELinux was turned on (tests/lib.nix,
+    mkRelabelMounts): /srv, btrfs, mounted in the initrd, holds nested
+    subvolumes that are not mount points (sub, sub/deeper, machines; snap is
+    read-only); /home (ext4, alice's ~/.ssh/authorized_keys) and /data (btrfs,
+    with the nested subvolume vol) are mounted only after the initrd. The
+    one-off relabel labels all of them, once."""
+    files = (
+        "/srv/plain/file",
+        "/srv/sub/file",
+        "/srv/sub/deeper/file",
+        "/srv/machines/file",
+        "/data/dir/file",
+        "/data/vol",
+        "/data/vol/file",
+        "/home/alice",
+        "/home/alice/.ssh/authorized_keys",
+    )
+
+    def wrong():
+        out = {}
+        for f in files:
+            got = label(f)
+            want = machine.succeed(f"matchpathcon -n {f}").strip()
+            if got != want:
+                out[f] = (got or "no label", want)
+        return out
+
+    def relabel_log():
+        return machine.succeed("journalctl -b -o cat -u selinux-relabel -u selinux-relabel-mounts")
+
+    def walked(log):
+        return re.findall(r"^relabelling (/\S*)", log, re.M)
+
+    machine.copy_from_host(ALICE_KEY, "/root/alice-key")
+    machine.succeed("chmod 600 /root/alice-key")
+
+    def alice_login():
+        # sshd_t reads ~/.ssh/authorized_keys only as ssh_home_t
+        return machine.execute(f"{SSH} -i /root/alice-key alice@localhost id -Z 2>&1")
+
+    with subtest("the first boot labels nested subvolumes and what is mounted after the initrd"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        print(
+            machine.succeed(
+                "for d in /srv /data /home; do findmnt -no TARGET,FSTYPE,SOURCE $d; done;"
+                " btrfs subvolume list /srv; btrfs subvolume list /data;"
+                " stat -c '%n dev=%d' /srv /srv/sub /srv/sub/deeper /srv/machines /data /data/vol"
+            )
+        )
+        log = relabel_log()
+        print(log)
+        print("relabel-failures:", machine.execute("cat /var/lib/selinux/relabel-failures")[1])
+        bad = wrong()
+        status, out = alice_login()
+        print(f"labels not as the file contexts say: {bad}; alice's key login: {status} {out}")
+        assert not bad, bad
+        assert status == 0, out
+        assert "relabelling all file systems" in log, log
+        machine.succeed("test -e /var/lib/selinux/.relabelled")
+        # a read-only subvolume cannot take labels: left out, and said so
+        assert "/srv/snap: a read-only subvolume" in log, log
+        machine.fail("test -e /var/lib/selinux/relabel-failures")
+        late = machine.succeed("journalctl -b -o cat -u selinux-relabel-mounts")
+        assert sorted(walked(late)) == ["/data", "/data/vol", "/home"], late
+
+    with subtest("the next boot relabels none of it again"):
+        machine.shutdown()
+        boot()
+        log = relabel_log()
+        assert "relabelling all file systems" not in log and not walked(log), log
+        assert not wrong(), wrong()
+        assert alice_login()[0] == 0
+
+    with subtest("a full pass asked for (/.autorelabel) relabels them again"):
+        machine.succeed(
+            "chcon -t tmp_t /home/alice/.ssh/authorized_keys /data/vol/file /srv/sub/file"
+        )
+        machine.succeed("touch /.autorelabel")
+        machine.shutdown()
+        boot()
+        log = relabel_log()
+        print(log)
+        assert "relabelling all file systems" in log, log
+        assert not wrong(), wrong()
+        assert alice_login()[0] == 0
+
+    with subtest("nothing outside the store is without a label; no denials"):
+        machine.succeed("btrfs subvolume delete /srv/snap")
+        unlabeled_scan()
+        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+
+
 def etc_image(system):
     """The /etc image a system generation mounts (its bootspec)."""
     spec = machine.succeed(f"cat {system}/boot.json")
@@ -3290,6 +3402,7 @@ SUITES = {
     "plasma": desktop_checks,
     "xfce": desktop_checks,
     "impermanence": impermanence_checks,
+    "relabel-mounts": relabel_mounts_checks,
     "etc-overlay": etc_overlay_checks,
     "etc-overlay-immutable": etc_overlay_immutable_checks,
     "nixos-init": nixos_init_checks,
