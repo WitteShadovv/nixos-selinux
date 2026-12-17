@@ -12,7 +12,9 @@
 #
 # Needs the repository setting "Allow GitHub Actions to create and approve
 # pull requests". A pull request opened with the workflow's token starts no
-# workflows itself; the test job here is its CI.
+# workflows itself, so the pull-request job starts CI on the branch
+# (workflow_dispatch, which that token may): its checks, ci-result among them
+# (the one branch rules require), are then the pull request's own.
 #
 # Release tags, not the rawhide branch: a tag is a version Fedora built and
 # shipped (to rawhide), after its own checks; a branch head is any commit. A tag
@@ -109,24 +111,14 @@ jobs:
             echo "summary=$summary"
           } >> "$GITHUB_OUTPUT"
 
-  test:
+  pull-request:
     needs: propose
     if: needs.propose.outputs.sha != ''
-    # the commit this run itself proposed, in this repository
-    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] actionlint lacks $/
-    with:
-      ref: ${{ needs.propose.outputs.sha }}
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
-  pull-request:
-    needs: [propose, test]
-    # also when CI failed: the pull request says so
-    if: always() && needs.propose.outputs.sha != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: write # open or update the pull request
+      actions: write # start CI on the branch
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -139,7 +131,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.propose.outputs.sha }}
           SUMMARY: ${{ needs.propose.outputs.summary }}
-          RESULT: ${{ needs.test.result }}
         run: |
           set -euo pipefail
           # the policy package of a commit (from the binary cache, mostly)
@@ -183,15 +174,11 @@ jobs:
           { cat "$RUNNER_TEMP/rules"; echo; cat "$RUNNER_TEMP/sediff"; } > "$RUNNER_TEMP/diff"
           budget=$((60000 - $(wc -c < "$RUNNER_TEMP/machines") - $(wc -c < "$RUNNER_TEMP/stats")))
           [ "$budget" -gt 0 ] || budget=0
-          if [ "$RESULT" = success ]; then
-            verdict="All of CI passed on this commit."
-          else
-            verdict="**CI did not pass on this commit** (test job: $RESULT); see the run below."
-          fi
           {
             echo "The weekly policy update ($SHA): $SUMMARY."
             echo
-            echo "$verdict Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "All of CI (ci.yml) runs on this commit, started by the update:"
+            echo "its checks below, ci-result the one that sums them up."
             echo
             echo "Review the rules below before merging: CI shows that the tested"
             echo "services still work, not that nothing new is allowed."
@@ -223,3 +210,6 @@ jobs:
             gh pr create --base main --head policy-update --title "$title" \
               --body-file "$RUNNER_TEMP/body"
           fi
+          # CI on the branch, whose head is $SHA: its checks are the pull
+          # request's (a newer push replaces a run in progress)
+          gh workflow run ci.yml --ref policy-update
