@@ -350,7 +350,12 @@ new manifest; set the mode. `setfiles` does not cross mount points, so each writ
 system mounted below `/etc` is named as a walk of its own: impermanence persisting
 `/etc/NetworkManager`, where activation copies NetworkManager's dispatcher scripts. The
 initrd does not see such a directory (impermanence mounts it later), so a script copied
-there keeps the label this walk gives it across boots (log §60). Rolling back is the
+there keeps the label this walk gives it across boots (log §60). Each such file system
+is walked whole at every switch, a persisted `/etc/nixos` checkout too (one measured has
+about 250 files with `.git`; the first boot labels 216,000 files in 21 s, log §29), and
+gets the types of the paths below `/etc`: a directory bind mounted at `/etc/foo` that is
+also used elsewhere under another type is set to `/etc/foo`'s type, as the one-off
+relabel already does for persisted directories. Rolling back is the
 same with the old generation. Without `/run/current-system/selinux/policy/booleans` (a
 generation from before this module) all booleans are set.
 

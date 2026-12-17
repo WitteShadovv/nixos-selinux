@@ -2286,23 +2286,33 @@ def impermanence_checks():
         assert label("/var/lib/later/data") == "system_u:object_r:var_lib_t:s0"
         true_bin = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
         assert label(true_bin) == installed, label(true_bin)
+        # the persisted dispatcher.d, as on the desktop
+        d = "/etc/NetworkManager/dispatcher.d"
+        script_dir = "system_u:object_r:NetworkManager_dispatcher_script_t:s0"
+        assert label(d) == wanted(d) == script_dir, (label(d), wanted(d))
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
 
-    # /etc/NetworkManager is persisted (tests/lib.nix), as on the desktop
+    # /etc/NetworkManager is persisted (tests/lib.nix) with a dispatcher.d the
+    # first boot labelled NetworkManager_dispatcher_script_t, as on the desktop
     # where this was found. A switch copies NetworkManager's dispatcher
     # scripts into it, and setfiles does not cross mount points: chrony's kept
     # its directory's type, also across boots (the initrd does not see the
     # persisted directory), and ran in NetworkManager_dispatcher_custom_t,
     # which chronyd may not answer, so chronyc retried for a minute and the
     # dispatcher waited (modules/selinux.nix: etcMounts).
-    hook = "/etc/NetworkManager/dispatcher.d/03userscript0001"
     hook_type = "system_u:object_r:NetworkManager_dispatcher_chronyc_script_t:s0"
 
     def chrony_hook_runs():
         """A network change runs chrony's hook; chronyc runs in chronyc_t (the
         hook's domain, NetworkManager_dispatcher_chronyc_t, enters it), gets
         its answer and is done at once, nothing denied."""
-        assert label(hook) == hook_type == wanted(hook), (label(hook), wanted(hook))
+        # NixOS names dispatcher scripts by their place in the list
+        # (03userscriptNNNN): chrony's is the one that runs chronyc
+        hook = machine.succeed(
+            "grep -l chronyc /etc/NetworkManager/dispatcher.d/03userscript*"
+        ).strip()
+        assert "\n" not in hook, hook
+        hook_label = label(hook)
         chronyc = machine.succeed(f"grep -o '/nix/store/[^ ]*/bin/chronyc' {hook}").strip()
         machine.succeed("systemctl is-active chronyd")
         machine.succeed(f"auditctl -w {chronyc} -p x -k chrony-hook")
@@ -2313,15 +2323,18 @@ def impermanence_checks():
             f"tail -c +{since + 1} /var/log/audit/audit.log | grep 'key=\"chrony-hook\"'",
             timeout=120,
         )
-        machine.wait_until_fails("pgrep -x chronyc", timeout=120)
-        print(f"chronyc done {time.monotonic() - start:.1f} s after the network came back")
+        machine.wait_until_fails("pgrep -x chronyc", timeout=300)
+        took = time.monotonic() - start
         machine.succeed(f"auditctl -W {chronyc} -p x -k chrony-hook")
+        print(f"{hook}: {hook_label}; chronyc done {took:.1f} s after the network came back")
         print(runs)
-        assert all(":chronyc_t:" in line for line in runs.strip().split("\n")), runs
+        # the reported failure first: chronyd's answers denied, chronyc
+        # retrying until it gives up (a minute)
         found = denials(since=since, **KNOWN)
         assert not found, explain(found)
-        # not retried until chronyc gives up (a minute)
-        assert time.monotonic() - start < 30, time.monotonic() - start
+        assert took < 30, took
+        assert all(":chronyc_t:" in line for line in runs.strip().split("\n")), runs
+        assert hook_label == hook_type == wanted(hook), (hook_label, wanted(hook))
 
     with subtest("a switch labels what activation writes below a mount in /etc"):
         assert (

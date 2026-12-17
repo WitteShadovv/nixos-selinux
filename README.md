@@ -200,7 +200,9 @@ them in `fileSystems` and `systemd.mounts`, keeps its record in the persisted di
 persisted directory at the path where it is used (`/var/lib/NetworkManager`, not
 `/persistent/var/lib/NetworkManager`). What a switch writes into a persisted directory
 below `/etc` (NetworkManager's dispatcher scripts in `/etc/NetworkManager`) is labelled
-after activation, as the rest of `/etc` is.
+after activation, as the rest of `/etc` is. On a machine that already has such a file
+with the wrong label, only a `switch` or `test` corrects it, not a `boot` and reboot: run
+`nixos-rebuild test` (or `nh os test`) once.
 
 NixOS' `/etc` overlay (`system.etc.overlay.enable`, mutable or immutable) and nixos-init
 (`system.nixos-init.enable`) work too (VM tests `etc-overlay`, `etc-overlay-immutable`,

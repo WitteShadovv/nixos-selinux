@@ -21,7 +21,7 @@ rec {
       # image is the persistent volume, and these the sources of its bind
       # mounts (a file of a service's, unlabelled like all of the image)
       populateImageCommands = ''
-        mkdir -p ./files/persist/var/lib/bound ./files/var/log ./files/var/lib/selinux ./files/etc/NetworkManager \
+        mkdir -p ./files/persist/var/lib/bound ./files/var/log ./files/var/lib/selinux ./files/etc/NetworkManager/dispatcher.d \
           ./files/var/lib/later ./files/run/later
         echo data > ./files/var/lib/later/data
         echo data > ./files/run/later/data
