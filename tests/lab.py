@@ -399,8 +399,17 @@ def explain(lines):
 # namespaces as bubblewrap does (a user, mount and network namespace, a
 # tmpfs and a bind mount in it, port 80 bound there). Each probe prints ok or
 # the errno it got.
+# System call numbers the probes need, per architecture: below 424 they differ
+# (x86_64 has a table of its own, aarch64 the generic one). The check
+# syscall-numbers compares them with both kernels' headers (log §61).
+SYSCALL_NUMBERS = {
+    "x86_64": {"userfaultfd": 323, "keyctl": 250, "add_key": 248},
+    "aarch64": {"userfaultfd": 282, "keyctl": 219, "add_key": 217},
+}
 BUILD_PROBES = r"""
 import ctypes, errno, os, socket, subprocess
+
+NR = @SYSCALL_NUMBERS@[os.uname().machine]
 
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
@@ -428,12 +437,17 @@ os.chmod(prog, 0o755)
 ran = subprocess.run([prog], capture_output=True).stdout
 r.append("builddir:" + ("ok" if ran == b"ran\n" else repr(ran)))
 r.append("io_uring:" + fd_probe(425, 4, ctypes.create_string_buffer(120)))
-r.append("userfaultfd:" + fd_probe(323, os.O_CLOEXEC | 1))
+r.append("userfaultfd:" + fd_probe(NR["userfaultfd"], os.O_CLOEXEC | 1))
 # a session keyring of its own (keyctl JOIN_SESSION_KEYRING), a key in it
-key = libc.syscall(ctypes.c_long(250), ctypes.c_long(1), None)
+key = libc.syscall(ctypes.c_long(NR["keyctl"]), ctypes.c_long(1), None)
 if key >= 0:
     key = libc.syscall(
-        ctypes.c_long(248), b"user", b"probe", b"value", ctypes.c_long(5), ctypes.c_long(-3)
+        ctypes.c_long(NR["add_key"]),
+        b"user",
+        b"probe",
+        b"value",
+        ctypes.c_long(5),
+        ctypes.c_long(-3),
     )
 r.append("key:" + ("ok" if key >= 0 else err()))
 
@@ -484,7 +498,7 @@ with open(os.path.join(work, "nested")) as f:
     r.append(f.read())
 with open(os.environ["out"], "w") as f:
     f.write(" ".join(r) + "\n")
-"""
+""".replace("@SYSCALL_NUMBERS@", repr(SYSCALL_NUMBERS))
 BUILD_PROBES_EXPECTED = (
     "builddir:ok io_uring:ok userfaultfd:ok key:ok mount:ok bind:ok port80:ok proc:ok"
 )
@@ -3285,12 +3299,15 @@ def container_checks():
         # virsh as an administrator runs it: from root's login (unconfined_t),
         # not from the test's shell (initrc_t), from which it enters virsh_t
         root = root_login()
+        # the guest's architecture is the host's (qemu's machine for it differs)
+        arch = machine.succeed("uname -m").strip()
+        qemu_machine = {"x86_64": "pc", "aarch64": "virt"}[arch]
         machine.succeed(
             "cat > /tmp/probe.xml <<'EOF'\n"
             "<domain type='qemu'>\n"
             "  <name>probe</name>\n"
             "  <memory unit='MiB'>32</memory>\n"
-            "  <os><type arch='x86_64' machine='pc'>hvm</type></os>\n"
+            f"  <os><type arch='{arch}' machine='{qemu_machine}'>hvm</type></os>\n"
             "  <devices><graphics type='vnc' autoport='yes' listen='127.0.0.1'/></devices>\n"
             "</domain>\n"
             "EOF"
