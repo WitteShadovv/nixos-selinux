@@ -762,6 +762,10 @@ rec {
           # of the store's trust relabels the store at the next boot).
           (lib.mkIf (config.security.selinux.store.trust == "system") {
             onetier.configuration.security.selinux.store.trust = lib.mkForce "everything";
+            # the same system without SELinux: how the module is turned off,
+            # and what a generation from before it looks like (tests/lab.py:
+            # the pre-switch)
+            nosel.configuration.security.selinux.enable = lib.mkForce false;
           })
           {
             # A second generation in the same image, to test switch and rollback:

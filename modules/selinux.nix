@@ -1254,16 +1254,32 @@ let
   # on itself). The running policy is still loaded: a label whose type only
   # the new policy defines is deferred (tools/apply-labels.py), and applied by
   # the new system's activation after it loads that policy, or at its boot.
+  # Labels are only added (--add-only): with `boot`, dry-activate or a switch
+  # that fails before its activation, the running system goes on running from
+  # its own; the activation, or the next boot, resets what is stale.
   preSwitch = pkgs.writeShellScript "selinux-pre-switch" ''
     unit=nixos-rebuild-switch-to-configuration.service
     exec_start=$(${config.systemd.package}/bin/systemctl show -P ExecStart "$unit")
     [[ $exec_start =~ path=([^\ \;]+) ]] || exit 0
+    # not a system's switch-to-configuration: nothing to do
+    [[ ''${BASH_REMATCH[1]} == */bin/switch-to-configuration ]] || exit 0
     toplevel=$(${pkgs.coreutils}/bin/readlink -f "''${BASH_REMATCH[1]%/bin/switch-to-configuration}")
-    # not a system with this module: nothing to do (and nothing to trust)
-    [ -e "$toplevel/selinux/labels/manifest.tsv" ] || exit 0
+    [[ $toplevel == ${builtins.storeDir}/* ]] || exit 0
+    labels=$toplevel/selinux/labels
+    if [ ! -e "$labels/manifest.tsv" ]; then
+      # A system without this module (it is turned off, or a generation from
+      # before it): no labels of its own, but with two tiers PID 1 would not
+      # execute its switch-to-configuration either. Its closure is trusted as
+      # that of a system with the module is: who may start this unit may
+      # activate the system.
+      labels=$(${pkgs.coreutils}/bin/mktemp -d)
+      trap '${pkgs.coreutils}/bin/rm -rf "$labels"' EXIT
+      : > "$labels/manifest.tsv"
+      ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths" || exit
+    fi
     echo "SELinux: labelling $toplevel before switching to it"
-    SELINUX_LABELS=$toplevel/selinux/labels exec ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-      '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec /run/current-system/selinux/apply-labels "$0" --deep' "$toplevel"
+    SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
+      '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel"
   '';
 
   # Directories NixOS activation creates for users.
@@ -2836,6 +2852,11 @@ in
           systemd.services.nixos-rebuild-switch-to-configuration = lib.mkIf (twoTier && labelStore) {
             overrideStrategy = "asDropin";
             serviceConfig.ExecStartPre = [ "+${preSwitch}" ];
+            # The pre-switch counts against the start timeout (90 s by default;
+            # nixos-rebuild and nh set none), and on a large update or a slow
+            # disk it takes longer, and so may its wait for another labeller.
+            # Killed, it would stop the switch before it starts.
+            serviceConfig.TimeoutStartSec = "infinity";
           };
 
         }
