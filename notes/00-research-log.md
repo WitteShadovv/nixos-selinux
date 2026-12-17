@@ -3419,3 +3419,129 @@ and an `extra-allowed-users` line with tabs and a comment in `nix.extraOptions`)
 that must not (a commented-out `allowed-users = *` and a `trusted-users` line without a
 confined login). On the old module each of the four evaluated without an assertion
 (tried one at a time), so the check failed; with the fix the check evaluates.
+
+## 59. The one-off relabel: btrfs subvolumes and file systems mounted after the initrd (2026-12-17)
+
+An adversarial testing round found two kinds of trees that the one-off relabel
+(`tools/relabel.py`) never labelled, while the pass was recorded as done
+(`.relabelled`, no `relabel-failures`, no warning):
+
+- **btrfs subvolumes that are not mount points.** setfiles emulates FTS_XDEV
+  (libselinux 3.11, `selinux_restorecon.c`: it skips a directory whose `st_dev` differs
+  from the walk's root; setfiles always sets `SELINUX_RESTORECON_XDEV`). On btrfs every
+  subvolume has a device number of its own (`stat`: `/srv` 35, `/srv/sub` 38), while
+  mountinfo shows one for the file system (0:33) and only the subvolumes that are
+  mounted. The plan comes from mountinfo, so a nested subvolume (an installer's `/home`,
+  snapper's `/.snapshots`, machined's `/var/lib/machines`, docker's btrfs driver) was
+  not walked by anything. The tester saw it in a VM: three files in nested subvolumes
+  `unlabeled_t`, the plain directory beside them `var_t`.
+- **File systems mounted only after the initrd.** The pass runs in the initrd and walks
+  what is mounted there: `/`, and what NixOS needs for boot. A `/home` partition that is
+  not `neededForBoot`, or ZFS datasets that `zfs-mount.service` mounts, were only an
+  empty mount point there. Fedora does not have this problem: its
+  `selinux-autorelabel.service` runs `fixfiles onboot` in stage 2 (after
+  `local-fs.target`, before `sysinit.target`), and `fixfiles restore` without arguments
+  walks every mounted file system that has `seclabel`.
+
+**bcachefs** was checked in its source (`fs/bcachefs/fs.c`, Linux 6.12 and 6.16):
+`bch2_getattr` sets `stat->dev = inode->v.i_sb->s_dev` for every subvolume (it reports
+the subvolume with `STATX_SUBVOL` instead), so setfiles walks into them. Not run.
+
+**The fix**, general and without policy rules:
+
+- `relabel.py` lists the subvolumes of each btrfs file system mounted
+  (`BTRFS_IOC_TREE_SEARCH` over the tree of tree roots for `ROOT_REF` and `ROOT_ITEM`
+  items, `BTRFS_IOC_INO_LOOKUP` for the directory each is in: what `btrfs subvolume
+  list` does, with `fcntl.ioctl`; needs `CAP_SYS_ADMIN`, which the initrd and the units
+  have). A subvolume that is not mounted itself becomes a mount of its own, at the path
+  where it is seen (through the mount that shows the deepest directory above it; not
+  one that another mount hides), and so a walk of its own: the walk around it stops at
+  it by itself (setfiles' XDEV; it is no exclude and is not detached), `--since` roots
+  in it are walked in it, and one below a bind mount made later is made for its run
+  like the bind mount. Left out, each with a line in the log: a read-only one, which
+  cannot take labels (instead of a `relabel-failures` entry per file), and a snapshot
+  (a non-zero `parent_uuid` in its `ROOT_ITEM`), which keeps the labels of what it was
+  taken of, as on Fedora; `--since` roots in them are not walked.
+- The initrd's full pass records what it walked in `/var/lib/selinux/relabelled-mounts`:
+  for every labelled mount, made later ones included, statvfs' `f_fsid` (from the
+  file system's UUID on ext4, btrfs per subvolume, ZFS; from the device number on XFS
+  and f2fs) and the path. `selinux-relabel-mounts.service` (stage 2, after
+  `local-fs.target`, before `sysinit.target`, `TimeoutStartSec=infinity`, as Fedora's
+  unit sits; `RemainAfterExit`, as a live switch starts `sysinit.target` again) runs
+  `relabel.py --late`: every labelled mount but `/` that is not in the
+  record is walked as a full pass walks it (with its subvolumes), and added; if the walk
+  fails it is not tried again, and `relabel-gave-up` makes root's logins warn. A full
+  pass resets the record, so `/.autorelabel` or a boot without SELinux reaches these
+  file systems again; a file system mounted for the first time is walked once. On a
+  system from before this change the initrd's `--since` creates the record from what it
+  has mounted, so the next boot walks a late `/home` once (with `-F`, as a full pass).
+  The unit refers to `/run/current-system/selinux/relabel`: naming the script's store
+  path made the policy depend on itself (the policy reads `systemd.services` to find
+  units run by login users).
+- The initrd's `--since` also leaves the roots it found in `relabel-late-roots`, with
+  what it had mounted; `--late` walks them in the mounts the initrd did not have (a
+  change of the file contexts below a late `/srv/www`, after `nixos-rebuild boot`).
+
+**Review.** A review of the first version found four defects, fixed in the same branch:
+the unit ran again at every live switch (a oneshot without `RemainAfterExit` wanted by
+`sysinit.target`, which `switch-to-configuration` starts again; `selinux-record-boot`
+shows it in the journal of earlier runs) and walked with `-F` whatever had been mounted
+by hand since boot; writable snapshots were relabelled by the path where they are seen
+(a snapshot of `/` would lose its labels); subvolume walks were also `-e` excludes of
+the walk around them, so thousands of subvolumes a user makes in their home made the
+argument list too long, and the `OSError` crashed `relabel.py` (now no such excludes,
+and an `OSError` is a failed walk); a failed `--late` walk left only a journal line.
+
+Left open (02-design §8): a file system mounted after the unit has run (`nofail`, which
+`local-fs.target` does not wait for, by hand) is walked at the first boot that has it
+mounted by then; one with `x-systemd.automount` never (only its autofs mount point is
+there when the unit runs). Ordering the unit after such mounts would make every boot
+wait for a missing `nofail` device's timeout. A file system made anew at the same
+device and path where the fsid is the device number (XFS, f2fs) counts as walked.
+docker's first btrfs layer of an image (a subvolume made empty) is labelled
+`container_var_lib_t` by a full pass. Non-legacy ZFS is covered by reasoning
+(`zfs-mount.service` is before `local-fs.target`), not by a test. A nested subvolume
+that is also mounted only after the initrd is walked twice on the first boot (harmless).
+
+**Tests.** Unit tests (`just test-applier`): `relabel-plan.py` plans subvolumes (nested,
+hidden by another mount, mounted itself, read-only, in the store, below a later bind
+mount) and `--since` roots in them; `relabel-run.py` runs `--late` with a fake setfiles:
+nothing before a full pass, the late mount once, again after a full pass, once on an
+installation from before the record, a changed spec below it without `-F`, and a failed
+walk (once, `relabel-gave-up`, cleared by a full pass). Both fail on the old code only
+on the interface (`plan()` has no `subvols`, `--late` is unknown). The review's
+additions, on the first version: `relabel-plan.py` fails (subvolumes as excludes;
+5000 subvolumes, snapshots, `--since` roots in them), and `relabel-run.py` fails twice
+(a setfiles that cannot be started crashes it with a traceback; a failed `--late`
+writes no `relabel-gave-up`). VM test `relabel-mounts` (`tests/lib.nix` `mkRelabelMounts`, `tests/lab.py`
+`relabel_mounts_checks`): three disk images made at build time, before SELinux: `/srv`
+btrfs, mounted in the initrd, with subvolumes `sub`, `sub/deeper`, `machines` and the
+read-only `snap`; `/home` ext4 and `/data` btrfs (subvolume `vol`), mounted after the
+initrd; alice logs in over ssh with the key in her `~/.ssh/authorized_keys`. It checks
+the labels against `matchpathcon` and the key login after the first boot, that the next
+boot walks nothing, that `/.autorelabel` relabels everything again (labels changed
+with `chcon` before) but not a writable snapshot made before (its file keeps `tmp_t`,
+the log says `a snapshot, left out`), that a live switch (`switch-to-configuration
+test`) does not start the unit again (same `InvocationID`) and leaves a file `tmp_t` on
+an ext4 loop-mounted at `/srv/hand` by hand, then the unlabelled scan and denials.
+
+**Results** (this machine, TCG). `relabel-mounts` on the old code (the test on the base
+`development-batch`, without the fix): the first subtest fails with `/srv/sub/file`,
+`/srv/sub/deeper/file`, `/srv/machines/file`, `/data/vol`, `/data/vol/file`,
+`/data/dir/file`, `/home/alice` and `/home/alice/.ssh/authorized_keys` `unlabeled_t`,
+and alice's key login refused (ssh exit 255). With the fix it passes (322 s): the
+initrd's pass logs `/srv/snap: a read-only subvolume, left out`, the second boot walks
+nothing, `/.autorelabel` relabels all of it again.
+
+After the review, with the test extended (logs in `.lab/logs`): the old code of the
+first version (`ca45b22`'s `relabel.py` and module, the extended test with the switch
+subtest reduced to a printout, `fix-relabel-r4-old`) shows the unit run again at the
+switch (`InvocationID` changed) and the hand-mounted file relabelled to `var_t`, then
+fails: the full pass walks `/srv/machines-snap` (no "a snapshot, left out"). The fix
+passes `relabel-mounts` on nixos-unstable (368 s, `fix-relabel-r4-new`) and on
+nixos-26.11 (349 s, `fix-relabel-r4-new-2611`), and `enforcing` (3933 s),
+`first-switch`, `impermanence`, `etc-overlay` and `image-store` pass
+(`fix-relabel-r4-*`, each snapshot the same as the commit in the files that matter);
+`just test-applier` and `just lint` pass. NixOS tests leave `switch-to-configuration`
+out of a system without specialisations: `mkRelabelMounts` sets
+`system.switch.enable`.
