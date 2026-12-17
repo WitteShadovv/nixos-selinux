@@ -3071,7 +3071,7 @@ sandbox's chroot `/nix/store/<drv>.chroot`) and in the build directory
 devices, `/proc`, `/sys`, sysctls, cgroups (read), tmpfs (`/dev/shm`, with `map`:
 Python's semaphores), ptys; connect to any port, bind unreserved ones, DNS, passwd;
 anything to its own processes, sockets, IPC and user namespace. 58 lines in `nixos.te`,
-7 constraints in `nixos_builds.cil`, one file context. Two of Fedora's types are named:
+11 constraints in `nixos_builds.cil` (7 `relabelto`, `setfscreate`, `transition`, `nnp_transition`, `execute_no_trans`; the last two new, `transition` changed), one file context. Two of Fedora's types are named:
 `abrt_helper_exec_t` and `container_runtime_exec_t` already have a transition from
 `nix_daemon_t` (from `unconfined_domain`), and a second `type_transition` for the same
 pair does not link (tried: `Conflicting type rules ... existing=abrt_helper_t`).
@@ -3119,3 +3119,71 @@ not. Read in the sources, not run. `nixBuildDomain` therefore defaults to on onl
 (`nixc-impermanence`) pass. An earlier `enforcing` run did not boot within the driver's
 300 s (machine under load; `nixc-enforcing`), and `nixc-trust` failed on a quoting
 mistake in the new subtest, since fixed.
+
+## 50. `nix_build_t` after review: only the daemon in `nix_daemon_t`, what builds need (2026-12-17)
+
+An adversarial review of §49 found these, all fixed:
+
+**`nix` run by other services became a build.** `init_daemon_domain(nix_daemon_t,
+nix_daemon_exec_t)` gives `type_transition initrc_domain nix_daemon_exec_t:process
+nix_daemon_t`, and `nix_daemon_exec_t` is `nix` itself (the multi-call program). A unit's
+script (`initrc_t`) or a program PID 1 starts that runs `nix` as root
+(`nixos-upgrade.service` through `nixos-rebuild`, `nix-gc`'s script) ran it in
+`nix_daemon_t`, and with `nixBuildDomain` everything that client executed either entered
+`nix_build_t` or was refused by the `execute_no_trans` constraint: `git` for `fetchGit`
+and `git+https` flake inputs, programs of `nix run`/`nix shell`, `builtins.exec`. Now the
+policy declares what `init_daemon_domain()` does without its transition (`daemon` and
+`direct_init_entry` attributes, `domain_type`, `domain_entry_file`), the daemon's unit
+sets `SELinuxContext=system_u:system_r:nix_daemon_t:s0`, and PID 1 executing `nix` enters
+`unconfined_service_t` (`type_transition init_t nix_daemon_exec_t:process
+unconfined_service_t`, `domain_entry_file(unconfined_service_t, nix_daemon_exec_t)`), as
+it does for any `bin_t` program. Without `direct_init_entry` the domain check reported
+`init_t may not execute nix_daemon_exec_t` for `nix-daemon` and `nix-optimise`. Test:
+`builtins.exec` of a program printing its parent's domain and its own, from a unit's
+script: `initrc_t initrc_t`; from `systemd-run`: `unconfined_service_t
+unconfined_service_t`.
+
+**`build-dir`.** The file context named `/nix/var/nix/builds` only; a `build-dir` set
+elsewhere got the type of its parent and every build failed. The file context now
+follows `nix.settings.build-dir`, and tmpfiles creates (`d`) and relabels (`z`) one that
+is not the default (`policy-options` and `assertions` check both).
+
+**Hooks outside the store** (`post-build-hook = /etc/nix/upload.sh`, the manual's
+example) run in `nix_build_t` or not at all; the module now warns about each one in
+`nix.settings` (`assertions` checks the warning and its absence for a store path and
+with `nixBuildDomain = false`).
+
+**What real builds need.** Measured with `nix_build_t` permissive (`permissiveDomains`)
+in the `enforcing` test, a builder probing, with the sandbox and without: a program run
+from the build directory, `io_uring_setup`, `userfaultfd` (user mode), a key in the
+session keyring, and in a user, mount, network and PID namespace of its own a `tmpfs`,
+a bind mount, port 80, `/proc`. Denied: `anon_inode create` for `io_uring_t` and
+`userfaultfd_t`; `key write` on the session keyring, which is `init_t`'s (systemd makes
+it for the daemon's unit and Nix keeps it), and on its own; `filesystem mount` on
+`tmpfs_t`; `dir mounton` on the build directory's type; `name_bind` on `http_port_t`.
+Granted with Fedora's interfaces: `kernel_io_uring_use(_inherited)`,
+`kernel_userfaultfd_use(_inherited)`, `fs_mount_tmpfs`, `fs_unmount_tmpfs`,
+`fs_mounton_tmpfs`, `kernel_mount_proc`, `kernel_unmount_proc`,
+`corenet_{tcp,udp}_bind_all_ports` (instead of the unreserved ones: a port below 1024
+needs a capability the build has only in a network namespace of its own), and
+`self:key`, `<new path type>:dir mounton`. The key shared with the daemon stays refused;
+the probe joins a session keyring of its own first (`keyctl JOIN_SESSION_KEYRING`), as
+a test suite that uses keys should. With these rules the second permissive run logged
+nothing for `nix_build_t` but the forged-label build's denials. A C program built with
+`make` and `gcc` (the compiler from the system closure, `/etc/selinux-lab-cc`) in the
+build directory, both ways, needed nothing new. Not tried: real nixpkgs packages, NixOS
+VM tests as builds, binfmt-emulated builds, `uid-range`, remote builds, `sandbox-paths`,
+nixos-26.11.
+
+**Documentation.** Trusted users can set `allow-new-privileges` and hooks per client, so
+their builds are not confined (they are root-equivalent); with one tier a root hook in
+`nix_build_t` can rewrite the store (design §6). The constraint count in §49 was wrong:
+`nixos_builds.cil` has 11 statements with `nixBuildDomain`. Policy now: 13 lines for the
+daemon, 67 for the builds (`gen_require` not counted).
+
+**Runs**: measurement `nixc2-measure` (scratch copy with `nix_build_t` permissive; the
+log holds the last of three runs); `enforcing` (`nixc2-enforcing`),
+`enforcing-trust-everything` (`nixc2-trust`), `first-switch` (`nixc2-first-switch`),
+`impermanence` (`nixc2-impermanence`) pass, on the commit with these changes. The
+non-VM checks (`assertions`, `policy-options`, `domain-check`, `neverallow`,
+`minimal-system`, `domain-templates`, `collisions`, `perlless`) pass.

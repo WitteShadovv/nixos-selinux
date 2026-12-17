@@ -497,8 +497,8 @@ path, and write them as ordinary xattrs from the initrd before the policy is loa
 
 A prototype doing this boots NixOS 26.11 in **enforcing** mode with **Fedora's targeted
 policy unmodified**; daemons run in the domains Fedora gives them; the NixOS-specific
-policy for the base system is 12 rule statements, 8 lines giving the Nix daemon a domain of
-its own, 58 confining its builds (`nix_build_t`, `nix_hook_t`), and 16 file-context lines.
+policy for the base system is 12 rule statements, 13 lines giving the Nix daemon a domain of
+its own, 67 confining its builds (`nix_build_t`, `nix_hook_t`), and 16 file-context lines.
 
 Verified in NixOS VM tests, on GNOME, Plasma and Xfce, with podman, and on cloud VMs (Hetzner,
 x86_64 and aarch64) with six different file system layouts; not yet on bare metal or by
