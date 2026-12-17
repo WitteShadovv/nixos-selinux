@@ -874,8 +874,9 @@ constraints.
   hooks in the store runs in `nix_build_t`. That includes `ssh`, which the daemon runs
   itself for `ssh://` and `ssh-ng://` substituters; `nix_build_t` may not read the keys,
   so such substituters do not work. Remote builds should: the build hook runs `ssh`, in
-  `nix_hook_t` (not tested). A hook outside the store (`/etc/nix/hook`, `etc_t`) does not
-  run at all (no transition, and the daemon may execute nothing without one).
+  `nix_hook_t` (not tested). A hook given as another path runs in `nix_build_t` (a program
+  reached through `/run/current-system`) or not at all (`/etc/nix/hook`, `etc_t`: no
+  transition, and the daemon may execute nothing without one).
 - **`sandbox-paths`** that are not store paths (a `ccache` directory, `/run/...`) and
   `recursive-nix` (a daemon socket in the build directory) are refused; such set-ups need
   a rule of their own or `nixBuildDomain = false`. Without the sandbox a build may not
