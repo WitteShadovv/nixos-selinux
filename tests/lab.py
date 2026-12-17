@@ -1348,11 +1348,11 @@ def checks():
         try:
             for f in secrets.split():
                 machine.succeed(f"setpriv --reuid=nixbld1 --regid=nixbld --clear-groups cat {f}")
-            out = build(f"--argstr mode files --argstr paths '{secrets}'")
+            out = build(f'--argstr mode files --argstr paths "{secrets}"')
             assert result(out) == " ".join(f"{f}: ENOENT" for f in secrets.split()), out
             out = build(
                 "--option sandbox false --argstr tag -nosandbox"
-                f" --argstr mode files --argstr paths '{secrets}'",
+                f' --argstr mode files --argstr paths "{secrets}"',
                 user="root",
             )
             assert result(out) == " ".join(f"{f}: EACCES" for f in secrets.split()), out
