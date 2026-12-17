@@ -3295,3 +3295,52 @@ after the network came back; the script `NetworkManager_dispatcher_script_t`);
 the reboot, all 8 runs in `chronyc_t`). A machine that already has the wrong copy keeps
 it until a `switch` or `test` with SELinux live: `boot` and a reboot do not touch the
 persisted directory.
+
+## 57. The live-switch snippet after an adversarial review: run-time mode, nixos-enter (2026-12-17)
+
+Two findings of the adversarial round on the activation snippet's live branch
+(`activationScripts.selinux` in `modules/selinux.nix`), both reproduced in a VM.
+
+**A switch forced the mode back.** [verified] Every live switch whose policy loaded wrote
+the generation's mode to `/sys/fs/selinux/enforce`. After `setenforce 0`, or a boot with
+`enforcing=0` (the recovery README describes), `switch-to-configuration test` to the same
+enforcing generation put the machine back into Enforcing (tester's log
+`adv-boot-switch-in-recovery-forces-enforcing`, on 27f345e; the mode code is the same on
+this base: `MODE-AFTER-SWITCH: {'setenforce 0, then a switch': 'Enforcing',
+'enforcing=0 boot': 'Permissive', 'enforcing=0 boot, then a switch': 'Enforcing'}`). So a
+`nixos-rebuild switch` made to try a fix ended the recovery. Fix, the same way as the
+booleans: each generation records its declared mode (`$out/selinux/mode`), and a switch
+sets the mode only when the new generation declares another one than
+`/run/current-system/selinux/mode`, when that file is missing (a generation from before),
+or when `/run/selinux-booleans-unapplied` says the previous switch did not apply its
+settings (a failed mode write now leaves that file too). Otherwise the running mode stays
+and the switch prints that it does, with the declared mode. Switching to the permissive
+specialisation and back still changes the mode (existing subtest). Subtest "a switch to a
+generation of the same mode keeps a run-time permissive mode" in the enforcing test.
+With the fix (log `fixact-enforcing-4`, exit 0, 4091 s of test script): all three cases
+stay Permissive and the switch prints "the mode set at run time stays; the
+configuration says enforcing (setenforce 1, or the next boot)". The subtest's permissive
+stretch is added to `SKIP`: permissive, mysqld goes past the io_uring it may not create
+and is denied `read write` and `map` on it too (`permissive=1`), which a later check of
+the whole audit log took for new denials (log `fixact-enforcing-3`). An earlier run
+(`fixact-enforcing`) failed once in the selinux-why subtest, before this subtest: bob's
+probe denial was not among the boot's denials. The two later runs passed it; not
+investigated further.
+
+**nixos-enter loaded the target's policy into the host.** [verified] `nixos-enter` (and
+`nixos-install`, which uses it) bind-mounts the host's `/sys` and `/proc` and runs the
+target's activation in a chroot. The snippet only tested `/sys/fs/selinux/enforce`, so it
+took the live branch: it loaded the target's policy into the host's kernel, set all the
+target's booleans and its mode, and ran setfiles and relabel on what it saw. New VM test
+`nixos-enter` (check `nixos-enter`): the host runs permissive with
+`httpd_can_network_connect` set at run time and enters an enforcing specialisation of
+itself at `/mnt`. On the old code (log `fixact-old-nixos-enter`, exit 1): enforce 0 -> 1,
+the boolean on -> off, policy loads 1 -> 2. Fix: the live branch is skipped, with a
+message, when `IN_NIXOS_ENTER` is set or `/` is not `/proc/1/root` (device and inode
+compared; the comparison is skipped where that link cannot be read). The target is
+labelled when it boots (the initrd labels the store and `/etc`; a new installation's
+first boot relabels all file systems). With the fix (log `fixact-nixos-enter-2`, exit 0):
+the host's state is unchanged and the message is printed.
+
+No policy rule was added. The `nixos-enter` check runs in CI through a separate `ci:`
+commit.
