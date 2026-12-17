@@ -3388,8 +3388,10 @@ word is the key and whose second is `=`. Nix refuses a line in any other form
 in `nix.settings` given as one string (`extra-trusted-users = "root bob"`, which the
 free-form settings type accepts) is now split into names as Nix splits it; before, it
 was compared as a whole and missed. The lists are joined rather than evaluated in order,
-so a line that a later one replaces still fails the build: the check may be stricter
-than Nix, never looser. No policy rule added.
+so a line that a later one replaces still fails the build: for these four keys the
+check may be stricter than Nix. A newline inside another setting's value (which
+nix.conf's renderer does not escape) can still smuggle in a line; the check guards
+against mistakes, not against the administrator. No policy rule added.
 
 *Not checked*, now named in the option's description and in notes/02-design.md §8: a
 file an `include` or `!include` line names (it may not exist at build time, and often

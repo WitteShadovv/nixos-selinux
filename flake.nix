@@ -392,7 +392,11 @@
                   ];
                 }).config;
               allowed = (confined { }).nix.settings.allowed-users;
-              lets = extra: !(builtins.tryEval (confined extra).system.build.toplevel.drvPath).success;
+              # the assertion itself fails, not any other evaluation error
+              lets =
+                extra:
+                lib.any (a: !a.assertion && lib.hasInfix "use the Nix daemon after all" a.message)
+                  (confined extra).assertions;
             in
             assert fails { security.apparmor.enable = true; };
             assert fails { security.selinux.type = "mls"; };

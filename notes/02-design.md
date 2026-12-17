@@ -1132,7 +1132,9 @@ Known defects and limits of the prototype:
   an `include` or `!include` line names (often a secrets file with `access-tokens`), and
   the daemon also reads `NIX_CONFIG` from its environment, root's `~/.config/nix/nix.conf`
   and `/etc/xdg/nix/nix.conf`: an `allowed-users` or `trusted-users` line in any of these
-  lets confined logins in, unchecked. A system user (not `isNormalUser`) keeps the daemon
+  lets confined logins in, unchecked; so does a nix.conf set by other means
+  (`environment.etc."nix/nix.conf"` overridden, or `nix.enable = false` with a file
+  of one's own), or a newline inside another setting's value. A system user (not `isNormalUser`) keeps the daemon
   even when `%group` or `__default__` confines its logins (a deploy account with a shell):
   the daemon sees only a uid and cannot tell its login from the service that may need Nix.
   Naming it in `security.selinux.logins` has it refused. The policy itself lets
