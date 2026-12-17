@@ -403,6 +403,18 @@
             assert lets { nix.settings.allowed-users = [ "*" ]; };
             assert lets { nix.settings.trusted-users = [ "@wheel" ]; };
             assert lets { nix.settings.extra-allowed-users = [ "dave" ]; };
+            # a string is a list of names to Nix
+            assert lets { nix.settings.extra-trusted-users = "root bob"; };
+            # nix.extraOptions comes after the settings in nix.conf, and the
+            # last allowed-users or trusted-users line wins
+            assert lets { nix.extraOptions = "allowed-users = *"; };
+            assert lets { nix.extraOptions = "trusted-users = root @wheel"; };
+            assert lets { nix.extraOptions = "max-jobs = 2\n\textra-allowed-users\t=  root dave  # builds\n"; };
+            # a comment does not, nor a list without them
+            assert
+              !(lets {
+                nix.extraOptions = "# allowed-users = *\ntrusted-users = root alice # not bob\n";
+              });
             # A PAM service that starts sessions without pam_selinux is named
             # while anyone is confined; security.selinux.pamServices adds it.
             # run0 (with polkit) has it as login and sshd do.

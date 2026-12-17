@@ -3366,3 +3366,54 @@ one; it collects all failed checks before failing. On the branch's previous code
 set at run time went back to 0 after the failed switch, and no mode marker existed. With
 the change: `fixact-r2-nixos-enter` exit 0 (227 s of test script); `fixact-r2-enforcing`
 exit 0 (3990 s; all three mode cases stay Permissive).
+
+## 58. Who may use the Nix daemon: `nix.extraOptions` (2026-12-17)
+
+An adversarial review found that `nixForConfinedLogins = false` could be undone without
+the build noticing. The module's assertion read `allowed-users`, `trusted-users` and
+their `extra-` variants from `nix.settings` only. NixOS writes nix.conf with the settings
+first and `nix.extraOptions` after them (`pkgs.formats.nixConf`), and Nix lets a later
+`allowed-users` or `trusted-users` line replace an earlier one. So `nix.extraOptions =
+"allowed-users = *"`, or `"trusted-users = root @wheel"` with a confined login in
+`wheel`, let confined logins into the daemon, and the build passed. The reviewer showed
+it by evaluation at 27f345e, and with Nix's own parser (`nix config show` on the
+generated file). The policy does not close it: `user_t`, `staff_t` and `sysadm_t` may
+connect to the daemon's socket whatever the option says.
+
+*Fix.* The assertion now also reads `nix.extraOptions`, parsed the way Nix parses a
+config file (`src/libutil/configuration.cc` in the pinned Nix, `parseConfigFiles`):
+split at newlines, cut each line at `#`, split it on blanks, and take a line whose first
+word is the key and whose second is `=`. Nix refuses a line in any other form
+(`allowed-users=*` is a syntax error), so nothing else needs to be recognised. A value
+in `nix.settings` given as one string (`extra-trusted-users = "root bob"`, which the
+free-form settings type accepts) is now split into names as Nix splits it; before, it
+was compared as a whole and missed. The lists are joined rather than evaluated in order,
+so a line that a later one replaces still fails the build: the check may be stricter
+than Nix, never looser. No policy rule added.
+
+*Not checked*, now named in the option's description and in notes/02-design.md §8: a
+file an `include` or `!include` line names (it may not exist at build time, and often
+holds secrets), `NIX_CONFIG` in the daemon's environment, and the other files the
+daemon reads (`loadConfFile` in `src/libstore/globals.cc`: root's
+`~/.config/nix/nix.conf` and `/etc/xdg/nix/nix.conf`). Refusing `include` lines would
+break the usual way of giving Nix access tokens.
+
+*Left as documented gaps* (§8), from the same review: a system user (not `isNormalUser`)
+whose logins `%group` or `__default__` confine keeps the daemon, because the daemon sees
+a uid and the same account may be a service that needs Nix; naming it in
+`security.selinux.logins` has it refused. Shell scripts that keep an entrypoint type
+(a launcher of a generic `.X-wrapped` program, or a script of its own) take `BASH_ENV`
+and `PATH` from a caller that enters their domain; that no such script reaches a domain
+stronger than its caller's was not shown either way. `staff_t` enters
+`container_runtime_t`, which is unconfined, by running `podman`, `runc` or `crun`
+(`sesearch` on the built policy: `type_transition staff_t
+container_runtime_exec_t:process container_runtime_t`; `seinfo`: `unconfined_domain_type`,
+`can_setenforce`, `can_load_policy`); this is Fedora's policy as Fedora ships it, and the
+README now says so.
+
+*Test.* The flake check `assertions` gains four cases that must fail evaluation
+(`extra-trusted-users` as one string; `allowed-users = *`, `trusted-users = root @wheel`
+and an `extra-allowed-users` line with tabs and a comment in `nix.extraOptions`) and one
+that must not (a commented-out `allowed-users = *` and a `trusted-users` line without a
+confined login). On the old module each of the four evaluated without an assertion
+(tried one at a time), so the check failed; with the fix the check evaluates.
