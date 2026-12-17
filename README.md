@@ -134,6 +134,9 @@ the file contexts touches (below), never everything (VM test `enforcing`). A swi
 whose SELinux steps fail (the policy does not load, booleans or labels cannot be set)
 still does the steps that can be done, says what failed and exits non-zero, so
 `nixos-rebuild` reports the failure.
+`nixos-enter` and `nixos-install` run on a machine with SELinux leave that machine's
+policy, booleans and mode alone; the installation they enter is labelled when it boots
+(VM test `nixos-enter`).
 
 A generation whose policy brings new types (a policy update, a per-package module added)
 is labelled before the switch, while the running policy, which does not know them, is
