@@ -13,6 +13,7 @@
 #  * as a lab (SELINUX_LAB=<dir> in the environment): boot, then serve shell
 #    commands dropped into <dir>/cmd/ until <dir>/quit appears. This keeps one
 #    VM alive across many experiments, which matters without KVM.
+import hashlib
 import json
 import os
 import re
@@ -393,9 +394,17 @@ KNOWN = dict(
         # bob's D-Bus message to systemd-importd (the D-Bus subtest)
         expect("user_t", "systemd_importd_t", "dbus", "send_msg"),
         # the build that tries to label its own output: the creation context
-        # (/proc/self/attr/fscreate) and setxattrat; the builder is python3
-        expect("nix_daemon_t", "nix_daemon_t", "process", "setfscreate", comm="python3"),
-        expect("nix_daemon_t", "sshd_exec_t", "file", "relabelto", name="by-setxattrat"),
+        # (/proc/self/attr/fscreate) and setxattrat; the builder is python3, in
+        # nix_build_t, which may not change the label of its output at all
+        expect("nix_build_t", "nix_build_t", "process", "setfscreate", comm="python3"),
+        expect("nix_build_t", NEW_PATH_TYPE, "file", "relabelfrom", name="by-setxattrat"),
+        # the confined build (its subtest): a builder that executes nix, whose
+        # domain would be the unconfined nix_hook_t, under no_new_privs; and a
+        # build without the sandbox reading a file in alice's home and in /root
+        expect("nix_daemon_t", "nix_hook_t", "process2", "nnp_transition"),
+        expect("nix_daemon_t", "nix_daemon_exec_t", "file", "execute_no_trans", comm="nix-daemon"),
+        expect("nix_build_t", "user_home_dir_t", "dir", "search", name="alice"),
+        expect("nix_build_t", "admin_home_t", "file", "read", name="confined-secret"),
         # Erlang's JIT (asmjit) asks once, at start, for a writable and
         # executable page to learn whether it may have one. Fedora's rabbitmq_t
         # may not (no execmem); the JIT then maps its code twice through shared
@@ -1242,6 +1251,113 @@ def checks():
         forged = out.strip().splitlines()[-1]
         for f in ("by-setxattr", "by-setxattrat", "by-fscreate"):
             assert label(f"{forged}/{f}") == BORN, f"{f}: {label(f'{forged}/{f}')}\n{out}"
+
+    with subtest("a build runs confined (nix_build_t), the hooks of the daemon do not"):
+        # What the daemon executes for a build runs in nix_build_t
+        # (nixBuildDomain). Nix's sandbox already hides home directories from
+        # a build and gives it no network unless it is fixed-output; the
+        # policy holds where the sandbox does not: here a build without it
+        # (a trusted user's choice), which root asks the daemon for.
+        python = vm_python()
+        nix = machine.succeed("readlink -f /run/current-system/sw/bin/nix").strip()
+        nix = nix.rsplit("/bin/", 1)[0]
+        reached = hashlib.sha256(b"reached\n").hexdigest()
+        machine.succeed(
+            "cat > /tmp/confined.py <<'EOS'\n"
+            "import errno, os, socket\n"
+            "mode = os.environ['mode']\n"
+            "if mode == 'context':\n"
+            "    r = open('/proc/self/attr/current').read().rstrip('\\0\\n')\n"
+            "elif mode == 'files':\n"
+            "    r = []\n"
+            "    for p in os.environ['paths'].split():\n"
+            "        try:\n"
+            "            open(p).read()\n"
+            "            r.append(p + ': read')\n"
+            "        except OSError as e:\n"
+            "            r.append(p + ': ' + errno.errorcode[e.errno])\n"
+            "    r = ' '.join(r)\n"
+            "else:\n"
+            "    try:\n"
+            "        socket.create_connection(('127.0.0.1', 81), timeout=10).close()\n"
+            "        r = 'reached'\n"
+            "    except OSError:\n"
+            "        r = 'unreached'\n"
+            "open(os.environ['out'], 'w').write(r + '\\n')\n"
+            "EOS\n"
+            "cat > /tmp/confined.nix <<'EOS'\n"
+            '{ mode, paths ? "", fixed ? false, builder ? "python", tag ? "" }:\n'
+            "derivation ({\n"
+            '  name = "selinux-confined-${mode}${if fixed then "-fixed" else ""}'
+            '-${builder}${tag}";\n'
+            "  system = builtins.currentSystem;\n"
+            "  builder = {\n"
+            f'    python = "${{builtins.storePath "{python}"}}/bin/python3";\n'
+            f'    nix = "${{builtins.storePath "{nix}"}}/bin/nix";\n'
+            "  }.${builder};\n"
+            '  args = if builder == "nix" then [ "--version" ]\n'
+            '    else [ "-I" "-c" (builtins.readFile ./confined.py) ];\n'
+            "  inherit mode paths;\n"
+            "} // (if fixed then {\n"
+            '  outputHashMode = "flat";\n'
+            '  outputHashAlgo = "sha256";\n'
+            f'  outputHash = "{reached}";\n'
+            "} else { }))\n"
+            "EOS\n"
+            "chmod 644 /tmp/confined.py /tmp/confined.nix"
+        )
+
+        def build(args, user="alice"):
+            cmd = f"nix-build /tmp/confined.nix --no-out-link {args} 2>&1"
+            if user == "root":
+                return machine.succeed(f"nix-build --store daemon {cmd[len('nix-build') :]}")
+            return machine.succeed(f"{SSH} {user}@localhost '{cmd}'")
+
+        def result(out):
+            return machine.succeed(f"cat {out.strip().splitlines()[-1]}").strip()
+
+        machine.succeed("rm -f /run/post-build-hook.context")
+        out = build("--argstr mode context")
+        assert result(out) == "system_u:system_r:nix_build_t:s0", out
+        # the post-build hook (nix.settings.post-build-hook, a store path):
+        # the daemon's own program by its label, unconfined, as the build hook
+        hook = machine.succeed("sed -n 's/^post-build-hook = //p' /etc/nix/nix.conf").strip()
+        assert label(hook) == "system_u:object_r:nix_daemon_exec_t:s0", label(hook)
+        ctx = machine.succeed("cat /run/post-build-hook.context").strip()
+        assert ctx == "system_u:system_r:nix_hook_t:s0", ctx
+        # Network: a fixed-output derivation shares the host's network (the
+        # build fails unless it reaches the VM's web server), any other build
+        # has a network namespace of its own.
+        build("--argstr mode net --arg fixed true")
+        assert result(build("--argstr mode net")) == "unreached"
+        # A builder that executes nix, to have the unconfined domain of the
+        # build hook run what it likes: refused (no_new_privs).
+        out = machine.fail(
+            f"{SSH} alice@localhost 'nix-build /tmp/confined.nix --no-out-link"
+            " --argstr mode hook --argstr builder nix 2>&1'"
+        )
+        assert "executing" in out, out
+        # Files outside the store, readable as far as the file modes go (the
+        # build user reads them outside the build): not in the sandbox, and
+        # refused by the policy without it.
+        secrets = "/home/alice/confined-secret /root/confined-secret"
+        machine.succeed(
+            f"for f in {secrets}; do echo secret > $f; chmod 644 $f; restorecon $f; done;"
+            " chmod o+x /home/alice /root"
+        )
+        try:
+            for f in secrets.split():
+                machine.succeed(f"setpriv --reuid=nixbld1 --regid=nixbld --clear-groups cat {f}")
+            out = build(f"--argstr mode files --argstr paths '{secrets}'")
+            assert result(out) == " ".join(f"{f}: ENOENT" for f in secrets.split()), out
+            out = build(
+                "--option sandbox false --argstr tag -nosandbox"
+                f" --argstr mode files --argstr paths '{secrets}'",
+                user="root",
+            )
+            assert result(out) == " ".join(f"{f}: EACCES" for f in secrets.split()), out
+        finally:
+            machine.succeed(f"chmod o-x /home/alice /root; rm -f {secrets}")
 
     with subtest("a console login goes through login(1) into the user's context"):
         console_login()

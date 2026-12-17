@@ -3014,3 +3014,94 @@ other denials the test provokes, `files_rw_etc_files(user_t)` for bob's and
 mysql-selinux's domain). A first run on unstable, on a branch point before 1198e24,
 failed on the intermittent `staff_t` `setattr` denial on the `user_tmp_t` node `chr`
 that 1198e24 expects; the branch is now on top of it.
+
+## 49. Builds in a confined domain of their own, `nix_build_t` (2026-12-17)
+
+The Nix daemon (`nix_daemon_t`) is unconfined, and until now so was everything it
+executed: a sandbox escape in a build, or a build without the sandbox, ran with no MAC
+limit. Fedora's `rpm_t` is unconfined too, but runs signed packages; the daemon runs any
+allowed user's derivations. Roadmap C5. The owner allows a small self-written module
+here, if it stays general and small.
+
+**Where SELinux can attach.** Nix has no SELinux support: its sources (2.35.6) mention
+SELinux only for the `security.selinux` xattr it ignores, no `setexeccon`. What the
+daemon executes (`grep execv` over libstore): the builder (forked worker, then the
+sandbox child: namespaces, chroot, `setuid` to the build user, `no_new_privs`, seccomp,
+`execve`); the build hook `nix __build-remote` (`hook-instance.cc`), started for every
+build whatever `builders` says, which opens the local store (database, big lock) before
+it declines and copies the outputs of remote builds into the store; `pre-build-hook`,
+`post-build-hook`, `diff-hook`; `ssh` for `ssh://` stores; `lsof` only off Linux. The
+`external-builders` feature replaces the sandbox altogether. Builtin builders
+(`builtin:fetchurl` and friends) run in the forked child without an exec.
+
+A type transition on the builder's exec catches the hooks too: they are the same kind of
+file (a script in the store, `bin_t`), and the build hook must not be confined (it needs
+the database). They differ in one thing the kernel checks: Nix sets `no_new_privs` in
+every builder (`enterChroot`, also without the sandbox) unless `allow-new-privileges` is
+set, and in none of the hooks. Under NNP an exec may change domain only where
+`nnp_transition` allows. So: every file the daemon executes leads into `nix_build_t`,
+except the daemon's own program, which leads into `nix_hook_t` (unconfined); the daemon
+may `nnp_transition` into `nix_build_t` only (a constraint, since the module's
+`nnpTransitions = "services"` grants it to every service). A builder that is `nix`
+(whose environment the user writes: `LD_PRELOAD`, `NIX_CONFIG` with `plugin-files`)
+cannot reach the unconfined domain. Hooks given as store paths are labelled as the
+daemon's program (an equivalence to `/usr/bin/nix-daemon`). No change to Nix; a patch
+calling `setexeccon` before the builder's exec would have been the alternative, with a
+rebuilt Nix for everyone and a patch to carry per Nix, Lix and Determinate Nix.
+
+**Measured, in a lab VM (enforcing test system).** The kernel, when it refuses
+`nnp_transition`, does not fail the exec: it falls back to the old domain and checks
+`execute_no_trans`. Both denials are in the log:
+
+```
+avc: denied { nnp_transition } comm="nix-daemon" scontext=nix_daemon_t tcontext=nix_hook_t tclass=process2
+avc: denied { execute_no_trans } comm="nix-daemon" path=".../nix-2.35.6/bin/nix" scontext=nix_daemon_t tcontext=nix_daemon_exec_t tclass=file
+```
+
+The second comes from the constraint that `nix_daemon_t` executes nothing without a
+transition; without it the builder's `nix` would have run in the daemon's domain. The
+constraint also closes builders of any type the transition rule does not list.
+
+**The domain.** An allow list, Fedora's interfaces where they exist: read and run the
+store (`corecmd_exec_all_executables`, `domain_read_all_entry_files`,
+`systemd_read_unit_files`, `files_read_kernel_modules`, `nix_store_t`: the store's
+labels, 3.2 of the design); create in what is born in the store (the output, the
+sandbox's chroot `/nix/store/<drv>.chroot`) and in the build directory
+(`/nix/var/nix/builds`, given a new store path's type by a file context); the sandbox's
+devices, `/proc`, `/sys`, sysctls, cgroups (read), tmpfs (`/dev/shm`, with `map`:
+Python's semaphores), ptys; connect to any port, bind unreserved ones, DNS, passwd;
+anything to its own processes, sockets, IPC and user namespace. 58 lines in `nixos.te`,
+7 constraints in `nixos_builds.cil`, one file context. Two of Fedora's types are named:
+`abrt_helper_exec_t` and `container_runtime_exec_t` already have a transition from
+`nix_daemon_t` (from `unconfined_domain`), and a second `type_transition` for the same
+pair does not link (tried: `Conflicting type rules ... existing=abrt_helper_t`).
+
+Builds tried in the lab, as alice through the daemon (sandbox), and as root through the
+daemon with `--option sandbox false`, enforcing and then under the `nodontaudit` policy:
+the builder's context (`nix_build_t`), the post-build hook's (`nix_hook_t`); a
+fixed-output build that reaches the VM's web server and an ordinary one that does not
+(its own network namespace); bash with coreutils (files, links, a FIFO, `/dev/shm`,
+`/dev/urandom`, `/proc`, `/sys`, `id`, `df`, background jobs); Python with a pty, a
+socket pair, TCP, UDP and Unix sockets, `multiprocessing` (fork, a queue, a lock),
+`PROT_EXEC` anonymous memory, `memfd`, a child process. Denials found and granted:
+`map` on `tmpfs_t` (semaphores), cgroup reads (`nproc`, without the sandbox). Denials
+left: without the sandbox, `/tmp` (`tmp_t`) and `getattr` on host devices (`ls -la
+/dev`). Under `nodontaudit` nothing new for `nix_build_t`. The forged-label build is
+refused as before, now as `nix_build_t` (`setfscreate`, `relabelfrom` on the output's
+type: the domain has no relabel permission at all; the constraints stay).
+
+**Test.** A subtest of `enforcing` and `enforcing-trust-everything`: the builder runs in
+`nix_build_t`; the post-build hook (set in the test system, a store path) is labelled
+`nix_daemon_exec_t` and runs in `nix_hook_t`; the fixed-output build reaches the VM's
+web server, the other does not; a builder that is `nix` fails; files in alice's home
+and in `/root`, made readable by mode (and read by `nixbld1` outside a build), are
+`ENOENT` in a sandboxed build and `EACCES` without the sandbox, with the two denials
+expected.
+
+**Not done, and limits** (design §6): the daemon stays unconfined, builtin builders run
+in it; the network is the sandbox's business; with one tier `nix_build_t` writes
+`bin_t`, the type of installed software; `ssh://` substituters, `sandbox-paths` outside
+the store, `recursive-nix` and hooks outside the store do not work with the default;
+real nixpkgs builds (compilers, test suites, `uid-range`) were not tried: none can run in
+the VM test. `nixBuildDomain = false` turns it off; `permissiveDomains =
+[ "nix_build_t" ]` logs instead.

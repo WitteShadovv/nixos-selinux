@@ -34,7 +34,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 | C2 | Derive equivalences automatically (match unit names and ExecStart programs against upstream units and entrypoint types) | **started**: the checker's `MISPLACED` warning looks a program up by name in distributions' install locations and prints the equivalence (`suggested-equivalences.json`); its one finding is applied. Next: match unit *names* against Fedora's units, and run it over all of nixpkgs' service modules in CI |
 | C3 | Enforcing VM test with a denial check across a reboot, per confined service module | **planned** for nixpkgs; the prototype's `tests/lab.py` is the template |
 | C4 | Single-script `ExecStart=` as init scripts | **done** (firewall, log §22) |
-| C5 | Policy module for the Nix daemon and builders | **planned**: the one substantial piece of policy NixOS owns. Needs: build users' domain, sandbox, substituter network access, `/nix/var` |
+| C5 | Policy module for the Nix daemon and builders | builders **done** (log §49): everything the daemon executes for a build runs in `nix_build_t` (store, output, build directory, sandbox devices, network; 58 lines of policy and 7 constraints), told apart from the daemon's own hooks by Nix's `no_new_privs`, without changing Nix; VM subtest in `enforcing`. The daemon itself stays unconfined (**planned**: its domain needs the store, `/nix/var`, substituters' network, build users, namespaces and mounts) |
 
 ## D. Coverage people expect
 
