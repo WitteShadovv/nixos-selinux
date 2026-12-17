@@ -179,6 +179,30 @@ def vm_python():
     ).strip()
 
 
+MISMATCHED = """
+import os, sys
+bad = []
+for line in open(sys.argv[1]):
+    ctx, p = line.rstrip("\\n").split("\\t", 1)
+    try:
+        cur = os.getxattr(p, "security.selinux", follow_symlinks=False)
+    except OSError:
+        continue
+    if cur.rstrip(b"\\0").decode() != ctx:
+        bad.append(p)
+print(len(bad), *sorted(bad)[:20])
+"""
+
+
+def mismatched():
+    """The running system's store labels that differ from its manifest
+    (empty files, for instance, never get theirs): the count, then up to 20."""
+    return machine.succeed(
+        f"{vm_python()}/bin/python3 -I -c '{MISMATCHED}'"
+        " /run/current-system/selinux/labels/manifest.tsv"
+    ).split()
+
+
 # Walks every file system that stores labels (not the store, which the module
 # labels itself, nor /proc, /sys, /dev, /run or anything else without labels
 # on disk; the /etc overlay, whose layers do), each directory once
@@ -1585,8 +1609,13 @@ def checks():
             machine.succeed(f"test ! -e {nosel}/selinux")
             nosel_stc = f"{nosel}/bin/switch-to-configuration"
             assert label(nosel_stc) == BORN, label(nosel_stc)
+            before = mismatched()
             machine.succeed(f"{REBUILD} {nosel_stc} dry-activate")
             assert label(nosel_stc) == "system_u:object_r:bin_t:s0", label(nosel_stc)
+            # and the running system's labels in the closure they share stay
+            after = mismatched()
+            print("running system's labels not its manifest's, before and after:", before, after)
+            assert after == before, f"running system's labels changed: {after}"
 
     with subtest("switching generations switches policy, booleans and labels"):
         postgres = (
@@ -1626,30 +1655,6 @@ def checks():
         assert "selinux_lab_new_exec_t" not in loaded_types()
         assert label(probe) == BORN, label(probe)
         dry = stc.replace(" test", " dry-activate")
-        # The labels of the running system that differ from its manifest
-        # (empty files, for instance, never get theirs).
-        machine.succeed(
-            "cat > /tmp/mismatched.py <<'EOF'\n"
-            "import os, sys\n"
-            "bad = []\n"
-            "for line in open(sys.argv[1]):\n"
-            "    ctx, p = line.rstrip('\\n').split('\\t', 1)\n"
-            "    try:\n"
-            "        cur = os.getxattr(p, 'security.selinux', follow_symlinks=False)\n"
-            "    except OSError:\n"
-            "        continue\n"
-            "    if cur.rstrip(b'\\0').decode() != ctx:\n"
-            "        bad.append(p)\n"
-            "print(len(bad), *sorted(bad)[:20])\n"
-            "EOF"
-        )
-
-        def mismatched():
-            return machine.succeed(
-                f"{vm_python()}/bin/python3 -I /tmp/mismatched.py"
-                " /run/current-system/selinux/labels/manifest.tsv"
-            ).split()
-
         before = mismatched()
         machine.succeed(f"{rebuild} {dry}")
         if TWO_TIER:

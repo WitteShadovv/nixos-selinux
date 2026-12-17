@@ -410,6 +410,23 @@ def main():
             print(f"warning: cannot enter {p} into {links}: {e}", file=sys.stderr)
             return None
 
+    # labels applied by earlier runs (step 2)
+    old = {}
+    if os.path.exists(args.state):
+        old = read_manifest(args.state)
+    # Step 1 leaves alone what has a label of its own: the manifest's paths,
+    # and with --add-only also those of the record that still carry the
+    # recorded label (the running system's, which a raising or a repair would
+    # otherwise reset to the default).
+    own = set(manifest)
+    if args.add_only:
+        for p, ctx in old.items():
+            try:
+                if getcon(p) == ctx:
+                    own.add(p)
+            except FileNotFoundError:
+                pass
+
     # 1. bulk default for unlabelled (or all, with --force) store paths, and
     #    raising of newly trusted ones
     with os.scandir(args.store) as it:
@@ -450,7 +467,7 @@ def main():
         # suspect as well.
         repair = (
             cur is not None
-            and top not in manifest
+            and top not in own
             and type_of(cur) not in (default_type, untrusted_type)
         )
         deep = is_trusted and args.deep
@@ -467,7 +484,7 @@ def main():
         if lower_:
             stats["lowered_paths"] += 1
         for p in walk(top):
-            if p in manifest:
+            if p in own:
                 continue
             try:
                 if register and is_trusted:
@@ -508,7 +525,7 @@ def main():
                 continue  # collected meanwhile
             if (tst.st_dev, tst.st_ino) in trusted_inodes:
                 continue
-        if top not in manifest and (cur is None or type_of(cur) != type_of(want)):
+        if top not in own and (cur is None or type_of(cur) != type_of(want)):
             set_label(top, want)
             stats["bulk_files"] += 1
     # New store paths inherit the label of /nix/store.
@@ -518,9 +535,6 @@ def main():
             set_label(extra, born)
 
     # 2. reset specials applied earlier that the current manifest no longer wants
-    old = {}
-    if os.path.exists(args.state):
-        old = read_manifest(args.state)
     for p, ctx in old.items():
         if p in manifest or args.add_only:
             continue

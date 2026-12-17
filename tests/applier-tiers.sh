@@ -255,14 +255,19 @@ mkdir -p "$S"/g1-pg/bin "$S"/g2-pg/bin "$S"/g3-nosel/bin
 echo pg1 > "$S"/g1-pg/bin/postgres
 echo pg2 > "$S"/g2-pg/bin/postgres
 echo sys > "$S"/g3-nosel/bin/switch-to-configuration
+# a single-file path with a label of its own that g1 and the system without
+# labels share (a hook script, say)
+echo hook > "$S"/g1-hook
 for f in "$S"/g[123]-*; do # as born with two tiers
   find "$f" -exec setfattr -h -n security.selinux -v "$U" {} +
 done
 PG=system_u:object_r:postgresql_exec_t:s0
-printf '%s\t%s\n' "$PG" "$S"/g1-pg/bin/postgres > manifest
-echo "$S"/g1-pg > trusted
+HOOK=system_u:object_r:xdm_exec_t:s0
+printf '%s\t%s\n' "$PG" "$S"/g1-pg/bin/postgres "$HOOK" "$S"/g1-hook > manifest
+printf '%s\n' "$S"/g1-pg "$S"/g1-hook > trusted
 two > /dev/null # g1's activation
 want "$S"/g1-pg/bin/postgres postgresql_exec_t
+want "$S"/g1-hook xdm_exec_t
 printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres > manifest
 echo "$S"/g2-pg > trusted
 out=$(two --deep --add-only)
@@ -283,8 +288,9 @@ grep -q /g2-pg/bin/postgres state
 echo "== ... also for a system without labels of its own: its closure is trusted"
 : > manifest
 : > trusted
-two --add-only --trust "$S"/g3-nosel > /dev/null
+two --deep --add-only --trust "$S"/g3-nosel --trust "$S"/g1-hook --trust "$S"/g1-pg > /dev/null
 want "$S"/g3-nosel/bin/switch-to-configuration bin_t
+want "$S"/g1-hook xdm_exec_t # neither raised nor repaired to the default
 want "$S"/g1-pg/bin/postgres postgresql_exec_t
 want "$S"/g2-pg/bin/postgres postgresql_exec_t
 
