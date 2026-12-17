@@ -3682,3 +3682,15 @@ host's architecture (`virt` on aarch64; that test does not run on aarch64 in CI,
 this is untested there). The other hard-coded numbers hold on both: the btrfs ioctls
 in `tools/relabel.py` (x86_64 and aarch64 share the generic `_IOC` encoding), the mount
 flags, and the little-endian struct layouts there and in `tools/apply-labels.py`.
+
+## 62. aarch64 in CI: the dontaudit check meets QEMU's flash device (2026-12-18)
+
+With the probes fixed (§61) the aarch64 enforcing test ran on to "what dontaudit rules
+hide" (43 min of test script on nixos-unstable, 100 min on 26.11) and failed there on
+both: with the policy linked without dontaudit rules, the user managers of bob (user_t)
+and carol (staff_t) were refused `getattr` on `/dev/mtd0` (fixed_disk_device_t), the
+flash memory of QEMU's aarch64 `virt` machine, which x86_64's `pc` machine does not
+have. Nothing else in that stretch was new. A user manager stats the device nodes it
+learns of; a confined login has no business with a raw flash device, and Fedora hides
+the refusal. Reviewed as harmless and added to `HIDDEN`, by exact path and comm, for
+those two domains. No policy rule changed.
