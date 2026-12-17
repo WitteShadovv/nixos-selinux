@@ -3262,8 +3262,7 @@ a persisted directory in the initrd only if it is in `utils.pathsNeededForBoot`,
 script that runs is the copy a switch wrote into the persisted directory: NixOS installs
 dispatcher scripts with a mode, so activation copies them. After activation the switch
 ran `setfiles` on `/etc`, and `setfiles` does not cross mount points. The new copy kept
-the type a new file gets from its directory (`NetworkManager_dispatcher_script_t`; in
-the test, where activation had just made `dispatcher.d` itself, `NetworkManager_etc_t`).
+the type a new file gets from its directory, `NetworkManager_dispatcher_script_t`.
 The next boot's initrd does not see the persisted directory, and `relabel --since` labels
 only bind mounts that are new, so the wrong type stayed.
 
@@ -3284,11 +3283,15 @@ the copy in `/etc`, not the store path, that the dispatcher runs. So chrony keep
 alias by name (§23).
 
 **Test** (`impermanence`): `/etc/NetworkManager` is persisted with a mount unit, as
-impermanence makes it, and NetworkManager and chrony are on. After a switch, and again
-after the next boot, the script must have Fedora's type. `nmcli networking off` and
-`on` must run chronyc in `chronyc_t` (audit watch on its executable), with no denial
-and done within 30 s. Logs: `nmd-old-impermanence-3` (old module, same test: exit 1, the
-script `NetworkManager_etc_t` after the switch); `nmd-new-impermanence-3` (exit 0;
-chronyc done 0.9 s after the switch and 1.7 s after the reboot, all 8 runs in
-`chronyc_t`). On the desktop, the first switch to this generation corrects the copy in
-the persisted directory.
+impermanence makes it, with a `dispatcher.d` that the first boot labels
+`NetworkManager_dispatcher_script_t`, as on the desktop. NetworkManager and chrony are
+on. After a switch, and again after the next boot, `nmcli networking off` and `on` must
+run chronyc in `chronyc_t` (audit watch on its executable), with no denial and done
+within 30 s, and the script must have Fedora's type. Logs: `nmd-old-impermanence-4` (old
+module, same test: exit 1 with the reported denials, chronyd's `sendto` to
+`NetworkManager_dispatcher_custom_t`, repeated as chronyc retried; chronyc done 31.1 s
+after the network came back; the script `NetworkManager_dispatcher_script_t`);
+`nmd-new-impermanence-4` (exit 0; chronyc done 0.7 s after the switch and 1.7 s after
+the reboot, all 8 runs in `chronyc_t`). A machine that already has the wrong copy keeps
+it until a `switch` or `test` with SELinux live: `boot` and a reboot do not touch the
+persisted directory.
