@@ -23,12 +23,19 @@ What it does, in order:
    --tiers-state; only with --allow-lower, which the initrd passes: a live
    switch would lower the programs of the system still running), every path
    outside the trusted ones that carries the default is lowered to the
-   untrusted context. With one tier, a path with the untrusted type is raised
+   untrusted context, except a file that is one inode with a file of a
+   trusted path (the optimiser's doing). With one tier, a path with the untrusted type is raised
    to the default (it was labelled under two tiers).
 2. Stale specials: files that an earlier run gave a non-default label, and that
    the current manifest no longer mentions, are reset to the default. Without
    this a rollback to a policy that lacks a type would leave files with a
-   context the kernel treats as unlabeled.
+   context the kernel treats as unlabeled. (So a file on record that reads as
+   unlabeled is reset too: the loaded policy no longer knows its type.)
+   Not with --add-only (selinux-pre-switch: the closure of a system that is
+   about to be switched to, or booted at the next boot, is labelled while the
+   running system goes on running from its own labels). Then nothing is reset
+   and the record keeps what it had besides what this run applied; the next
+   run without it (the activation, the next boot) resets what is stale.
 3. Specials: every manifest entry is compared with what is on disk and fixed if
    it differs.
 4. Canonical copies (--register-links): every specially labelled regular file
@@ -240,6 +247,11 @@ def main():
         help="two tiers: lower what one tier labelled as installed software, if the "
         "mode changed (at boot, before anything of the store runs)",
     )
+    ap.add_argument(
+        "--add-only",
+        action="store_true",
+        help="reset no label and keep the record of earlier runs (step 2 above)",
+    )
     ap.add_argument("--store", default="/nix/store")
     ap.add_argument(
         "--state",
@@ -346,6 +358,8 @@ def main():
             return False
         try:
             setcon(path, ctx)
+        except FileNotFoundError:
+            return False  # collected meanwhile: no label needed
         except OSError as e:
             # Where the policy could not be asked, the refusal is the answer
             # while one is loaded: for this attribute EINVAL means just that.
@@ -404,6 +418,20 @@ def main():
         # across the tiers, the trusted label must be the one that stays (the
         # contents are identical, so nothing is given away).
         tops.sort(key=lambda p: p in trusted)
+    # Lowering leaves alone a file that is one inode with a file of a trusted
+    # path (the optimiser made it so): that file's label must stay, and its
+    # contents are that file's anyway. A link to the file's own entry in
+    # .links or to another untrusted file is no reason to keep it.
+    trusted_inodes = set()
+    if lower:
+        for top in trusted:
+            for p in walk(top):
+                try:
+                    st = os.lstat(p)
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
+                    trusted_inodes.add((st.st_dev, st.st_ino))
     for top in tops:
         stats["store_paths"] += 1
         is_trusted = two_tier and top in trusted
@@ -450,12 +478,9 @@ def main():
                     if stat.S_ISREG(st.st_mode) and st.st_size > 0 and st.st_nlink == 1:
                         canonicalise(p, st)
                 c = getcon(p)
-                # Lowering leaves a file with more than one link alone: it may
-                # be the same inode as a trusted path's file (the optimiser),
-                # whose label must stay; its contents are that file's anyway.
                 if lower_:
                     lst = os.lstat(p)
-                    shared = not stat.S_ISDIR(lst.st_mode) and lst.st_nlink > 1
+                    shared = (lst.st_dev, lst.st_ino) in trusted_inodes
                 else:
                     shared = False
             except FileNotFoundError:
@@ -487,14 +512,15 @@ def main():
     if os.path.exists(args.state):
         old = read_manifest(args.state)
     for p, ctx in old.items():
-        if p in manifest:
+        if p in manifest or args.add_only:
             continue
         try:
             cur = getcon(p)
         except FileNotFoundError:
             continue
-        if cur == ctx:
-            set_label(p, default)
+        # None: the loaded policy no longer knows the type this tool gave it
+        # (a switch back to a policy without it), which reads as unlabeled
+        if (cur == ctx or cur is None) and set_label(p, default):
             stats["stale_reset"] += 1
 
     # 3. apply specials
@@ -506,7 +532,10 @@ def main():
             continue
         if cur == ctx:
             continue
-        st = os.lstat(p)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue  # collected meanwhile
         if stat.S_ISREG(st.st_mode) and st.st_size == 0:
             # `nix-store --optimise` hard-links files by content with no size
             # threshold, so every empty file in an optimised store is one inode.
@@ -546,6 +575,8 @@ def main():
                     ino, p = line.rstrip("\n").split("\t", 1)
                     registered[p] = int(ino)
         now = {}
+        if args.add_only:
+            now = {p: ino for p, ino in registered.items() if p not in manifest}
         for p, ctx in manifest.items():
             if p in deferred:
                 continue  # entered once it has its label
@@ -576,6 +607,8 @@ def main():
         for p in deferred:
             if p in old and getcon(p) == old[p]:
                 applied[p] = old[p]
+        if args.add_only:
+            applied.update((p, ctx) for p, ctx in old.items() if p not in manifest)
         write_state(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(applied.items())))
         if record_mode is not None:
             write_state(args.tiers_state, record_mode + "\n")
