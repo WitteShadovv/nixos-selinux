@@ -196,7 +196,8 @@ is not applied by itself: the switch says so, and so do root's shells (from
 So do not try SELinux out in a specialisation (a second boot entry next to the one
 without it): every boot of the entry with SELinux that follows a boot of the other one
 relabels everything again. Turn it on in the configuration you boot, in permissive mode
-(above); to be rid of it again, boot a generation without it.
+(above); to be rid of it again, boot a generation without it, or rebuild with
+`security.selinux.enable = false` (`nixos-rebuild boot`) and reboot.
 
 The pass reaches every file system the initrd mounts, and the btrfs subvolumes in them
 that are not mount points. Two kinds of subvolume are left out, each with a line in the
