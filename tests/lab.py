@@ -2422,7 +2422,8 @@ def relabel_mounts_checks():
     subvolumes that are not mount points (sub, sub/deeper, machines; snap is
     read-only); /home (ext4, alice's ~/.ssh/authorized_keys) and /data (btrfs,
     with the nested subvolume vol) are mounted only after the initrd. The
-    one-off relabel labels all of them, once."""
+    one-off relabel labels all of them, once; not snapshots, nor at a live
+    switch what has been mounted by hand."""
     files = (
         "/srv/plain/file",
         "/srv/sub/file",
@@ -2490,10 +2491,30 @@ def relabel_mounts_checks():
         assert not wrong(), wrong()
         assert alice_login()[0] == 0
 
-    with subtest("a full pass asked for (/.autorelabel) relabels them again"):
+    with subtest("a live switch does not walk what has been mounted by hand since boot"):
+        unit = "systemctl show -P InvocationID selinux-relabel-mounts"
+        before = machine.succeed(unit).strip()
+        machine.succeed(
+            "truncate -s 32M /root/hand.img && mkfs.ext4 -q -F /root/hand.img"
+            " && mkdir -p /srv/hand && mount -o loop /root/hand.img /srv/hand"
+            " && chcon -t var_t /srv/hand"
+            " && echo x > /srv/hand/file && chcon -t tmp_t /srv/hand/file"
+        )
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        got = label("/srv/hand/file")
+        after = machine.succeed(unit).strip()
+        machine.succeed("umount /srv/hand && rmdir /srv/hand && rm /root/hand.img")
+        assert ":tmp_t:" in got, got
+        assert after == before, (before, after)
+
+    with subtest("a full pass asked for (/.autorelabel) relabels them again, not a snapshot"):
         machine.succeed(
             "chcon -t tmp_t /home/alice/.ssh/authorized_keys /data/vol/file /srv/sub/file"
         )
+        # a writable snapshot keeps the labels it has (Fedora's setfiles
+        # stops at every subvolume)
+        machine.succeed("btrfs subvolume snapshot /srv/machines /srv/machines-snap")
+        machine.succeed("chcon -t tmp_t /srv/machines-snap/file")
         machine.succeed("touch /.autorelabel")
         machine.shutdown()
         boot()
@@ -2502,9 +2523,11 @@ def relabel_mounts_checks():
         assert "relabelling all file systems" in log, log
         assert not wrong(), wrong()
         assert alice_login()[0] == 0
+        assert "/srv/machines-snap: a snapshot, left out" in log, log
+        assert ":tmp_t:" in label("/srv/machines-snap/file")
 
     with subtest("nothing outside the store is without a label; no denials"):
-        machine.succeed("btrfs subvolume delete /srv/snap")
+        machine.succeed("btrfs subvolume delete /srv/snap /srv/machines-snap")
         unlabeled_scan()
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
         unexpected = denials(**KNOWN)

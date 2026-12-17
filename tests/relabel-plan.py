@@ -110,62 +110,74 @@ check(
 # btrfs subvolumes that are not mount points (made by an installer, snapper,
 # machined, docker): each has a device number of its own, where setfiles
 # stops, and none is in mountinfo. Each is walked at the path where it is
-# seen, the walk around it leaves it out (nothing is detached: it is no
-# mount); not one that another mount hides, one that is mounted itself, or
-# a read-only one (it cannot take labels).
+# seen; the walk around it stops there by itself (no exclude, nothing
+# detached: it is no mount). Not one that another mount hides, one that is
+# mounted itself, a read-only one (it cannot take labels) or a snapshot.
 SUBVOL_MOUNTS = INITRD + [
     ("0:40", "/@", "/sysroot", "btrfs"),
     ("0:40", "/@/nix/store", "/sysroot/nix/store", "btrfs"),
     ("0:40", "/@home", "/sysroot/home", "btrfs"),
     ("8:1", "/", "/sysroot/srv", "ext4"),
 ]
+RO, SNAP = "a read-only subvolume", "a snapshot"
 SUBVOLS = {
     "0:40": [
-        ("/@", False),
-        ("/@home", False),
-        ("/@/var/lib/machines", False),
-        ("/@/var/lib/machines/c1", False),
-        ("/@home/alice", False),
+        ("/@", None),
+        ("/@home", None),
+        ("/@/var/lib/machines", None),
+        ("/@/var/lib/machines/c1", None),
+        ("/@home/alice", None),
         # below /srv, another file system's mount point: not seen
-        ("/@/srv/hidden", False),
-        ("/@/.snapshots/1/snapshot", True),
-        ("/@/nix/store/x", False),
+        ("/@/srv/hidden", None),
+        ("/@/.snapshots/1/snapshot", RO),
+        ("/@/snap", SNAP),
+        ("/@/nix/store/x", None),
     ]
 }
 check(
     "btrfs subvolumes that are not mount points",
     SUBVOL_MOUNTS,
     {
-        # (/home/alice too, as every mount of the file system below)
-        "/": ROOT_EXCLUDES + ["/home", "/home/alice", "/var/lib/machines", "/var/lib/machines/c1"],
-        "/var/lib/machines": ["/var/lib/machines/c1"],
+        "/": ROOT_EXCLUDES + ["/home"],
+        "/var/lib/machines": [],
         "/var/lib/machines/c1": [],
-        "/home": ["/home/alice"],
+        "/home": [],
         "/home/alice": [],
         "/srv": [],
     },
     subvols=SUBVOLS,
 )
-readonly = []
+skipped = []
 walks = relabel.plan(
-    relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=SUBVOLS, readonly=readonly
+    relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=SUBVOLS, skipped=skipped
 )
-assert readonly == ["/.snapshots/1/snapshot"], readonly
+assert skipped == [("/.snapshots/1/snapshot", RO), ("/snap", SNAP)], skipped
 assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/nix/store", "/home"], walks
-runs = relabel.since_runs(walks, ["/var/lib/machines/c1/etc", "/var/lib"])
+runs = relabel.since_runs(
+    walks, ["/var/lib/machines/c1/etc", "/var/lib", "/snap/etc", "/.snapshots"], skipped
+)
 got = sorted((w[0], d, tuple(ex)) for w, d, ex in runs)
 assert got == [
-    ("/", "/var/lib", ("/var/lib/machines", "/var/lib/machines/c1")),
-    ("/var/lib/machines", "/var/lib/machines", ("/var/lib/machines/c1",)),
+    ("/", "/.snapshots", ()),
+    ("/", "/var/lib", ()),
+    ("/var/lib/machines", "/var/lib/machines", ()),
     ("/var/lib/machines/c1", "/var/lib/machines/c1", ()),
     ("/var/lib/machines/c1", "/var/lib/machines/c1/etc", ()),
 ], got
-print("ok   ... with nothing detached, the read-only one listed, --since roots in them")
+print("ok   ... nothing detached, those left out listed, --since roots in them (not in those)")
+# a user's thousands of subvolumes in their home: walks of their own, no
+# excludes of the walk around them (setfiles' argument list would be too long)
+many = {"0:40": [("/@home", None)] + [(f"/@home/alice/v{i}", None) for i in range(5000)]}
+walks = relabel.plan(relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=many)
+assert len(walks) == 5003 and all(len(ex) <= 7 for _, ex, _, _ in walks), max(
+    len(ex) for _, ex, _, _ in walks
+)
+print("ok   ... thousands of them: no excludes for them")
 # only what keep keeps, and the subvolumes seen in it (--late)
 check(
     "... only the walks of the mounts kept",
     SUBVOL_MOUNTS,
-    {"/home": ["/home/alice"], "/home/alice": []},
+    {"/home": [], "/home/alice": []},
     subvols=SUBVOLS,
     keep=lambda m: m.path == "/home",
 )
@@ -180,23 +192,19 @@ check(
     ],
     {
         "/": ROOT_EXCLUDES,
-        "/persistent": [
-            "/persistent/nix/store",
-            "/persistent/var/lib/machines",
-            "/persistent/var/lib/machines/c1",
-        ],
-        "/var/lib/machines": ["/var/lib/machines/c1"],
+        "/persistent": ["/persistent/nix/store", "/persistent/var/lib/machines"],
+        "/var/lib/machines": [],
         "/var/lib/machines/c1": [],
     },
     binds=[("/persistent/var/lib/machines", "/var/lib/machines")],
-    subvols={"0:50": [("/var/lib/machines/c1", False)]},
+    subvols={"0:50": [("/var/lib/machines/c1", None)]},
 )
 walks = relabel.plan(
     relabel.parse_mountinfo(
         mountinfo(("0:50", "/", "/sysroot/persistent", "btrfs"), ("0:30", "/", "/sysroot", "tmpfs"))
     ),
     binds=[("/persistent/var/lib/machines", "/var/lib/machines")],
-    subvols={"0:50": [("/var/lib/machines/c1", False)]},
+    subvols={"0:50": [("/var/lib/machines/c1", None)]},
 )
 assert ("/var/lib/machines/c1", [], [], "/persistent/var/lib/machines/c1") in walks, walks
 print("ok   ... made for its run, from where it is now")
