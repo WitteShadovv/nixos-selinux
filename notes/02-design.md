@@ -346,9 +346,13 @@ switched from (the kernel keeps running boolean values across a reload, so the o
 keep theirs: a `setsebool` without `-P` lasts until the next boot, as on Fedora, unless
 a switch changes that boolean's declared value or its default in the policy); `setfiles`
 on `/etc` and what a change of the file contexts touches (`relabel --since`); apply the
-new manifest; set the mode. Rolling back is the same with the old generation. Without
-`/run/current-system/selinux/policy/booleans` (a generation from before this module) all
-booleans are set.
+new manifest; set the mode. `setfiles` does not cross mount points, so each writable file
+system mounted below `/etc` is named as a walk of its own: impermanence persisting
+`/etc/NetworkManager`, where activation copies NetworkManager's dispatcher scripts. The
+initrd does not see such a directory (impermanence mounts it later), so a script copied
+there keeps the label this walk gives it across boots (log §60). Rolling back is the
+same with the old generation. Without `/run/current-system/selinux/policy/booleans` (a
+generation from before this module) all booleans are set.
 
 A step that fails is reported, the steps after it still run, and the snippet fails, so
 that `switch-to-configuration` exits non-zero (with `switch`, the boot entry is written
@@ -1083,6 +1087,14 @@ Known defects and limits of the prototype:
   labelling of a large store (millions of files, two tiers with canonical links) is
   measured to be too slow.
 - Login mappings need static uids.
+- **A file system mounted below `/etc` in the initrd** (`neededForBoot`, or
+  `x-initrd.mount`) is not walked at boot: what boot activation writes into it has no
+  label until the next switch. impermanence mounts its persisted directories below `/etc`
+  only after the initrd (3.6), so it is not affected; this layout was not tested.
+- chrony's NetworkManager dispatcher script gets Fedora's type through an alias by name
+  (`03userscriptNNNN` to `20-chrony-onoffline`, log §23, §60): nixpkgs names the
+  script's store path `10-chrony-onoffline`, which no context of Fedora's matches, and
+  NixOS installs every dispatcher script as `03userscriptNNNN`.
 - **Inner store labels are re-checked only in part.** Every run of the labeller looks
   at each store path's top-level label (the "done" marker) and at every manifest entry;
   the entries inside a path whose top-level label is right are looked at only with two
