@@ -46,6 +46,9 @@ let
   # A store image labelled when it was built: nothing labels the store here.
   labelStore = !cfg.store.readOnlyImage;
 
+  # what /sys/fs/selinux/enforce reads in the declared mode
+  modeBit = if cfg.mode == "enforcing" then "1" else "0";
+
   isFedora = cfg.policy.flavor == "fedora";
 
   # A domain of its own for the Nix daemon (see the policy text below).
@@ -2900,6 +2903,9 @@ in
             # profile: the policy looks at every /etc entry, dbus' included,
             # whose configuration names the profile; a cycle.
             ln -s ${policy.interfaceInfo} $out/selinux/interface_info
+            # the mode this generation declares: a switch compares it with the
+            # one of the generation switched from (activationScripts.selinux)
+            echo ${cfg.mode} > $out/selinux/mode
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains
@@ -3231,15 +3237,22 @@ in
                   # boot entry is written before activation, so it stays; nh runs
                   # `test` first and adds no boot entry then.)
                   _selinux_failed=
-                  # Set when this generation's booleans are not applied (the policy
-                  # did not load, or setsebool failed): /run/current-system names it
-                  # all the same, so the next switch must not compare with it.
+                  # Set when this generation's booleans or mode are not applied (the
+                  # policy did not load, setsebool failed, the mode could not be
+                  # set): /run/current-system names it all the same, so the next
+                  # switch must not compare with it.
                   _selinux_unapplied=/run/selinux-booleans-unapplied
                   # file systems mounted below /etc, which setfiles walks only when
                   # named (etcMounts)
                   mapfile -t _selinux_etc_mounts < <(
                     ${etcMounts}
                   )
+                  # The mode the generation switched from declares (none: one from
+                  # before it was recorded, or not applied).
+                  _selinux_prev_mode=
+                  if [ ! -e "$_selinux_unapplied" ] && [ -e /run/current-system/selinux/mode ]; then
+                    _selinux_prev_mode=$(cat /run/current-system/selinux/mode)
+                  fi
                   if ${pkgs.policycoreutils}/bin/load_policy; then
                     # A reload keeps the running boolean values. Set those whose
                     # value this generation declares differently from the one
@@ -3288,11 +3301,20 @@ in
                       }
                     ''}
                     # The mode this generation declares, once its labels are in place
-                    # (at boot the kernel reads it from /etc/selinux/config).
-                    echo ${if cfg.mode == "enforcing" then "1" else "0"} > /sys/fs/selinux/enforce || {
-                      echo "SELinux: setting the mode failed" >&2
-                      _selinux_failed=1
-                    }
+                    # (at boot the kernel reads it from /etc/selinux/config), when it
+                    # differs from the one the generation switched from declares, as
+                    # with the booleans. Otherwise the running mode stays: one set at
+                    # run time (setenforce, enforcing=0 on the kernel command line)
+                    # lasts until the next boot, as on Fedora.
+                    if [ "$_selinux_prev_mode" != ${cfg.mode} ]; then
+                      echo ${modeBit} > /sys/fs/selinux/enforce || {
+                        echo "SELinux: setting the mode failed" >&2
+                        : > "$_selinux_unapplied"
+                        _selinux_failed=1
+                      }
+                    elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
+                      echo "SELinux: the mode set at run time stays; the configuration says ${cfg.mode} (setenforce ${modeBit}, or the next boot)" >&2
+                    fi
                   else
                     echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
                     : > "$_selinux_unapplied"
@@ -3349,7 +3371,7 @@ in
             fi
             if [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
-            elif [ "$(cat /sys/fs/selinux/enforce)" != ${if cfg.mode == "enforcing" then "1" else "0"} ]; then
+            elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
               echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode}" >&2
             fi
           '';

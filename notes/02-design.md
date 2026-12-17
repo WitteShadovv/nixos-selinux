@@ -346,7 +346,11 @@ switched from (the kernel keeps running boolean values across a reload, so the o
 keep theirs: a `setsebool` without `-P` lasts until the next boot, as on Fedora, unless
 a switch changes that boolean's declared value or its default in the policy); `setfiles`
 on `/etc` and what a change of the file contexts touches (`relabel --since`); apply the
-new manifest; set the mode. `setfiles` does not cross mount points, so each writable file
+new manifest; set the mode, the same way as the booleans: only when the new generation
+declares another mode than the generation switched from (`$systemConfig/selinux/mode`),
+so a mode set at run time (`setenforce 0`, or `enforcing=0` on the kernel command line
+for recovery) lasts until the next boot, as on Fedora; the switch says so. `setfiles`
+does not cross mount points, so each writable file
 system mounted below `/etc` is named as a walk of its own: impermanence persisting
 `/etc/NetworkManager`, where activation copies NetworkManager's dispatcher scripts. The
 initrd does not see such a directory (impermanence mounts it later), so a script copied
@@ -356,8 +360,9 @@ about 250 files with `.git`; the first boot labels 216,000 files in 21 s, log §
 gets the types of the paths below `/etc`: a directory bind mounted at `/etc/foo` that is
 also used elsewhere under another type is set to `/etc/foo`'s type, as the one-off
 relabel already does for persisted directories. Rolling back is the
-same with the old generation. Without `/run/current-system/selinux/policy/booleans` (a
-generation from before this module) all booleans are set.
+same with the old generation. Without `/run/current-system/selinux/policy/booleans`
+or `.../selinux/mode` (a generation from before this module, or before the mode was
+recorded) all booleans, or the mode, are set.
 
 A step that fails is reported, the steps after it still run, and the snippet fails, so
 that `switch-to-configuration` exits non-zero (with `switch`, the boot entry is written
@@ -373,10 +378,10 @@ says which step failed, and setfiles names the file.
 
 Activation moves `/run/current-system` to the new generation also when the snippet
 fails, so after a switch whose booleans were not applied (the policy did not load, or
-`setsebool` failed) it names booleans that are not the running ones. Such a switch
-leaves `/run/selinux-booleans-unapplied`; while it exists, the next switch sets all
-booleans (a `setsebool` without `-P` from before is then reset) and removes it once that
-worked. It lives in `/run`, so a boot, which sets all booleans anyway, clears it.
+`setsebool` failed, or the mode could not be set) it names booleans or a mode that are
+not the running ones. Such a switch leaves `/run/selinux-booleans-unapplied`; while it
+exists, the next switch sets all booleans and the mode (a `setsebool` without `-P` or a
+`setenforce` from before is then reset) and removes it once the booleans are set. It lives in `/run`, so a boot, which sets all booleans anyway, clears it.
 Booting an older generation from the boot loader goes through 3.5 with that generation's
 manifest (tested: 12 labels reset, 3 set, 2 s).
 
