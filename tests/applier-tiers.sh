@@ -21,6 +21,8 @@ echo payload > "$S"/bbb-user/bin/opt
 ln "$S"/bbb-user/bin/opt "$S"/.links/0payloadhash
 echo twin > "$S"/bbb-user/bin/twin1
 ln "$S"/bbb-user/bin/twin1 "$S"/bbb-user/bin/twin2
+# a user's single-file store path that is one inode with a system file
+ln "$S"/aaa-sys/bin/same "$S"/bbb-single
 : > manifest
 echo "$S"/aaa-sys > trusted
 T=system_u:object_r:bin_t:s0
@@ -62,6 +64,7 @@ want "$S"/bbb-user nix_store_t
 want "$S"/bbb-user/bin nix_store_t
 want "$S"/bbb-user/bin/hello nix_store_t
 want "$S"/bbb-user/bin/same bin_t # the system's inode keeps its label
+want "$S"/bbb-single bin_t           # also as a single-file path
 # one inode only with .links or within the user's path: nothing of the system
 want "$S"/bbb-user/bin/opt nix_store_t
 want "$S"/bbb-user/bin/twin1 nix_store_t
