@@ -120,6 +120,71 @@ rec {
         '';
     };
 
+  # nixos-enter (and nixos-install, which goes through it) from a host that runs
+  # SELinux, into another installation at /mnt: it runs the target's activation
+  # in a chroot that has the host's /sys (and so its selinuxfs). That must not
+  # touch the host: not load the target's policy into the host's kernel, not
+  # reset the host's booleans, not change the host's mode. Here the host runs
+  # permissive with a boolean set at run time; the target (an enforcing
+  # specialisation of it, so that its closure is on the disk) is entered.
+  nixosEnter = pkgs.testers.runNixOSTest {
+    name = "selinux-nixos-enter";
+    globalTimeout = 7200;
+    nodes.machine =
+      { lib, pkgs, ... }:
+      {
+        imports = [
+          module
+          ./test-system.nix
+          ./lab-vm.nix
+        ];
+        security.selinux.mode = "permissive";
+        specialisation.target.configuration.security.selinux.mode = lib.mkForce "enforcing";
+        environment.systemPackages = [ pkgs.nixos-enter ];
+      };
+    testScript =
+      { nodes, ... }:
+      ''
+        import os, subprocess
+        os.makedirs(machine.state_dir, exist_ok=True)
+        disk = os.path.join(machine.state_dir, os.path.basename("${nodes.machine.virtualisation.diskImage}"))
+        subprocess.run(["${pkgs.qemu_test}/bin/qemu-img", "create", "-f", "qcow2", "-b",
+                        "${mkRootImage nodes.machine.system.build.toplevel}", "-F", "raw", disk, "10G"], check=True)
+        machine.start()
+        machine.wait_for_unit("multi-user.target", timeout=3600)
+
+        def state():
+            return {
+                "enforce": machine.succeed("cat /sys/fs/selinux/enforce").strip(),
+                "bool": machine.succeed("getsebool httpd_can_network_connect").strip(),
+                "loads": machine.succeed("ausearch -m MAC_POLICY_LOAD 2>/dev/null | grep -c MAC_POLICY_LOAD || true").strip(),
+                "kloads": machine.succeed("journalctl -k -o cat | grep -ci 'policy capability' || true").strip(),
+            }
+
+        machine.succeed("setsebool httpd_can_network_connect 1")
+        before = state()
+        print("BEFORE", before)
+        # another installation at /mnt: its own /etc, the store shared
+        machine.succeed(
+            "mkdir -p /mnt/etc /mnt/nix /mnt/root && touch /mnt/etc/NIXOS"
+            " && mount --bind /nix /mnt/nix"
+        )
+        target = machine.succeed("readlink -f /run/current-system/specialisation/target").strip()
+        status, out = machine.execute(f"nixos-enter --root /mnt --system {target} -c 'echo entered' 2>&1", timeout=3000)
+        print("NIXOS-ENTER", status, out)
+        status2, after_raw = machine.execute("cat /sys/fs/selinux/enforce; echo; getsebool httpd_can_network_connect")
+        print("AFTER-RAW", status2, after_raw)
+        machine.execute("setenforce 0")
+        after = state()
+        after["enforce"] = after_raw.split()[0]
+        print("AFTER", after)
+        assert after["enforce"] == before["enforce"], f"nixos-enter changed the host's mode: {before} -> {after}"
+        assert after["bool"] == before["bool"], f"nixos-enter reset the host's boolean: {before} -> {after}"
+        assert after["loads"] == before["loads"], f"nixos-enter loaded a policy into the host: {before} -> {after}"
+        assert "SELinux: not the running system" in out, out
+      '';
+  };
+
   # The first install: a system booted without SELinux switches to one with
   # it (switch-to-configuration test, which nh runs first; nixos-rebuild-ng
   # runs switch directly). SELinux comes with the next boot; until then the

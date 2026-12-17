@@ -3222,7 +3222,20 @@ in
                 fi
               ''
               + ''
-                if [ -e /sys/fs/selinux/enforce ]; then
+                if [ -e /sys/fs/selinux/enforce ] && {
+                  [ -n "''${IN_NIXOS_ENTER:-}" ] ||
+                  # / is not the root of the running system (a chroot): the
+                  # comparison is skipped where /proc/1/root cannot be read
+                  [ "$(stat -L -c %d:%i /proc/1/root 2>/dev/null || stat -c %d:%i /)" != "$(stat -c %d:%i /)" ]
+                }; then
+                  # Another installation, entered with nixos-enter (as nixos-install
+                  # does) or in a chroot: /sys is the running system's, and so is
+                  # the policy loaded. Its policy, booleans, mode and labels are
+                  # not this system's to change; this system gets its own on its
+                  # boot (the initrd labels the store and /etc, and a new installation's
+                  # first boot relabels all file systems).
+                  echo "SELinux: not the running system (nixos-enter or a chroot); its policy, booleans and mode are left alone, this system is labelled when it boots" >&2
+                elif [ -e /sys/fs/selinux/enforce ]; then
                   # Live switch. Load the new policy first so that its types are known,
                   # then fix up what activation wrote and label the new closure. The
                   # store is mounted read-only here, so work in a private mount
