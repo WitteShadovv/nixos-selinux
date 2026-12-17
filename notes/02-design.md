@@ -967,11 +967,14 @@ because confined users otherwise cannot use Nix at all; it should not be read as
 
 `security.selinux.nixForConfinedLogins = false` closes this with configuration alone,
 nothing to maintain: the daemon refuses every login that pam_selinux maps to a confined
-SELinux user (own entry, `%group` or `__default__`). Nix only has allow lists, so the
+SELinux user (own entry, `%group` or `__default__`; a system user only by its own entry,
+see 8). Nix only has allow lists, so the
 module sets `nix.settings.allowed-users` to every other user declared in `users.users`;
 users declared nowhere (created imperatively, `DynamicUser=`) are refused as well, and the
 build fails if `*`, a confined login or a group of one is in `allowed-users` or
-`trusted-users` (or their `extra-` variants) after all. Those users can still run what is
+`trusted-users` (or their `extra-` variants) after all, in `nix.settings` or in a line of
+`nix.extraOptions` (nix.conf has those lines after the settings, so theirs win; log §58).
+What the check does not see is in 8. Those users can still run what is
 in the store, but not add, build or fetch, as Fedora's confined users cannot install
 software; a confined administrator upgrades through `sudo` (`sysadm_t`, as root, which
 builds without the daemon). Tested in `enforcing`: bob (`user_u`) and carol (`staff_u`)
@@ -1124,6 +1127,38 @@ Known defects and limits of the prototype:
   and without `IN_NIXOS_ENTER` is taken for a live switch (3.6): it loads the chroot's
   policy into the running kernel, sets its booleans and mode and labels. nixos-enter and
   nixos-install are not affected (they mount `/proc`, and set the variable).
+- **Who reaches the Nix daemon** with `nixForConfinedLogins = false` (6). The build-time
+  check reads `nix.settings` and the lines of `nix.extraOptions`. It does not read a file
+  an `include` or `!include` line names (often a secrets file with `access-tokens`), and
+  the daemon also reads `NIX_CONFIG` from its environment, root's `~/.config/nix/nix.conf`
+  and `/etc/xdg/nix/nix.conf`: an `allowed-users` or `trusted-users` line in any of these
+  lets confined logins in, unchecked. A system user (not `isNormalUser`) keeps the daemon
+  even when `%group` or `__default__` confines its logins (a deploy account with a shell):
+  the daemon sees only a uid and cannot tell its login from the service that may need Nix.
+  Naming it in `security.selinux.logins` has it refused. The policy itself lets
+  `user_t`, `staff_t` and `sysadm_t` connect to the daemon; nix.conf is the only gate.
+- **Shell scripts that keep an entrypoint type.** A launcher script whose target is a
+  generic `.X-wrapped` program keeps the type of the program it stands for, and so does a
+  script that is a program of its own (the review named iptables' `iptables-apply`,
+  `iptables_exec_t`, and nixpkgs' `system-sendmail`, whose `bin/sendmail` runs `sendmail`
+  from `PATH`; its label was not checked). bash reads `BASH_ENV` and `PATH` from its
+  caller whenever the uid does not change, so a caller with a transition into that
+  type's domain (`user_t` into `user_mail_t` through `sendmail_exec_t`, for example) runs
+  code of its own there, under its own uid. The same holds for unit scripts, which is why
+  those are labelled as the shell (3.2). Found by review (2026-12-17); whether one of these
+  reaches a domain that may do more than its caller was not shown (iptables-apply is a
+  script on Fedora too). Not changed: following such launchers to their target is the
+  general store-labelling rule left unwritten (tpm2-abrmd below).
+- **`staff_t` into `container_runtime_t`.** Fedora's policy has
+  `type_transition staff_t container_runtime_exec_t:process container_runtime_t`, and
+  `container_runtime_t` is unconfined (`unconfined_domain_type`, `can_setenforce`,
+  `can_load_policy`) with `noatsecure` towards every user domain: a `staff_u` login that
+  runs `podman` (`podman unshare sh`), `runc`, `crun` or a `docker*` program leaves its
+  confinement under its own uid, without `sudo`, as on Fedora. For `user_t` the same rule
+  depends on the boolean `user_t_run_containers`, off by default. The FHS mapping gives
+  `container_runtime_exec_t` to any package's `bin/runc`, `bin/crun`, `bin/docker*`,
+  `bin/lxc-*` and `libexec/docker/*`, a few more programs than Fedora has. Checked with
+  `sesearch`/`seinfo` on the built policy; not run in a VM.
 - **Inner store labels are re-checked only in part.** Every run of the labeller looks
   at each store path's top-level label (the "done" marker) and at every manifest entry;
   the entries inside a path whose top-level label is right are looked at only with two

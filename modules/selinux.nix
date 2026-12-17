@@ -107,7 +107,24 @@ let
       || e == name
       || (lib.hasPrefix "@" e && lib.elem (lib.removePrefix "@" e) (groupsOf name user))
     ) entries;
-  nixUserList = key: lib.toList (config.nix.settings.${key} or [ ]);
+  # Such a list as the daemon reads it from nix.conf: nix.settings, then the
+  # lines of nix.extraOptions, which come after them (the last allowed-users or
+  # trusted-users line wins, extra- lines add). Nix splits a line on blanks
+  # after cutting it at `#`, and a value into names the same way. Not seen
+  # here: files an `include` line names, and nix.conf set by other means.
+  nixUserList =
+    key:
+    let
+      words = s: lib.filter (w: lib.isString w && w != "") (builtins.split "[ \t\r]+" s);
+      fromLine =
+        line:
+        let
+          w = words (lib.head (lib.splitString "#" line));
+        in
+        lib.optionals (lib.length w >= 2 && lib.head w == key && lib.elemAt w 1 == "=") (lib.drop 2 w);
+    in
+    lib.concatMap (v: words (toString v)) (lib.toList (config.nix.settings.${key} or [ ]))
+    ++ lib.concatMap fromLine (lib.splitString "\n" config.nix.extraOptions);
 
   nixosFc = pkgs.writeText "nixos.fc" ''
     # NixOS specific file contexts. Only upstream types are used.
@@ -1816,10 +1833,16 @@ in
         Confined users can still run what is in the store; they cannot add,
         build or fetch store paths. Root and system users keep the daemon: a
         confined administrator (`staff_u`) upgrades as root, with
-        `sudo nixos-rebuild switch` or `sudo nh os switch -R`. The
-        build fails if another setting lets a confined login in after all
+        `sudo nixos-rebuild switch` or `sudo nh os switch -R`; a system user
+        (not `isNormalUser`) keeps it even if it logs in confined through
+        `%group` or `__default__` (name it in {option}`security.selinux.logins`
+        to have it refused). The build fails if {option}`nix.settings` or a
+        line of {option}`nix.extraOptions` lets a confined login in after all
         (`*`, their name or a group of theirs in `allowed-users` or
-        `trusted-users`, or the `extra-` variants of these).
+        `trusted-users`, or the `extra-` variants of these). Not checked: a
+        file an `include` line names, and settings that do not come from these
+        two options (`NIX_CONFIG` in the daemon's environment, the other files
+        it reads: root's `~/.config/nix/nix.conf`, `/etc/xdg/nix/nix.conf`).
       '';
     };
 
@@ -2229,7 +2252,7 @@ in
                 ];
               in
               !lib.any (list: admits list name user) lists;
-            message = "security.selinux.nixForConfinedLogins = false, but nix.settings lets the confined login ${name} use the Nix daemon after all: `*`, \"${name}\" or a group of theirs is in allowed-users or trusted-users (or their extra- variants).";
+            message = "security.selinux.nixForConfinedLogins = false, but nix.settings or nix.extraOptions lets the confined login ${name} use the Nix daemon after all: `*`, \"${name}\" or a group of theirs is in allowed-users or trusted-users (or their extra- variants).";
           }) confinedLogins;
         })
         # Containers and guests kept apart by SELinux, as on Fedora: each one

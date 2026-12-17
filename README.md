@@ -300,7 +300,10 @@ module gives sudo `Defaults:alice role=sysadm_r, type=sysadm_t`), and `sudo
 nixos-rebuild switch` works from there (VM test `enforcing`: a build, the system profile
 and the switch, as nixos-rebuild runs them as root). What only works unconfined: `sudo
 -r unconfined_r -t unconfined_t <command>`. `user_u` (`user_t`) is the same without
-`sudo`. Tested with GNOME (VM test `desktop-staff`); Plasma as `staff_u` is not.
+`sudo`. As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a
+container runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is
+unconfined (`user_t` only with the boolean `user_t_run_containers`, off by default;
+`notes/02-design.md` §8). Tested with GNOME (VM test `desktop-staff`); Plasma as `staff_u` is not.
 
 Two rules of the module's own let a confined login's session buses work as NixOS uses
 them: the bus Home Manager starts at boot may start dconf's service, and her buses may
@@ -310,7 +313,10 @@ One denial stays, Fedora's own: GNOME's programs are refused `/dev/udmabuf`
 
 The Nix daemon refuses her (`nixForConfinedLogins = false`, the default): its builds run
 in `nix_build_t`, which may read the whole store and use the network, and the daemon
-itself is unconfined, so through it she would get more than `user_t` may do. Her `sudo` keeps Nix, as root
+itself is unconfined, so through it she would get more than `user_t` may do. The build
+fails if `nix.settings` or `nix.extraOptions` lets her in after all (`allowed-users`,
+`trusted-users`); other ways to set those (an `include`d file, `NIX_CONFIG`) are not
+checked (`notes/02-design.md` §8). Her `sudo` keeps Nix, as root
 does whatever it is mapped to, so she upgrades with `sudo nixos-rebuild switch` or `sudo
 nh os switch -R` (nh refuses root without `-R`). `nixForConfinedLogins = true` lets her
 use the daemon and undoes much of her confinement; she needs it for a profile of her own
