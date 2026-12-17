@@ -1625,7 +1625,8 @@ in
 
     nixBuildDomain = mkOption {
       type = types.bool;
-      default = true;
+      default = lib.getName config.nix.package == "nix";
+      defaultText = lib.literalMD "`true` with Nix (`nix.package` named `nix`), `false` otherwise";
       description = ''
         Run what the Nix daemon executes for a build (the builder and every
         process it starts) in a confined domain, `nix_build_t`, instead of the
@@ -1646,6 +1647,11 @@ in
         then cannot read its keys. Builds that need files outside the store
         and the build directory, made visible with `sandbox-paths` or by
         building without the sandbox (`/tmp` too), are refused them.
+
+        Off by default with Lix: it sets up the sandbox and starts the build
+        hook through helper programs of its own (`launch-builder`,
+        `run-build-hook`), which the daemon executes without `no_new_privs`,
+        so the policy cannot tell them apart and they would run confined.
       '';
     };
 

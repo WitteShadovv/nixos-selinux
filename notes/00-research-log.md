@@ -3105,3 +3105,17 @@ the store, `recursive-nix` and hooks outside the store do not work with the defa
 real nixpkgs builds (compilers, test suites, `uid-range`) were not tried: none can run in
 the VM test. `nixBuildDomain = false` turns it off; `permissiveDomains =
 [ "nix_build_t" ]` logs instead.
+
+**Lix.** Lix 2.95.4 (nixos-26.11 has it, and Nix 2.35.6 as above) does it differently:
+its daemon executes `libexec/launch-builder`, which makes the sandbox's mounts itself and
+sets `no_new_privs` only then, and `libexec/run-build-hook`, which executes the build
+hook. Both would enter `nix_build_t`, without `no_new_privs`, and need what a build may
+not. Read in the sources, not run. `nixBuildDomain` therefore defaults to on only when
+`nix.package` is named `nix`.
+
+**Runs** (this machine, TCG): `enforcing` (log `nixc-enforcing-3`) and
+`enforcing-trust-everything` (`nixc-trust-2`) pass, the new subtest and the
+`nodontaudit` one included; `first-switch` (`nixc-first-switch`) and `impermanence`
+(`nixc-impermanence`) pass. An earlier `enforcing` run did not boot within the driver's
+300 s (machine under load; `nixc-enforcing`), and `nixc-trust` failed on a quoting
+mistake in the new subtest, since fixed.
