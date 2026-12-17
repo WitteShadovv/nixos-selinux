@@ -34,7 +34,7 @@ not. The chronological record, including dead ends and my own bugs, is
   `nix build` (also by unprivileged users), `nix-store --verify`, `--optimise` keep
   working.
 - The NixOS-specific policy for the base system is 12 rule statements (counting each
-  macro call once; they expand to more), 8 lines for the Nix daemon, 58 confining
+  macro call once; they expand to more), 13 lines for the Nix daemon, 67 confining
   its builds (`nix_build_t`) and 16 file-context lines (3.7). Apart from Nix, only one
   rule names a package (auditd); the build policy names two of Fedora's types (3.7).
 - A service whose NixOS module does things differently from upstream is adapted with a
@@ -408,10 +408,15 @@ allow login_pgm lastlog_t:dir read;
 # NixOS' auditd unit lets systemd create /var/log/audit        (from the auditd module)
 allow init_t auditd_log_t:dir { create getattr setattr };
 
-# the Nix daemon: unconfined, but in a domain of its own
+# the Nix daemon: unconfined, but in a domain of its own, which only its unit enters
+# (SELinuxContext=): init_daemon_domain() without its transition, since the daemon's
+# program is also `nix`, which other services run as any program (unconfined_service_t)
 type nix_daemon_t;  type nix_daemon_exec_t;  type nix_var_run_t;
-init_daemon_domain(nix_daemon_t, nix_daemon_exec_t)
+typeattribute nix_daemon_t daemon;  typeattribute nix_daemon_exec_t direct_init_entry;
+domain_type(nix_daemon_t)  domain_entry_file(nix_daemon_t, nix_daemon_exec_t)
 unconfined_domain(nix_daemon_t)
+domain_entry_file(unconfined_service_t, nix_daemon_exec_t)
+type_transition init_t nix_daemon_exec_t:process unconfined_service_t;
 files_pid_file(nix_var_run_t)
 can_exec(userdomain, nix_daemon_exec_t)
 stream_connect_pattern({ user_usertype staff_usertype sysadm_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
@@ -426,7 +431,7 @@ type_transition nix_daemon_t { entry_type nix_store_t -nix_daemon_exec_t ... }:p
 allow nix_daemon_t nix_build_t:process2 nnp_transition;
 allow nix_build_t nix_daemon_t:fd use;  ...fifo_file, sigchld
 allow nix_build_t self:process ~{ transition dyntransition setcurrent setexec set*create };
-allow nix_build_t self:{ sockets, IPC, cap_userns, cap2_userns, user_namespace } *;
+allow nix_build_t self:{ sockets, IPC, cap_userns, cap2_userns, user_namespace, key } *;
 corecmd_exec_all_executables  domain_read_all_entry_files  systemd_read_unit_files
 files_read_kernel_modules     can_exec(nix_store_t)          (the store, 3.2)
 manage_*_pattern(nix_build_t, <new path type>)               (its output, chroot, build dir)
@@ -434,14 +439,18 @@ dev_rw_null  dev_rw_zero  dev_read_rand  dev_read_urand  dev_rw_kvm  dev_read_sy
 term_use_controlling_term  term_use_generic_ptys  term_use_ptmx
 fs_manage_tmpfs_dirs/files  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
 kernel_read_system_state  kernel_read_all_sysctls
-corenet_tcp_connect_all_ports  corenet_{tcp,udp}_bind_{generic_node,all_unreserved_ports}
+corenet_tcp_connect_all_ports  corenet_{tcp,udp}_bind_{generic_node,all_ports}
 sysnet_dns_name_resolve  auth_read_passwd
+kernel_io_uring_use(_inherited)  kernel_userfaultfd_use(_inherited)   (test suites)
+fs_mount_tmpfs  fs_unmount_tmpfs  fs_mounton_tmpfs  kernel_mount_proc  kernel_unmount_proc
+allow nix_build_t <new path type>:dir mounton;               (nested sandboxes)
 ```
 
 `nixos_builds.cil` (constraints, 6.): no `relabelto` and no `setfscreate` for the three
 Nix domains; no transition out of them (the daemon: into `nix_build_t` and `nix_hook_t`);
 `nnp_transition` from the daemon only into `nix_build_t`; no `execute_no_trans` for the
-daemon. File contexts: `/nix/var/nix/builds(/.*)?` gets a new store path's type.
+daemon. File contexts: `/nix/var/nix/builds(/.*)?` (or the `build-dir` set) gets a new
+store path's type.
 
 With two tiers, in addition:
 
@@ -838,23 +847,41 @@ the daemon may run the program there (`execute_no_trans`); only the constraint o
 makes the exec fail, without it the builder's `nix` would run in `nix_daemon_t`.
 Hooks given as store paths are labelled as the daemon's program (an equivalence) and
 run in `nix_hook_t` too. The assertion refuses `allow-new-privileges = true`, under
-which a builder could enter `nix_hook_t`.
+which a builder could enter `nix_hook_t`. It checks `nix.settings` only: a trusted user
+can pass `--option allow-new-privileges true` (or hooks of their own) for their own
+builds, which are then not confined. Trusted users are root-equivalent anyway.
+
+*Only the daemon is in `nix_daemon_t`.* `nix_daemon_exec_t` is the label of `nix`, the
+multi-call program that is also the daemon, so a transition from PID 1 or a unit's script
+on executing it (what `init_daemon_domain()` declares) would put every service that runs
+`nix` as root (`nixos-upgrade.service`, a script calling `nix-collect-garbage`) into
+`nix_daemon_t`, and with it all that `nix` executes: `git` for `fetchGit` and `git+https`
+flake inputs, the programs of `nix run` and `nix shell`, `builtins.exec`. These would run
+in `nix_build_t` or not at all. So the policy declares what `init_daemon_domain()` does
+but its transition; the daemon's unit enters `nix_daemon_t` by `SELinuxContext=`, and
+`nix` from PID 1 enters `unconfined_service_t`, as any `bin_t` program does on Fedora;
+from a unit's script it stays in `initrc_t` (tested in the subtest of `enforcing`).
 
 *What a build may do.* Read and run the store, whatever the labels there (entrypoint
 types, unit files, kernel modules, the store's types: 3.2, through Fedora's
 `corecmd_exec_all_executables`, `domain_read_all_entry_files`, `systemd_read_unit_files`,
 `files_read_kernel_modules`); create and change what is born in the store (its output,
 the sandbox's chroot in `/nix/store/<drv>.chroot`) and its build directory
-(`/nix/var/nix/builds`, which gets a new store path's type); use the devices of the
+(`/nix/var/nix/builds`, or Nix's `build-dir` if set, which gets a new store path's type;
+tmpfiles creates and labels a `build-dir` of one's own); use the devices of the
 sandbox (`null`, `zero`, `full`, `random`, `urandom`, `tty`, `kvm`, a `tmpfs` on
 `/dev/shm`, a `devpts` of its own), `/proc`, `/sys`, sysctls, cgroups (read); connect to
-any port and bind unreserved ones (1024 and up), look names up; anything to its own
-processes, sockets and IPC, and capabilities inside a user namespace of its own
-(`uid-range` builds, not tested). Not allowed: other files
+any port and bind any (below 1024 only in a network namespace of its own: in the host's
+the build user has no capability for it), look names up; anything to its own processes,
+sockets, IPC and keys (a session keyring of its own; the one the daemon inherits from
+PID 1, `init_t`, is refused), io_uring and userfaultfd (Fedora's `kernel_io_uring_use`,
+`kernel_userfaultfd_use`); capabilities inside a user namespace of its own, and in one
+the mounts of a nested sandbox (bubblewrap): a `tmpfs`, `/proc`, bind mounts onto its own
+directories (`uid-range` builds, not tested). Not allowed: other files
 (home directories, `/root`, `/etc/shadow`, other services' state and keys, `/tmp`),
 other domains' processes (signals, `ptrace`, their `/proc`), labels (`relabelto`,
 `setfscreate`, also by constraint), the policy and its booleans, capabilities outside its
-own user namespace, any other domain. The policy is 58 lines in `nixos.te` plus the
+own user namespace, any other domain. The policy is 67 lines in `nixos.te` plus the
 constraints.
 
 *What it does not do.*
@@ -864,7 +891,11 @@ constraints.
   sandbox's. Without the sandbox every build has the network.
 - **One tier.** A new store path's type is the store's type, `bin_t`, that of installed
   software: `nix_build_t` may write it, so a build that escapes the sandbox as root may
-  change installed programs. With two tiers it writes `nix_store_t` only.
+  change installed programs. With two tiers it writes `nix_store_t` only. The same holds
+  for what runs as root in `nix_build_t` without being a build (a hook given as a path
+  outside the store, below): it owns the store and may rewrite it through the daemon's
+  mount namespace, so the domain protects nothing there against uid 0. Not a path for an
+  attacker (the administrator chose the hook), but no protection either.
 - **Builtin builders** (`builtin:fetchurl`, `builtin:buildenv`, `builtin:unpack-channel`)
   run in the forked daemon without an exec, in `nix_daemon_t`, with Nix's code and the
   user's inputs.
@@ -882,13 +913,17 @@ constraints.
   so such substituters do not work. Remote builds should: the build hook runs `ssh`, in
   `nix_hook_t` (not tested). A hook given as another path runs in `nix_build_t` (a program
   reached through `/run/current-system`) or not at all (`/etc/nix/hook`, `etc_t`: no
-  transition, and the daemon may execute nothing without one).
+  transition, and the daemon may execute nothing without one). The module warns about
+  hooks in `nix.settings` that are not store paths.
 - **`sandbox-paths`** that are not store paths (a `ccache` directory, `/run/...`) and
   `recursive-nix` (a daemon socket in the build directory) are refused; such set-ups need
   a rule of their own or `nixBuildDomain = false`. Without the sandbox a build may not
   write `/tmp` either (Nix points `TMPDIR` at its build directory).
-- **The breadth of nixpkgs.** The tests build with Python and bash only (a VM test has
-  no compilers); a build that needs something not listed above is refused in enforcing
+- **The breadth of nixpkgs.** The tests build with Python and bash, compile a C program
+  with `make` and `gcc` in the build directory, and probe what test suites use (io_uring,
+  userfaultfd, keys, nested namespaces with mounts, a port below 1024), with the sandbox
+  and without; no real nixpkgs package and no NixOS VM test was built in `nix_build_t`. A
+  build that needs something not listed above is refused in enforcing
   mode, which `security.selinux.permissiveDomains = [ "nix_build_t" ]` turns into log
   entries.
 
@@ -1032,9 +1067,10 @@ host: top-level check of 580 store paths 2-6 ms; steady-state manifest check ~0.
 
 Known defects and limits of the prototype:
 
-- **Builds in `nix_build_t`** were tested with builders of Python and bash from the system
-  closure only (a VM test has no compilers); what real nixpkgs builds need beyond that
-  (compilers, test suites, `uid-range` builds, `sandbox-paths`) is not known yet (6).
+- **Builds in `nix_build_t`** were tested with Python, bash, `make` and `gcc` builders and
+  probes of what test suites use (6); real nixpkgs packages, NixOS VM tests run as builds
+  (`kvm`), binfmt-emulated builds, `uid-range` builds, remote builds and `sandbox-paths`
+  were not.
 - **Two tiers and confined users' cron jobs**: `cronjob_t` may not execute `nix_store_t`.
 - `systemd-run --pipe` from a service's shell (as opposed to a login session) fails:
   PID 1 will not take over that shell's descriptors. Seen only with the test driver.
