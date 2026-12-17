@@ -2065,6 +2065,39 @@ def checks():
         relabel_log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in relabel_log, relabel_log
 
+    with subtest("a switch to a generation of the same mode keeps a run-time permissive mode"):
+        # README: `setenforce 0` is "permissive until reboot", and enforcing=0
+        # on the kernel command line is "permissive for this boot" (recovery).
+        # A `nixos-rebuild switch/test` made then, to try a fix, must not put
+        # the running system back into enforcing mode when the generation's
+        # declared mode did not change. (Here, among the subtests that boot:
+        # the ones before read this boot's denials.)
+        seen = {}
+        start = audit_offset()
+        machine.succeed("setenforce 0")
+        out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        assert "the mode set at run time stays" in out, out
+        seen["setenforce 0, then a switch"] = machine.succeed("getenforce").strip()
+        machine.succeed("setenforce 1")
+        machine.shutdown()
+        os.environ["QEMU_KERNEL_PARAMS"] = "enforcing=0"
+        try:
+            boot()
+        finally:
+            del os.environ["QEMU_KERNEL_PARAMS"]
+        assert "enforcing=0" in machine.succeed("cat /proc/cmdline")
+        seen["enforcing=0 boot"] = machine.succeed("getenforce").strip()
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        seen["enforcing=0 boot, then a switch"] = machine.succeed("getenforce").strip()
+        print(f"MODE-AFTER-SWITCH: {seen}")
+        # (the next subtest boots anew)
+        machine.succeed("setenforce 1")
+        # Permissive, a process denied once goes on and is denied more (mysqld:
+        # the io_uring it may not create, then its map): the other checks of
+        # the audit log leave this stretch out.
+        SKIP.append((start, audit_offset()))
+        assert all(v == "Permissive" for v in seen.values()), seen
+
     with subtest("a boot without SELinux is noticed even without the module's marker"):
         # As if a generation from before SELinux was turned on were booted: no
         # SELinux, and none of the module's units (the marker unit masked).
