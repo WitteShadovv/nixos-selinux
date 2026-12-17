@@ -290,7 +290,7 @@ Stock tools and the unmodified contexts:
   `zonedir=/usr/share/zoneinfo`), where a program looks a zone name in `TZ` up when
   `TZDIR` is not set. NixOS sets `TZDIR` instead; but most domain transitions start the
   new program with AT_SECURE (the policy refuses `noatsecure`), glibc's loader then
-  drops `TZDIR`, and such a program took `TZ=Europe/Amsterdam` for UTC (log §49). Not on
+  drops `TZDIR`, and such a program took `TZ=Europe/Amsterdam` for UTC (log §50). Not on
   the verity store, whose `/usr` is read-only (8);
 - one line in `file_contexts.local`, `/etc/.* -l etc_t`, makes every symlink below `/etc`
   generic while regular files keep `shadow_t`, `selinux_config_t`, etc. (entries from later
@@ -567,7 +567,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   policy's interfaces (`audit2allow -R`, `sepolicy interface`) is built with the
   policy by `sepolgen-ifgen`, from the headers plus the per-package modules' `.if`,
   and linked at `/run/current-system/selinux/interface_info`; it is not in the label
-  manifest, so it keeps `nix_store_t` (log §49).
+  manifest, so it keeps `nix_store_t` (log §52).
 
 ### 3.11 Build-time check: which domain each service will run in
 
@@ -1027,7 +1027,7 @@ in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
 | 12 | denials | none except `dhcpc_hook_t` (permissive upstream) and those on the test's list (`KNOWN` in `tests/lab.py`): the ones the test provokes and ones Fedora logs on Fedora too; each entry names source and target type, class, permissions and, where the types alone say too little, the file or process name, and matches only exactly that |
 | 13 | older generation | boot it after the newer one was active: labels reset, booleans, domains, no denials (shutdown included) |
 | 14 | steady state | second boot writes nothing; what activation re-created is labelled (audit of `/bin`, `/usr`, `/etc`, `/nix/var`); no denials |
-| 15 | hidden denials | after a switch to the same system with the policy linked without `dontaudit` rules (specialisation `nodontaudit`), the daemons restarted and used, logins over ssh with sudo, Nix builds (daemon, and root's local store under sudo), a user's program run by users and PID 1, D-Bus and crontab refusals, a console login, the timers' units: every denial logged is on a reviewed list (`HIDDEN`), none caused by a NixOS path or label; a login shell started with AT_SECURE still finds its locale and time zones, a zone name also without `TZDIR` (log §48, §49). Boot, switches and the administrator's rebuild run only with `dontaudit` rules loaded |
+| 15 | hidden denials | after a switch to the same system with the policy linked without `dontaudit` rules (specialisation `nodontaudit`), the daemons restarted and used, logins over ssh with sudo, Nix builds (daemon, and root's local store under sudo), a user's program run by users and PID 1, D-Bus and crontab refusals, a console login, the timers' units: every denial logged is on a reviewed list (`HIDDEN`), none caused by a NixOS path or label; a login shell started with AT_SECURE still finds its locale and time zones, a zone name also without `TZDIR` (log §48, §50). Boot, switches and the administrator's rebuild run only with `dontaudit` rules loaded |
 
 NixOS' `/etc` overlay and nixos-init have VM tests of their own (3.12, log §33):
 `etc-overlay` runs the groups above on a mutable overlay, then a switch and a reboot;
@@ -1210,13 +1210,13 @@ Not tested at all:
   own threads, where Fedora's uses libaio. It works (VM test `enforcing`), but is not
   Fedora's I/O path. Making it Fedora's would take a rebuild of MariaDB with libaio (an
   override of one package) or a rule for `mysqld_t` of the module's own; neither is done
-  (log §49).
+  (log §51).
 - **MLS**.
 - The Nix optimiser proposal is a sketch; it was not compiled.
 - **aarch64 in CI**: CI is set up to boot only the `enforcing` test, under TCG
   (GitHub's arm runners have no `/dev/kvm`); not yet seen passing, and it is not a merge
   gate (not in `ci-result`); the desktop, container, image and other layout tests run on
-  x86_64 only (log §49). aarch64 was also booted on a Hetzner CAX machine by hand
+  x86_64 only (log §55). aarch64 was also booted on a Hetzner CAX machine by hand
   (log §29).
 
 And a caveat on every "no denials" above: it means none during those tests. 25 services

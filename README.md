@@ -122,7 +122,7 @@ Supported: NixOS 26.11 and unstable on x86_64-linux and aarch64-linux. CI runs t
 tests on x86_64 (a server system, two store-trust settings, GNOME, KDE Plasma and Xfce desktops
 with printing and Bluetooth). On aarch64 CI is set up to boot the server system only
 (test `enforcing`), with QEMU emulating the CPU (TCG, slow), because GitHub's arm
-runners have no KVM; that job has not been seen passing yet (log §49). aarch64 was also installed on a cloud machine (Hetzner) and deployed to
+runners have no KVM; that job has not been seen passing yet (log §55). aarch64 was also installed on a cloud machine (Hetzner) and deployed to
 with deploy-rs and colmena. auditd is switched on, as on Fedora.
 
 Generations that have SELinux share their labels: switching between them, or booting an

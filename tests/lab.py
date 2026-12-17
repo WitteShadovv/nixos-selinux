@@ -525,7 +525,7 @@ KNOWN = dict(
         # the same denial.
         expect("rabbitmq_t", "rabbitmq_t", "process", "execmem", comm="beam.smp"),
         # nixpkgs builds MariaDB with liburing and without libaio, Fedora with
-        # libaio and without liburing (log §49). At start nixpkgs' asks for an
+        # libaio and without liburing (log §51). At start nixpkgs' asks for an
         # io_uring, which neither mysql-selinux nor selinux-policy grants
         # mysqld_t, and InnoDB goes on without native AIO
         # (innodb_use_native_aio=OFF, checked below). The program is mariadbd,
