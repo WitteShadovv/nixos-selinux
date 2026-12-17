@@ -367,11 +367,12 @@ recorded) all booleans, or the mode, are set.
 Activation that does not run on the running system's root is not a live switch, though
 `/sys/fs/selinux` is there: `nixos-enter` (and `nixos-install`, which goes through it)
 bind-mounts the host's `/sys` and `/proc` and runs the target's activation in a chroot.
-The snippet recognises that by `IN_NIXOS_ENTER`, which nixos-enter sets, or by `/` not
-being `/proc/1/root` (compared only where that link can be read), says so, and touches
-nothing: the host's policy, booleans and mode stay, and the target is labelled when it
-boots (the initrd labels the store and `/etc`; a new installation's first boot relabels
-all file systems).
+The snippet recognises that by `/` not being `/proc/1/root`; only where that link cannot
+be read, by `IN_NIXOS_ENTER`, which nixos-enter sets for the activation (so a variable
+left over in a shell of the running system does not skip a switch). It says so and
+touches nothing: the host's policy, booleans and mode stay, and the target is labelled
+when it boots (the initrd labels the store and `/etc`; a new installation's first boot
+relabels all file systems).
 
 A step that fails is reported, the steps after it still run, and the snippet fails, so
 that `switch-to-configuration` exits non-zero (with `switch`, the boot entry is written
@@ -387,10 +388,15 @@ says which step failed, and setfiles names the file.
 
 Activation moves `/run/current-system` to the new generation also when the snippet
 fails, so after a switch whose booleans were not applied (the policy did not load, or
-`setsebool` failed, or the mode could not be set) it names booleans or a mode that are
-not the running ones. Such a switch leaves `/run/selinux-booleans-unapplied`; while it
-exists, the next switch sets all booleans and the mode (a `setsebool` without `-P` or a
-`setenforce` from before is then reset) and removes it once the booleans are set. It lives in `/run`, so a boot, which sets all booleans anyway, clears it.
+`setsebool` failed) it names booleans that are not the running ones. Such a switch
+leaves `/run/selinux-booleans-unapplied`; while it exists, the next switch sets all
+booleans (a `setsebool` without `-P` from before is then reset) and removes it once that
+worked. The mode has its own file, `/run/selinux-mode-unapplied`, left only by a switch
+that had to change the mode (the generation declares another one than the one switched
+from) and could not (the policy did not load, or the write failed); while it exists, the
+next switch sets the mode and removes it. A failed switch that would have kept the mode
+so does not end a `setenforce` from before. Both live in `/run`, so a boot, which sets
+all booleans and the mode anyway, clears them.
 Booting an older generation from the boot loader goes through 3.5 with that generation's
 manifest (tested: 12 labels reset, 3 set, 2 s).
 
@@ -1114,6 +1120,10 @@ Known defects and limits of the prototype:
   (`03userscriptNNNN` to `20-chrony-onoffline`, log §23, §60): nixpkgs names the
   script's store path `10-chrony-onoffline`, which no context of Fedora's matches, and
   NixOS installs every dispatcher script as `03userscriptNNNN`.
+- **Activation in a chroot without `/proc`** (or where `/proc/1/root` cannot be read)
+  and without `IN_NIXOS_ENTER` is taken for a live switch (3.6): it loads the chroot's
+  policy into the running kernel, sets its booleans and mode and labels. nixos-enter and
+  nixos-install are not affected (they mount `/proc`, and set the variable).
 - **Inner store labels are re-checked only in part.** Every run of the labeller looks
   at each store path's top-level label (the "done" marker) and at every manifest entry;
   the entries inside a path whose top-level label is right are looked at only with two

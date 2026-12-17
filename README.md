@@ -118,8 +118,11 @@ module or a known gap (below).
 the entry and add `enforcing=0` to the kernel command line (permissive for this boot),
 or boot the previous generation. Then `ausearch -m avc -ts boot` shows what was denied.
 A switch sets the mode only when the new generation declares another one than the
-running generation, so a `nixos-rebuild switch` made to fix the problem keeps the system
-permissive until the next boot (as does one after `setenforce 0`).
+generation switched from, so a `nixos-rebuild switch` made to fix the problem keeps the
+system permissive until the next boot (as does one after `setenforce 0`). It does set the
+mode, ending that, on the first switch from a generation built before the mode was
+recorded, on a switch or rollback to such a generation, and on the switch after one that
+had to change the mode and could not (the policy did not load).
 
 Supported: NixOS 26.11 and unstable on x86_64-linux and aarch64-linux. CI runs the VM
 tests on x86_64 (a server system, two store-trust settings, GNOME, KDE Plasma and Xfce desktops
@@ -385,7 +388,7 @@ sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
-sudo setenforce 0                          # permissive until reboot (or setenforce 1), also across switches
+sudo setenforce 0                          # permissive until reboot (or setenforce 1), also across a switch to the same declared mode
 ```
 
 `selinux-why` groups identical denials and prints, for each, only what it checked: the
