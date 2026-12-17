@@ -15,6 +15,12 @@ echo same > "$S"/aaa-sys/bin/same
 # a user's file the optimiser made one inode with a system file
 ln "$S"/aaa-sys/bin/same "$S"/bbb-user/bin/same
 echo hello > "$S"/bbb-user/bin/hello
+# a user's file the optimiser hard-linked only to its own entry in .links, and
+# two identical files of the same user path it made one inode
+echo payload > "$S"/bbb-user/bin/opt
+ln "$S"/bbb-user/bin/opt "$S"/.links/0payloadhash
+echo twin > "$S"/bbb-user/bin/twin1
+ln "$S"/bbb-user/bin/twin1 "$S"/bbb-user/bin/twin2
 : > manifest
 echo "$S"/aaa-sys > trusted
 T=system_u:object_r:bin_t:s0
@@ -56,6 +62,9 @@ want "$S"/bbb-user nix_store_t
 want "$S"/bbb-user/bin nix_store_t
 want "$S"/bbb-user/bin/hello nix_store_t
 want "$S"/bbb-user/bin/same bin_t # the system's inode keeps its label
+# one inode only with .links or within the user's path: nothing of the system
+want "$S"/bbb-user/bin/opt nix_store_t
+want "$S"/bbb-user/bin/twin1 nix_store_t
 want "$S"/aaa-sys/bin/tool bin_t
 want "$S"/aaa-sys/bin/same bin_t
 want "$S" nix_store_t
@@ -113,11 +122,24 @@ import errno, os, runpy, sys
 
 refuse = os.environ["REFUSE"].encode()
 known = os.environ.get("KNOWN", "").encode()
-real_setxattr, real_open, real_write, real_exists = os.setxattr, os.open, os.write, os.path.exists
+vanish = os.environ.get("VANISH", "")
+real_getxattr, real_setxattr = os.getxattr, os.setxattr
+real_open, real_write, real_exists = os.open, os.write, os.path.exists
 checks = set()
 
 
+def getxattr(path, name, *a, **kw):
+    # a context the policy does not know reads as unlabeled_t (no mac_admin)
+    value = real_getxattr(path, name, *a, **kw)
+    if name == "security.selinux" and refuse in value:
+        return b"system_u:object_r:unlabeled_t:s0\0"
+    return value
+
+
 def setxattr(path, name, value, *a, **kw):
+    if vanish and vanish in str(path):
+        # the garbage collector got there between the read and the write
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", path)
     if name == "security.selinux" and (refuse in value or (known and known in value)):
         raise OSError(errno.EINVAL, "Invalid argument", path)
     return real_setxattr(path, name, value, *a, **kw)
@@ -139,7 +161,7 @@ def write(fd, data):
     return real_write(fd, data)
 
 
-os.setxattr, os.open, os.write = setxattr, open_, write
+os.getxattr, os.setxattr, os.open, os.write = getxattr, setxattr, open_, write
 os.path.exists = lambda p: p == "/sys/fs/selinux/enforce" or real_exists(p)
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
@@ -205,4 +227,72 @@ run > /dev/null
 want "$S"/ccc-new/bin/new xdm_exec_t
 want "$S"/ccc-new/bin/daemon sshd_exec_t
 grep -q /ccc-new/bin/new state
+
+echo "== a switch back to a policy without that type: the file is reset"
+# (reads as unlabeled_t now; it is on record, and the manifest has no label for it)
+: > manifest
+loaded kernel :xdm_exec_t: > /dev/null
+want "$S"/ccc-new/bin/new bin_t
+
+echo "== a path collected between the read and the write: skipped"
+mkdir -p "$S"/fff-gone/bin
+echo gone > "$S"/fff-gone/bin/gone
+find "$S"/fff-gone -exec setfattr -h -n security.selinux -v "$U" {} + # to be raised
+VANISH=fff-gone loaded kernel :xdm_exec_t: > /dev/null 2> err || {
+  cat err
+  echo "FAIL: the run stopped"
+  exit 1
+}
+
+# selinux-pre-switch (--add-only): the running generation g1 goes on running
+# (`boot`, dry-activate, a switch that fails before its activation) while g2,
+# its daemon another store path after an update, is labelled.
+echo "== the pre-switch labels the next generation, and takes nothing from the running one"
+mkdir -p "$S"/g1-pg/bin "$S"/g2-pg/bin "$S"/g3-nosel/bin
+echo pg1 > "$S"/g1-pg/bin/postgres
+echo pg2 > "$S"/g2-pg/bin/postgres
+echo sys > "$S"/g3-nosel/bin/switch-to-configuration
+for f in "$S"/g[123]-*; do # as born with two tiers
+  find "$f" -exec setfattr -h -n security.selinux -v "$U" {} +
+done
+PG=system_u:object_r:postgresql_exec_t:s0
+printf '%s\t%s\n' "$PG" "$S"/g1-pg/bin/postgres > manifest
+echo "$S"/g1-pg > trusted
+two > /dev/null # g1's activation
+want "$S"/g1-pg/bin/postgres postgresql_exec_t
+printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres > manifest
+echo "$S"/g2-pg > trusted
+out=$(two --deep --add-only)
+echo "$out"
+case "$out" in *" stale_reset=0 "*) ;; *)
+  echo "FAIL: reset something"
+  exit 1
+  ;;
+esac
+want "$S"/g2-pg/bin/postgres postgresql_exec_t
+want "$S"/g1-pg/bin/postgres postgresql_exec_t
+grep -q /g1-pg/bin/postgres state || {
+  echo "FAIL: the running generation's label is no longer on record"
+  exit 1
+}
+grep -q /g2-pg/bin/postgres state
+
+echo "== ... also for a system without labels of its own: its closure is trusted"
+: > manifest
+: > trusted
+two --add-only --trust "$S"/g3-nosel > /dev/null
+want "$S"/g3-nosel/bin/switch-to-configuration bin_t
+want "$S"/g1-pg/bin/postgres postgresql_exec_t
+want "$S"/g2-pg/bin/postgres postgresql_exec_t
+
+echo "== g2's activation (or boot) resets what g1 alone wanted"
+printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres > manifest
+echo "$S"/g2-pg > trusted
+two --deep > /dev/null
+want "$S"/g1-pg/bin/postgres bin_t
+want "$S"/g2-pg/bin/postgres postgresql_exec_t
+if grep -q /g1-pg/ state; then
+  echo "FAIL: still on record"
+  exit 1
+fi
 echo "OK"
