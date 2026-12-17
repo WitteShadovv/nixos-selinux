@@ -2459,7 +2459,7 @@ twice per boot: `mysqld_t` may not create an `io_uring` (`anon_inode`, `io_uring
 nixpkgs builds MariaDB with liburing, Fedora with libaio only (no liburing in its
 spec), so Fedora's MariaDB never asks; nixpkgs' logs `io_uring_queue_init() failed
 with errno -13` and falls back to libaio, what Fedora's uses all along (wrong: it has
-no libaio and runs without native AIO, §49). The test
+no libaio and runs without native AIO, §51). The test
 accepts that denial, as it accepts rabbitmq's `execmem`; a rule granting io_uring
 would be policy of the module's own, and nothing is lost without it.
 
@@ -2816,7 +2816,7 @@ type the loaded policy does not know (gen2's own now), `setfiles` refuses them a
 daemon-reload after it were denied. That branch now uses the file contexts of the system
 switched from, which go with the policy that is still loaded.
 
-## 49. Time zones for programs started with AT_SECURE (2026-12-16)
+## 50. Time zones for programs started with AT_SECURE (2026-12-16)
 
 §48 left one difference from Fedora: a program that a domain transition starts with
 AT_SECURE (the policy refuses `noatsecure` for most pairs) and that resolves a zone name
@@ -2870,7 +2870,7 @@ Results (logs in `.lab/logs`):
   boot): exit 0. That test has no AT_SECURE check and audits labels only under
   `/var/lib/selinux`; its scan for unlabelled files found none.
 
-## 49. MariaDB and io_uring, checked against Fedora's sources (2026-12-16)
+## 51. MariaDB and io_uring, checked against Fedora's sources (2026-12-16)
 
 §45 accepted one denial for MariaDB, `mysqld_t` creating an io_uring (`anon_inode`,
 `io_uring_t`), and said nixpkgs' MariaDB then falls back to libaio, as Fedora's uses.
@@ -2944,7 +2944,7 @@ logging `errno -13` and `innodb_use_native_aio=OFF` (11 starts), and the new ass
 holds. VM test `package-modules` passes (log `mdbu-pkgmods`); MariaDB is not in it, it
 was run as the brief asked, to show nothing else moved. Not run against nixos-26.11.
 
-## 49. audit2allow -R: the index of the policy's interfaces (2026-12-16)
+## 52. audit2allow -R: the index of the policy's interfaces (2026-12-16)
 
 `audit2allow -R` writes the rules it finds as calls of the policy's interfaces
 (`files_rw_etc_files(user_t)` instead of `allow user_t etc_t:file { ... };`). It reads
@@ -3015,7 +3015,7 @@ mysql-selinux's domain). A first run on unstable, on a branch point before 1198e
 failed on the intermittent `staff_t` `setattr` denial on the `user_tmp_t` node `chr`
 that 1198e24 expects; the branch is now on top of it.
 
-## 49. Builds in a confined domain of their own, `nix_build_t` (2026-12-17)
+## 53. Builds in a confined domain of their own, `nix_build_t` (2026-12-17)
 
 The Nix daemon (`nix_daemon_t`) is unconfined, and until now so was everything it
 executed: a sandbox escape in a build, or a build without the sandbox, ran with no MAC
@@ -3120,9 +3120,9 @@ not. Read in the sources, not run. `nixBuildDomain` therefore defaults to on onl
 300 s (machine under load; `nixc-enforcing`), and `nixc-trust` failed on a quoting
 mistake in the new subtest, since fixed.
 
-## 50. `nix_build_t` after review: only the daemon in `nix_daemon_t`, what builds need (2026-12-17)
+## 54. `nix_build_t` after review: only the daemon in `nix_daemon_t`, what builds need (2026-12-17)
 
-An adversarial review of §49 found these, all fixed:
+An adversarial review of §53 found these, all fixed:
 
 **`nix` run by other services became a build.** `init_daemon_domain(nix_daemon_t,
 nix_daemon_exec_t)` gives `type_transition initrc_domain nix_daemon_exec_t:process
@@ -3177,7 +3177,7 @@ nixos-26.11.
 
 **Documentation.** Trusted users can set `allow-new-privileges` and hooks per client, so
 their builds are not confined (they are root-equivalent); with one tier a root hook in
-`nix_build_t` can rewrite the store (design §6). The constraint count in §49 was wrong:
+`nix_build_t` can rewrite the store (design §6). The constraint count in §53 was wrong:
 `nixos_builds.cil` has 11 statements with `nixBuildDomain`. Policy now: 13 lines for the
 daemon, 67 for the builds (`gen_require` not counted).
 
@@ -3188,9 +3188,7 @@ log holds the last of three runs); `enforcing` (`nixc2-enforcing`),
 non-VM checks (`assertions`, `policy-options`, `domain-check`, `neverallow`,
 `minimal-system`, `domain-templates`, `collisions`, `perlless`) pass.
 
-## 49. aarch64 boots in CI, under TCG (2026-12-16)
-
-## 49. aarch64 in CI, under TCG (2026-12-16)
+## 55. aarch64 in CI, under TCG (2026-12-16)
 
 §48 left `checks.aarch64-linux.enforcing` evaluated but never run: GitHub's arm runners
 (`ubuntu-24.04-arm`) have no `/dev/kvm`. What a run without KVM needs, checked in
