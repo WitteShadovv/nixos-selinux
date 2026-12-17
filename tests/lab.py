@@ -1605,6 +1605,10 @@ def checks():
         )
         print(out)
         machine.succeed("test -s /tmp/gen/probe.te && test -s /tmp/gen/probe.fc")
+        # sepolicy's own reader of the interface index (sepolicy generate's
+        # corenet_* lookups use it too): it does not try to rebuild it
+        out = machine.succeed("sepolicy interface -l 2>&1")
+        assert re.search(r"^files_rw_etc_files$", out, re.M), out[:2000]
         # as the README runs them: a confined administrator through sudo
         # (sysadm_t, and semanage_t for semanage and semodule)
         since = audit_offset()

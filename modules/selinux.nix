@@ -1026,6 +1026,11 @@ let
       substituteInPlace sepolgen/src/sepolgen/defaults.py \
         --replace-fail 'return "/var/lib/sepolgen"' 'return "${placeholder "out"}/var/lib/sepolgen"' \
         --replace-fail 'return data_dir() + "/interface_info"' 'return "/run/current-system/selinux/interface_info"'
+      # sepolicy (interface -l, generate) would rebuild that index when the
+      # headers are newer, and finds none (no /usr/share/selinux/default);
+      # it is built with the policy, so there is nothing to do
+      substituteInPlace sepolicy/sepolicy/__init__.py \
+        --replace-fail '    ifile = defaults.interface_info()' '    return'
       substituteInPlace sepolicy/sepolicy/{__init__,manpage,interface}.py \
         --replace-fail /usr/share/selinux/devel/policy.xml /run/current-system/sw/share/selinux/devel/policy.xml
     '';

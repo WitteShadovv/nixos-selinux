@@ -527,7 +527,11 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   the running system's module store, read-only, next to the lock files libsemanage
   writes even to read; semanage's commands that would change it stop and name the
   options to set instead. The policy's `policy.xml` (descriptions of booleans) is in
-  the system profile, where the patched sepolicy looks for it.
+  the system profile, where the patched sepolicy looks for it. The index of the
+  policy's interfaces (`audit2allow -R`, `sepolicy interface`) is built with the
+  policy by `sepolgen-ifgen`, from the headers plus the per-package modules' `.if`,
+  and linked at `/run/current-system/selinux/interface_info`; it is not in the label
+  manifest, so it keeps `nix_store_t` (log §49).
 
 ### 3.11 Build-time check: which domain each service will run in
 

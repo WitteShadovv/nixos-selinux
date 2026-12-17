@@ -417,6 +417,7 @@ sudo semanage port -l -C                   # what security.selinux.ports declare
 sudo semodule -l                           # the modules linked into the policy
 sudo sepolicy booleans -b httpd_can_network_connect
 sudo sepolicy manpage -d httpd_t -p /tmp   # /tmp/httpd_selinux.8, made on demand
+sudo sepolicy interface -l                 # the interfaces audit2allow -R can call
 ```
 
 `semanage`'s commands that would change the store (`-a`, `-m`, `-d`, `import`,
