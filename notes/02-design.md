@@ -364,6 +364,15 @@ same with the old generation. Without `/run/current-system/selinux/policy/boolea
 or `.../selinux/mode` (a generation from before this module, or before the mode was
 recorded) all booleans, or the mode, are set.
 
+Activation that does not run on the running system's root is not a live switch, though
+`/sys/fs/selinux` is there: `nixos-enter` (and `nixos-install`, which goes through it)
+bind-mounts the host's `/sys` and `/proc` and runs the target's activation in a chroot.
+The snippet recognises that by `IN_NIXOS_ENTER`, which nixos-enter sets, or by `/` not
+being `/proc/1/root` (compared only where that link can be read), says so, and touches
+nothing: the host's policy, booleans and mode stay, and the target is labelled when it
+boots (the initrd labels the store and `/etc`; a new installation's first boot relabels
+all file systems).
+
 A step that fails is reported, the steps after it still run, and the snippet fails, so
 that `switch-to-configuration` exits non-zero (with `switch`, the boot entry is written
 before activation and stays; nh runs `test` first and then adds no boot entry). If the
