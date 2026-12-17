@@ -94,6 +94,17 @@ rec {
           }"
           QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
           DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
+          # images for the VM's empty disks, in order (mkRelabelMounts)
+          EXTRA_DISKS = [${
+            pkgs.lib.optionalString (nodes.machine.fileSystems ? "/data") (
+              pkgs.lib.concatMapStringsSep ", " (i: ''"${relabelMountsImages}/${i}.img"'') [
+                "srv"
+                "data"
+                "home"
+              ]
+            )
+          }]
+          ALICE_KEY = "${(import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs).snakeOilEd25519PrivateKey}"
           DESKTOP = "${
             if nodes.machine.services.desktopManager.gnome.enable then
               "gnome"
@@ -109,6 +120,8 @@ rec {
               "image"
             else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
               "impermanence"
+            else if nodes.machine.fileSystems ? "/data" then
+              "relabel-mounts"
             else if nodes.machine.system.nixos-init.enable then
               "nixos-init"
             else if nodes.machine.system.etc.overlay.enable then
@@ -357,6 +370,81 @@ rec {
               # with the wrong type
               "/etc/NetworkManager"
             ];
+      }
+    );
+
+  # File systems made before SELinux was turned on, which the one-off relabel
+  # has to reach: /srv (btrfs, mounted in the initrd) with nested subvolumes
+  # that are not mount points, one of them read-only; /home (ext4) and /data
+  # (btrfs, a nested subvolume in it) mounted only after the initrd, as a
+  # /home partition usually is. alice logs in with the key in her home.
+  # tests/lab.py: relabel_mounts_checks.
+  relabelMountsImages =
+    pkgs.runCommand "relabel-mounts-images"
+      {
+        nativeBuildInputs = [
+          pkgs.btrfs-progs
+          pkgs.e2fsprogs
+        ];
+      }
+      ''
+        mkdir -p $out srv/plain srv/sub/deeper srv/machines srv/snap data/dir data/vol home/alice/.ssh
+        for f in srv/plain srv/sub srv/sub/deeper srv/machines srv/snap data/dir data/vol; do
+          echo data > $f/file
+        done
+        truncate -s 256M $out/srv.img $out/data.img
+        mkfs.btrfs -q -L srv --rootdir srv --subvol sub --subvol sub/deeper --subvol machines \
+          --subvol ro:snap $out/srv.img
+        mkfs.btrfs -q -L data --rootdir data --subvol vol $out/data.img
+        echo '${(import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs).snakeOilEd25519PublicKey}' \
+          > home/alice/.ssh/authorized_keys
+        truncate -s 64M $out/home.img
+        mkfs.ext4 -q -L home -d home $out/home.img
+        # owned as sshd wants it (StrictModes)
+        debugfs -w -f - $out/home.img <<EOF
+        sif / uid 0
+        sif / gid 0
+        sif / mode 040755
+        sif alice uid 1000
+        sif alice gid 100
+        sif alice/.ssh uid 1000
+        sif alice/.ssh gid 100
+        sif alice/.ssh/authorized_keys uid 1000
+        sif alice/.ssh/authorized_keys gid 100
+        sif alice mode 040700
+        sif alice/.ssh mode 040700
+        sif alice/.ssh/authorized_keys mode 0100600
+        EOF
+      '';
+  mkRelabelMounts =
+    name:
+    mkLab name (
+      { pkgs, ... }:
+      {
+        security.selinux.mode = "enforcing";
+        users.users.alice.uid = 1000;
+        # (by label: the order of the disks does not matter)
+        virtualisation.emptyDiskImages = [
+          256
+          256
+          64
+        ];
+        virtualisation.fileSystems = {
+          "/srv" = {
+            device = "/dev/disk/by-label/srv";
+            fsType = "btrfs";
+            neededForBoot = true;
+          };
+          "/data" = {
+            device = "/dev/disk/by-label/data";
+            fsType = "btrfs";
+          };
+          "/home" = {
+            device = "/dev/disk/by-label/home";
+            fsType = "ext4";
+          };
+        };
+        environment.systemPackages = [ pkgs.btrfs-progs ];
       }
     );
 

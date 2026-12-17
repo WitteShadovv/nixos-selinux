@@ -27,6 +27,12 @@ it sees the mounts as they are below /sysroot.
    impermanence, every persisted directory but those needed for boot) are
    made for their run, in its namespace, so that their files too are
    labelled at the path where they are used.
+   A btrfs subvolume that is not a mount point has a device number of its
+   own too, so setfiles stops at it, and mountinfo does not show it: the
+   subvolumes are listed (ioctls, as btrfs-progs does it) and each is a run
+   of its own, at the path where it is seen; a read-only one (a snapshot)
+   cannot take labels and is left out. (bcachefs gives its subvolumes the
+   file system's device number: setfiles walks into them.)
    A mount of a tree that another mount already shows in full is not run
    twice. Where two mounts show the same files, the deeper directory of the
    file system wins (a bind mount's target, as with impermanence: /var/log,
@@ -60,16 +66,28 @@ noted in /var/lib/selinux/relabel-pending, and every login says so until
 a full pass (touch /.autorelabel) has caught up. When setfiles itself
 fails, nothing is recorded and the exit status is 1 (a live switch fails;
 the next switch or boot tries again).
+
+With --late (the running system, after local-fs.target): the file systems
+the initrd did not mount (a /home partition not needed for boot, ZFS
+datasets that zfs-mount.service mounts). The initrd's full pass records
+what it walked (/var/lib/selinux/relabelled-mounts, each mount by statvfs'
+fsid and path); --late walks, as a full pass does, each labelled mount but
+/ that is not in the record, and adds it. A full pass thus resets it, and a
+file system mounted for the first time is walked once. The initrd's --since
+leaves the roots it found in relabel-late-roots, which --late walks in the
+mounts the initrd did not have.
 """
 
 import argparse
 import concurrent.futures
 import ctypes
+import fcntl
 import json
 import os
 import re
 import resource
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -140,13 +158,15 @@ def messages(text):
 
 
 class Mount:
-    def __init__(self, dev, root, path, fstype, source=None):
+    def __init__(self, dev, root, path, fstype, source=None, parent=None):
         self.dev = dev  # major:minor of the file system
         self.root = root  # the directory of that file system that is mounted
         self.path = path  # where (inside the system being booted)
         self.fstype = fstype
         # a bind mount the system makes later, from this path: not mounted yet
         self.source = source
+        # a nested btrfs subvolume, not mounted itself: the mount it is seen in
+        self.parent = parent
 
     def __repr__(self):
         return f"Mount({self.dev} {self.root} at {self.path}, {self.fstype})"
@@ -185,10 +205,60 @@ def parse_mountinfo(text, sysroot="/sysroot"):
     return list(found.values())
 
 
-def plan(mounts, store="/nix/store", binds=()):
+def later_mounts(mounts, binds):
+    """The bind mounts made later, (source, target), as the mounts they will
+    be; not those mounted already, nor those whose source is on a file system
+    not mounted yet (it then looks like a directory of the root, a tmpfs one
+    even)."""
+    later = []
+    for source, target in binds:
+        if any(m.path == target for m in mounts):
+            continue
+        src = max(
+            (m for m in mounts if under(source, m.path)),
+            key=lambda m: len(m.path),
+            default=None,
+        )
+        if src is None or src.fstype not in LABELLED:
+            continue
+        rest = source[len(src.path) :] if src.path != "/" else source
+        later.append(Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source))
+    return later
+
+
+def subvolume_mounts(mounts, subvols):
+    """The nested btrfs subvolumes that are not mounted (each has a device
+    number of its own, where setfiles stops, and none is in mountinfo) as
+    mounts of their own, at the path where they are seen: in the mount that
+    shows the deepest directory above them, unless another mount hides
+    them. subvols: {dev: [(directory in the file system, read-only)]}.
+    [(mount, read-only)]"""
+    found = []
+    for dev, vols in subvols.items():
+        for root, readonly in vols:
+            seen = [m for m in mounts if m.dev == dev and under(root, m.root)]
+            # (one that is mounted is walked as that mount)
+            if not seen or any(m.root == root for m in seen):
+                continue
+            m = max(seen, key=lambda m: len(m.root))
+            rest = root[len(m.root) :] if m.root != "/" else root
+            path = join(m.path, rest)
+            if any(
+                o.path != m.path and under(o.path, m.path) and under(path, o.path) for o in mounts
+            ):
+                continue
+            source = join(m.source, rest) if m.source else None
+            found.append((Mount(dev, root, path, m.fstype, source, parent=m), readonly))
+    return found
+
+
+def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, readonly=None):
     """[(path, [excludes], [to detach], bind source or None)]: what to walk,
     what each walk leaves out, and how. binds: (source, target) of bind
-    mounts that are made later."""
+    mounts that are made later; subvols: the btrfs subvolumes of each file
+    system (subvolume_mounts). keep: only the walks of the mounts it keeps
+    (and of the subvolumes seen in them). readonly: a list to add the paths of
+    read-only subvolumes to, which are not walked (they cannot take labels)."""
     # The store's file system and directory there: the mount it is on (the
     # deepest that contains it).
     on = max(
@@ -206,23 +276,14 @@ def plan(mounts, store="/nix/store", binds=()):
             m.dev == dev and under(m.root, root) for dev, root in stores
         )
 
-    # The later bind mounts, as the mounts they will be.
-    later = []
-    for source, target in binds:
-        if any(m.path == target for m in mounts):
-            continue  # mounted already
-        src = max(
-            (m for m in mounts if under(source, m.path)),
-            key=lambda m: len(m.path),
-            default=None,
-        )
-        # the source on a file system the initrd has not mounted (it then
-        # looks like a directory of the root, a tmpfs one even): not here yet
-        if src is None or src.fstype not in LABELLED:
+    mounts = mounts + later_mounts(mounts, binds)
+    for m, ro in subvolume_mounts(mounts, subvols or {}):
+        if is_store(m):
             continue
-        rest = source[len(src.path) :] if src.path != "/" else source
-        later.append(Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source))
-    mounts = mounts + later
+        if not ro:
+            mounts.append(m)
+        elif readonly is not None and (keep is None or keep(m.parent)):
+            readonly.append(m.path)
 
     walks = []
     for m in mounts:
@@ -258,9 +319,9 @@ def plan(mounts, store="/nix/store", binds=()):
                         excludes.append(o.path)
                 continue
             # another mount of this file system below this one: setfiles would
-            # cross into it
+            # cross into it (not into a subvolume, but that is walked itself)
             excludes.append(o.path)
-            if o.source is None:
+            if o.source is None and o.parent is None:
                 detach.append(o.path)
         # where other trees of this file system (walked themselves, or the
         # store) lie inside this one
@@ -268,10 +329,108 @@ def plan(mounts, store="/nix/store", binds=()):
         for dev, root in inner:
             if dev == w.dev and root != w.root and under(root, w.root):
                 excludes.append(join(w.path, root[len(w.root) :] if w.root != "/" else root))
+        if keep is not None and not keep(w.parent or w):
+            continue
         # deepest first
         detach = sorted(set(detach), key=lambda d: -d.count("/"))
         result.append((w.path, sorted(set(excludes)), detach, w.source))
     return result
+
+
+# btrfs' ioctls (linux/btrfs.h, btrfs_tree.h): a search of the tree of tree
+# roots, and the path of a directory in a subvolume
+BTRFS_IOC_TREE_SEARCH = 0xD0009411
+BTRFS_IOC_INO_LOOKUP = 0xD0009412
+ROOT_TREE, FS_TREE, LAST_FREE = 1, 5, 2**64 - 256
+ROOT_ITEM, ROOT_REF = 132, 156
+ROOT_SUBVOL_RDONLY = 1
+U64 = 2**64 - 1
+
+
+def btrfs_items(fd, typ):
+    """{(objectid, offset): item} of the items of type typ in the tree of
+    tree roots (as btrfs-progs searches it)"""
+    found = {}
+    obj, t, off = FS_TREE, typ, 0
+    while True:
+        key = struct.pack(
+            "=7Q4I4Q", ROOT_TREE, obj, LAST_FREE, off, U64, 0, U64, t, typ, 4096, 0, 0, 0, 0, 0
+        )
+        buf = bytearray(key.ljust(4096, b"\0"))
+        fcntl.ioctl(fd, BTRFS_IOC_TREE_SEARCH, buf)
+        (n,) = struct.unpack_from("=I", buf, 64)
+        if n == 0:
+            return found
+        pos = 104
+        for _ in range(n):
+            _, obj, off, t, size = struct.unpack_from("=3Q2I", buf, pos)
+            if t == typ:
+                found[(obj, off)] = bytes(buf[pos + 32 : pos + 32 + size])
+            pos += 32 + size
+        # on from just after the last item
+        if off < U64:
+            off += 1
+        elif t < 255:
+            t, off = t + 1, 0
+        elif obj < LAST_FREE:
+            obj, t, off = obj + 1, 0, 0
+        else:
+            return found
+
+
+def btrfs_subvolumes(path):
+    """[(directory in the file system, read-only)] of every subvolume of the
+    btrfs file system mounted at path but its top level; [] when that cannot
+    be read (needs CAP_SYS_ADMIN)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return []
+    try:
+        # a subvolume's reference in its parent: the directory it is in there,
+        # and its name
+        refs = {}
+        for (parent, child), item in btrfs_items(fd, ROOT_REF).items():
+            dirid, _, size = struct.unpack_from("<QQH", item)
+            refs[child] = (parent, dirid, item[18 : 18 + size])
+        flags = {
+            obj: struct.unpack_from("<Q", item, 208)[0]
+            for (obj, _), item in btrfs_items(fd, ROOT_ITEM).items()
+            if len(item) >= 216
+        }
+        paths = {FS_TREE: b""}
+
+        def where(i):
+            if i not in paths:
+                parent, dirid, name = refs[i]
+                args = bytearray(struct.pack("=QQ", parent, dirid).ljust(4096, b"\0"))
+                fcntl.ioctl(fd, BTRFS_IOC_INO_LOOKUP, args)
+                # ("" for the top directory, else with a slash at its end)
+                directory = bytes(args[16:]).split(b"\0", 1)[0]
+                paths[i] = where(parent) + b"/" + directory + name
+            return paths[i]
+
+        found = []
+        for i in refs:
+            try:
+                found.append((os.fsdecode(where(i)), bool(flags.get(i, 0) & ROOT_SUBVOL_RDONLY)))
+            except (KeyError, OSError):
+                pass  # one being deleted
+        return found
+    except OSError as e:
+        print(f"SELinux: cannot list the btrfs subvolumes of {path}: {e}", file=sys.stderr)
+        return []
+    finally:
+        os.close(fd)
+
+
+def subvolumes(mounts):
+    """{dev: btrfs_subvolumes} of each btrfs file system mounted"""
+    found = {}
+    for m in mounts:
+        if m.fstype == "btrfs" and m.dev not in found:
+            found[m.dev] = btrfs_subvolumes(m.path)
+    return found
 
 
 def split(path, excludes, cpus, source=None):
@@ -590,10 +749,18 @@ def main():
         action="store_true",
         help="relabel only what changed since the contexts the last pass applied",
     )
+    ap.add_argument(
+        "--late",
+        action="store_true",
+        help="in the running system: the file systems mounted after the initrd",
+    )
     args = ap.parse_args()
 
     binds = [tuple(b.split("=", 1)) for b in args.bind]
-    walks = plan(parse_mountinfo(sys.stdin.read(), args.sysroot), binds=binds)
+    mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
+    subvols = subvolumes(mounts)
+    readonly = []
+    walks = plan(mounts, binds=binds, subvols=subvols, readonly=readonly)
     if args.plan:
         for path, excludes, detach, source in walks:
             print(
@@ -608,8 +775,10 @@ def main():
     os.makedirs(args.state, exist_ok=True)
     # (setfiles' own count reads /sys, which the chroot lacks)
     cpus = len(os.sched_getaffinity(0))
+    if args.late:
+        return late(args, mounts, binds, subvols, cpus)
     if args.since:
-        return since(args, walks, binds, cpus)
+        return since(args, walks, binds, cpus, mounts)
 
     marker = os.path.join(args.state, ".relabelling")
     attempts_file = os.path.join(args.state, ".relabel-attempts")
@@ -621,12 +790,14 @@ def main():
         with open(attempts_file) as f:
             attempts = int(f.read().strip() or 0)
     if attempts >= ATTEMPTS:
-        return give_up(args, binds, attempts, marker, attempts_file, gave_up, t0)
+        return give_up(args, mounts, binds, attempts, marker, attempts_file, gave_up, t0)
     write(attempts_file, f"{attempts + 1}\n", sync=True)
     # Created first, so that it gets labelled like everything else; renamed
     # when the pass is through.
     write(marker, "")
 
+    for path in readonly:
+        print(f"{path}: a read-only subvolume, left out (it cannot take labels)")
     runs = []
     for walk in walks:
         walk = prepare(walk)
@@ -649,6 +820,7 @@ def main():
         os.replace(marker, os.path.join(args.state, ".relabelled"))
         # what later passes compare with; nothing is pending any more
         record(args, binds)
+        record_trees(args, mounts, binds)
         for done in (
             attempts_file,
             gave_up,
@@ -662,7 +834,7 @@ def main():
         return 0
     label_state(args)
     if attempts + 1 >= ATTEMPTS:
-        return give_up(args, binds, attempts + 1, marker, attempts_file, gave_up, t0)
+        return give_up(args, mounts, binds, attempts + 1, marker, attempts_file, gave_up, t0)
     print(
         "SELinux: the one-off relabel failed; it will run again on the next boot",
         file=sys.stderr,
@@ -670,7 +842,7 @@ def main():
     return 1
 
 
-def give_up(args, binds, attempts, marker, attempts_file, gave_up, t0):
+def give_up(args, mounts, binds, attempts, marker, attempts_file, gave_up, t0):
     """After ATTEMPTS passes that failed or never finished: stop trying (each
     holds up a boot for minutes), and say so until a full pass is asked for."""
     msg = (
@@ -684,6 +856,7 @@ def give_up(args, binds, attempts, marker, attempts_file, gave_up, t0):
     else:
         write(os.path.join(args.state, ".relabelled"), "")
     record(args, binds)
+    record_trees(args, mounts, binds)
     for done in (attempts_file, "/.autorelabel"):
         if os.path.exists(done):
             os.unlink(done)
@@ -893,11 +1066,113 @@ def record(args, binds):
     os.sync()
 
 
-def since(args, walks, binds, cpus):
+def tree_key(m):
+    """Which file system a mount shows, and where: statvfs' fsid (made from
+    the file system's UUID on most; on btrfs, of each subvolume) and the
+    path, whose labels the file contexts give."""
+    try:
+        fsid = os.statvfs(m.source or m.path).f_fsid
+    except OSError:
+        fsid = None
+    return f"{fsid} {m.path}"
+
+
+def trees(mounts, binds):
+    """tree_key of every mount, those made later included, that stores labels"""
+    return {tree_key(m) for m in mounts + later_mounts(mounts, binds) if m.fstype in LABELLED}
+
+
+def record_trees(args, mounts, binds):
+    """What the initrd has walked (and the system has not yet: --late)"""
+    path = os.path.join(args.state, "relabelled-mounts")
+    write(path, json.dumps(sorted(trees(mounts, binds)), indent=0) + "\n")
+
+
+def late(args, mounts, binds, subvols, cpus):
+    """In the running system, after local-fs.target: the one-off relabel of
+    the file systems the initrd did not mount (a /home partition not needed
+    for boot, ZFS datasets that zfs-mount.service mounts), each once after
+    every full pass; and what a change of the file contexts touches in them
+    that the initrd could not reach (relabel-late-roots, from --since)."""
+    done_file = os.path.join(args.state, "relabelled-mounts")
+    roots_file = os.path.join(args.state, "relabel-late-roots")
+    if not os.path.exists(os.path.join(args.state, ".relabelled")):
+        return 0  # the next boot relabels everything
+    try:
+        with open(done_file) as f:
+            done = set(json.load(f))
+    except FileNotFoundError:
+        return 0  # made by the initrd: not this module's at that boot
+    later = {}
+
+    def new(m):
+        if m not in later:
+            later[m] = m.path != "/" and tree_key(m) not in done
+        return later[m]
+
+    readonly = []
+    walks = [
+        w
+        for w in (
+            prepare(w)
+            for w in plan(mounts, binds=binds, subvols=subvols, keep=new, readonly=readonly)
+        )
+        if w is not None
+    ]
+    for path in readonly:
+        print(f"{path}: a read-only subvolume, left out (it cannot take labels)")
+    runs = []
+    for walk in walks:
+        path, excludes, _, source = walk
+        parts = split(path, excludes, cpus, source)
+        print(f"relabelling {path}" + "".join(f" -e {e}" for e in excludes))
+        runs += [(walk, d, ex, True) for d, ex in parts]
+    if os.path.exists(roots_file):
+        with open(roots_file) as f:
+            changed = json.load(f)
+        initrd = set(changed["mounts"])
+
+        def missed(m):
+            return m.path != "/" and tree_key(m) not in initrd and not new(m)
+
+        held = plan(mounts, binds=binds, subvols=subvols, keep=missed)
+        prepared = [w for w in (prepare(w) for w in held) if w is not None]
+        for walk, d, excludes in since_runs(prepared, changed["roots"]):
+            path, _, _, source = walk
+            if os.path.lexists(source + d[len(path) :] if source else d):
+                print(f"file contexts changed: relabelling {d}")
+                runs.append((walk, d, excludes, False))
+    if not runs:
+        went_through = True
+    else:
+        went_through = execute(args, runs, cpus, full=False)
+    # once, whether it went through or not (it is not repeated at every
+    # boot); a full pass asked for (touch /.autorelabel) walks them again
+    write(done_file, json.dumps(sorted(done | trees(mounts, binds)), indent=0) + "\n")
+    if os.path.exists(roots_file):
+        os.unlink(roots_file)
+    label_state(args)
+    if not went_through:
+        print(
+            "SELinux: relabelling the file systems mounted after the initrd failed;"
+            " touch /.autorelabel and reboot to try again",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def since(args, walks, binds, cpus, mounts):
     """Relabel what changed since the contexts the last pass applied."""
     t0 = time.time()
     applied = os.path.join(args.state, "applied")
     pending = os.path.join(args.state, "relabel-pending")
+    initrd = args.sysroot != "/"
+    if initrd and not os.path.exists(os.path.join(args.state, "relabelled-mounts")):
+        # a full pass from before this record was kept: it walked what the
+        # initrd mounts; --late walks the rest, once
+        record_trees(args, mounts, binds)
+        label_state(args)
     if not os.path.isdir(applied):
         # an installation from before this was kept: the last full pass is
         # taken as having applied what is in use now
@@ -920,6 +1195,15 @@ def since(args, walks, binds, cpus):
 
     runs = []
     prepared = [w for w in (prepare(w) for w in walks) if w is not None]
+    if roots and initrd:
+        # and in what the system mounts only later, there (--late)
+        late_roots = os.path.join(args.state, "relabel-late-roots")
+        known = []
+        if os.path.exists(late_roots):
+            with open(late_roots) as f:
+                known = json.load(f)["roots"]
+        changed = {"roots": sorted(set(known + roots)), "mounts": sorted(trees(mounts, binds))}
+        write(late_roots, json.dumps(changed, indent=0) + "\n")
     if roots:
         print(f"file contexts changed: relabelling {' '.join(roots)}")
         for walk, d, excludes in since_runs(prepared, roots):

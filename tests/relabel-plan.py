@@ -19,8 +19,10 @@ def mountinfo(*mounts):
     )
 
 
-def check(name, mounts, want, binds=()):
-    got = relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds)
+def check(name, mounts, want, binds=(), subvols=None, keep=None):
+    got = relabel.plan(
+        relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds, subvols=subvols, keep=keep
+    )
     got = {path: excludes for path, excludes, *_ in got}
     want = {path: sorted(excludes) for path, excludes in want.items()}
     if got != want:
@@ -104,6 +106,100 @@ check(
         "/mnt/pool": ["/mnt/pool/@", "/mnt/pool/@home", "/mnt/pool/@nix", "/mnt/pool/@nix/store"],
     },
 )
+
+# btrfs subvolumes that are not mount points (made by an installer, snapper,
+# machined, docker): each has a device number of its own, where setfiles
+# stops, and none is in mountinfo. Each is walked at the path where it is
+# seen, the walk around it leaves it out (nothing is detached: it is no
+# mount); not one that another mount hides, one that is mounted itself, or
+# a read-only one (it cannot take labels).
+SUBVOL_MOUNTS = INITRD + [
+    ("0:40", "/@", "/sysroot", "btrfs"),
+    ("0:40", "/@/nix/store", "/sysroot/nix/store", "btrfs"),
+    ("0:40", "/@home", "/sysroot/home", "btrfs"),
+    ("8:1", "/", "/sysroot/srv", "ext4"),
+]
+SUBVOLS = {
+    "0:40": [
+        ("/@", False),
+        ("/@home", False),
+        ("/@/var/lib/machines", False),
+        ("/@/var/lib/machines/c1", False),
+        ("/@home/alice", False),
+        # below /srv, another file system's mount point: not seen
+        ("/@/srv/hidden", False),
+        ("/@/.snapshots/1/snapshot", True),
+        ("/@/nix/store/x", False),
+    ]
+}
+check(
+    "btrfs subvolumes that are not mount points",
+    SUBVOL_MOUNTS,
+    {
+        # (/home/alice too, as every mount of the file system below)
+        "/": ROOT_EXCLUDES + ["/home", "/home/alice", "/var/lib/machines", "/var/lib/machines/c1"],
+        "/var/lib/machines": ["/var/lib/machines/c1"],
+        "/var/lib/machines/c1": [],
+        "/home": ["/home/alice"],
+        "/home/alice": [],
+        "/srv": [],
+    },
+    subvols=SUBVOLS,
+)
+readonly = []
+walks = relabel.plan(
+    relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=SUBVOLS, readonly=readonly
+)
+assert readonly == ["/.snapshots/1/snapshot"], readonly
+assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/nix/store", "/home"], walks
+runs = relabel.since_runs(walks, ["/var/lib/machines/c1/etc", "/var/lib"])
+got = sorted((w[0], d, tuple(ex)) for w, d, ex in runs)
+assert got == [
+    ("/", "/var/lib", ("/var/lib/machines", "/var/lib/machines/c1")),
+    ("/var/lib/machines", "/var/lib/machines", ("/var/lib/machines/c1",)),
+    ("/var/lib/machines/c1", "/var/lib/machines/c1", ()),
+    ("/var/lib/machines/c1", "/var/lib/machines/c1/etc", ()),
+], got
+print("ok   ... with nothing detached, the read-only one listed, --since roots in them")
+# only what keep keeps, and the subvolumes seen in it (--late)
+check(
+    "... only the walks of the mounts kept",
+    SUBVOL_MOUNTS,
+    {"/home": ["/home/alice"], "/home/alice": []},
+    subvols=SUBVOLS,
+    keep=lambda m: m.path == "/home",
+)
+# a subvolume in the directory a later bind mount shows (impermanence)
+check(
+    "a btrfs subvolume below a bind mount made after the initrd",
+    INITRD
+    + [
+        ("0:30", "/", "/sysroot", "tmpfs"),
+        ("0:50", "/", "/sysroot/persistent", "btrfs"),
+        ("0:50", "/nix/store", "/sysroot/nix/store", "btrfs"),
+    ],
+    {
+        "/": ROOT_EXCLUDES,
+        "/persistent": [
+            "/persistent/nix/store",
+            "/persistent/var/lib/machines",
+            "/persistent/var/lib/machines/c1",
+        ],
+        "/var/lib/machines": ["/var/lib/machines/c1"],
+        "/var/lib/machines/c1": [],
+    },
+    binds=[("/persistent/var/lib/machines", "/var/lib/machines")],
+    subvols={"0:50": [("/var/lib/machines/c1", False)]},
+)
+walks = relabel.plan(
+    relabel.parse_mountinfo(
+        mountinfo(("0:50", "/", "/sysroot/persistent", "btrfs"), ("0:30", "/", "/sysroot", "tmpfs"))
+    ),
+    binds=[("/persistent/var/lib/machines", "/var/lib/machines")],
+    subvols={"0:50": [("/var/lib/machines/c1", False)]},
+)
+assert ("/var/lib/machines/c1", [], [], "/persistent/var/lib/machines/c1") in walks, walks
+print("ok   ... made for its run, from where it is now")
 
 # The machine of the report: tmpfs root, a LUKS ext4 volume at /persistent,
 # and impermanence's bind mounts out of it, the store among them (also
