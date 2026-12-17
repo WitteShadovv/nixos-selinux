@@ -495,6 +495,9 @@
           desktop-xfce = tests.mkXfce "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel
           impermanence = tests.mkImpermanence "impermanence";
+          # file systems the initrd does not mount, and btrfs subvolumes
+          # that are not mount points: the one-off relabel reaches them
+          relabel-mounts = tests.mkRelabelMounts "relabel-mounts";
           # NixOS' /etc overlay with userborn: mutable (the enforcing test on
           # it), and immutable
           etc-overlay = tests.mkEtcOverlay "etc-overlay";

@@ -8,10 +8,14 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   (with the cgroup's memory, read through descriptors)
 - immutable files whose names hold a newline or bytes that are not UTF-8 are
   labelled with the flag lifted, and the pass goes through
-- --since: a setfiles that fails makes it exit 1 and record nothing"""
+- --since: a setfiles that fails makes it exit 1 and record nothing
+- --late (the running system): the file systems the initrd did not mount,
+  once after each full pass, and a change of the file contexts in them that
+  the initrd's --since could not reach"""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -172,4 +176,59 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = since("ok")
     assert code == 0 and "file contexts unchanged" in out, (code, out)
     print("ok   --since: a failed setfiles exits 1 and is tried again")
+
+    # --late: a setfiles that logs what it walks; /home is a file system the
+    # initrd does not mount
+    home = os.path.join(tmp, "home")
+    os.makedirs(os.path.join(home, "x"))
+    walked = os.path.join(tmp, "walked")
+    logger = os.path.join(tmp, "setfiles-log")
+    with open(logger, "w") as f:
+        f.write(f'#!/bin/sh\nfor last; do :; done\necho "$1 $last" >> {walked}\n')
+    os.chmod(logger, 0o755)
+    initrd = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
+    system = initrd.replace("/sysroot", "") + f"3 1 8:2 / {home} rw shared:2 - ext4 /dev/y rw\n"
+
+    def go(*extra, mounts=initrd):
+        if os.path.exists(walked):
+            os.unlink(walked)
+        cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        cmd += ["--lsattr", true, "--chattr", true, "--state", state, *extra]
+        r = subprocess.run(cmd, input=mounts, capture_output=True, text=True)
+        assert r.returncode == 0, (extra, r.stdout, r.stderr)
+        if not os.path.exists(walked):
+            return []
+        # the trees walked (split into runs: their directories too)
+        with open(walked) as f:
+            runs = f.read().split("\n")[:-1]
+        return sorted({x for x in runs if not any(x.startswith(t + "/") for t in runs)})
+
+    state = os.path.join(tmp, "s5")
+
+    def late():
+        return go("--late", "--sysroot", "/", mounts=system)
+
+    # before any full pass: nothing (the next boot's does it all)
+    assert late() == []
+    assert go() == [f"-F {tree}"]
+    assert late() == [f"-F {home}"], late
+    assert late() == []
+    # a full pass asked for: /home again, at the next --late
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    assert late() == [f"-F {home}"]
+    # an installation from before the record: the initrd's --since makes it,
+    # --late walks the rest once
+    os.unlink(os.path.join(state, "relabelled-mounts"))
+    assert late() == []
+    assert go("--since") == []
+    assert late() == [f"-F {home}"]
+    # a change of the file contexts below /home: the initrd walks only the
+    # mount point; --late walks it in /home, without -F
+    with open(fc, "a") as f:
+        f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+    assert go("--since") == []
+    assert late() == [f"-q {home}/x"], late
+    assert late() == []
+    print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
 print("OK")

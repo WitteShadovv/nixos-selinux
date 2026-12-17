@@ -2840,6 +2840,37 @@ in
 
         }
         {
+          # The one-off relabel runs in the initrd and reaches only what is mounted
+          # there. File systems mounted later (a /home partition not needed for
+          # boot, ZFS datasets that zfs-mount.service mounts) are labelled here,
+          # once after each full pass, before anything but early boot uses them:
+          # where Fedora's selinux-autorelabel relabels all file systems. Also
+          # what a change of the file contexts touches in them (tools/relabel.py
+          # --late).
+          systemd.services.selinux-relabel-mounts = {
+            description = "SELinux: label file systems mounted after the initrd";
+            wantedBy = [ "sysinit.target" ];
+            after = [ "local-fs.target" ];
+            before = [
+              "sysinit.target"
+              "shutdown.target"
+            ];
+            conflicts = [ "shutdown.target" ];
+            unitConfig = {
+              DefaultDependencies = false;
+              ConditionSecurity = "selinux";
+            };
+            serviceConfig = {
+              Type = "oneshot";
+              # a large /home takes minutes
+              TimeoutStartSec = "infinity";
+              StandardOutput = "journal+console";
+            };
+            # (the policy is built from the units: not this generation's path)
+            script = "/run/current-system/selinux/relabel --late --sysroot / < /proc/self/mountinfo";
+          };
+        }
+        {
           # policyDoc's policy.xml, where selinuxPython looks for it
           environment.pathsToLink = [ "/share/selinux" ];
           environment.systemPackages = [
