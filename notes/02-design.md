@@ -868,6 +868,12 @@ constraints.
 - **Builtin builders** (`builtin:fetchurl`, `builtin:buildenv`, `builtin:unpack-channel`)
   run in the forked daemon without an exec, in `nix_daemon_t`, with Nix's code and the
   user's inputs.
+- **Lix.** Lix sets up the sandbox and starts the build hook through helper programs of
+  its own (`launch-builder`, `run-build-hook`, in its `libexec`), which its daemon
+  executes without `no_new_privs`: the policy cannot tell them from a build, and the
+  helpers need what a build may not (mounts, the store's database; read in the sources of
+  Lix 2.95.4, not run). `nixBuildDomain` is off by default with Lix (`nix.package` not
+  named `nix`); Determinate Nix was not looked at.
 - **Root's builds without the daemon** (NixOS points only other users at it; `sudo` too)
   run in root's domain: `unconfined_t`, or `sysadm_t` for a confined administrator.
 - **The daemon's other programs.** Everything the daemon executes but its own program and
