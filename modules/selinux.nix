@@ -1640,10 +1640,12 @@ in
         `no_new_privs` a builder could start the unconfined hook domain.
 
         `pre-build-hook`, `post-build-hook` and `diff-hook` given as store
-        paths run unconfined, as the build hook; elsewhere they do not run.
-        Programs that need files outside the store and the build directory,
-        made visible with `sandbox-paths` or by building without the sandbox,
-        are refused them.
+        paths run unconfined, as the build hook; given as other paths they
+        run as a build does, or not at all (a file of no program type, such
+        as one in `/etc`). So does `ssh` for `ssh://` substituters, which
+        then cannot read its keys. Builds that need files outside the store
+        and the build directory, made visible with `sandbox-paths` or by
+        building without the sandbox (`/tmp` too), are refused them.
       '';
     };
 
