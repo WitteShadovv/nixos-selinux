@@ -411,48 +411,68 @@ rec {
             package = pkgs.mariadb;
           };
         };
-        environment.systemPackages = [
-          # an AMQP client for the round trip through rabbitmq
-          pkgs.amqpcat
-          # What `sudo nixos-rebuild switch` does as root (nixos-rebuild-ng):
-          # build (here a derivation of its own, new each time), set the
-          # system profile, and run the switch in a unit of its own. Run by
-          # carol through sudo, as sysadm_t.
-          (pkgs.writeShellApplication {
-            name = "admin-rebuild";
-            runtimeInputs = [
-              config.nix.package
-              config.systemd.package
-              pkgs.coreutils
-            ];
-            text =
-              let
-                build = pkgs.writeText "admin-build.nix" ''
-                  { nonce }:
-                  derivation {
-                    name = "admin-build";
-                    system = "${pkgs.stdenv.hostPlatform.system}";
-                    builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
-                    inherit nonce;
-                    args = [ "-c" "echo $nonce > $out" ];
-                  }
-                '';
-              in
-              ''
-                echo "context: $(tr -d '\0' < /proc/self/attr/current)"
-                if [ -w /nix/var/nix ]; then echo "store: local"; else echo "store: daemon"; fi
-                nix-build --no-out-link --argstr nonce "$(date +%s%N)" ${build}
-                system=$(readlink -f /run/current-system)
-                nix-env -p /nix/var/nix/profiles/system --set "$system"
-                # as nixos-rebuild starts it (tests/lab.py: REBUILD)
-                systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER -E NIXOS_NO_CHECK \
-                  --collect --no-ask-password --quiet --service-type=exec \
-                  --unit=nixos-rebuild-switch-to-configuration --wait \
-                  "$system/bin/switch-to-configuration" test
-                echo "admin rebuild: ok"
+        environment = {
+          # What builds are run with in the confined-build subtest: a C
+          # compiler, make and coreutils.
+          etc."selinux-lab-cc".text = ''
+            cc=${pkgs.stdenv.cc}
+            make=${pkgs.gnumake}
+            coreutils=${pkgs.coreutils}
+          '';
+          # nix run by a service as root, evaluating builtins.exec of a program
+          # that prints nix's domain and its own (the same subtest).
+          etc."selinux-lab-nix-client.nix".text =
+            let
+              context = pkgs.writeShellScript "selinux-lab-context" ''
+                printf '"%s %s"' \
+                  "$(${pkgs.coreutils}/bin/tr -d '\0' < /proc/$PPID/attr/current | ${pkgs.coreutils}/bin/cut -d: -f3)" \
+                  "$(${pkgs.coreutils}/bin/tr -d '\0' < /proc/self/attr/current | ${pkgs.coreutils}/bin/cut -d: -f3)"
               '';
-          })
-        ];
+            in
+            ''builtins.exec [ "${context}" ]'';
+          systemPackages = [
+            # an AMQP client for the round trip through rabbitmq
+            pkgs.amqpcat
+            # What `sudo nixos-rebuild switch` does as root (nixos-rebuild-ng):
+            # build (here a derivation of its own, new each time), set the
+            # system profile, and run the switch in a unit of its own. Run by
+            # carol through sudo, as sysadm_t.
+            (pkgs.writeShellApplication {
+              name = "admin-rebuild";
+              runtimeInputs = [
+                config.nix.package
+                config.systemd.package
+                pkgs.coreutils
+              ];
+              text =
+                let
+                  build = pkgs.writeText "admin-build.nix" ''
+                    { nonce }:
+                    derivation {
+                      name = "admin-build";
+                      system = "${pkgs.stdenv.hostPlatform.system}";
+                      builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
+                      inherit nonce;
+                      args = [ "-c" "echo $nonce > $out" ];
+                    }
+                  '';
+                in
+                ''
+                  echo "context: $(tr -d '\0' < /proc/self/attr/current)"
+                  if [ -w /nix/var/nix ]; then echo "store: local"; else echo "store: daemon"; fi
+                  nix-build --no-out-link --argstr nonce "$(date +%s%N)" ${build}
+                  system=$(readlink -f /run/current-system)
+                  nix-env -p /nix/var/nix/profiles/system --set "$system"
+                  # as nixos-rebuild starts it (tests/lab.py: REBUILD)
+                  systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER -E NIXOS_NO_CHECK \
+                    --collect --no-ask-password --quiet --service-type=exec \
+                    --unit=nixos-rebuild-switch-to-configuration --wait \
+                    "$system/bin/switch-to-configuration" test
+                  echo "admin rebuild: ok"
+                '';
+            })
+          ];
+        };
         # Units that run as a login user (modules/selinux.nix: loginContextUnits):
         # one that runs only its script runs as that login would (carol staff_t,
         # bob user_t); one that runs a program keeps the program's domain (nginx's
@@ -489,6 +509,16 @@ rec {
                 RemainAfterExit = true;
               };
               script = "${context}; date";
+            };
+            # nix run by a unit's script (tests/lab.py: the confined-build
+            # subtest)
+            selinux-lab-nix-client = {
+              serviceConfig.Type = "oneshot";
+              path = [ config.nix.package ];
+              script = ''
+                nix-instantiate --eval --option allow-unsafe-native-code-during-evaluation true \
+                  /etc/selinux-lab-nix-client.nix > /run/selinux-lab-nix-client
+              '';
             };
           };
         nix.optimise.automatic = true;

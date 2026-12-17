@@ -270,6 +270,8 @@
                         "virtqemud_t"
                       ];
                     }
+                    # a build-dir of its own (nixBuildDomain labels it)
+                    { nix.settings.build-dir = "/var/tmp/nix-builds"; }
                     # Fedora's per-package modules, one left out
                     { security.selinux.policy.packageModules.cockpit = null; }
                   ];
@@ -307,6 +309,8 @@
               grep -qx '   mysqld_t' types
               grep -qx '   fail2ban_t' types
               if grep -qx '   cockpit_ws_t' types; then exit 1; fi
+              # the build-dir set above, labelled as new store paths are (two tiers)
+              grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               touch $out
             '';
           # The policy's neverallow rules, which its build does not check
@@ -416,6 +420,27 @@
               && map (lib.hasInfix "PAM service cockpit ") (pamWarnings cockpit) == [ true ]
               && pamWarnings added == [ ]
               && lib.hasInfix "pam_selinux.so" (confined cockpit).security.pam.services.systemd-run0.text;
+            # nixBuildDomain: a hook given as a path outside the store is named
+            # (it would run confined, or not at all), one in the store is not;
+            # a build-dir of its own is created and labelled by tmpfiles.
+            assert
+              let
+                with' = extra: ((minimal system).extendModules { modules = [ extra ]; }).config;
+                hookWarnings = extra: lib.filter (lib.hasInfix "nixBuildDomain") (with' extra).warnings;
+                etcHook = "/etc/nix/hook.sh";
+              in
+              map (lib.hasInfix etcHook) (hookWarnings {
+                nix.settings.post-build-hook = etcHook;
+              }) == [ true ]
+              && hookWarnings { nix.settings.post-build-hook = pkgs.writeShellScript "hook" "true"; } == [ ]
+              &&
+                hookWarnings {
+                  nix.settings.post-build-hook = etcHook;
+                  security.selinux.nixBuildDomain = false;
+                } == [ ]
+              &&
+                lib.elem "z /var/tmp/nix-builds - - - -"
+                  (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
             pkgs.runCommand "selinux-assertions" { } "touch $out";
           # nixpkgs' perlless profile, the usual base of an image-based system:
           # an /etc overlay, userborn, and a system build that fails if a
