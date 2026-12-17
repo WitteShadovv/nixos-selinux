@@ -52,6 +52,17 @@ let
   nixDomain = isFedora && config.nix.enable && cfg.nixDaemonDomain;
   # Builds in a confined domain of their own (nix_build_t).
   nixBuildDomain = nixDomain && cfg.nixBuildDomain;
+  # Where the daemon makes the builds' directories (Nix's build-dir setting).
+  nixBuildDir = config.nix.settings.build-dir or "/nix/var/nix/builds";
+  # Hooks the daemon runs itself, outside any build.
+  nixHooks = lib.filter (hook: hook != "") (
+    map (key: toString (config.nix.settings.${key} or "")) [
+      "pre-build-hook"
+      "post-build-hook"
+      "diff-hook"
+    ]
+  );
+  isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" path;
 
   # login mappings that name a user (not `__default__`, not a `%group`)
   userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
@@ -122,7 +133,7 @@ let
     ${lib.optionalString nixBuildDomain ''
       # Builds' directories (build-dir): what the build makes, like the
       # sandbox's chroot in the store, is born with a new store path's type.
-      /nix/var/nix/builds(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
+      ${lib.escapeRegex nixBuildDir}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
     ''}
 
     # Symlinks into the store that everything resolves.
@@ -331,8 +342,22 @@ let
       # getting access to every other unconfined service's sockets.
       type nix_daemon_t;
       type nix_daemon_exec_t;
-      init_daemon_domain(nix_daemon_t, nix_daemon_exec_t)
+      # What init_daemon_domain() declares, but not its transition: the
+      # daemon's program is everybody's `nix` too, and only the daemon's own
+      # unit enters nix_daemon_t (SELinuxContext=). Another service runs nix
+      # as any other program: in unconfined_service_t when PID 1 starts it
+      # (as Fedora does for bin_t), else in the domain that runs it.
+      gen_require(`
+      	attribute daemon, direct_init_entry;
+      	type init_t, unconfined_service_t;
+      ')
+      typeattribute nix_daemon_t daemon;
+      typeattribute nix_daemon_exec_t direct_init_entry;
+      domain_type(nix_daemon_t)
+      domain_entry_file(nix_daemon_t, nix_daemon_exec_t)
       unconfined_domain(nix_daemon_t)
+      domain_entry_file(unconfined_service_t, nix_daemon_exec_t)
+      type_transition init_t nix_daemon_exec_t:process unconfined_service_t;
 
       type nix_var_run_t;
       files_pid_file(nix_var_run_t)
@@ -389,11 +414,12 @@ let
       allow nix_build_t self:process ~{ transition dyntransition setcurrent setexec setfscreate setkeycreate setsockcreate };
       allow nix_build_t self:{ fifo_file sem shm msgq msg } *;
       allow nix_build_t self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket icmp_socket netlink_route_socket } *;
-      allow nix_build_t self:{ cap_userns cap2_userns user_namespace } *;
+      allow nix_build_t self:{ cap_userns cap2_userns user_namespace key } *;
 
       # Read and run the store (its labels: 3.2 of the design); write in what
       # is born in the store (its output, the sandbox's chroot) and in its
-      # build directory (/nix/var/nix/builds, labelled the same).
+      # build directory (build-dir, /nix/var/nix/builds by default, labelled
+      # the same).
       corecmd_exec_all_executables(nix_build_t)
       domain_read_all_entry_files(nix_build_t)
       systemd_read_unit_files(nix_build_t)
@@ -432,10 +458,26 @@ let
       corenet_tcp_connect_all_ports(nix_build_t)
       corenet_tcp_bind_generic_node(nix_build_t)
       corenet_udp_bind_generic_node(nix_build_t)
-      corenet_tcp_bind_all_unreserved_ports(nix_build_t)
-      corenet_udp_bind_all_unreserved_ports(nix_build_t)
+      corenet_tcp_bind_all_ports(nix_build_t)
+      corenet_udp_bind_all_ports(nix_build_t)
       sysnet_dns_name_resolve(nix_build_t)
       auth_read_passwd(nix_build_t)
+
+      # What test suites use: io_uring, userfaultfd, and namespaces of their
+      # own as bubblewrap makes them (a tmpfs, /proc, bind mounts on the
+      # build's own directories). Binding a port below 1024 needs a network
+      # namespace of the build's own: in the host's (fixed-output builds,
+      # builds without the sandbox) the build has no capability for it.
+      kernel_io_uring_use(nix_build_t)
+      kernel_io_uring_use_inherited(nix_build_t)
+      kernel_userfaultfd_use(nix_build_t)
+      kernel_userfaultfd_use_inherited(nix_build_t)
+      fs_mount_tmpfs(nix_build_t)
+      fs_unmount_tmpfs(nix_build_t)
+      fs_mounton_tmpfs(nix_build_t)
+      kernel_mount_proc(nix_build_t)
+      kernel_unmount_proc(nix_build_t)
+      allow nix_build_t ${newPathType}:dir mounton;
     ''
     + lib.optionalString isFedora ''
 
@@ -1639,12 +1681,16 @@ in
         hook (remote builds) stays unconfined. Needs `nixDaemonDomain`, and
         `allow-new-privileges` left off (the default): without
         `no_new_privs` a builder could start the unconfined hook domain.
+        Trusted users can set `allow-new-privileges` (and the hooks) for
+        their own builds, so their builds are not confined: they are
+        root-equivalent anyway. Only the daemon runs in `nix_daemon_t`:
+        `nix` run by another service runs where any program would.
 
         `pre-build-hook`, `post-build-hook` and `diff-hook` given as store
         paths run unconfined, as the build hook; given as other paths they
         run as a build does, or not at all (a file of no program type, such
-        as one in `/etc`). So does `ssh` for `ssh://` substituters, which
-        then cannot read its keys. Builds that need files outside the store
+        as one in `/etc`); the module warns about these. `ssh` for `ssh://`
+        substituters also runs as a build does, and cannot read its keys. Builds that need files outside the store
         and the build directory, made visible with `sandbox-paths` or by
         building without the sandbox (`/tmp` too), are refused them.
 
@@ -2054,7 +2100,7 @@ in
             }
             {
               assertion = nixBuildDomain -> !(config.nix.settings.allow-new-privileges or false);
-              message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false: builders started without no_new_privs could enter the unconfined domain of the build hook.";
+              message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
           ]
           ++ lib.mapAttrsToList (name: _: {
@@ -2360,6 +2406,10 @@ in
             "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
           };
         })
+        # Only the daemon runs in nix_daemon_t (see the policy text).
+        (lib.mkIf nixDomain {
+          systemd.services.nix-daemon.serviceConfig.SELinuxContext = "system_u:system_r:nix_daemon_t:s0";
+        })
         # updatedb runs in locate_t, which may write its database only in
         # Fedora's directory for it (locate_var_lib_t), not in /var/cache, NixOS'
         # default: it creates the new database next to the old one. Keep it
@@ -2659,6 +2709,13 @@ in
             # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
             # Created by tmpfiles it is labelled, and the logs inherit that.
             ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
+            # A build-dir of its own choosing (nixpkgs creates the default
+            # one): the daemon would create it with the type of what holds it,
+            # and one made before nixBuildDomain keeps the type it has.
+            ++ lib.optionals (nixBuildDomain && nixBuildDir != "/nix/var/nix/builds") [
+              "d ${nixBuildDir} 0755 root root -"
+              "z ${nixBuildDir} - - - -"
+            ]
             # A relocated state directory should exist, labelled, before the service's
             # own setup script gets to `mkdir` it with an inherited generic type.
             # tmpfiles looks the label up (through the alias); "-" leaves mode and
@@ -2692,6 +2749,10 @@ in
             ++
               lib.optional (config.nix.enable && !nixDomain)
                 "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."
+            ++ map (
+              hook:
+              "security.selinux.nixBuildDomain: the Nix daemon would run ${hook} (a hook in nix.settings, not a store path) as a build, in nix_build_t: it could read no home directory and no file outside the store and the build directory, and a hook in /etc would not run at all. Give it as a store path (pkgs.writeShellScript, say), which runs unconfined as the build hook does, or set security.selinux.nixBuildDomain = false."
+            ) (lib.optionals nixBuildDomain (lib.filter (hook: !isStorePath hook) nixHooks))
             ++
               map
                 (
