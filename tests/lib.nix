@@ -445,6 +445,8 @@ rec {
           };
         };
         environment.systemPackages = [ pkgs.btrfs-progs ];
+        # a live switch (NixOS tests leave switch-to-configuration out)
+        system.switch.enable = true;
       }
     );
 

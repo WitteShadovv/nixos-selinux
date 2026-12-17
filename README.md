@@ -199,17 +199,22 @@ relabels everything again. Turn it on in the configuration you boot, in permissi
 (above); to be rid of it again, boot a generation without it.
 
 The pass reaches every file system the initrd mounts, and the btrfs subvolumes in them
-that are not mount points (a read-only one, such as a snapper snapshot, cannot take
-labels and is left out, with a line in the log). File systems the system mounts only
+that are not mount points. Two kinds of subvolume are left out, each with a line in the
+log: a read-only one (such as a snapper snapshot), which cannot take labels, and a
+snapshot, whose files keep the labels of what it was taken of (as on Fedora, whose
+setfiles stops at every subvolume). File systems the system mounts only
 after the initrd, such as a `/home` partition that is not `neededForBoot` or ZFS datasets
 that `zfs-mount.service` mounts, are labelled by `selinux-relabel-mounts.service` in the
-same boot, after `local-fs.target` and before `sysinit.target`; it walks each one once
+same boot, after `local-fs.target` and before `sysinit.target`, once per boot (a live
+switch does not run it again); it walks each one once
 after every full pass, and once on systems upgraded from a version without it, which
 resets the labels on such a `/home` as a full pass would.
-`/var/lib/selinux/relabelled-mounts` records what has been walked. A file system that the
-running system mounts for the first time later is walked at the next boot that has it
-mounted by then; one with `nofail` or `x-systemd.automount` may not be mounted by
-then, and stays as it is until a boot where it is.
+`/var/lib/selinux/relabelled-mounts` records what has been walked; if a walk fails, it is
+not tried again and root's shells warn (`relabel-gave-up`) until a full pass goes through.
+A file system that the running system mounts for the first time later is walked at the
+next boot that has it mounted by then. One with `nofail` may not be mounted by then; one
+with `x-systemd.automount` never is (only its autofs mount point is), so it is not
+walked: label it by hand, `restorecon -R <mount point>`.
 
 The boot that does this pass runs it in the initrd, before anything else starts. On a
 machine with an encrypted disk, whatever uses the passphrase systemd caches after
