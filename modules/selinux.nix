@@ -654,7 +654,7 @@ let
       }
     ) (lib.filterAttrs (name: _: name != "root") userLogins);
     extraSubs = lib.concatStrings (
-      lib.mapAttrsToList (from: to: "${from} ${to}\n") (cfg.pathAliases // cfg.fileAliases)
+      lib.mapAttrsToList (from: to: "${from} ${to}\n") (bindAliases // cfg.pathAliases // cfg.fileAliases)
     );
     # NixOS declaring "/etc/<x> lives in <state path>" (environment.etc with a
     # source outside the store, e.g. cups' /etc/cups -> /var/lib/cups): the state
@@ -1351,39 +1351,71 @@ let
       } "$@"
   '';
 
-  # Bind mounts the system makes only after the initrd: with impermanence,
-  # every persisted directory not needed for boot. While the initrd runs,
-  # what will be there is still at the source. From fileSystems, and from
-  # systemd.mounts, where impermanence declares them (some in both); one
-  # that the initrd has mounted after all is left alone by the relabel.
-  laterBinds =
+  # Bind mounts of directories and files: from fileSystems, and from
+  # systemd.mounts, where impermanence declares them (some in both). `later`:
+  # made only after the initrd. A directory bound onto itself (to make it a
+  # mount point of its own) shows nothing new and is left out.
+  bindMounts =
     let
       norm = p: if p == "/" then p else lib.removeSuffix "/" p;
-      fromFileSystems =
+      fromFileSystems = map (fs: {
+        what = fs.device;
+        where = fs.mountPoint;
+        later = !utils.fsNeededForBoot fs;
+      }) (lib.filter (fs: lib.elem "bind" fs.options) (lib.attrValues config.fileSystems));
+      fromUnits =
         map
-          (fs: {
-            what = fs.device;
-            where = fs.mountPoint;
+          (m: {
+            inherit (m) what where;
+            later = true;
           })
           (
-            lib.filter (fs: lib.elem "bind" fs.options && !utils.fsNeededForBoot fs) (
-              lib.attrValues config.fileSystems
-            )
+            lib.filter (
+              m: lib.elem "bind" (lib.splitString "," (toString (m.options or "")))
+            ) config.systemd.mounts
           );
-      fromUnits = map (m: { inherit (m) what where; }) (
-        lib.filter (
-          m: lib.elem "bind" (lib.splitString "," (toString (m.options or "")))
-        ) config.systemd.mounts
-      );
-      binds = map (b: {
-        what = norm b.what;
-        where = norm b.where;
-      }) (lib.filter (b: lib.hasPrefix "/" (toString b.what)) (fromFileSystems ++ fromUnits));
     in
-    # one per mount point; a directory bound onto itself (to make it a mount
-    # point of its own) shows nothing new
-    lib.attrValues (
-      lib.listToAttrs (map (b: lib.nameValuePair b.where b) (lib.filter (b: b.what != b.where) binds))
+    lib.filter (b: b.what != b.where) (
+      map (
+        b:
+        b
+        // {
+          what = norm b.what;
+          where = norm b.where;
+        }
+      ) (lib.filter (b: lib.hasPrefix "/" (toString b.what)) (fromFileSystems ++ fromUnits))
+    );
+
+  # Bind mounts the system makes only after the initrd: with impermanence,
+  # every persisted directory not needed for boot. While the initrd runs,
+  # what will be there is still at the source; one that the initrd has
+  # mounted after all is left alone by the relabel. One per mount point.
+  laterBinds = lib.attrValues (
+    lib.listToAttrs (
+      map (b: lib.nameValuePair b.where { inherit (b) what where; }) (lib.filter (b: b.later) bindMounts)
+    )
+  );
+
+  # The source of a bind mount is labelled as its mount point
+  # (file_contexts.subs): it is the same inode, so a lookup by either path
+  # must give the same label, whoever looks it up. tmpfiles' `z`/`Z` on the
+  # source (an impermanence setup fixing the owner of /persistent/home/<user>)
+  # restores the source's label, and without this gave the home default_t; so
+  # did a restorecon of the persistent volume. Not the store or what holds it,
+  # on either side (its labels are the module's own; `/` bound a second time
+  # would make every path an alias), not a source bound to two places, and
+  # pathAliases win.
+  bindAliases =
+    let
+      store = builtins.storeDir;
+      ok =
+        b: !(covers store b.where || covers b.where store || covers store b.what || covers b.what store);
+      targets = what: lib.unique (map (b: b.where) (lib.filter (b: b.what == what) bindMounts));
+    in
+    lib.listToAttrs (
+      map (b: lib.nameValuePair b.what b.where) (
+        lib.filter (b: ok b && lib.length (targets b.what) == 1) bindMounts
+      )
     );
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
