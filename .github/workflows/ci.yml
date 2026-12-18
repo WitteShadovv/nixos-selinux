@@ -89,7 +89,9 @@ jobs:
   # GitHub's arm runners have no /dev/kvm (2026-12): QEMU falls back to TCG
   # (software emulation, same architecture), which the "kvm" system feature
   # does not prevent (qemu-common.nix: accel=kvm:tcg). The enforcing test only:
-  # under TCG it takes hours, not minutes. Whatever Cachix lacks (build-aarch64
+  # under TCG it takes hours, not minutes, so in its three parts side by side
+  # (enforcing-core, -switches, -boots: tests/lab.py, checks), each from a boot
+  # of its own, about an hour each instead of 2.5 h. Whatever Cachix lacks (build-aarch64
   # pushes only with CACHIX_NAME set; the kernel alone takes about an hour) is
   # built first, within the same 6 h. Not a merge gate until seen passing:
   # ci-result does not list it (notes/00-research-log.md §55).
@@ -99,7 +101,7 @@ jobs:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
-        test: [enforcing]
+        test: [enforcing-core, enforcing-switches, enforcing-boots]
         runner: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
