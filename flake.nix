@@ -480,6 +480,12 @@
           # daemons in their domains, confined users, switch and rollback,
           # the store optimiser attack, no unexpected denials.
           enforcing = tests.mkEnforcing "enforcing" { };
+          # The same in three parts, each from a boot of its own: where the VM is
+          # emulated (aarch64 in CI) they run side by side, in about a third
+          # of the time.
+          enforcing-core = tests.mkEnforcingPart "core" "enforcing-core" { };
+          enforcing-switches = tests.mkEnforcingPart "switches" "enforcing-switches" { };
+          enforcing-boots = tests.mkEnforcingPart "boots" "enforcing-boots" { };
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
           # the looser settings: one tier of store trust, and Nix for logins
