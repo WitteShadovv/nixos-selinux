@@ -3694,3 +3694,17 @@ have. Nothing else in that stretch was new. A user manager stats the device node
 learns of; a confined login has no business with a raw flash device, and Fedora hides
 the refusal. Reviewed as harmless and added to `HIDDEN`, by exact path and comm, for
 those two domains. No policy rule changed.
+
+## 63. aarch64 in CI: `selinux=0` is not a boot parameter there (2026-12-18)
+
+With §62 fixed both aarch64 enforcing runs got to the last subtests (2 h 7 min and 2 h
+37 min under TCG) and failed in "a boot without SELinux is noticed even without the
+module's marker": `selinuxenabled` succeeded after a boot with `selinux=0`. The kernel
+said why: `Unknown kernel command line parameters "selinux=0", will be passed to user
+space`. NixOS' aarch64 kernel is built without `CONFIG_SECURITY_SELINUX_BOOTPARAM`, so
+`selinux=0` does nothing there; x86_64's honours it. What works on every kernel is an
+`lsm=` list that leaves selinux out: the kernel takes the last `lsm=` it is given, and
+the module's own `lsm=selinux,...` comes earlier on the command line. The test now boots
+with `lsm=landlock,yama,bpf`. The README and the `selinux-inactive` message no longer
+present `selinux=0` as the general way to turn SELinux off. Nothing else in the test
+suite or the module used `selinux=0`. No module behaviour changed.
