@@ -2213,9 +2213,13 @@ def checks():
     with subtest("a boot without SELinux is noticed even without the module's marker"):
         # As if a generation from before SELinux was turned on were booted: no
         # SELinux, and none of the module's units (the marker unit masked).
-        # What is written then has no label at all.
+        # What is written then has no label at all. Not selinux=0: a kernel
+        # built without CONFIG_SECURITY_SELINUX_BOOTPARAM (NixOS' aarch64 one)
+        # ignores it. The last lsm= counts, on every kernel.
         machine.shutdown()
-        os.environ["QEMU_KERNEL_PARAMS"] = "selinux=0 systemd.mask=selinux-autorelabel-mark.service"
+        os.environ["QEMU_KERNEL_PARAMS"] = (
+            "lsm=landlock,yama,bpf systemd.mask=selinux-autorelabel-mark.service"
+        )
         try:
             boot()
         finally:
