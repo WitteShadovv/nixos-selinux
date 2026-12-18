@@ -98,10 +98,10 @@ class Equivalences:
     module system. Keys may be a store path or any path below one; the longest
     matching key wins.
 
-    A statement is about content. If the path it names is a symbolic link (a
-    package whose bin/ is assembled from links into its components, an /etc
-    entry pointing into a package), it also holds for what the link resolves
-    to."""
+    A statement is about content. If the path it names is, or goes through, a
+    symbolic link (a package whose bin/ is assembled from links into its
+    components, nixpkgs' sbin -> bin, an /etc entry pointing into a package), it
+    also holds for what the link resolves to."""
 
     def __init__(self, mapping):
         self.by_top = collections.defaultdict(list)
@@ -113,10 +113,9 @@ class Equivalences:
                 continue
             fhs = fhs.rstrip("/") or "/"
             self.by_top[top_of(key)].append((key, fhs))
-            if os.path.islink(key):
-                real = os.path.realpath(key)
-                if real != key and real.startswith(STORE + "/") and os.path.lexists(real):
-                    self.by_top[top_of(real)].append((real, fhs))
+            real = os.path.realpath(key)
+            if real != key and real.startswith(STORE + "/") and os.path.lexists(real):
+                self.by_top[top_of(real)].append((real, fhs))
         for lst in self.by_top.values():
             lst.sort(key=lambda kv: -len(kv[0]))
 
@@ -127,6 +126,19 @@ class Equivalences:
             if path.startswith(key + "/"):
                 return (fhs if fhs != "/" else "") + path[len(key) :]
         return None
+
+
+UNIT_DIRS = (("/share/systemd/user", "/lib/systemd/user"),)
+
+# A package's SysV init scripts (etc/init.d, etc/rc.d/init.d, etc/rc.d/rc*).
+# NixOS never runs them (its systemd has no SysV generator, and nothing links
+# them into /etc), and Fedora's packages delete them or do not ship them.
+# Looked up as /etc/..., each would be initrc_exec_t or a
+# <service>_initrc_exec_t, which confined domains (NetworkManager_t, dhcpc_t,
+# ...) may run to enter initrc_t, which is unconfined: a way out that a Fedora
+# system does not have. Looked up as /usr/share/etc/... they are plain files
+# (not /usr/etc, which Fedora's file_contexts.subs_dist makes /etc).
+INIT_DIRS = ("/etc/init.d", "/etc/rc.d")
 
 
 def fhs_path(rel, top_is_dir, top_exec):
@@ -141,14 +153,17 @@ def fhs_path(rel, top_is_dir, top_exec):
         # A single-file store path (writeShellScript, writeText, ...). It has no
         # FHS shape; classify by the exec bit, which is the only thing we know.
         return "/usr/bin/nix-store-file" if top_exec else "/usr/share/nix-store-file"
+    if any(rel == d or rel.startswith(d + "/") for d in INIT_DIRS):
+        return "/usr/share" + rel
     if rel == "/etc" or rel.startswith("/etc/"):
         return rel
+    # systemd also looks for user units in $XDG_DATA_DIRS/systemd/user, and
+    # some packages install theirs there (GNOME's); a distribution installs
+    # them in /usr/lib/systemd/user, which is what its file contexts name
+    for share, lib in UNIT_DIRS:
+        if rel == share or rel.startswith(share + "/"):
+            return "/usr" + lib + rel[len(share) :]
     return "/usr" + rel
-
-
-def escape_fc(path):
-    # file_contexts paths are regexes; escape so the spec is a *literal* spec.
-    return re.sub(r"([.^$?*+|\[\](){}\\])", r"\\\1", path)
 
 
 def fc_kind(mode):
@@ -188,15 +203,17 @@ def walk(top):
 SHELLS = {"sh", "bash", "dash"}
 
 
-def unit_start_scripts(units_dir):
+def unit_start_scripts(units_dir, script_fhs, programs=()):
     """Store paths that hold nothing but one shell script which a unit runs as
     ExecStart= (NixOS' own `script =` wrappers are declared by the module; this
     finds the ones a module builds by hand, e.g. with writeShellScript). Such a
-    script is what an init script is elsewhere: [store path, /etc/rc.d/init.d/<name>]."""
+    script is labelled as the module labels a unit's script: [script,
+    script_fhs], the shell. Not for the units in `programs`, whose script is a
+    program (the module's programScripts, and units that run as a login user)."""
     found = {}
     for name in sorted(os.listdir(units_dir)):
         path = os.path.join(units_dir, name)
-        if not name.endswith(".service") or not os.path.isfile(path):
+        if not name.endswith(".service") or not os.path.isfile(path) or name in programs:
             continue
         with open(path, errors="replace") as f:
             for line in f:
@@ -218,7 +235,7 @@ def unit_start_scripts(units_dir):
                     head = s.readline(256)
                 words = head[2:].split() if head.startswith(b"#!") else []
                 if words and os.path.basename(words[0].decode(errors="replace")) in SHELLS:
-                    found[top] = "/etc/rc.d/init.d/" + os.path.basename(top)
+                    found[prog] = script_fhs
     return sorted(found.items())
 
 
@@ -317,9 +334,6 @@ def main():
         "(entrypoints, unit files, kernel modules); used by uniform mode",
     )
     ap.add_argument(
-        "--manifest", help="write manifest of non-default labels here (file_contexts syntax)"
-    )
-    ap.add_argument(
         "--manifest-tsv", help="write manifest of non-default labels here (context<TAB>path)"
     )
     ap.add_argument("--stats", help="also write the statistics to this file")
@@ -334,7 +348,19 @@ def main():
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument(
         "--units",
-        help="system units directory: single-script ExecStart= programs become init scripts",
+        help="system units directory: single-script ExecStart= programs are labelled as "
+        "--unit-script-fhs",
+    )
+    ap.add_argument(
+        "--unit-script-fhs",
+        default="/usr/bin/bash",
+        help="the FHS path a unit's shell script is labelled as (the shell)",
+    )
+    ap.add_argument(
+        "--program-unit",
+        action="append",
+        default=[],
+        help="a unit (name.service) whose ExecStart= script is a program, not an init script",
     )
     ap.add_argument(
         "--wrappers",
@@ -363,8 +389,8 @@ def main():
     pairs = json.load(open(args.equiv)) if args.equiv else []
     pairs = list(pairs.items()) if isinstance(pairs, dict) else list(pairs)
     if args.units:
-        extra = unit_start_scripts(args.units)
-        print(f"unit start scripts treated as init scripts: {len(extra)}")
+        extra = unit_start_scripts(args.units, args.unit_script_fhs, set(args.program_unit))
+        print(f"unit start scripts labelled as the shell: {len(extra)}")
         pairs += extra
     equiv = Equivalences(pairs)
     keep = set()
@@ -543,11 +569,6 @@ def main():
                 flag = "COLLISION" if len(pnames[t]) > 1 else "-"
                 f.write(f"{t}\t{pn}\t{flag}\t{path}\n")
 
-    if args.manifest:
-        with open(args.manifest, "w", encoding="utf-8", errors="surrogateescape") as f:
-            for path, mode, ctx in sorted(special):
-                f.write(f"{escape_fc(path)}\t{fc_kind(mode)}\t{ctx}\n")
-        print(f"\nmanifest: {args.manifest} ({len(special)} entries)")
     if args.manifest_tsv:
         with open(args.manifest_tsv, "w", encoding="utf-8", errors="surrogateescape") as f:
             for path, _mode, ctx in sorted(special):

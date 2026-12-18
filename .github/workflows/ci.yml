@@ -71,7 +71,9 @@ jobs:
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
             ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy" \
             ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.domain-templates" \
-            ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions"
+            ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions" \
+            ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
+            ".#checks.$SYSTEM.neverallow"
 
   build-aarch64:
     strategy:
@@ -84,13 +86,55 @@ jobs:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
     steps: *build-steps
 
+  # GitHub's arm runners have no /dev/kvm (2026-12): QEMU falls back to TCG
+  # (software emulation, same architecture), which the "kvm" system feature
+  # does not prevent (qemu-common.nix: accel=kvm:tcg). The enforcing test only:
+  # under TCG it takes hours, not minutes. Whatever Cachix lacks (build-aarch64
+  # pushes only with CACHIX_NAME set; the kernel alone takes about an hour) is
+  # built first, within the same 6 h. Not a merge gate until seen passing:
+  # ci-result does not list it (notes/00-research-log.md §55).
+  vm-tests-aarch64:
+    needs: build-aarch64
+    strategy:
+      fail-fast: false
+      matrix:
+        nixpkgs: [unstable, "26.11"]
+        test: [enforcing]
+        runner: [ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    env:
+      NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
+      TEST: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - uses: cachix/cachix-action@3ba601ff5bbb07c7220846facfa2cd81eeee15a1 # v16
+        if: vars.CACHIX_NAME != ''
+        with:
+          name: ${{ vars.CACHIX_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Boot enforcing under TCG and run the checks of tests/lab.py
+        run: |
+          NIXPKGS=""
+          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST"
+
   vm-tests-x86_64:
     needs: build-x86_64
     strategy:
       fail-fast: false
       matrix:
         nixpkgs: [unstable, "26.11"]
-        test: [enforcing, enforcing-system-trust, impermanence, first-switch, desktop, desktop-plasma]
+        test: [enforcing, enforcing-trust-everything, impermanence, first-switch, desktop, desktop-staff,
+               desktop-plasma, desktop-xfce, containers, package-modules, etc-overlay, etc-overlay-immutable, nixos-init,
+               image-store, image-store-verity]
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     env:
@@ -101,9 +145,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Enable KVM
-        # Without KVM a VM test would not finish in time; fail rather than skip, so
-        # that a green run means the tests ran. (GitHub's arm64 runners have no
-        # /dev/kvm, 2026-12, which is why aarch64 is only built here.)
+        # Without KVM each of these tests takes up to hours; fail rather than skip,
+        # so that a green run means the tests ran. (aarch64 runs the enforcing
+        # test only, under TCG: vm-tests-aarch64.)
         run: |
           if [ -e /dev/kvm ]; then
             echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -123,6 +167,12 @@ jobs:
         with:
           name: ${{ vars.CACHIX_NAME }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Allow user namespaces in builds
+        # The image tests' image.repart runs systemd-repart under
+        # `unshare --map-root-user` in the build sandbox; Ubuntu 24.04 keeps user
+        # namespaces from programs without an AppArmor profile.
+        if: env.HAVE_KVM == '1' && startsWith(matrix.test, 'image-store')
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Boot enforcing and run the checks of tests/lab.py
         if: env.HAVE_KVM == '1'
         run: |

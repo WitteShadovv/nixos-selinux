@@ -42,14 +42,16 @@ check: lint test-applier
 build:
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).minimal-system .#packages.$(nix eval --impure --raw --expr builtins.currentSystem).policy
 
-# Run one VM test: enforcing, enforcing-system-trust or desktop. Needs KVM.
+# Run one VM test: enforcing, enforcing-trust-everything or desktop. Needs KVM.
 test name="enforcing":
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).{{ name }}
 
 # Logic tests of the store labeller (no root, no SELinux: a user namespace's
 # tmpfs takes security.* xattrs), of the one-off relabel's plan, and of
 # selinux-audit on fake /proc and /sys trees, of policy-diff on fake policy
-# packages, and of selinux-why with a fake policy and fake files.
+# packages, of selinux-why with a fake policy and fake files, of the labels
+# of the /etc overlay's image on a fake dump, and of the file contexts a store
+# image is built with.
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
     python3 -I tests/relabel-plan.py tools/relabel.py
@@ -58,3 +60,5 @@ test-applier:
     python3 -I tests/selinux-audit.py tools/selinux-audit.py
     python3 -I tests/policy-diff.py tools/policy-diff.py
     python3 -I tests/selinux-why.py tools/selinux-why.py
+    python3 -I tests/label-etc-image.py tools/label-etc-image.py
+    python3 -I tests/image-file-contexts.py tools/image-file-contexts.py

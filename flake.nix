@@ -18,11 +18,11 @@
 
     # Fedora's policy, built unmodified: a release tag, a version Fedora built
     # and shipped to rawhide. A weekly workflow (policy-update.yml) moves it to
-    # the newest tag that is a week old, runs all of CI on that, and merges it
-    # if everything passed. The rawhide line, not the branch of the newest
-    # released Fedora: NixOS ships newer userland than that (f44 lacks, for
-    # example, the type kbd's memfd keymaps need), and every such gap would be
-    # a rule to backport and maintain here.
+    # the newest tag that is a week old, runs all of CI on that, and opens a
+    # pull request with the result, which a person merges. The rawhide line,
+    # not the branch of the newest released Fedora: NixOS ships newer userland
+    # than that (f44 lacks, for example, the type kbd's memfd keymaps need), and
+    # every such gap would be a rule to backport and maintain here.
     fedora-selinux-policy = {
       url = "github:fedora-selinux/selinux-policy/v45.27";
       flake = false;
@@ -33,6 +33,45 @@
       url = "github:containers/container-selinux/v2.251.0";
       flake = false;
     };
+
+    # Policy modules Fedora ships with the package they confine, not in
+    # selinux-policy, and installs with it (`Requires: (<name>-selinux if
+    # selinux-policy-targeted)`): security.selinux.policy.packageModules.
+    # Unmodified: a release tag of the project where it has one, else the
+    # rawhide branch of Fedora's package (dist-git), where the policy lives.
+    # Locked in flake.lock; the weekly policy update moves them.
+    # notes/00-research-log.md lists the others and why they are left out.
+    mysql-selinux = {
+      url = "github:devexp-db/mysql-selinux/1.0.18";
+      flake = false;
+    };
+    # The branch: Fedora builds v0.0.5 with the two commits made after it
+    # (/usr/bin paths for the daemon, systemd-homed) as patches; until a newer
+    # tag, the branch's head (locked in flake.lock) is what Fedora builds.
+    usbguard-selinux = {
+      url = "github:USBGuard/usbguard-selinux/master";
+      flake = false;
+    };
+    flatpak = {
+      url = "github:flatpak/flatpak/1.19.4";
+      flake = false;
+    };
+    cockpit = {
+      url = "github:cockpit-project/cockpit/374";
+      flake = false;
+    };
+    fedora-fail2ban = {
+      url = "git+https://src.fedoraproject.org/rpms/fail2ban?ref=rawhide&shallow=1";
+      flake = false;
+    };
+    fedora-frr = {
+      url = "git+https://src.fedoraproject.org/rpms/frr?ref=rawhide&shallow=1";
+      flake = false;
+    };
+    fedora-grafana = {
+      url = "git+https://src.fedoraproject.org/rpms/grafana?ref=rawhide&shallow=1";
+      flake = false;
+    };
   };
 
   outputs =
@@ -40,8 +79,8 @@
       nixpkgs,
       fedora-selinux-policy,
       container-selinux,
-      ... # self
-    }:
+      ... # self, the per-package policy modules
+    }@inputs:
     let
       inherit (nixpkgs) lib;
       systems = [
@@ -53,6 +92,7 @@
       module = import ./modules/selinux.nix {
         fedoraPolicySrc = fedora-selinux-policy;
         containerSelinuxSrc = container-selinux;
+        packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
       };
 
       # A minimal system with SELinux, to build the policy and to check that the
@@ -106,10 +146,24 @@
         {
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
+          # The build probes' system call numbers (tests/lab.py), against the
+          # kernel headers of both architectures the VM tests run on (log §61).
+          syscall-numbers =
+            pkgs.runCommand "selinux-syscall-numbers" { nativeBuildInputs = [ pkgs.python3 ]; }
+              ''
+                python3 -I ${./tests/syscall-numbers.py} ${./tests/lab.py} \
+                  x86_64=${pkgs.pkgsCross.gnu64.linuxHeaders} \
+                  aarch64=${pkgs.pkgsCross.aarch64-multiplatform.linuxHeaders}
+                touch $out
+              '';
           # The build-time domain check fails the build when a service would
           # run outside the domain upstream has for it. libvirt-guests is one
           # the check reports and the module accepts (Fedora runs that script
           # unconfined as well); without that exception the build must fail.
+          # With checks.domains = "warn" the same system builds, and its activation
+          # prints the report it links (once a loop: the report depends on the
+          # labels, which depend on what the activation script refers to).
+          # It lists what runs unconfined anyway (libvirt-guests) in domains/unconfined.
           domain-check =
             let
               strict = (minimal system).extendModules {
@@ -121,10 +175,18 @@
                 ];
               };
               failed = pkgs.testers.testBuildFailure strict.config.security.selinux.domainReport;
+              warned =
+                (strict.extendModules {
+                  modules = [ { security.selinux.checks.domains = "warn"; } ];
+                }).config.system.build.toplevel;
             in
             pkgs.runCommand "selinux-domain-check" { } ''
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
+              grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
+              grep -q 'selinux/domains/problems' ${warned}/activate
+              # what runs unconfined anyway, as information
+              grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
             '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t
@@ -187,6 +249,116 @@
               if grep -E 'lonely@|autovt@' ${report}/report.txt; then exit 1; fi
               touch $out
             '';
+          # Port labels and permissive domains go where semanage puts them
+          # (ports.local, a permissive_<type> module), and the policy has them:
+          # a port label of its own ahead of the policy's for the same port.
+          # Fedora's per-package modules are linked, but one set to null.
+          policy-options =
+            let
+              policy =
+                ((minimal system).extendModules {
+                  modules = [
+                    {
+                      security.selinux.ports = [
+                        {
+                          port = 2222;
+                          type = "ssh_port_t";
+                        }
+                        {
+                          port = 8080;
+                          type = "http_port_t";
+                        }
+                        {
+                          port = "60000-60010";
+                          protocol = "udp";
+                          type = "ntp_port_t";
+                        }
+                      ];
+                      # virtqemud_t: Fedora's policy makes it permissive already
+                      security.selinux.permissiveDomains = [
+                        "httpd_t"
+                        "virtqemud_t"
+                      ];
+                    }
+                    # a build-dir of its own (nixBuildDomain labels it)
+                    { nix.settings.build-dir = "/var/tmp/nix-builds"; }
+                    # Fedora's per-package modules, one left out
+                    { security.selinux.policy.packageModules.cockpit = null; }
+                  ];
+                }).config.security.selinux.policy.package;
+              python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
+              portType = pkgs.writeText "port-type.py" ''
+                import sys
+
+                import setools
+
+                proto, port = sys.argv[2], int(sys.argv[3])
+                for pc in setools.SELinuxPolicy(sys.argv[1]).portcons():
+                    if str(pc.protocol) == proto and pc.ports.low <= port <= pc.ports.high:
+                        print(pc.context.type_)
+                        break
+              '';
+            in
+            pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ]; } ''
+              p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
+              seinfo "$p" --portcon 2222 | tee ports
+              grep -q 'portcon tcp 2222 system_u:object_r:ssh_port_t:s0' ports
+              seinfo "$p" --portcon 60005 | grep -q 'portcon udp 60000-60010 system_u:object_r:ntp_port_t:s0'
+              # the port's type as the kernel sees it: the first entry in the
+              # policy that matches (seinfo sorts them)
+              kernel_type() { ${python}/bin/python3 -I ${portType} "$p" "$@"; }
+              test "$(kernel_type tcp 8080)" = http_port_t
+              test "$(kernel_type tcp 22)" = ssh_port_t
+              test "$(kernel_type tcp 2222)" = ssh_port_t
+              seinfo "$p" --permissive | tee permissive
+              grep -qw httpd_t permissive
+              # Fedora's own permissive domains are still there
+              test "$(grep -c '_t$' permissive)" -gt 1
+              # the per-package modules are in, but the one left out
+              seinfo "$p" -t > types
+              grep -qx '   mysqld_t' types
+              grep -qx '   fail2ban_t' types
+              if grep -qx '   cockpit_ws_t' types; then exit 1; fi
+              # the build-dir set above, labelled as new store paths are (two tiers)
+              grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              touch $out
+            '';
+          # The policy's neverallow rules, which its build does not check
+          # (expand-check = 0, as on Fedora): the module's own policy (nixos,
+          # nixos_builds) must break none of them. Fedora's policy as it is
+          # breaks 13 of base's, all through container-selinux's module.
+          neverallow =
+            let
+              policy = (minimal system).config.security.selinux.policy.package;
+            in
+            pkgs.runCommand "selinux-neverallow"
+              {
+                nativeBuildInputs = with pkgs; [
+                  policycoreutils
+                  fakeroot
+                  libselinux.bin
+                  libsepol.bin
+                ];
+              }
+              ''
+                mkdir -p root/var/lib root/etc
+                cp -r ${policy}/var/lib/selinux root/var/lib/
+                cp -r ${policy}/etc/selinux root/etc/
+                chmod -R u+w root
+                sed 's/^expand-check = 0$/expand-check = 1/' ${policy.semanageConf} > semanage.conf
+                grep -qx 'expand-check = 1' semanage.conf
+                # -v: every rule broken, and where the allow rules that break it are
+                fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${(minimal system).config.security.selinux.type} -v -B > out.txt 2>&1 || true
+                echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
+                if grep -E 'allow at .*/modules/[0-9]+/(nixos|nixos_builds)/' out.txt; then
+                  echo "the module's own policy breaks a neverallow rule:" >&2
+                  cat out.txt >&2
+                  exit 1
+                fi
+                # the check did run: it names container-selinux's rules
+                grep -Eq 'allow at .*/modules/[0-9]+/container/' out.txt
+                touch $out
+              '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
           assertions =
@@ -196,28 +368,166 @@
                 !(builtins.tryEval
                   ((minimal system).extendModules { modules = [ extra ]; }).config.system.build.toplevel.drvPath
                 ).success;
+              # nixForConfinedLogins = false: bob by his own mapping, dave by
+              # his group's; alice and root are not confined
+              confined =
+                extra:
+                ((minimal system).extendModules {
+                  modules = [
+                    {
+                      users.users = {
+                        alice = {
+                          isNormalUser = true;
+                          uid = 1000;
+                        };
+                        bob = {
+                          isNormalUser = true;
+                          uid = 1001;
+                          extraGroups = [ "wheel" ];
+                        };
+                        dave = {
+                          isNormalUser = true;
+                          uid = 1003;
+                          extraGroups = [ "builders" ];
+                        };
+                      };
+                      users.groups.builders = { };
+                      security.selinux.logins = {
+                        bob = "user_u";
+                        "%builders" = "staff_u";
+                      };
+                      security.selinux.nixForConfinedLogins = false;
+                    }
+                    extra
+                  ];
+                }).config;
+              allowed = (confined { }).nix.settings.allowed-users;
+              # the assertion itself fails, not any other evaluation error
+              lets =
+                extra:
+                lib.any (a: !a.assertion && lib.hasInfix "use the Nix daemon after all" a.message)
+                  (confined extra).assertions;
             in
             assert fails { security.apparmor.enable = true; };
             assert fails { security.selinux.type = "mls"; };
+            assert lib.elem "alice" allowed && lib.elem "root" allowed;
+            assert !(lib.elem "bob" allowed) && !(lib.elem "dave" allowed);
+            assert !(lets { });
+            # another setting letting a confined login in after all
+            assert lets { nix.settings.allowed-users = [ "*" ]; };
+            assert lets { nix.settings.trusted-users = [ "@wheel" ]; };
+            assert lets { nix.settings.extra-allowed-users = [ "dave" ]; };
+            # a string is a list of names to Nix
+            assert lets { nix.settings.extra-trusted-users = "root bob"; };
+            # nix.extraOptions comes after the settings in nix.conf, and the
+            # last allowed-users or trusted-users line wins
+            assert lets { nix.extraOptions = "allowed-users = *"; };
+            assert lets { nix.extraOptions = "trusted-users = root @wheel"; };
+            assert lets { nix.extraOptions = "max-jobs = 2\n\textra-allowed-users\t=  root dave  # builds\n"; };
+            # a comment does not, nor a list without them
+            assert
+              !(lets {
+                nix.extraOptions = "# allowed-users = *\ntrusted-users = root alice # not bob\n";
+              });
+            # A PAM service that starts sessions without pam_selinux is named
+            # while anyone is confined; security.selinux.pamServices adds it.
+            # run0 (with polkit) has it as login and sshd do.
+            assert
+              let
+                pamWarnings =
+                  extra: lib.filter (lib.hasInfix "starts sessions without pam_selinux") (confined extra).warnings;
+                cockpit = {
+                  services.cockpit.enable = true;
+                  security.polkit.enable = true;
+                };
+                added = lib.recursiveUpdate cockpit { security.selinux.pamServices = [ "cockpit" ]; };
+              in
+              pamWarnings { } == [ ]
+              && map (lib.hasInfix "PAM service cockpit ") (pamWarnings cockpit) == [ true ]
+              && pamWarnings added == [ ]
+              && lib.hasInfix "pam_selinux.so" (confined cockpit).security.pam.services.systemd-run0.text;
+            # nixBuildDomain: a hook given as a path outside the store is named
+            # (it would run confined, or not at all), one in the store is not;
+            # a build-dir of its own is created and labelled by tmpfiles.
+            assert
+              let
+                with' = extra: ((minimal system).extendModules { modules = [ extra ]; }).config;
+                hookWarnings = extra: lib.filter (lib.hasInfix "nixBuildDomain") (with' extra).warnings;
+                etcHook = "/etc/nix/hook.sh";
+              in
+              map (lib.hasInfix etcHook) (hookWarnings {
+                nix.settings.post-build-hook = etcHook;
+              }) == [ true ]
+              && hookWarnings { nix.settings.post-build-hook = pkgs.writeShellScript "hook" "true"; } == [ ]
+              &&
+                hookWarnings {
+                  nix.settings.post-build-hook = etcHook;
+                  security.selinux.nixBuildDomain = false;
+                } == [ ]
+              &&
+                lib.elem "z /var/tmp/nix-builds - - - -"
+                  (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
             pkgs.runCommand "selinux-assertions" { } "touch $out";
+          # nixpkgs' perlless profile, the usual base of an image-based system:
+          # an /etc overlay, userborn, and a system build that fails if a
+          # store path of the closure is named after perl. What SELinux adds
+          # must not bring perl in.
+          perlless =
+            ((minimal system).extendModules {
+              modules = [ "${nixpkgs}/nixos/modules/profiles/perlless.nix" ];
+            }).config.system.build.toplevel;
           # Boot enforcing and check what the notes claim (tests/lab.py):
           # daemons in their domains, confined users, switch and rollback,
           # the store optimiser attack, no unexpected denials.
           enforcing = tests.mkEnforcing "enforcing" { };
+          # The same in three parts, each from a boot of its own: where the VM is
+          # emulated (aarch64 in CI) they run side by side, in about a third
+          # of the time.
+          enforcing-core = tests.mkEnforcingPart "core" "enforcing-core" { };
+          enforcing-switches = tests.mkEnforcingPart "switches" "enforcing-switches" { };
+          enforcing-boots = tests.mkEnforcingPart "boots" "enforcing-boots" { };
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
-          enforcing-system-trust = tests.mkEnforcing "enforcing-system-trust" {
-            security.selinux.store.trust = "system";
+          # the looser settings: one tier of store trust, and Nix for logins
+          # mapped to confined SELinux users
+          enforcing-trust-everything = tests.mkEnforcing "enforcing-trust-everything" {
+            security.selinux = {
+              store.trust = "everything";
+              nixForConfinedLogins = true;
+            };
           };
           # GNOME on Wayland, GDM autologin: session, apps and desktop services
           # in their domains, no denials across a reboot.
           desktop = tests.mkDesktop "enforcing";
+          desktop-staff = tests.mkDesktopStaff;
           # the same for KDE Plasma 6 with SDDM
           desktop-plasma = tests.mkPlasma "enforcing";
+          # podman, docker and libvirt: containers and guests in container_t and
+          # svirt_t, each with categories of its own
+          containers = tests.mkContainers "containers";
+          # Fedora's per-package policy modules, their services at work
+          package-modules = tests.mkPackageModules "package-modules";
+          # and Xfce on X11 with LightDM
+          desktop-xfce = tests.mkXfce "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel
           impermanence = tests.mkImpermanence "impermanence";
+          # file systems the initrd does not mount, and btrfs subvolumes
+          # that are not mount points: the one-off relabel reaches them
+          relabel-mounts = tests.mkRelabelMounts "relabel-mounts";
+          # NixOS' /etc overlay with userborn: mutable (the enforcing test on
+          # it), and immutable
+          etc-overlay = tests.mkEtcOverlay "etc-overlay";
+          etc-overlay-immutable = tests.mkEtcOverlayImmutable "etc-overlay-immutable";
+          # nixos-init in place of activation at boot, on the immutable overlay
+          nixos-init = tests.mkNixosInit "nixos-init";
           # a live switch from a system without SELinux to one with it
           first-switch = tests.firstSwitch;
+          # nixos-enter into another installation leaves the host's SELinux alone
+          nixos-enter = tests.nixosEnter;
+          # an image built by image.repart, the store an erofs partition
+          # labelled while it is built; and the same as a dm-verity /usr
+          image-store = tests.mkImage "image-store";
+          image-store-verity = tests.mkImageVerity "image-store-verity";
         }
       );
 

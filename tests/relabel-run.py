@@ -7,10 +7,18 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 - a pass that went through: the record, the copy of the contexts, the report
   (with the cgroup's memory, read through descriptors)
 - immutable files whose names hold a newline or bytes that are not UTF-8 are
-  labelled with the flag lifted, and the pass goes through"""
+  labelled with the flag lifted, and the pass goes through
+- --since: a setfiles that fails makes it exit 1 and record nothing
+- a setfiles that cannot be started (an argument list too long) fails the
+  pass; relabel.py does not crash
+- --late (the running system): the file systems the initrd did not mount,
+  once after each full pass, and a change of the file contexts in them that
+  the initrd's --since could not reach; one that fails is not tried again,
+  and root's logins say so (relabel-gave-up)"""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -65,8 +73,10 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write(f'#!/bin/sh\nprintf \'%s %s\\0\' "$1" "$2" >> {chattr_log}\n')
     os.chmod(chattr, 0o755)
 
-    def run(state, mode, fds=False, odd=False):
+    def run(state, mode, fds=False, odd=False, since=False):
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
+        if since:
+            cmd.append("--since")
         cmd += ["--lsattr", lsattr if odd else true, "--chattr", chattr if odd else true]
         cmd += ["--state", state]
         kw = {}
@@ -135,6 +145,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not has(state, "relabel-gave-up")
     print("ok   after three passes that never finished it gives up without walking")
 
+    # setfiles cannot be started (here: not there; E2BIG the same): a failed
+    # pass, counted, not a crash
+    state = os.path.join(tmp, "s6")
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", tmp + "/none"]
+        + ["--lsattr", true, "--chattr", true, "--state", state],
+        input=mountinfo,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 1 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
+    print("ok   a setfiles that cannot be started fails the pass")
+
     # immutable files with odd names: the flag lifted, labelled, set again
     state = os.path.join(tmp, "s4")
     r = run(state, "odd", odd=True)
@@ -148,4 +172,101 @@ with tempfile.TemporaryDirectory() as tmp:
         assert calls.count(b"-i " + t + b"/" + name) == 1, calls
         assert calls.count(b"+i " + t + b"/" + name) == 1, calls
     print("ok   immutable files with a newline or bytes not UTF-8 in the name are labelled")
+
+    # --since (a live switch): a change of the contexts whose setfiles fails
+    # exits 1 and records nothing; the next run walks it again
+    state = os.path.join(tmp, "s1")
+    before = read(state, "applied/file_contexts")
+    with open(fc, "a") as f:
+        f.write(f"{tree}/a(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+
+    def since(mode):
+        r = run(state, mode, since=True)
+        return r.returncode, r.stdout + r.stderr
+
+    code, out = since("fail")
+    assert code == 1 and "nothing recorded" in out, (code, out)
+    assert read(state, "applied/file_contexts") == before
+    code, out = since("ok")
+    assert code == 0 and "file contexts changed: relabelling" in out, (code, out)
+    assert read(state, "applied/file_contexts") == read(fc_dir, "file_contexts")
+    code, out = since("ok")
+    assert code == 0 and "file contexts unchanged" in out, (code, out)
+    print("ok   --since: a failed setfiles exits 1 and is tried again")
+
+    # --late: a setfiles that logs what it walks; /home is a file system the
+    # initrd does not mount
+    home = os.path.join(tmp, "home")
+    os.makedirs(os.path.join(home, "x"))
+    walked = os.path.join(tmp, "walked")
+    logger = os.path.join(tmp, "setfiles-log")
+    with open(logger, "w") as f:
+        f.write(f'#!/bin/sh\nfor last; do :; done\necho "$1 $last" >> {walked}\n')
+    os.chmod(logger, 0o755)
+    initrd = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
+    system = initrd.replace("/sysroot", "") + f"3 1 8:2 / {home} rw shared:2 - ext4 /dev/y rw\n"
+
+    def go(*extra, mounts=initrd):
+        if os.path.exists(walked):
+            os.unlink(walked)
+        cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        cmd += ["--lsattr", true, "--chattr", true, "--state", state, *extra]
+        r = subprocess.run(cmd, input=mounts, capture_output=True, text=True)
+        assert r.returncode == 0, (extra, r.stdout, r.stderr)
+        if not os.path.exists(walked):
+            return []
+        # the trees walked (split into runs: their directories too)
+        with open(walked) as f:
+            runs = f.read().split("\n")[:-1]
+        return sorted({x for x in runs if not any(x.startswith(t + "/") for t in runs)})
+
+    state = os.path.join(tmp, "s5")
+
+    def late():
+        return go("--late", "--sysroot", "/", mounts=system)
+
+    # before any full pass: nothing (the next boot's does it all)
+    assert late() == []
+    assert go() == [f"-F {tree}"]
+    assert late() == [f"-F {home}"], late
+    assert late() == []
+    # a full pass asked for: /home again, at the next --late
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    assert late() == [f"-F {home}"]
+    # an installation from before the record: the initrd's --since makes it,
+    # --late walks the rest once
+    os.unlink(os.path.join(state, "relabelled-mounts"))
+    assert late() == []
+    assert go("--since") == []
+    assert late() == [f"-F {home}"]
+    # a change of the file contexts below /home: the initrd walks only the
+    # mount point; --late walks it in /home, without -F
+    with open(fc, "a") as f:
+        f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+    assert go("--since") == []
+    assert late() == [f"-q {home}/x"], late
+    assert late() == []
+    # a walk that fails: once all the same, and root's logins say so until a
+    # full pass goes through
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    failing = os.path.join(tmp, "setfiles-fail")
+    with open(failing, "w") as f:
+        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 1\n")
+    os.chmod(failing, 0o755)
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", failing]
+        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        input=system,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+    assert home in read(state, "relabel-gave-up"), r.stderr
+    assert late() == []
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
+    print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
 print("OK")

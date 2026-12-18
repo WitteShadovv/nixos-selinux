@@ -16,7 +16,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixos-selinux = {
-      url = "github:WitteShadovv/nixos-selinux/importable-flake";
+      url = "github:WitteShadovv/nixos-selinux/development";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     disko = {

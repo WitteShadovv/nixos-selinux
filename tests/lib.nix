@@ -21,7 +21,7 @@ rec {
       # image is the persistent volume, and these the sources of its bind
       # mounts (a file of a service's, unlabelled like all of the image)
       populateImageCommands = ''
-        mkdir -p ./files/persist/var/lib/bound ./files/var/log ./files/var/lib/selinux \
+        mkdir -p ./files/persist/var/lib/bound ./files/var/log ./files/var/lib/selinux ./files/etc/NetworkManager/dispatcher.d \
           ./files/var/lib/later ./files/run/later
         echo data > ./files/var/lib/later/data
         echo data > ./files/run/later/data
@@ -49,13 +49,18 @@ rec {
     };
   };
 
-  mkLab =
-    name: extraConfig:
+  mkLab = mkLabPart "";
+
+  # PART: one part of the enforcing test (tests/lab.py: checks), "" for all.
+  mkLabPart =
+    part: name: extraConfig:
     pkgs.testers.runNixOSTest {
       name = "selinux-${name}";
-      # Without KVM a desktop takes a long time to settle; with KVM (CI)
-      # everything is done in minutes.
-      globalTimeout = 7200;
+      # Without KVM a desktop takes a long time to settle, and the enforcing
+      # test takes 50 to 70 min on x86_64 (TCG, 8 cores). aarch64 runs it
+      # under TCG in CI, on a smaller runner, so it gets 5 h; x86_64 keeps
+      # 2 h. With KVM everything is done in minutes.
+      globalTimeout = if pkgs.stdenv.hostPlatform.isAarch64 then 18000 else 7200;
       nodes.machine =
         { ... }:
         {
@@ -69,25 +74,62 @@ rec {
       testScript =
         { nodes, ... }:
         let
-          image = mkRootImage nodes.machine.system.build.toplevel;
+          inherit (nodes.machine.security.selinux) store;
+          # an image-based system boots the image it builds (mkImage)
+          image =
+            if store.readOnlyImage then
+              "${nodes.machine.system.build.image}/${nodes.machine.image.filePath}"
+            else
+              mkRootImage nodes.machine.system.build.toplevel;
         in
         ''
           ROOT_IMAGE = "${image}"
-          NEW_PATH_TYPE = "${
-            if nodes.machine.security.selinux.store.trust == "system" then
-              "nix_store_t"
-            else
-              nodes.machine.security.selinux.store.defaultType
+          PART = "${part}"
+          NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else store.defaultType}"
+          STORE_TYPE = "${store.defaultType}"
+          # security.selinux.nixForConfinedLogins
+          CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
+          # the SELinux user alice logs in as (security.selinux.logins)
+          ALICE_SEUSER = "${
+            let
+              inherit (nodes.machine.security.selinux) logins;
+            in
+            logins.alice or (logins.__default__ or "unconfined_u")
           }"
           QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
           DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
+          # images for the VM's empty disks, in order (mkRelabelMounts)
+          EXTRA_DISKS = [${
+            pkgs.lib.optionalString (nodes.machine.fileSystems ? "/data") (
+              pkgs.lib.concatMapStringsSep ", " (i: ''"${relabelMountsImages}/${i}.img"'') [
+                "srv"
+                "data"
+                "home"
+              ]
+            )
+          }]
+          ALICE_KEY = "${(import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs).snakeOilEd25519PrivateKey}"
           DESKTOP = "${
             if nodes.machine.services.desktopManager.gnome.enable then
               "gnome"
             else if nodes.machine.services.desktopManager.plasma6.enable then
               "plasma"
+            else if nodes.machine.virtualisation.podman.enable then
+              "containers"
+            else if nodes.machine.services.fail2ban.enable then
+              "package-modules"
+            else if nodes.machine.services.xserver.desktopManager.xfce.enable then
+              "xfce"
+            else if store.readOnlyImage then
+              "image"
             else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
               "impermanence"
+            else if nodes.machine.fileSystems ? "/data" then
+              "relabel-mounts"
+            else if nodes.machine.system.nixos-init.enable then
+              "nixos-init"
+            else if nodes.machine.system.etc.overlay.enable then
+              (if nodes.machine.system.etc.overlay.mutable then "etc-overlay" else "etc-overlay-immutable")
             else
               ""
           }"
@@ -95,10 +137,146 @@ rec {
         '';
     };
 
+  # nixos-enter (and nixos-install, which goes through it) from a host that runs
+  # SELinux, into another installation at /mnt: it runs the target's activation
+  # in a chroot that has the host's /sys (and so its selinuxfs). That must not
+  # touch the host: not load the target's policy into the host's kernel, not
+  # reset the host's booleans, not change the host's mode. Here the host runs
+  # permissive with a boolean set at run time; the target (an enforcing
+  # specialisation of it, so that its closure is on the disk) is entered.
+  # Then, on the host itself: an IN_NIXOS_ENTER left in the environment does
+  # not skip a switch, and a mode set at run time survives a failed switch
+  # (load_policy fails) that would not have changed the mode, while one that
+  # had to change it leaves that to the next switch.
+  nixosEnter = pkgs.testers.runNixOSTest {
+    name = "selinux-nixos-enter";
+    globalTimeout = 7200;
+    nodes.machine =
+      { lib, pkgs, ... }:
+      {
+        imports = [
+          module
+          ./test-system.nix
+          ./lab-vm.nix
+        ];
+        security.selinux.mode = "permissive";
+        specialisation.target.configuration.security.selinux.mode = lib.mkForce "enforcing";
+        environment.systemPackages = [ pkgs.nixos-enter ];
+      };
+    testScript =
+      { nodes, ... }:
+      ''
+        import os, re, subprocess
+        os.makedirs(machine.state_dir, exist_ok=True)
+        disk = os.path.join(machine.state_dir, os.path.basename("${nodes.machine.virtualisation.diskImage}"))
+        subprocess.run(["${pkgs.qemu_test}/bin/qemu-img", "create", "-f", "qcow2", "-b",
+                        "${mkRootImage nodes.machine.system.build.toplevel}", "-F", "raw", disk, "10G"], check=True)
+        machine.start()
+        machine.wait_for_unit("multi-user.target", timeout=3600)
+
+        # every check is run, and all that fail are reported at the end
+        problems = []
+
+        def check(ok, msg):
+            if not ok:
+                print("PROBLEM", msg)
+                problems.append(msg)
+
+        def state():
+            return {
+                "enforce": machine.succeed("cat /sys/fs/selinux/enforce").strip(),
+                "bool": machine.succeed("getsebool httpd_can_network_connect").strip(),
+                "loads": machine.succeed("ausearch -m MAC_POLICY_LOAD 2>/dev/null | grep -c MAC_POLICY_LOAD || true").strip(),
+            }
+
+        skipped = "SELinux: not the running system"
+        machine.succeed("setsebool httpd_can_network_connect 1")
+        before = state()
+        print("BEFORE", before)
+        # another installation at /mnt: its own /etc, the store shared
+        machine.succeed(
+            "mkdir -p /mnt/etc /mnt/nix /mnt/root && touch /mnt/etc/NIXOS"
+            " && mount --bind /nix /mnt/nix"
+        )
+        target = machine.succeed("readlink -f /run/current-system/specialisation/target").strip()
+        # nixos-enter runs the activation with IN_NIXOS_ENTER=1; the command
+        # runs it again without it, as `switch-to-configuration` typed in a
+        # shell inside does: there only / against /proc/1/root tells
+        status, out = machine.execute(
+            f"nixos-enter --root /mnt --system {target}"
+            f" -c '{target}/sw/bin/env -u IN_NIXOS_ENTER {target}/activate' 2>&1",
+            timeout=3000,
+        )
+        print("NIXOS-ENTER", status, out)
+        # the mode first: with the old code it is the target's (enforcing),
+        # and the commands after it need permissive
+        enforce = machine.succeed("cat /sys/fs/selinux/enforce").strip()
+        machine.execute("setenforce 0")
+        after = state()
+        after["enforce"] = enforce
+        print("AFTER", after)
+        check(after["enforce"] == before["enforce"], f"nixos-enter changed the host's mode: {before} -> {after}")
+        check(after["bool"] == before["bool"], f"nixos-enter reset the host's boolean: {before} -> {after}")
+        check(after["loads"] == before["loads"], f"nixos-enter loaded a policy into the host: {before} -> {after}")
+        check(out.count(skipped) == 2, out)
+
+        def activate(system, env=""):
+            loads = state()["loads"]
+            status, out = machine.execute(f"{env} {system}/activate 2>&1", timeout=3000)
+            print("ACTIVATE", env, system, status, out)
+            return out, state()["loads"] != loads
+
+        def without_policy_load(system):
+            # the activation's load_policy fails, as in the enforcing test
+            m = re.search(r"(/nix/store/[^ ;]*/bin/load_policy)", machine.succeed(f"cat {system}/activate"))
+            assert m, "no load_policy in the activation script"
+            machine.succeed(f"mount --bind /run/current-system/sw/bin/false {m.group(1)}")
+            try:
+                out, loaded = activate(system)
+            finally:
+                machine.succeed(f"umount {m.group(1)}")
+            assert not loaded and "the new policy did not load" in out, out
+
+        host = machine.succeed("readlink -f /run/current-system").strip()
+
+        # On the running system an IN_NIXOS_ENTER left over in the
+        # environment does not make the switch skip.
+        out, loaded = activate(host, "IN_NIXOS_ENTER=1")
+        check(skipped not in out and loaded, out)
+
+        # A mode set at run time (here enforcing, against the declared
+        # permissive) survives a failed switch to a generation of the same
+        # mode, and the switch after it, which sets all booleans.
+        machine.succeed("setenforce 1")
+        without_policy_load(host)
+        machine.succeed("test -e /run/selinux-booleans-unapplied && test ! -e /run/selinux-mode-unapplied")
+        out, loaded = activate(host)
+        enforce = machine.succeed("cat /sys/fs/selinux/enforce").strip()
+        machine.succeed("setenforce 0")
+        check(loaded and enforce == "1", f"the mode set at run time did not stay: {enforce}\n{out}")
+        check("the mode set at run time stays" in out, out)
+        machine.succeed("test ! -e /run/selinux-booleans-unapplied")
+
+        # A failed switch that had to change the mode (to the enforcing
+        # target) leaves that to the switch after it.
+        without_policy_load(target)
+        machine.succeed("test -e /run/selinux-mode-unapplied")
+        assert machine.succeed("cat /sys/fs/selinux/enforce").strip() == "0"
+        out, loaded = activate(target)
+        enforce = machine.succeed("cat /sys/fs/selinux/enforce").strip()
+        machine.succeed("setenforce 0")
+        check(loaded and enforce == "1", f"the mode was not set: {enforce}\n{out}")
+        machine.succeed("test ! -e /run/selinux-mode-unapplied")
+        activate(host)
+        assert not problems, problems
+      '';
+  };
+
   # The first install: a system booted without SELinux switches to one with
-  # it (switch-to-configuration test, which nixos-rebuild switch and nh run
-  # first). SELinux comes with the next boot; until then the module's checks
-  # must not fail the switch (nh then refuses to add the boot entry).
+  # it (switch-to-configuration test, which nh runs first; nixos-rebuild-ng
+  # runs switch directly). SELinux comes with the next boot; until then the
+  # module's checks must not fail the switch (nh then refuses to add the boot
+  # entry).
   firstSwitch = pkgs.testers.runNixOSTest {
     name = "selinux-first-switch";
     nodes.machine = {
@@ -134,9 +312,9 @@ rec {
   # A tmpfs root with impermanence's layout, as on a real machine: the image
   # is the persistent volume, at /persist; the store and /var/log are bind
   # mounted out of it in the initrd, /var/lib/selinux (the module's record of
-  # the one-off relabel), a service's directory and one below /run only after
-  # it, as mount units the way impermanence declares persisted directories
-  # (not in fileSystems). tests/lab.py: impermanence_checks.
+  # the one-off relabel), a service's directory, one below /run and one below
+  # /etc only after it, as mount units the way impermanence declares persisted
+  # directories (not in fileSystems). tests/lab.py: impermanence_checks.
   mkImpermanence =
     name:
     mkLab name (
@@ -170,7 +348,20 @@ rec {
           };
           "/nix" = bind "/persist/nix" { neededForBoot = true; };
           "/var/log" = bind "/persist/var/log" { neededForBoot = true; };
+          # a home persisted as on the desktop where it came out default_t:
+          # bound out of the persistent volume, the owner of the source set
+          # by tmpfiles (below)
+          "/home/carol" = bind "/persist/home/carol" { };
         };
+        # Its source exists before the mounts (as impermanence's activation
+        # script makes them). `z` also restores the label of the path it names.
+        system.activationScripts.persistHome = "mkdir -p /persist/home/carol";
+        systemd.tmpfiles.rules = [ "z /persist/home/carol 0700 carol users -" ];
+        # chrony's NetworkManager dispatcher script (test-system.nix enables
+        # chrony), copied by a switch into the persisted /etc/NetworkManager
+        networking.networkmanager.enable = true;
+        networking.useDHCP = lib.mkForce false;
+        system.switch.enable = true;
         # what impermanence generates (a trailing slash included)
         systemd.mounts =
           map
@@ -187,13 +378,205 @@ rec {
               "/var/lib/selinux"
               "/var/lib/later"
               "/run/later"
+              # as on the desktop where chrony's dispatcher script was found
+              # with the wrong type
+              "/etc/NetworkManager"
             ];
       }
     );
 
-  mkEnforcing =
-    name: extraConfig:
+  # File systems made before SELinux was turned on, which the one-off relabel
+  # has to reach: /srv (btrfs, mounted in the initrd) with nested subvolumes
+  # that are not mount points, one of them read-only; /home (ext4) and /data
+  # (btrfs, a nested subvolume in it) mounted only after the initrd, as a
+  # /home partition usually is. alice logs in with the key in her home.
+  # tests/lab.py: relabel_mounts_checks.
+  relabelMountsImages =
+    pkgs.runCommand "relabel-mounts-images"
+      {
+        nativeBuildInputs = [
+          pkgs.btrfs-progs
+          pkgs.e2fsprogs
+        ];
+      }
+      ''
+        mkdir -p $out srv/plain srv/sub/deeper srv/machines srv/snap data/dir data/vol home/alice/.ssh
+        for f in srv/plain srv/sub srv/sub/deeper srv/machines srv/snap data/dir data/vol; do
+          echo data > $f/file
+        done
+        truncate -s 256M $out/srv.img $out/data.img
+        mkfs.btrfs -q -L srv --rootdir srv --subvol sub --subvol sub/deeper --subvol machines \
+          --subvol ro:snap $out/srv.img
+        mkfs.btrfs -q -L data --rootdir data --subvol vol $out/data.img
+        echo '${(import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs).snakeOilEd25519PublicKey}' \
+          > home/alice/.ssh/authorized_keys
+        truncate -s 64M $out/home.img
+        mkfs.ext4 -q -L home -d home $out/home.img
+        # owned as sshd wants it (StrictModes)
+        debugfs -w -f - $out/home.img <<EOF
+        sif / uid 0
+        sif / gid 0
+        sif / mode 040755
+        sif alice uid 1000
+        sif alice gid 100
+        sif alice/.ssh uid 1000
+        sif alice/.ssh gid 100
+        sif alice/.ssh/authorized_keys uid 1000
+        sif alice/.ssh/authorized_keys gid 100
+        sif alice mode 040700
+        sif alice/.ssh mode 040700
+        sif alice/.ssh/authorized_keys mode 0100600
+        EOF
+      '';
+  mkRelabelMounts =
+    name:
     mkLab name (
+      { pkgs, ... }:
+      {
+        security.selinux.mode = "enforcing";
+        users.users.alice.uid = 1000;
+        # (by label: the order of the disks does not matter)
+        virtualisation.emptyDiskImages = [
+          256
+          256
+          64
+        ];
+        virtualisation.fileSystems = {
+          "/srv" = {
+            device = "/dev/disk/by-label/srv";
+            fsType = "btrfs";
+            neededForBoot = true;
+          };
+          "/data" = {
+            device = "/dev/disk/by-label/data";
+            fsType = "btrfs";
+          };
+          "/home" = {
+            device = "/dev/disk/by-label/home";
+            fsType = "ext4";
+          };
+        };
+        environment.systemPackages = [ pkgs.btrfs-progs ];
+        # a live switch (NixOS tests leave switch-to-configuration out)
+        system.switch.enable = true;
+      }
+    );
+
+  # An image-based system, built by nixpkgs' image.repart as in its
+  # appliance-repart-image test: an ESP with systemd-boot and the UKI, the
+  # store an erofs partition of its own, labelled while the image is built,
+  # and an empty ext4 root that the first boot fills. Nothing writes to the
+  # store. tests/lab.py: image_checks.
+  mkImage =
+    name:
+    mkLab name (
+      { config, lib, ... }:
+      let
+        efiArch = config.nixpkgs.hostPlatform.efiArch;
+      in
+      {
+        imports = [ "${nixpkgs}/nixos/modules/image/repart.nix" ];
+        security.selinux.mode = "enforcing";
+        virtualisation = {
+          directBoot.enable = false;
+          useEFIBoot = true;
+          # the VM's own root and store, not the test framework's
+          fileSystems = lib.mkVMOverride { };
+        };
+        boot.loader.grub.enable = false;
+        fileSystems = {
+          "/" = {
+            device = "/dev/disk/by-partlabel/root";
+            fsType = "ext4";
+          };
+          "/nix/store" = {
+            device = "/dev/disk/by-partlabel/nix-store";
+            fsType = "erofs";
+          };
+        };
+        image.repart = {
+          enable = true;
+          name = "selinux-image";
+          partitions = {
+            "10-esp" = {
+              contents = {
+                "/EFI/BOOT/BOOT${lib.toUpper efiArch}.EFI".source =
+                  "${config.systemd.package}/lib/systemd/boot/efi/systemd-boot${efiArch}.efi";
+                "/EFI/Linux/${config.system.boot.loader.ukiFile}".source =
+                  "${config.system.build.uki}/${config.system.boot.loader.ukiFile}";
+              };
+              repartConfig = {
+                Type = "esp";
+                Format = "vfat";
+                SizeMinBytes = "96M";
+              };
+            };
+            "20-store" = {
+              storePaths = [ config.system.build.toplevel ];
+              nixStorePrefix = "/";
+              repartConfig = {
+                Type = "linux-generic";
+                Format = "erofs";
+                Label = "nix-store";
+                Minimize = "best";
+              };
+            };
+            "30-root".repartConfig = {
+              Type = "root";
+              Format = "ext4";
+              Label = "root";
+              SizeMinBytes = "1G";
+            };
+          };
+        };
+      }
+    );
+
+  # The same with the store as nixpkgs' verityStore makes it (its
+  # appliance-repart-image-verity-store test): an erofs /usr partition under
+  # dm-verity, its nix/store bind mounted to /nix/store, a tmpfs root, and the
+  # UKI booted directly, with the verity root hash on its command line.
+  mkImageVerity =
+    name:
+    mkLab name (
+      { config, lib, ... }:
+      {
+        imports = [ "${nixpkgs}/nixos/modules/image/repart.nix" ];
+        security.selinux.mode = "enforcing";
+        virtualisation = {
+          directBoot.enable = false;
+          useEFIBoot = true;
+          fileSystems = lib.mkVMOverride { };
+        };
+        boot.loader.grub.enable = false;
+        fileSystems."/" = {
+          fsType = "tmpfs";
+          options = [ "mode=0755" ];
+        };
+        image.repart = {
+          enable = true;
+          name = "selinux-verity-image";
+          verityStore = {
+            enable = true;
+            ukiPath = "/EFI/BOOT/BOOT${lib.toUpper config.nixpkgs.hostPlatform.efiArch}.EFI";
+          };
+          partitions.${config.image.repart.verityStore.partitionIds.esp}.repartConfig = {
+            Type = "esp";
+            Format = "vfat";
+            SizeMinBytes = "96M";
+          };
+        };
+        # /usr is read-only: no /usr/bin/env (as nixpkgs' test)
+        system.activationScripts.usrbinenv = lib.mkForce "";
+      }
+    );
+
+  mkEnforcing = mkEnforcingPart "";
+
+  # One part of the enforcing test: "core", "switches" or "boots".
+  mkEnforcingPart =
+    part: name: extraConfig:
+    mkLabPart part name (
       {
         config,
         lib,
@@ -205,7 +588,25 @@ rec {
           extraConfig
           persistentLayout
         ];
-        security.selinux.mode = "enforcing";
+        security.selinux = {
+          mode = "enforcing";
+          # What `semanage port -a -t ssh_port_t -p tcp 2222` and `semanage
+          # permissive -a tftpd_t` record on Fedora: sshd_t may bind 2222
+          # (services.openssh.ports) only with that label; tftpd_t is a domain
+          # nothing here runs in.
+          ports = [
+            {
+              port = 2222;
+              type = "ssh_port_t";
+            }
+          ];
+          permissiveDomains = [ "tftpd_t" ];
+        };
+        # A hook the Nix daemon runs itself after each build: like the build
+        # hook it is not a build (nixBuildDomain), it records its domain.
+        nix.settings.post-build-hook = pkgs.writeShellScript "post-build-hook" ''
+          tr -d '\0' < /proc/self/attr/current > /run/post-build-hook.context
+        '';
         # NixOS' man page cache, built by a service at boot (rsync and mandb in
         # one script); the man pages only, not the NixOS manual
         documentation = {
@@ -216,24 +617,203 @@ rec {
           info.enable = false;
           doc.enable = false;
         };
-        # timers a real machine has (lab.py: exercise_timers runs what they start)
-        services.logrotate.enable = true;
-        services.locate.enable = true;
+        services = {
+          # sshd on a second port too, labelled ssh_port_t (above)
+          openssh.ports = [
+            22
+            2222
+          ];
+          # timers a real machine has (lab.py: exercise_timers runs what they start)
+          logrotate.enable = true;
+          locate.enable = true;
+          # haproxy in front of nginx. NixOS starts it through a symlink in /run
+          # (/run/haproxy/haproxy, which its hot reload executes again), which
+          # the build-time check cannot follow (UNRESOLVED); the domain comes
+          # from the symlink's target, the store's bin/haproxy. Port 81 is an
+          # http_port_t, which Fedora's haproxy_t may bind.
+          haproxy = {
+            enable = true;
+            config = ''
+              defaults
+                mode http
+                timeout connect 5s
+                timeout client 30s
+                timeout server 30s
+              frontend web
+                bind 127.0.0.1:81
+                default_backend nginx
+              backend nginx
+                server local 127.0.0.1:80
+            '';
+          };
+          # rabbitmq, in rabbitmq_t through one equivalence (modules/selinux.nix),
+          # with the management plugin: AMQP and HTTP on amqp_port_t, Erlang
+          # distribution (rabbitmqctl) on rabbitmq_port_t. tests/lab.py: checks.
+          rabbitmq = {
+            enable = true;
+            managementPlugin.enable = true;
+          };
+          # MariaDB in mysqld_t: its policy is not in selinux-policy but in
+          # mysql-selinux (policy.packageModules), its program found by one
+          # equivalence (modules/selinux.nix). tests/lab.py: checks.
+          mysql = {
+            enable = true;
+            package = pkgs.mariadb;
+          };
+        };
+        environment = {
+          # What builds are run with in the confined-build subtest: a C
+          # compiler, make and coreutils.
+          etc."selinux-lab-cc".text = ''
+            cc=${pkgs.stdenv.cc}
+            make=${pkgs.gnumake}
+            coreutils=${pkgs.coreutils}
+          '';
+          # nix run by a service as root, evaluating builtins.exec of a program
+          # that prints nix's domain and its own (the same subtest).
+          etc."selinux-lab-nix-client.nix".text =
+            let
+              context = pkgs.writeShellScript "selinux-lab-context" ''
+                printf '"%s %s"' \
+                  "$(${pkgs.coreutils}/bin/tr -d '\0' < /proc/$PPID/attr/current | ${pkgs.coreutils}/bin/cut -d: -f3)" \
+                  "$(${pkgs.coreutils}/bin/tr -d '\0' < /proc/self/attr/current | ${pkgs.coreutils}/bin/cut -d: -f3)"
+              '';
+            in
+            ''builtins.exec [ "${context}" ]'';
+          systemPackages = [
+            # an AMQP client for the round trip through rabbitmq
+            pkgs.amqpcat
+            # What `sudo nixos-rebuild switch` does as root (nixos-rebuild-ng):
+            # build (here a derivation of its own, new each time), set the
+            # system profile, and run the switch in a unit of its own. Run by
+            # carol through sudo, as sysadm_t.
+            (pkgs.writeShellApplication {
+              name = "admin-rebuild";
+              runtimeInputs = [
+                config.nix.package
+                config.systemd.package
+                pkgs.coreutils
+              ];
+              text =
+                let
+                  build = pkgs.writeText "admin-build.nix" ''
+                    { nonce }:
+                    derivation {
+                      name = "admin-build";
+                      system = "${pkgs.stdenv.hostPlatform.system}";
+                      builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
+                      inherit nonce;
+                      args = [ "-c" "echo $nonce > $out" ];
+                    }
+                  '';
+                in
+                ''
+                  echo "context: $(tr -d '\0' < /proc/self/attr/current)"
+                  if [ -w /nix/var/nix ]; then echo "store: local"; else echo "store: daemon"; fi
+                  nix-build --no-out-link --argstr nonce "$(date +%s%N)" ${build}
+                  system=$(readlink -f /run/current-system)
+                  nix-env -p /nix/var/nix/profiles/system --set "$system"
+                  # as nixos-rebuild starts it (tests/lab.py: REBUILD)
+                  systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER -E NIXOS_NO_CHECK \
+                    --collect --no-ask-password --quiet --service-type=exec \
+                    --unit=nixos-rebuild-switch-to-configuration --wait \
+                    "$system/bin/switch-to-configuration" test
+                  echo "admin rebuild: ok"
+                '';
+            })
+          ];
+        };
+        # Units that run as a login user (modules/selinux.nix: loginContextUnits):
+        # one that runs only its script runs as that login would (carol staff_t,
+        # bob user_t); one that runs a program keeps the program's domain (nginx's
+        # httpd_t), as on Fedora, which a login's domain could not even enter.
+        systemd.services =
+          let
+            oneshot = user: {
+              wantedBy = [ "multi-user.target" ];
+              serviceConfig = {
+                User = user;
+                Type = "oneshot";
+                RemainAfterExit = true;
+              };
+            };
+            context = "echo \"context: $(tr -d '\\0' < /proc/self/attr/current)\"";
+          in
+          {
+            login-script-carol = oneshot "carol" // {
+              script = context;
+            };
+            login-script-bob = oneshot "bob" // {
+              script = context;
+            };
+            login-program-carol = lib.recursiveUpdate (oneshot "carol") {
+              serviceConfig.ExecStart = "${pkgs.nginx}/bin/nginx -v";
+            };
+            # A system unit's script, which a confined domain runs with an
+            # environment of its choosing (tests/lab.py: the subtest on unit
+            # scripts). It runs a program by name, from the unit's PATH.
+            unit-script-probe = {
+              wantedBy = [ "multi-user.target" ];
+              serviceConfig = {
+                Type = "oneshot";
+                RemainAfterExit = true;
+              };
+              script = "${context}; date";
+            };
+            # nix run by a unit's script (tests/lab.py: the confined-build
+            # subtest)
+            selinux-lab-nix-client = {
+              serviceConfig.Type = "oneshot";
+              path = [ config.nix.package ];
+              script = ''
+                nix-instantiate --eval --option allow-unsafe-native-code-during-evaluation true \
+                  /etc/selinux-lab-nix-client.nix > /run/selinux-lab-nix-client
+              '';
+            };
+          };
         nix.optimise.automatic = true;
         specialisation = lib.mkMerge [
           # With two tiers: the same system with one, to boot and back (a change
           # of the store's trust relabels the store at the next boot).
           (lib.mkIf (config.security.selinux.store.trust == "system") {
             onetier.configuration.security.selinux.store.trust = lib.mkForce "everything";
+            # the same system without SELinux: how the module is turned off,
+            # and what a generation from before it looks like (tests/lab.py:
+            # the pre-switch)
+            nosel.configuration.security.selinux.enable = lib.mkForce false;
           })
           {
             # A second generation in the same image, to test switch and rollback:
             # one more upstream-confined daemon, one more package, a policy change.
-            gen2.configuration = {
-              services.postgresql.enable = true;
-              environment.systemPackages = [ pkgs.hello ];
-              security.selinux.booleans.httpd_can_network_connect = true;
-            };
+            gen2.configuration =
+              let
+                # a program labelled with a type that only gen2's policy has, as
+                # a policy update brings them (a new per-package module):
+                # labelled before the switch, while the running policy does not
+                # know the type (tests/lab.py)
+                probe = pkgs.writeShellScriptBin "selinux-lab-new-type" "echo new type";
+              in
+              {
+                services.postgresql.enable = true;
+                environment.systemPackages = [ pkgs.hello ];
+                security.selinux = {
+                  booleans.httpd_can_network_connect = true;
+                  policy.extraRules = ''
+                    type selinux_lab_new_t;
+                    type selinux_lab_new_exec_t;
+                    init_daemon_domain(selinux_lab_new_t, selinux_lab_new_exec_t)
+                  '';
+                  policy.extraFileContexts = ''
+                    /usr/libexec/selinux-lab-new-type	--	gen_context(system_u:object_r:selinux_lab_new_exec_t,s0)
+                  '';
+                  fhsEquivalents = [
+                    {
+                      path = "${probe}/bin/selinux-lab-new-type";
+                      fhs = "/usr/libexec/selinux-lab-new-type";
+                    }
+                  ];
+                };
+              };
             # Same system, policy linked without dontaudit rules: shows what
             # enforcing mode denies silently.
             nodontaudit.configuration = {
@@ -245,6 +825,103 @@ rec {
             };
           }
         ];
+      }
+    );
+
+  # NixOS' /etc overlay (system.etc.overlay), with userborn (an immutable /etc
+  # needs it or systemd-sysusers, which creates no normal users). The image
+  # holds an entry of each kind whose label depends on it: a link of a type
+  # of its own (/etc/localtime: locale_t), a regular file inlined into the
+  # image (/etc/hostname: hostname_etc_t; NixOS links it), and one whose data
+  # is in the data layer (larger than what is inlined). tests/lab.py:
+  # etc_overlay_state.
+  etcOverlayCommon =
+    { lib, ... }:
+    {
+      system.etc.overlay.enable = true;
+      services.userborn.enable = true;
+      time.timeZone = "UTC";
+      environment.etc = {
+        hostname.mode = "0644";
+        "selinux-lab-big" = {
+          text = lib.strings.replicate 5000 "a";
+          mode = "0644";
+        };
+      };
+    };
+
+  # A mutable overlay: the whole enforcing test on it (tests/lab.py:
+  # etc_overlay_checks). /persist-root (persistentLayout), a bind mount of /,
+  # does not share mounts with / here: it would get an /etc overlay of its
+  # own, and keep it after a switch, which replaces the overlay at /etc only;
+  # two overlays on one upper directory, which overlayfs leaves undefined.
+  mkEtcOverlay =
+    name:
+    mkEnforcing name (
+      { lib, ... }:
+      {
+        imports = [ etcOverlayCommon ];
+        virtualisation.fileSystems."/persist-root".options = lib.mkForce [
+          "bind"
+          "private"
+        ];
+      }
+    );
+
+  # An immutable one, the way NixOS' own tests of it set the rest up: no
+  # mutable users, systemd-resolved (resolvconf writes /etc/resolv.conf).
+  # sshd's host keys cannot be generated in /etc/ssh; elsewhere, they need
+  # its labels (the notes). A second generation to switch to: a new entry,
+  # a policy change and a new user. tests/lab.py: etc_overlay_immutable_checks.
+  mkEtcOverlayImmutable = name: mkLab name etcOverlayImmutable;
+  etcOverlayImmutable =
+    { ... }:
+    {
+      imports = [ etcOverlayCommon ];
+      security.selinux.mode = "enforcing";
+      system.etc.overlay.mutable = false;
+      users.mutableUsers = false;
+      # the test logs in through its own shell
+      users.allowNoPasswordLogin = true;
+      networking.useNetworkd = true;
+      services.resolved.enable = true;
+      services.openssh.hostKeys = [
+        {
+          type = "ed25519";
+          path = "/var/lib/ssh/ssh_host_ed25519_key";
+        }
+      ];
+      security.selinux.pathAliases."/var/lib/ssh" = "/etc/ssh";
+      specialisation.gen2.configuration = {
+        environment.etc."selinux-lab-gen2".text = "gen2\n";
+        security.selinux.booleans.httpd_can_network_connect = true;
+        users.users.dave = {
+          isNormalUser = true;
+          uid = 1003;
+        };
+      };
+    };
+
+  # nixos-init (system.nixos-init) in place of NixOS' activation at boot, on
+  # the immutable overlay (it needs the overlay, and userborn or sysusers).
+  # It refuses boot.postBootCommands, with which lab-vm.nix registers the
+  # image's store paths: a unit does that here. tests/lab.py: nixos_init_checks.
+  mkNixosInit =
+    name:
+    mkLab name (
+      { lib, pkgs, ... }:
+      {
+        imports = [ etcOverlayImmutable ];
+        system.nixos-init.enable = true;
+        boot.postBootCommands = lib.mkForce "";
+        systemd.services.nix-path-registration = {
+          description = "Register the store paths of the test's image";
+          wantedBy = [ "multi-user.target" ];
+          before = [ "nix-daemon.service" ];
+          unitConfig.ConditionPathExists = "/nix-path-registration";
+          serviceConfig.Type = "oneshot";
+          script = "${pkgs.nix}/bin/nix-store --load-db < /nix-path-registration && rm /nix-path-registration";
+        };
       }
     );
 
@@ -303,6 +980,8 @@ rec {
           bus=""
         else
           bus="${pkgs.dbus}/bin/dbus-run-session --dbus-daemon=${pkgs.dbus}/bin/dbus-daemon"
+          # the domain such a bus runs in
+          $bus ${pkgs.runtimeShell} -c 'echo "bus: $(tr -d "\0" < /proc/$(${pkgs.procps}/bin/pgrep -n -x dbus-daemon)/attr/current)"'
         fi
         $bus ${pkgs.dconf}/bin/dconf load / < ${pkgs.writeText "dconf.ini" ''
           [org/gnome/desktop/interface]
@@ -335,25 +1014,35 @@ rec {
   # the things a desktop session pulls in (PipeWire, udisks, polkit, colord,
   # geoclue, power-profiles, fwupd, accounts-daemon via GNOME's module).
   # Logs in alice automatically, as nixpkgs' own GNOME test does.
-  mkDesktop =
+  gnomeDesktop =
     mode:
-    mkLab "fedora-desktop-${mode}" (
-      { pkgs, ... }:
-      {
-        imports = [ desktopCommon ];
-        security.selinux.mode = mode;
-        services = {
-          displayManager.gdm.enable = true;
-          desktopManager.gnome.enable = true;
-        };
-        # GNOME Shell evaluates JavaScript over D-Bus only in unsafe mode;
-        # the lab uses that to see whether the shell has finished starting.
-        systemd.user.services."org.gnome.Shell@".serviceConfig.ExecStart = [
-          ""
-          "${pkgs.gnome-shell}/bin/gnome-shell --unsafe-mode"
-        ];
-      }
-    );
+    { pkgs, ... }:
+    {
+      imports = [ desktopCommon ];
+      security.selinux.mode = mode;
+      services = {
+        displayManager.gdm.enable = true;
+        desktopManager.gnome.enable = true;
+      };
+      # GNOME Shell evaluates JavaScript over D-Bus only in unsafe mode;
+      # the lab uses that to see whether the shell has finished starting.
+      systemd.user.services."org.gnome.Shell@".serviceConfig.ExecStart = [
+        ""
+        "${pkgs.gnome-shell}/bin/gnome-shell --unsafe-mode"
+      ];
+    };
+  mkDesktop = mode: mkLab "fedora-desktop-${mode}" (gnomeDesktop mode);
+  # The same desktop with alice a confined administrator, as Fedora documents
+  # confined users: staff_u, her session in staff_t, sudo to sysadm_t.
+  mkDesktopStaff = mkLab "fedora-desktop-staff" {
+    imports = [ (gnomeDesktop "enforcing") ];
+    security.selinux.logins.alice = "staff_u";
+    # her ~/.nix-profile and Home Manager's activation (tests/lab.py) need the
+    # Nix daemon, which refuses confined logins by default
+    security.selinux.nixForConfinedLogins = true;
+    # a mapped login's per-user file contexts need a static uid
+    users.users.alice.uid = 1000;
+  };
 
   # KDE Plasma 6 on Wayland with SDDM (Fedora KDE's default), autologin of alice.
   mkPlasma =
@@ -372,6 +1061,87 @@ rec {
         desktopManager.plasma6.enable = true;
       };
       # part of Fedora KDE; NixOS' GNOME module enables it, the Plasma one does not
+      networking.networkmanager.enable = true;
+    };
+
+  # Containers and guests, each kept apart by its own categories as on
+  # Fedora: podman and docker running a tiny image, libvirt a guest without a
+  # disk (TCG). Offline: the image is loaded from the store. tests/lab.py:
+  # container_checks.
+  mkContainers =
+    name:
+    mkLab name (
+      { lib, pkgs, ... }:
+      {
+        security.selinux.mode = "enforcing";
+        virtualisation = {
+          podman.enable = true;
+          docker.enable = true;
+          libvirtd = {
+            enable = true;
+            # the host's architecture only, as a guest without KVM needs
+            qemu.package = pkgs.qemu_test;
+          };
+          memorySize = lib.mkForce 2560;
+        };
+        environment.etc."containers-probe.tar".source = pkgs.dockerTools.buildImage {
+          name = "probe";
+          tag = "latest";
+          copyToRoot = [ pkgs.busybox ];
+          config.Cmd = [ "/bin/sh" ];
+        };
+      }
+    );
+
+  # The services Fedora confines with a policy module of the package's own
+  # (policy.packageModules; MariaDB is in mkEnforcing),
+  # each doing what it is there for. tests/lab.py: package_module_checks.
+  mkPackageModules =
+    name:
+    mkLab name (
+      { lib, pkgs, ... }:
+      {
+        security.selinux.mode = "enforcing";
+        services = {
+          # the sshd jail, banning through the firewall (nixos-fw)
+          fail2ban.enable = true;
+          grafana = {
+            enable = true;
+            settings = {
+              server.http_addr = "127.0.0.1";
+              # the module insists on one; a test machine's
+              security.secret_key = "selinux-test-only";
+            };
+          };
+          cockpit.enable = true;
+          frr.ospfd.enable = true;
+          usbguard.enable = true;
+        };
+        # What services.flatpak installs, without the desktop portal it
+        # insists on (a GTK closure, for a system helper started over D-Bus)
+        environment.systemPackages = [ pkgs.flatpak ];
+        services.dbus.packages = [ pkgs.flatpak ];
+        systemd.packages = [ pkgs.flatpak ];
+        virtualisation.memorySize = lib.mkForce 2048;
+      }
+    );
+
+  # Xfce on X11 with LightDM (Fedora's Xfce spin), autologin of alice: a
+  # desktop whose display manager and session differ from GNOME's and Plasma's.
+  mkXfce =
+    mode:
+    mkLab "fedora-xfce-${mode}" {
+      imports = [ desktopCommon ];
+      security.selinux.mode = mode;
+      services = {
+        xserver = {
+          enable = true;
+          displayManager.lightdm.enable = true;
+          desktopManager.xfce.enable = true;
+        };
+        displayManager.defaultSession = "xfce";
+      };
+      # part of the Xfce spin, as of Fedora KDE (above)
       networking.networkmanager.enable = true;
     };
 }

@@ -36,6 +36,11 @@
   # Fedora's policy is not self-contained: its base module uses interfaces from
   # containers/container-selinux, which Fedora's spec untars into contrib/.
   containerSelinuxSrc ? null,
+  # Policy modules Fedora ships in packages of their own, outside selinux-policy
+  # (mysql-selinux, fail2ban-selinux, ...): { <module name> = <directory with
+  # <name>.te and, if the module has them, <name>.if and <name>.fc>; }. Built
+  # as Fedora builds them, against the policy's headers (flavor "fedora" only).
+  packageModules ? { },
   # SELINUXTYPE, i.e. the directory name below /etc/selinux
   name ? "targeted",
   # Extra policy modules in source form: { name = { te = path; fc = path; if = path; }; }
@@ -64,6 +69,15 @@
   loginUsers ? [ ],
   # Leave dontaudit rules out of the linked policy (semodule -D).
   disableDontaudit ? false,
+  # Port labels (what `semanage port -a/-m` records):
+  # [ { port = 2222 or "8000-8010"; protocol = "tcp"; type = "ssh_port_t"; } ]
+  ports ? [ ],
+  # Domains made permissive one by one (what `semanage permissive -a` installs):
+  # [ "httpd_t" ]
+  permissiveDomains ? [ ],
+  # selinux-python, to index the policy's interfaces (passthru.interfaceInfo);
+  # null: no index
+  selinuxPython ? null,
 }:
 
 assert lib.elem flavor [
@@ -183,6 +197,9 @@ let
 
       # Files the distribution installs by hand next to the generated ones.
       install -Dm0644 config/file_contexts.subs_dist $out/etc/selinux/${name}/contexts/files/file_contexts.subs_dist
+      # The documentation of every module and boolean, which `make conf` built
+      # (Fedora installs it there; sepolicy and semanage read the booleans' descriptions)
+      install -Dm0644 doc/policy.xml $out/usr/share/selinux/devel/policy.xml
     ''
     + lib.optionalString isFedora ''
       install -Dm0644 dist/targeted/setrans.conf $out/etc/selinux/${name}/setrans.conf
@@ -196,6 +213,80 @@ let
 
     dontFixup = true;
   };
+
+  # Fedora's per-package modules, built as their packages build them: with the
+  # policy's development Makefile, against its headers, where a module's own
+  # .if is read after all of them (its guarded copies of other modules'
+  # interfaces, for older policies, stay unused). The interfaces selinux-policy
+  # keeps for such a module make way for the module's own, as installing the
+  # package does on Fedora. A derivation of its own, so that leaving one out
+  # does not compile the policy's modules again. Linked like any other module.
+  packageModuleNames = lib.attrNames packageModules;
+  packageModulesPp =
+    runCommand "selinux-policy-${flavor}-package-modules-${version}"
+      {
+        nativeBuildInputs = [
+          gnum4
+          gawk
+          gnugrep
+          gnused
+          python3
+          getopt
+          policycoreutils
+        ];
+      }
+      ''
+        cp -r --no-preserve=mode ${modules}/usr/share/selinux/${name}/include include
+        inc=$PWD/include
+        substituteInPlace $inc/Makefile --replace-quiet "/bin/bash" "${bash}/bin/bash"
+        mkdir build
+        ${lib.concatStrings (
+          lib.mapAttrsToList (n: dir: ''
+            cp ${dir}/${n}.te build/
+            for f in ${dir}/${n}.if ${dir}/${n}.fc; do
+              if [ -e "$f" ]; then cp "$f" build/; fi
+            done
+            rm -f $inc/*/${n}.if
+          '') packageModules
+        )}
+        chmod u+w build/*
+        # (its tool paths are fixed in the Makefile: given here, -M as for mcs)
+        make -C build -f $inc/Makefile HEADERDIR=$inc NAME=${name} \
+          CHECKMODULE="${checkpolicy}/bin/checkmodule -M" \
+          SEMOD_PKG=${semodule-utils}/bin/semodule_package \
+          ${lib.concatMapStringsSep " " (n: "${n}.pp") packageModuleNames}
+        mkdir $out
+        ${lib.concatMapStrings (n: ''
+          install -m0644 build/${n}.pp $out/
+        '') packageModuleNames}
+      '';
+
+  # What `audit2allow -R` and `sepolicy generate` read to express rules as the
+  # policy's interfaces: sepolgen-ifgen's index of every interface in the
+  # headers (Fedora: /var/lib/sepolgen/interface_info, made when
+  # selinux-policy-devel is installed), with the linked policy's attributes.
+  # The headers are those the modules were built against; a per-package
+  # module's .if takes the place of selinux-policy's copy (in
+  # include/distributed, where its package installs it), as when the module is
+  # built (packageModulesPp).
+  interfaceInfo = runCommand "selinux-policy-${flavor}-${name}-interface-info-${version}" { } ''
+    cp -r --no-preserve=mode ${modules}/usr/share/selinux/${name}/include include
+    ${lib.concatStrings (
+      lib.mapAttrsToList (n: dir: ''
+        rm -f include/*/${n}.if
+        if [ -e ${dir}/${n}.if ]; then
+          install -Dm0644 ${dir}/${n}.if include/distributed/${n}.if
+        fi
+      '') (lib.optionalAttrs isFedora packageModules)
+    )}
+    # It leaves out a file it cannot parse and goes on (exit status 1 if
+    # the last one failed); like Fedora, accept that, but show which.
+    ${selinuxPython}/bin/sepolgen-ifgen -v -i include -o $out \
+      -p ${linked}/etc/selinux/${name}/policy/policy.* \
+      --attr-helper ${selinuxPython}/bin/sepolgen-ifgen-attr-helper > ifgen.log || true
+    grep -E "^(could not|failed|error)" ifgen.log >&2 || true
+    grep -q "^\[InterfaceVector " $out
+  '';
 
   semanageConf = writeText "semanage.conf" ''
     module-store = direct
@@ -234,12 +325,14 @@ let
         passthru = {
           inherit
             modules
+            packageModulesPp
             flavor
             name
             semanageConf
             ;
           policyRoot = "etc/selinux/${name}";
-        };
+        }
+        // lib.optionalAttrs (selinuxPython != null) { inherit interfaceInfo; };
       }
       ''
         mkdir -p $out
@@ -251,12 +344,21 @@ let
         for m in $pp/*.pp; do
           [ "$m" = "$pp/base.pp" ] || args+=(-i "$m")
         done
+        ${lib.concatMapStrings (n: ''
+          args+=(-i ${packageModulesPp}/${n}.pp)
+        '') (lib.optionals isFedora packageModuleNames)}
         ${lib.concatMapStrings (m: ''
           args+=(-i ${m})
         '') extraLinkModules}
         ${lib.optionalString isFedora ''
           args+=(-i $pp/permissivedomains.cil)
         ''}
+        # `semanage permissive -a <type>`: a module of its own per type, named as
+        # semanage names it, with nothing in it but the type's permissive flag
+        ${lib.concatMapStrings (t: ''
+          echo '(typepermissive ${t})' > permissive_${t}.cil
+          args+=(-i permissive_${t}.cil)
+        '') permissiveDomains}
 
         # libsemanage derives file_contexts.homedirs from the login mappings and
         # the password database: generic entries for /home/*, and specific ones
@@ -296,7 +398,17 @@ let
           EOF
           sed -i 's/^ *//' $active/seusers.local
         ''}
-        ${lib.optionalString (booleans != { } || logins != { }) ''
+        ${lib.optionalString (ports != [ ]) ''
+          # libsemanage puts these ahead of the policy's own port labels, so one
+          # for a port the policy labels already takes its place (semanage port -m)
+          cat > $active/ports.local <<'EOF'
+          ${lib.concatMapStringsSep "\n" (
+            p: "portcon ${p.protocol} ${toString p.port} system_u:object_r:${p.type}:s0"
+          ) ports}
+          EOF
+          sed -i 's/^ *//' $active/ports.local
+        ''}
+        ${lib.optionalString (booleans != { } || logins != { } || ports != [ ]) ''
           semod ${lib.optionalString disableDontaudit "-D"} -B
         ''}
 

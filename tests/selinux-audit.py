@@ -14,23 +14,24 @@ def ctx(t):
     return f"system_u:system_r:{t}:s0"
 
 
-def fake(root, procs, prediction):
-    """procs: {cgroup path below system.slice: [(pid, domain, exe), ...]}"""
+def fake(root, procs, prediction, others=()):
+    """procs: {cgroup path below system.slice: [(pid, domain, exe), ...]};
+    others: [(pid, domain, exe), ...] outside system.slice"""
     os.makedirs(os.path.join(root, "proc"))
     for cg, members in procs.items():
         d = os.path.join(root, "sys/fs/cgroup/system.slice", cg)
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "cgroup.procs"), "w") as f:
             f.write("".join(f"{pid}\n" for pid, _, _ in members))
-        for pid, dom, exe in members:
-            p = os.path.join(root, "proc", str(pid))
-            os.makedirs(os.path.join(p, "attr"))
-            with open(os.path.join(p, "attr", "current"), "w") as f:
-                f.write(ctx(dom) + "\0")
-            if exe:
-                os.symlink(exe, os.path.join(p, "exe"))
-            with open(os.path.join(p, "comm"), "w") as f:
-                f.write(os.path.basename(exe or "zombie") + "\n")
+    for pid, dom, exe in [m for ms in procs.values() for m in ms] + list(others):
+        p = os.path.join(root, "proc", str(pid))
+        os.makedirs(os.path.join(p, "attr"))
+        with open(os.path.join(p, "attr", "current"), "w") as f:
+            f.write(ctx(dom) + "\0")
+        if exe:
+            os.symlink(exe, os.path.join(p, "exe"))
+        with open(os.path.join(p, "comm"), "w") as f:
+            f.write(os.path.basename(exe or "zombie") + "\n")
     rep = os.path.join(root, "run/current-system/selinux/domains")
     os.makedirs(rep)
     with open(os.path.join(rep, "report.json"), "w") as f:
@@ -52,9 +53,9 @@ def run(root, *extra):
     return r.returncode, r.stdout
 
 
-def check(name, procs, prediction, want_lines, want_status):
+def check(name, procs, prediction, want_lines, want_status, others=()):
     with tempfile.TemporaryDirectory() as root:
-        fake(root, procs, prediction)
+        fake(root, procs, prediction, others)
         status, out = run(root)
         got = out.splitlines()
         jstatus, jout = run(root, "--json")
@@ -136,6 +137,15 @@ check(
     {"nginx.service": "httpd_t"},
     ["MISMATCH nginx.service: predicted httpd_t, runs as init_t ([zombie])"],
     1,
+)
+
+check(
+    "a program left in kernel_t, outside any service; kernel threads run none",
+    {"sshd.service": [(20, "sshd_t", SSHD)]},
+    {"sshd.service": "sshd_t"},
+    ["KERNEL 300: /nix/store/ffff-early/bin/early in kernel_t"],
+    1,
+    others=[(2, "kernel_t", None), (300, "kernel_t", "/nix/store/ffff-early/bin/early")],
 )
 
 with tempfile.TemporaryDirectory() as root:

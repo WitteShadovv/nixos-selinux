@@ -22,6 +22,11 @@ word. This reads, for every process in a service's control group below
   UNCONFINED <unit>
       the unit runs in unconfined_service_t (informational: upstream's domain
       for a service it has no policy for).
+  KERNEL <pid>: <exe> in kernel_t
+      a program (anywhere, not only in a service) in the kernel's domain: it
+      was started before the policy was loaded and never left it, and nothing
+      confines it. The kernel's own threads run no program and are left out.
+      Exit status 1 (Debian's check-selinux-installation looks for these too).
 
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
@@ -151,7 +156,22 @@ def audit(root, report_path):
                     "domain": "unconfined_service_t",
                 }
             )
-    return findings
+    return findings + kernel_programs(proc)
+
+
+def kernel_programs(proc):
+    """Processes in kernel_t that run a program. A kernel thread has none:
+    its /proc/<pid>/exe cannot be read."""
+    found = []
+    for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
+        if domain_of(proc, name) != "kernel_t":
+            continue
+        try:
+            exe = os.readlink(os.path.join(proc, name, "exe"))
+        except OSError:
+            continue
+        found.append({"kind": "KERNEL", "pid": int(name), "domain": "kernel_t", "exe": exe})
+    return found
 
 
 def line(f):
@@ -161,6 +181,8 @@ def line(f):
         )
     if f["kind"] == "INITRC":
         return f"INITRC {f['unit']}: {f['exe']} in initrc_t"
+    if f["kind"] == "KERNEL":
+        return f"KERNEL {f['pid']}: {f['exe']} in kernel_t"
     return f"UNCONFINED {f['unit']}"
 
 
@@ -181,7 +203,7 @@ def main():
     else:
         for f in findings:
             print(line(f))
-    return 1 if any(f["kind"] == "MISMATCH" for f in findings) else 0
+    return 1 if any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
 
 
 if __name__ == "__main__":

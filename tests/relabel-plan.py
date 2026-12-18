@@ -19,8 +19,10 @@ def mountinfo(*mounts):
     )
 
 
-def check(name, mounts, want, binds=()):
-    got = relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds)
+def check(name, mounts, want, binds=(), subvols=None, keep=None):
+    got = relabel.plan(
+        relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds, subvols=subvols, keep=keep
+    )
     got = {path: excludes for path, excludes, *_ in got}
     want = {path: sorted(excludes) for path, excludes in want.items()}
     if got != want:
@@ -55,8 +57,26 @@ check(
         ("8:2", "/", "/sysroot/home", "xfs"),
         ("8:3", "/", "/sysroot/boot", "vfat"),
     ],
-    {"/": ROOT_EXCLUDES, "/home": []},
+    # /boot stores no labels: setfiles stops there anyway, and a --since
+    # root below it is not walked through it either
+    {"/": ROOT_EXCLUDES + ["/boot"], "/home": []},
 )
+
+# NixOS' /etc overlay (system.etc.overlay): its image is labelled when it is
+# built, and the walk of / goes through the upper directory where it lies
+# (/.rw-etc/upper, an alias of /etc), never through the overlay, which would
+# copy every file whose label differs up into the upper directory.
+overlay = INITRD + [
+    ("8:1", "/", "/sysroot", "ext4"),
+    ("8:1", "/nix/store", "/sysroot/nix/store", "ext4"),
+    ("0:40", "/", "/sysroot/etc", "overlay"),
+    ("0:41", "/", "/sysroot/etc/machine-id", "tmpfs"),
+]
+check("the /etc overlay", overlay, {"/": ROOT_EXCLUDES + ["/etc"]})
+walks = relabel.plan(relabel.parse_mountinfo(mountinfo(*overlay)))
+runs = relabel.since_runs(walks, ["/etc/ssh", "/.rw-etc/upper/ssh"])
+assert [(w[0], d) for w, d, _ in runs] == [("/", "/.rw-etc/upper/ssh")], runs
+print("ok   ... and a changed directory below /etc only in the upper directory")
 
 check(
     "separate /nix",
@@ -86,6 +106,108 @@ check(
         "/mnt/pool": ["/mnt/pool/@", "/mnt/pool/@home", "/mnt/pool/@nix", "/mnt/pool/@nix/store"],
     },
 )
+
+# btrfs subvolumes that are not mount points (made by an installer, snapper,
+# machined, docker): each has a device number of its own, where setfiles
+# stops, and none is in mountinfo. Each is walked at the path where it is
+# seen; the walk around it stops there by itself (no exclude, nothing
+# detached: it is no mount). Not one that another mount hides, one that is
+# mounted itself, a read-only one (it cannot take labels) or a snapshot.
+SUBVOL_MOUNTS = INITRD + [
+    ("0:40", "/@", "/sysroot", "btrfs"),
+    ("0:40", "/@/nix/store", "/sysroot/nix/store", "btrfs"),
+    ("0:40", "/@home", "/sysroot/home", "btrfs"),
+    ("8:1", "/", "/sysroot/srv", "ext4"),
+]
+RO, SNAP = "a read-only subvolume", "a snapshot"
+SUBVOLS = {
+    "0:40": [
+        ("/@", None),
+        ("/@home", None),
+        ("/@/var/lib/machines", None),
+        ("/@/var/lib/machines/c1", None),
+        ("/@home/alice", None),
+        # below /srv, another file system's mount point: not seen
+        ("/@/srv/hidden", None),
+        ("/@/.snapshots/1/snapshot", RO),
+        ("/@/snap", SNAP),
+        ("/@/nix/store/x", None),
+    ]
+}
+check(
+    "btrfs subvolumes that are not mount points",
+    SUBVOL_MOUNTS,
+    {
+        "/": ROOT_EXCLUDES + ["/home"],
+        "/var/lib/machines": [],
+        "/var/lib/machines/c1": [],
+        "/home": [],
+        "/home/alice": [],
+        "/srv": [],
+    },
+    subvols=SUBVOLS,
+)
+skipped = []
+walks = relabel.plan(
+    relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=SUBVOLS, skipped=skipped
+)
+assert skipped == [("/.snapshots/1/snapshot", RO), ("/snap", SNAP)], skipped
+assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/nix/store", "/home"], walks
+runs = relabel.since_runs(
+    walks, ["/var/lib/machines/c1/etc", "/var/lib", "/snap/etc", "/.snapshots"], skipped
+)
+got = sorted((w[0], d, tuple(ex)) for w, d, ex in runs)
+assert got == [
+    ("/", "/.snapshots", ()),
+    ("/", "/var/lib", ()),
+    ("/var/lib/machines", "/var/lib/machines", ()),
+    ("/var/lib/machines/c1", "/var/lib/machines/c1", ()),
+    ("/var/lib/machines/c1", "/var/lib/machines/c1/etc", ()),
+], got
+print("ok   ... nothing detached, those left out listed, --since roots in them (not in those)")
+# a user's thousands of subvolumes in their home: walks of their own, no
+# excludes of the walk around them (setfiles' argument list would be too long)
+many = {"0:40": [("/@home", None)] + [(f"/@home/alice/v{i}", None) for i in range(5000)]}
+walks = relabel.plan(relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=many)
+assert len(walks) == 5003 and all(len(ex) <= 7 for _, ex, _, _ in walks), max(
+    len(ex) for _, ex, _, _ in walks
+)
+print("ok   ... thousands of them: no excludes for them")
+# only what keep keeps, and the subvolumes seen in it (--late)
+check(
+    "... only the walks of the mounts kept",
+    SUBVOL_MOUNTS,
+    {"/home": [], "/home/alice": []},
+    subvols=SUBVOLS,
+    keep=lambda m: m.path == "/home",
+)
+# a subvolume in the directory a later bind mount shows (impermanence)
+check(
+    "a btrfs subvolume below a bind mount made after the initrd",
+    INITRD
+    + [
+        ("0:30", "/", "/sysroot", "tmpfs"),
+        ("0:50", "/", "/sysroot/persistent", "btrfs"),
+        ("0:50", "/nix/store", "/sysroot/nix/store", "btrfs"),
+    ],
+    {
+        "/": ROOT_EXCLUDES,
+        "/persistent": ["/persistent/nix/store", "/persistent/var/lib/machines"],
+        "/var/lib/machines": [],
+        "/var/lib/machines/c1": [],
+    },
+    binds=[("/persistent/var/lib/machines", "/var/lib/machines")],
+    subvols={"0:50": [("/var/lib/machines/c1", None)]},
+)
+walks = relabel.plan(
+    relabel.parse_mountinfo(
+        mountinfo(("0:50", "/", "/sysroot/persistent", "btrfs"), ("0:30", "/", "/sysroot", "tmpfs"))
+    ),
+    binds=[("/persistent/var/lib/machines", "/var/lib/machines")],
+    subvols={"0:50": [("/var/lib/machines/c1", None)]},
+)
+assert ("/var/lib/machines/c1", [], [], "/persistent/var/lib/machines/c1") in walks, walks
+print("ok   ... made for its run, from where it is now")
 
 # The machine of the report: tmpfs root, a LUKS ext4 volume at /persistent,
 # and impermanence's bind mounts out of it, the store among them (also

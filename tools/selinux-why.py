@@ -733,7 +733,10 @@ def render(r):
             f"security.selinux.booleans.{b} = {str(v['set']).lower()}" for b, v in fix.items()
         )
         lines.append(f"  => setsebool {names} would allow this (now {now})")
-        lines.append(f"     until the next boot or switch; to keep it: {keep}")
+        lines.append(
+            "     until the next boot, or a switch that changes its value or default;"
+            f" to keep it: {keep}"
+        )
     if "booleans" in r and not r["booleans"]:
         lines.append("  booleans: none would allow this")
     if "policy" in r["verdict"]:
