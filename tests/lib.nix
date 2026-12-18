@@ -348,7 +348,15 @@ rec {
           };
           "/nix" = bind "/persist/nix" { neededForBoot = true; };
           "/var/log" = bind "/persist/var/log" { neededForBoot = true; };
+          # a home persisted as on the desktop where it came out default_t:
+          # bound out of the persistent volume, the owner of the source set
+          # by tmpfiles (below)
+          "/home/carol" = bind "/persist/home/carol" { };
         };
+        # Its source exists before the mounts (as impermanence's activation
+        # script makes them). `z` also restores the label of the path it names.
+        system.activationScripts.persistHome = "mkdir -p /persist/home/carol";
+        systemd.tmpfiles.rules = [ "z /persist/home/carol 0700 carol users -" ];
         # chrony's NetworkManager dispatcher script (test-system.nix enables
         # chrony), copied by a switch into the persisted /etc/NetworkManager
         networking.networkmanager.enable = true;

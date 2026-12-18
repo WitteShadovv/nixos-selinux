@@ -3709,6 +3709,29 @@ with `lsm=landlock,yama,bpf`. The README and the `selinux-inactive` message no l
 present `selinux=0` as the general way to turn SELinux off. Nothing else in the test
 suite or the module used `selinux=0`. No module behaviour changed.
 
+## 64. A persisted home came out `default_t`: bind sources as aliases (2026-12-18)
+
+Reported from a desktop (staff_u, impermanence, Home Manager): the home directory
+itself, `/home/<user>`, a bind mount of `/persistent/home/<user>`, was `default_t`, its
+contents right; under enforcing nothing could be created directly in it (40 of 50
+denials of the first session). The cause: the configuration fixes the owner of the
+source with a tmpfiles rule, `z /persistent/home/<user> 0700 <user> users -`, and `z`
+also restores the SELinux label of the path it names, looked up by that path, for
+which the policy has nothing but `default_t`. The relabel had labelled the directory
+right (through the bind, §59); tmpfiles undid it at every boot. A `restorecon -R
+/persistent` would do the same to every persisted directory.
+
+Test first: the impermanence test binds carol's home out of `/persist/home/carol` with
+the same rule; the old module gave `/home/carol` `default_t` right after boot. Fix,
+general: the module writes every bind mount's source into `file_contexts.subs` as an
+alias of its mount point (fileSystems and systemd.mounts, where impermanence declares
+them), so every labeller that looks up the source's path (libselinux applies the subs
+in `selabel_lookup`) gets the label of the place it is seen. Left out: the store and
+anything that holds it on either side (`/nix` bound from `/persistent/nix`, `/` bound a
+second time, which would make every path an alias), a source bound to two places, and
+whatever `pathAliases` already says. The test also restores the source with tmpfiles
+and restorecon, and checks the label again after a boot.
+
 ## 65. The enforcing test in three parts, and on past a failed subtest (2026-12-18)
 
 Under TCG (aarch64 in CI: no `/dev/kvm` on GitHub's arm runners) the enforcing test
