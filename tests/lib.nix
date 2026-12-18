@@ -49,8 +49,11 @@ rec {
     };
   };
 
-  mkLab =
-    name: extraConfig:
+  mkLab = mkLabPart "";
+
+  # PART: one part of the enforcing test (tests/lab.py: checks), "" for all.
+  mkLabPart =
+    part: name: extraConfig:
     pkgs.testers.runNixOSTest {
       name = "selinux-${name}";
       # Without KVM a desktop takes a long time to settle, and the enforcing
@@ -81,6 +84,7 @@ rec {
         in
         ''
           ROOT_IMAGE = "${image}"
+          PART = "${part}"
           NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else store.defaultType}"
           STORE_TYPE = "${store.defaultType}"
           # security.selinux.nixForConfinedLogins
@@ -559,9 +563,12 @@ rec {
       }
     );
 
-  mkEnforcing =
-    name: extraConfig:
-    mkLab name (
+  mkEnforcing = mkEnforcingPart "";
+
+  # One part of the enforcing test: "core", "switches" or "boots".
+  mkEnforcingPart =
+    part: name: extraConfig:
+    mkLabPart part name (
       {
         config,
         lib,

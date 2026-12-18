@@ -1,6 +1,7 @@
 # NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, EXTRA_DISKS (images for
 # the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts),
-# NEW_PATH_TYPE (the type a store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
+# PART (one part of the enforcing test, see checks), NEW_PATH_TYPE (the type a
+# store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
 # (security.selinux.nixForConfinedLogins), ALICE_SEUSER (the SELinux user alice
 # logs in as) and DESKTOP (run the desktop checks
 # instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
@@ -20,8 +21,44 @@ import os
 import re
 import subprocess
 import time
+from contextlib import contextmanager
 
 LAB = os.environ.get("SELINUX_LAB")
+
+# A failed subtest does not end the test: the next one runs, and the test fails
+# at the end, naming every subtest that failed. Under TCG (aarch64 in CI) a run
+# takes hours; one that stops at its first failure finds one problem per run.
+# A failure can leave the system in a state the next subtests trip over: the
+# first one in the log is the one to read first. Not when the VM no longer
+# answers, nor after MAX_FAILED failures: what would follow is only timeouts.
+FAILED = []
+MAX_FAILED = 3
+driver_subtest = subtest
+
+
+@contextmanager
+def subtest(name):
+    try:
+        with driver_subtest(name):
+            yield
+    except AssertionError as e:
+        # the message too: by the end, a CI log's tail may no longer reach it
+        FAILED.append(f"{name}: {str(e)[:2000]}")
+        if len(FAILED) >= MAX_FAILED or not answers():
+            raise
+        print(f"subtest failed, going on with the next one: {name}")
+
+
+def answers():
+    """Whether the VM is up and its shell answers (not booting anew)."""
+    if not machine.booted or not machine.connected:
+        return False
+    try:
+        return machine.execute("true", timeout=120)[0] == 0
+    except Exception:
+        return False
+
+
 # security.selinux.store.trust = "system": new store paths are not installed
 # software until a system generation containing them has been activated.
 TWO_TIER = NEW_PATH_TYPE == "nix_store_t"
@@ -683,10 +720,14 @@ HIDDEN = [
     # socket buffer, then the ordinary SO_RCVBUF
     expect("systemd_tmpfiles_t", "systemd_tmpfiles_t", "capability", "net_admin"),
     expect("systemd_user_runtimedir_t", "systemd_user_runtimedir_t", "capability", "net_admin"),
-    # a confined login's user manager (carol, staff_t) looks at the programs
-    # of systemd's user units for machined and importd, which it may not run
+    # a confined login's user manager (carol, staff_t; bob, user_t, when his
+    # starts in this stretch, as in the switches part run alone) looks at the
+    # programs of systemd's user units for machined and importd, which it may
+    # not run
     expect("staff_t", "systemd_machined_exec_t", "file", "getattr", comm="systemd"),
     expect("staff_t", "systemd_importd_exec_t", "file", "getattr", comm="systemd"),
+    expect("user_t", "systemd_machined_exec_t", "file", "getattr", comm="systemd"),
+    expect("user_t", "systemd_importd_exec_t", "file", "getattr", comm="systemd"),
     # bob's user manager (user_t) looking into /proc/<pid> of a process of
     # another domain (the unit systemd-run starts, unconfined_service_t). The
     # target is whatever process runs at that moment: should another domain
@@ -858,10 +899,19 @@ def console_login():
     assert tty == "unconfined_u:object_r:user_tty_device_t:s0", tty
     machine.send_chars("exit\n")
     machine.wait_until_fails("pgrep -t tty1 -u alice -x bash", timeout=120)
-    # Let her user manager finish stopping: a switch started while it is
-    # half gone fails to reload her user units ("user activation failed").
-    machine.wait_until_fails("systemctl is-active --quiet user@1000.service", timeout=120)
-    machine.wait_until_fails("test -e /run/user/1000/bus", timeout=120)
+    managers_gone()
+
+
+def managers_gone():
+    """Let the user managers of the logins that do not linger finish stopping
+    after their last session: a switch started while one is half gone fails
+    to reload its user units ("user activation failed", exit code 4)."""
+    for user in ("alice", "bob", "carol"):
+        if machine.execute(f"test -e /var/lib/systemd/linger/{user}")[0] == 0:
+            continue
+        uid = machine.succeed(f"id -u {user}").strip()
+        machine.wait_until_fails(f"systemctl is-active --quiet user@{uid}.service", timeout=120)
+        machine.wait_until_fails(f"test -e /run/user/{uid}/bus", timeout=120)
 
 
 def user_file(user, path, text):
@@ -872,6 +922,84 @@ def user_file(user, path, text):
         f"cat > {path} <<'EOS'\n{text}EOS\n"
         f"chown {user}:users {path} && chmod 644 {path} && restorecon {path}"
     )
+
+
+def core_setup():
+    """What the core part leaves that later parts rely on, for a part run
+    alone: root's ssh key, accepted for root and the three users (labelled as
+    a login's would be), and the password alice set with passwd(1), which
+    console_login types."""
+    machine.succeed("echo 'alice:N3w-Passw0rd-xyz' | chpasswd")
+    machine.wait_for_open_port(22)
+    machine.succeed(
+        "mkdir -p /root/.ssh && { test -f /root/.ssh/id_ed25519"
+        " || ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519; }"
+        " && cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys"
+        " && for u in alice bob carol; do mkdir -p /home/$u/.ssh"
+        " && cp /root/.ssh/id_ed25519.pub /home/$u/.ssh/authorized_keys"
+        " && chown -R $u:users /home/$u/.ssh && chmod 700 /home/$u/.ssh; done"
+        " && restorecon -R /root/.ssh"
+    )
+    for user in ("root", "alice", "bob", "carol"):
+        machine.succeed(f"{SSH} {user}@localhost true")
+    managers_gone()
+
+
+def bob_refused():
+    """The refusals of bob the core part provokes, which the tools' subtests
+    (selinux-why, audit2allow, audit2why) look for, for a part run alone:
+    appending to a world-writable file of a system type, and messaging
+    systemd-importd over the system bus."""
+    machine.succeed(f"echo > /etc/{PROBE} && chmod 666 /etc/{PROBE} && restorecon /etc/{PROBE}")
+    machine.fail(f"{SSH} bob@localhost 'echo bob >> /etc/{PROBE}'")
+    machine.succeed("systemctl start systemd-importd.service")
+    machine.fail(
+        f"{SSH} bob@localhost 'busctl --system call org.freedesktop.import1"
+        " /org/freedesktop/import1 org.freedesktop.DBus.Peer Ping'"
+    )
+
+
+def user_tool():
+    """A program that prints the context it runs in, added to the store by alice
+    (what a user builds): its path in the store. The same path each time."""
+    machine.succeed(
+        "mkdir -p /tmp/u/bin && cat > /tmp/u/bin/whoami-selinux <<'EOS'\n"
+        "#!/bin/sh\n"
+        "/run/current-system/sw/bin/tr -d '\\000' < /proc/self/attr/current\n"
+        "echo\n"
+        "EOS\n"
+        "chmod -R a+rX /tmp/u && chmod a+x /tmp/u/bin/whoami-selinux"
+    )
+    return (
+        machine.succeed(f"{SSH} alice@localhost 'nix-store --add /tmp/u'").strip()
+        + "/bin/whoami-selinux"
+    )
+
+
+def postgres_bin():
+    """PostgreSQL's server: only the generation gen2 contains it."""
+    return (
+        machine.succeed("ls -d /nix/store/*-postgresql-1*[0-9] | head -1").strip() + "/bin/postgres"
+    )
+
+
+def no_unknown_denials():
+    unexpected = denials(**KNOWN)
+    assert not unexpected, explain(unexpected)
+    assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+    relabel_failures()
+    # for the record: what bob was denied
+    bobs = set()
+    for line in denials(exclude=[]):
+        if ":user_t:" in line.split("tcontext=")[0]:
+            perms = re.search(r"\{ ([^}]*)\}", line)
+            tctx = re.search(r"tcontext=([^ ']+)", line)
+            tcls = re.search(r"tclass=([a-z0-9_]+)", line)
+            ttype = tctx.group(1).split(":")[2] if tctx else "?"
+            tclass = tcls.group(1) if tcls else "?"
+            bobs.add(f"{ttype}:{tclass} {{ {perms.group(1).strip() if perms else '?'} }}")
+    print("user_t was denied:", sorted(bobs))
+    print("denials so far, by kind:\n" + summary(denials(exclude=[])))
 
 
 def exercise_again():
@@ -932,10 +1060,7 @@ def exercise_again():
         assert machine.succeed(f"cat {out.strip().splitlines()[-1]}").strip() == "built", out
     # what a user added to the store, run by the users and by PID 1 through
     # an installed program (the subtest on what a user builds)
-    tool = (
-        machine.succeed(f"{SSH} alice@localhost 'nix-store --add /tmp/u'").strip()
-        + "/bin/whoami-selinux"
-    )
+    tool = user_tool()
     for user in ("alice", "bob", "carol"):
         machine.succeed(f"{SSH} {user}@localhost {tool}")
     machine.succeed(f"systemd-run --wait --quiet /run/current-system/sw/bin/env {tool}")
@@ -958,7 +1083,8 @@ def exercise_again():
         machine.execute(f"timeout 1800 systemctl start --wait {unit}")
 
 
-def checks():
+def checks_core():
+    """Domains, labels, logins, confined users, builds and the store."""
     with subtest("enforcing, and PID 1 left kernel_t"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
@@ -1306,18 +1432,7 @@ def checks():
 
     with subtest("what a user builds: who may run it"):
         # a program that prints the context it runs in
-        machine.succeed(
-            "mkdir -p /tmp/u/bin && cat > /tmp/u/bin/whoami-selinux <<'EOS'\n"
-            "#!/bin/sh\n"
-            "/run/current-system/sw/bin/tr -d '\\000' < /proc/self/attr/current\n"
-            "echo\n"
-            "EOS\n"
-            "chmod -R a+rX /tmp/u && chmod a+x /tmp/u/bin/whoami-selinux"
-        )
-        tool = (
-            machine.succeed(f"{SSH} alice@localhost 'nix-store --add /tmp/u'").strip()
-            + "/bin/whoami-selinux"
-        )
+        tool = user_tool()
         assert label(tool) == BORN, label(tool)
         # whoever built it, a confined login user too (user_exec_content) ...
         assert ":unconfined_t:" in machine.succeed(f"{SSH} alice@localhost {tool}")
@@ -1329,7 +1444,8 @@ def checks():
             # PID 1 does not execute it itself, only installed software, which
             # may then run it. (So a system program that lost its label fails
             # to start instead of starting unconfined.)
-            machine.fail(f"{run} {tool}")
+            # (--collect: the unit that failed is not left behind as failed)
+            machine.fail(f"{run} --collect {tool}")
         else:
             machine.succeed(f"{run} {tool}")
             out = machine.succeed("cat /run/whoami.out")
@@ -1594,6 +1710,18 @@ def checks():
     with subtest("a console login goes through login(1) into the user's context"):
         console_login()
 
+    if PART == "core":
+        # (the whole test checks this once, later)
+        with subtest("no denials other than the known ones"):
+            no_unknown_denials()
+
+
+def checks_switches():
+    """Switches between generations, the tools, and the checks of the audit log."""
+    # (a comparison: the driver's type check sees PART as a constant)
+    if PART == "switches":
+        core_setup()
+        bob_refused()
     if TWO_TIER:
         with subtest("the pre-switch: no start timeout, and systems without the module"):
             # The drop-in's ExecStartPre= counts against the unit's start
@@ -1629,10 +1757,10 @@ def checks():
             assert after == before, f"running system's labels changed: {after}"
 
     with subtest("switching generations switches policy, booleans and labels"):
-        postgres = (
-            machine.succeed("ls -d /nix/store/*-postgresql-1*[0-9] | head -1").strip()
-            + "/bin/postgres"
-        )
+        postgres = postgres_bin()
+        tool = user_tool()
+        managers_gone()
+        sshd = machine.succeed("readlink -f /run/current-system/sw/bin/sshd").strip()
         # only the other generation contains PostgreSQL, and that one has never
         # been activated: nothing special, and with two tiers not even trusted
         assert label(postgres) == BORN, label(postgres)
@@ -2023,22 +2151,7 @@ def checks():
         assert not unexpected, explain(unexpected)
 
     with subtest("no denials other than the known ones"):
-        unexpected = denials(**KNOWN)
-        assert not unexpected, explain(unexpected)
-        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
-        relabel_failures()
-        # for the record: what bob was denied
-        bobs = set()
-        for line in denials(exclude=[]):
-            if ":user_t:" in line.split("tcontext=")[0]:
-                perms = re.search(r"\{ ([^}]*)\}", line)
-                tctx = re.search(r"tcontext=([^ ']+)", line)
-                tcls = re.search(r"tclass=([a-z0-9_]+)", line)
-                ttype = tctx.group(1).split(":")[2] if tctx else "?"
-                tclass = tcls.group(1) if tcls else "?"
-                bobs.add(f"{ttype}:{tclass} {{ {perms.group(1).strip() if perms else '?'} }}")
-        print("user_t was denied:", sorted(bobs))
-        print("denials so far, by kind:\n" + summary(denials(exclude=[])))
+        no_unknown_denials()
 
     with subtest("what dontaudit rules hide: only denials reviewed as harmless"):
         # Fedora's policy does not log (dontaudit) denials found harmless on
@@ -2099,11 +2212,18 @@ def checks():
         SKIP.append((start, end))
         assert not hidden, explain(hidden)
 
+
+def checks_boots():
+    """Reboots: an older generation, autorelabel, a run-time permissive mode, a boot
+    without SELinux, a change of the store's trust."""
+    if PART == "boots":
+        core_setup()
     with subtest("booting an older generation resets what the newer one labelled"):
         # Leave the newer generation (gen2, with PostgreSQL) active, then boot. The
         # VM's kernel command line still names the original system, exactly like
         # the boot-loader entry of an older generation would.
         machine.succeed("/run/current-system/specialisation/gen2/bin/switch-to-configuration test")
+        postgres = postgres_bin()
         assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         machine.shutdown()
         boot()
@@ -2121,7 +2241,7 @@ def checks():
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         machine.fail("systemctl is-active postgresql.service")
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
-        for unit, domain in expected.items():
+        for unit, domain in DAEMONS.items():
             ctx = unit_context(unit)
             assert f":{domain}:" in ctx, f"{unit} runs as {ctx}, expected {domain}"
         unexpected = denials(**KNOWN)
@@ -2397,13 +2517,25 @@ def checks():
             machine.wait_until_succeeds(
                 'test "$(systemctl is-system-running)" = running', timeout=600
             )
-            for unit, domain in expected.items():
+            for unit, domain in DAEMONS.items():
                 wait_unit_context(unit, domain)
             unexpected = denials(**KNOWN)
             assert not unexpected, explain(unexpected)
 
     with subtest("after all these boots, nothing outside the store is without a label"):
         unlabeled_scan()
+
+
+def checks():
+    """The enforcing test: all three parts in order, or the one PART names (tests/lib.nix:
+    CI runs the parts side by side where the VM is emulated). Each part starts from a
+    fresh boot and does not rely on what an earlier one left."""
+    if PART in ("", "core"):
+        checks_core()
+    if PART in ("", "switches"):
+        checks_switches()
+    if PART in ("", "boots"):
+        checks_boots()
 
 
 def impermanence_checks():
@@ -3539,5 +3671,6 @@ if LAB:
     serve(LAB)
 else:
     SUITES[DESKTOP]()
+    assert not FAILED, "failed subtests:\n" + "\n".join(FAILED)
 
 machine.shutdown()

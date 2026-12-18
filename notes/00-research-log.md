@@ -3708,3 +3708,24 @@ the module's own `lsm=selinux,...` comes earlier on the command line. The test n
 with `lsm=landlock,yama,bpf`. The README and the `selinux-inactive` message no longer
 present `selinux=0` as the general way to turn SELinux off. Nothing else in the test
 suite or the module used `selinux=0`. No module behaviour changed.
+
+## 65. The enforcing test in three parts, and on past a failed subtest (2026-12-18)
+
+Under TCG (aarch64 in CI: no `/dev/kvm` on GitHub's arm runners) the enforcing test
+takes 2 to 2.5 h, and stopped at its first failure: §61, §62 and §63 took a run each.
+Two changes. `checks` is split into `checks_core` (domains, labels, logins, builds),
+`checks_switches` (switches, the tools, the audit log checks, dontaudit) and
+`checks_boots` (the reboots). `enforcing` runs all three in order as before;
+`enforcing-core`, `enforcing-switches` and `enforcing-boots` run one each, from a boot
+of its own (local TCG: about 21, 30 and 30 min of test script against 65 for the
+whole). Run alone, the later parts leaned on the core part: root's ssh key accepted
+for the users and alice's password as she changed it with passwd(1) (`core_setup`),
+bob's refusals that selinux-why and audit2allow look for (`bob_refused`), PostgreSQL's
+path and the user's tool (`postgres_bin`, `user_tool`, looked up where used); the core
+part ends with the audit log check the whole test makes later, and a unit it makes
+fail on purpose is collected (`--collect`), as a later switch did in the whole run.
+Found by running each part alone, one per run, until each passed on its own.
+And a failed subtest no longer ends the run: the next one runs and the test fails at
+the end, naming each failed subtest; not when the VM no longer answers or after three
+failures (then only timeouts would follow). Seen working: a run with a failure
+injected at the start of the core part went on to the end and named it.
