@@ -3729,3 +3729,36 @@ And a failed subtest no longer ends the run: the next one runs and the test fail
 the end, naming each failed subtest; not when the VM no longer answers or after three
 failures (then only timeouts would follow). Seen working: a run with a failure
 injected at the start of the core part went on to the end and named it.
+
+## 66. A confined login on a desktop: execmod, and user units with sandboxing (2026-12-18)
+
+From the same staff_u desktop trial as §64 (`staff_t` permissive, so nothing failed
+there; the denials say what enforcing would have refused).
+
+Claude Code, a Bun single-file executable from the store, was refused `execmod` on its
+file (`bin_t`): it makes a private, written-to mapping of its file executable. Fedora's
+`selinuxuser_execmod` (on by default) allows that to `user_t` and `staff_t` only for
+`user_home_type`, where a Fedora user installs such a program (`~/.local`). On NixOS
+what a login installs is in the store, so the module extends the same boolean to the
+store's types (`bin_t`, `lib_t`, `nix_store_t`, the store's default type), for the same
+two domains; turning the boolean off takes both away. Test: bob (user_u) and carol
+(staff_u) run a probe that does exactly that to a store program: refused with the
+boolean off, allowed with it on.
+
+A user unit with mount sandboxing (NixOS' `systembus-notify`: `PrivateTmp=`,
+`ProtectSystem=strict`, `InaccessiblePaths=/home`, `ReadOnlyPaths=/run/user`) failed to
+start for bob and carol under enforcing (alice, unconfined: fine). The login's service
+manager runs in the login's domain and builds the unit's mount namespace in a user
+namespace of its own, which Fedora allows a login (mount, `cap_userns`). A permissive
+run of the same units listed everything else it was refused, three steps:
+`mounton` `/run/systemd/mount-rootfs` (`init_var_run_t`), `relabelto` `tmp_t` for the
+unit's private `/tmp` (labelled like `/tmp`; created `user_tmp_t`, which a login may
+relabel from), and `rmdir` of it when the unit stops. Fedora refuses them as well, so a
+confined desktop there would see the same failures. Allowed to `staff_t`; the mounts stay
+in the login's own namespace. With the same rules `user_t` was still refused the
+relabel: the label is `system_u:object_r:tmp_t:s0`, and the constraint on `relabelto`
+lets a domain change a file's SELinux user only if it is in
+`can_change_object_identity`, which `staff_t` is and `user_t` deliberately is not.
+Decided (the maintainer's call, 2026-12-18): `user_u` stays as on Fedora, its own
+sandboxed units do not start. Test: alice's and carol's units start, bob's fails with
+exactly that refusal, nothing else is denied.
