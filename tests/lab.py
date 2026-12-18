@@ -322,9 +322,11 @@ def unlabeled_scan():
 def relabel_failures():
     """Nothing systemd was asked to relabel after loading the policy failed
     (this boot): a read-only mount in the module's list (the /etc overlay's
-    image, systemd's credentials) logs an error for every entry."""
+    image, systemd's credentials) logs an error for every entry. PID 1's: a
+    user_u login's manager logs the same for a sandboxed unit's private /tmp,
+    which it may not label (the subtest on user units)."""
     out = machine.succeed(
-        "journalctl -b -o cat | grep 'Unable to fix SELinux security context' || true"
+        "journalctl -b -o cat _PID=1 | grep 'Unable to fix SELinux security context' || true"
     )
     assert out.strip() == "", out[:2000]
 
@@ -1358,6 +1360,88 @@ def checks_core():
         machine.succeed(f"{SSH} bob@localhost 'systemctl --user show-environment >/dev/null'")
         status, out = machine.execute(f"{SSH} bob@localhost 'busctl --user list 2>&1 | tail -3'")
         print(f"bob: busctl --user list -> {status}: {out}")
+
+    with subtest("a login's user units may sandbox themselves (PrivateTmp, ProtectSystem)"):
+        # What systembus-notify's unit asks for (services.systembus-notify): on
+        # a staff_u desktop the user manager was refused the mounts that need
+        # (mounton /run/systemd/mount-rootfs, relabelto tmp_t). Each login's
+        # own manager, through a login of the user. bob's (user_u) does not
+        # start, as on Fedora: systemd gives its private /tmp system_u's
+        # label, and user_t may not change a file's SELinux user (the
+        # constraint on relabelto; staff_t is in can_change_object_identity).
+        sandbox = " ".join(
+            f"-p {p}"
+            for p in (
+                "PrivateTmp=yes",
+                "ProtectSystem=strict",
+                "InaccessiblePaths=/home",
+                "ReadOnlyPaths=/run/user",
+            )
+        )
+        run = f"systemd-run --user --wait --collect --quiet {sandbox}"
+        since = audit_offset()
+        results = {}
+        for user in ("alice", "bob", "carol"):
+            status, out = machine.execute(
+                f"{SSH} {user}@localhost '{run} /run/current-system/sw/bin/true 2>&1'"
+            )
+            print(f"{user}: a sandboxed user unit -> {status}: {out.strip()}")
+            results[user] = status
+        refused = [expect("user_t", "tmp_t", "dir", "relabelto", comm="systemd", name="tmp")]
+        unexpected = denials(
+            exclude=KNOWN["exclude"], expected=KNOWN["expected"] + refused, since=since
+        )
+        bobs = denials(exclude=[], since=since)
+        SKIP.append((since, audit_offset()))
+        assert results == {"alice": 0, "bob": 1, "carol": 0}, (results, explain(unexpected))
+        assert any(":user_t:" in d and "relabelto" in d for d in bobs), explain(bobs)
+        assert not unexpected, explain(unexpected)
+
+    with subtest("selinuxuser_execmod: a login may change the code of a store program"):
+        # A private, written-to mapping of a program, then made executable:
+        # what Bun's single-file executables (Claude Code) do. Fedora allows
+        # it under the boolean for what a login keeps in its home; here what a
+        # login installs is in the store (bin_t).
+        target = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
+        assert label(target) == "system_u:object_r:bin_t:s0", label(target)
+        probe = (
+            "import ctypes, os, sys\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "libc.mmap.restype = ctypes.c_void_p\n"
+            "libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,"
+            " ctypes.c_int, ctypes.c_int, ctypes.c_long]\n"
+            "libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]\n"
+            "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
+            "p = libc.mmap(None, 4096, 3, 2, fd, 0)\n"  # RW, MAP_PRIVATE
+            "ctypes.memset(p, 0, 1)\n"
+            "r = libc.mprotect(p, 4096, 5)\n"  # R|X
+            "print('execmod', 'ok' if r == 0 else f'refused {ctypes.get_errno()}')\n"
+        )
+        python = vm_python()
+        start = audit_offset()
+        seen = {}
+        for on in ("off", "on"):
+            machine.succeed(f"setsebool selinuxuser_execmod {on}")
+            for user in ("bob", "carol"):
+                user_file(user, f"/home/{user}/execmod.py", probe)
+                out = machine.succeed(
+                    f"{SSH} {user}@localhost '{python}/bin/python3 -I ~/execmod.py {target}'"
+                )
+                seen[(user, on)] = out.strip()
+        print("execmod on a store program:", seen)
+        # the refusals the probe provoked with the boolean off: nothing else
+        provoked = [
+            expect(d, "bin_t", "file", "execmod", comm="python3") for d in ("user_t", "staff_t")
+        ]
+        other = denials(exclude=[], expected=provoked, since=start)
+        SKIP.append((start, audit_offset()))
+        assert seen == {
+            ("bob", "off"): "execmod refused 13",
+            ("carol", "off"): "execmod refused 13",
+            ("bob", "on"): "execmod ok",
+            ("carol", "on"): "execmod ok",
+        }, seen
+        assert not other, explain(other)
 
     with subtest("a confined login gets no crontab, which vixie cron would run unconfined"):
         # vixie cron cannot give a job the login's context (it runs as
