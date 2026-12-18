@@ -308,6 +308,53 @@ let
       delete_fifo_files_pattern(init_t, tmpfile, tmpfile)
       delete_sock_files_pattern(init_t, tmpfile, tmpfile)
     ''
+    + lib.optionalString isFedora ''
+
+      ########################################
+      # Programs that change their own code pages (text relocations; a runtime
+      # that patches a private copy of its file, as Bun's single-file
+      # executables do: Claude Code). On Fedora a login installs those in its
+      # home directory, where selinuxuser_execmod (on by default) lets user_t
+      # and staff_t do this (user_home_type); on NixOS what a login installs is
+      # in the store. The same boolean, for the store's types.
+      gen_require(`
+      	type user_t, staff_t, bin_t, lib_t;
+      	bool selinuxuser_execmod;
+      ')
+      tunable_policy(`selinuxuser_execmod',`
+      	allow { user_t staff_t } { ${
+         lib.concatStringsSep " " (
+           lib.unique [
+             "bin_t"
+             "lib_t"
+             "nix_store_t"
+             storeType
+           ]
+         )
+       } }:file execmod;
+      ')
+
+      ########################################
+      # A confined login's own units with mount sandboxing (PrivateTmp=,
+      # ProtectSystem=, InaccessiblePaths=: NixOS' systembus-notify, and many
+      # user units of desktop packages). Its service manager runs in the
+      # login's domain and builds the unit's mount namespace inside a user
+      # namespace of its own, which Fedora allows (login_userdomain: mount,
+      # cap_userns); it is refused three steps, and the unit fails to start:
+      # the root it builds on, /run/systemd/mount-rootfs (init_var_run_t);
+      # giving the unit's private /tmp the label of /tmp (tmp_t; created
+      # user_tmp_t, which a login may relabel from); removing that directory
+      # again when the unit stops. The mounts stay in the login's own mount
+      # namespace. staff_t only: the label systemd gives that directory is
+      # system_u's, and a change of a file's SELinux user is for domains in
+      # can_change_object_identity, which user_t deliberately is not (on
+      # Fedora, as here, user_u's own sandboxed units do not start).
+      gen_require(`
+      	type init_var_run_t, tmp_t;
+      ')
+      allow staff_t init_var_run_t:dir mounton;
+      allow staff_t tmp_t:dir { relabelto rmdir };
+    ''
     + ''
 
       ########################################

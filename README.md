@@ -330,6 +330,21 @@ follow `~/.nix-profile` to the services of her profile (`notes/00-research-log.m
 One denial stays, Fedora's own: GNOME's programs are refused `/dev/udmabuf`
 (`dma_device_t`), and work without it.
 
+Programs that change their own code pages (text relocations; Bun's single-file
+executables, such as Claude Code) need `execmod` on their file. Fedora's
+`selinuxuser_execmod` (on by default) allows it to `user_t` and `staff_t` for what is in
+their home directory, where such programs are installed there; here what a login
+installs is in the store, so the module extends the same boolean to the store's types.
+`setsebool -P selinuxuser_execmod off` takes it away again, from both.
+
+Her own systemd user units may sandbox themselves (`PrivateTmp=`, `ProtectSystem=`,
+`InaccessiblePaths=`, as NixOS' `systembus-notify` does): her service manager, which runs
+in her domain, builds their mount namespace inside a user namespace of its own. Three
+steps of that Fedora's policy refuses a confined login, and the unit then fails; the
+module allows them to `staff_t`. Not to `user_t`, as on Fedora: systemd labels the unit's
+private `/tmp` as `system_u`'s, and `user_t` may not change a file's SELinux user, so a
+`user_u` login's own sandboxed units do not start (`notes/00-research-log.md` §66).
+
 The Nix daemon refuses her (`nixForConfinedLogins = false`, the default): its builds run
 in `nix_build_t`, which may read the whole store and use the network, and the daemon
 itself is unconfined, so through it she would get more than `user_t` may do. The build
