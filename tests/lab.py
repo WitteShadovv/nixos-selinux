@@ -2657,6 +2657,18 @@ def impermanence_checks():
         assert label(d) == wanted(d) == script_dir, (label(d), wanted(d))
         machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
 
+    with subtest("a home bound out of the persistent volume has a home's label"):
+        # carol's (tests/lib.nix): the label the policy has for /home/carol,
+        # also after a labeller looked it up by the source's path (tmpfiles'
+        # `z` on the source at boot, restorecon), as the same inode
+        home = wanted("/home/carol")
+        assert ":user_home_dir_t:" in home, home
+        assert wanted("/persist/home/carol") == home, wanted("/persist/home/carol")
+        assert label("/home/carol") == home, label("/home/carol")
+        machine.succeed("systemd-tmpfiles --create --prefix=/persist/home")
+        machine.succeed("restorecon -F /persist/home/carol")
+        assert label("/home/carol") == home, label("/home/carol")
+
     # /etc/NetworkManager is persisted (tests/lib.nix) with a dispatcher.d the
     # first boot labelled NetworkManager_dispatcher_script_t, as on the desktop
     # where this was found. A switch copies NetworkManager's dispatcher
@@ -2726,6 +2738,9 @@ def impermanence_checks():
 
     with subtest("the label of what a switch wrote below a mount in /etc survives a boot"):
         chrony_hook_runs()
+
+    with subtest("the bound home keeps its label across a boot (tmpfiles' z ran again)"):
+        assert label("/home/carol") == wanted("/home/carol"), label("/home/carol")
 
     with subtest("nothing outside the store is without a label"):
         unlabeled_scan()

@@ -232,6 +232,13 @@ after activation, as the rest of `/etc` is. On a machine that already has such a
 with the wrong label, only a `switch` or `test` corrects it, not a `boot` and reboot: run
 `nixos-rebuild test` (or `nh os test`) once.
 
+The source of every bind mount is an alias of its mount point (`file_contexts.subs`), so
+whatever labels it by the source's path gives it the label of the place it is used: a
+tmpfiles `z /persistent/home/<user> ...` rule (which restores the label of the path it
+names), a `restorecon -R /persistent`. Until 2026-12-18 such a rule left a persisted home
+`default_t`, and nothing could be created directly in it; one `nixos-rebuild switch` (or
+`nh os switch`) and a reboot correct it.
+
 NixOS' `/etc` overlay (`system.etc.overlay.enable`, mutable or immutable) and nixos-init
 (`system.nixos-init.enable`) work too (VM tests `etc-overlay`, `etc-overlay-immutable`,
 `nixos-init`). The module builds the overlay's image itself, with the labels in it, by
