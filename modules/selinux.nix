@@ -3462,7 +3462,7 @@ in
                   echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
                   exit 0
                 fi
-                echo "<2>SELinux is enabled in the configuration, but the kernel runs without it (built without SELinux, or booted with selinux=0)"
+                echo "<2>SELinux is enabled in the configuration, but the kernel runs without it (built without SELinux, or booted with an lsm= without selinux, or selinux=0)"
                 exit 1
               '';
             };

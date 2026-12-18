@@ -511,7 +511,8 @@ yet became the system bus (`system_dbusd_t`), which cannot enter homes: the
 
 If the system says `SELinux is configured but not active` at login (and the unit
 `selinux-inactive` failed), the kernel runs without SELinux: a custom kernel built
-without `CONFIG_SECURITY_SELINUX`, or `selinux=0` on the command line. Nothing is
+without `CONFIG_SECURITY_SELINUX`, or a later `lsm=` on the command line that leaves
+selinux out (or `selinux=0`, where the kernel honours it). Nothing is
 enforced or labelled until that is fixed.
 
 ## How it works, and the research behind it
