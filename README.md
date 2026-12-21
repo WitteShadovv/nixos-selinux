@@ -42,14 +42,16 @@ What has been tested:
   Bluetooth), containers, impermanence, the `/etc` overlay, image-based systems.
 - Fresh installs on cloud machines (Hetzner, x86_64 and aarch64) with ext4, XFS, btrfs,
   ZFS, a separate `/nix` and a tmpfs root. Deploys with deploy-rs and colmena.
+- aarch64 in CI: the enforcing VM test, under emulation (GitHub's arm runners have no
+  KVM), for both nixpkgs versions. It has passed since 2026-12-18 (`notes/00-research-log.md`
+  §55, §62–§65); the other VM tests run on x86_64 only.
 - One desktop on bare metal (the author's: GDM and Niri, impermanence, a `staff_u`
   login), since December 2026.
 
 What has not:
 
 - Bare metal beyond that one machine. Large stores. Use by many people over weeks.
-- aarch64 in CI: the VM test there runs under emulation (GitHub's arm runners have no
-  KVM) and has **not been seen passing yet** (`notes/00-research-log.md` §55).
+- aarch64 outside cloud machines: no boards, laptops or servers of our own.
 - Desktops other than GNOME, Plasma, Xfce and Niri.
 
 **Testers wanted.** Especially: laptops and desktops on bare metal (any vendor), aarch64
