@@ -2107,6 +2107,12 @@ in
           end up as a link to that copy and carry the copy's label, and the
           daemon then starts unconfined. With it the copy becomes a link to
           the program.
+
+          A stopgap: it relies on the layout of `/nix/store/.links`, an
+          internal of Nix, and stays only until Nix itself keeps files with
+          different labels apart (upstream-proposals/ in this repository). A
+          Nix that changed that layout would keep the labels right but lose
+          this protection.
         '';
       };
       allowSuidMount = mkOption {
