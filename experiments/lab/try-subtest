@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Run subtests of tests/lab.py, as they are in the file now, in a running lab
+VM (start-lab.sh), before a CI run: a subtest's own failure in seconds, not
+after a whole test.
+
+usage: try-subtest [--pre FILE] PATTERN...
+  PATTERN  a part of the subtest's name (each subtest whose name contains one)
+  --pre    Python run first, for the names a subtest takes from the function
+           it is in (such as `rebuild` in checks_core)
+LAB=<dir> selects the lab (default $TMPDIR/selinux-lab, as start-lab.sh).
+
+The lab runs the tests/lab.py it was started with: a change to a helper
+needs a new lab, one to a subtest's body does not. Exit status 0 if every
+subtest passed."""
+
+import ast
+import os
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+LAB_PY = Path(__file__).resolve().parents[2] / "tests" / "lab.py"
+
+
+def subtests(source, patterns):
+    """The `with subtest("...")` blocks whose name contains a pattern."""
+    lines = source.splitlines(keepends=True)
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.With):
+            continue
+        call = node.items[0].context_expr
+        if not (
+            isinstance(call, ast.Call)
+            and getattr(call.func, "id", None) == "subtest"
+            and call.args
+            and isinstance(call.args[0], (ast.Constant, ast.JoinedStr))
+        ):
+            continue
+        name = ast.unparse(call.args[0])
+        if any(p in name for p in patterns):
+            block = "".join(lines[node.lineno - 1 : node.end_lineno])
+            yield name, textwrap.dedent(block)
+
+
+def main(argv):
+    pre = ""
+    if argv[:1] == ["--pre"]:
+        pre = Path(argv[1]).read_text() + "\n"
+        argv = argv[2:]
+    if not argv:
+        sys.exit(__doc__)
+    found = list(subtests(LAB_PY.read_text(), argv))
+    if not found:
+        sys.exit(f"try-subtest: no subtest matches {argv}")
+    lab = os.environ.get("LAB") or os.path.join(os.environ.get("TMPDIR", "/tmp"), "selinux-lab")
+    if not os.path.exists(f"{lab}/ready"):
+        sys.exit(f"try-subtest: lab not ready ({lab}/ready missing)")
+    code = pre + "\n".join(block for _, block in found)
+    for name, _ in found:
+        print(f"try-subtest: {name}", file=sys.stderr)
+    cid = str(time.time_ns())
+    tmp = Path(f"{lab}/cmd/{cid}.tmp")
+    tmp.write_text("!py\n" + code)
+    tmp.rename(f"{lab}/cmd/{cid}")
+    status = Path(f"{lab}/out/{cid}.status")
+    while not status.exists():
+        if not os.path.exists(f"{lab}/ready"):
+            sys.exit("try-subtest: the lab went away")
+        time.sleep(0.5)
+    print(Path(f"{lab}/out/{cid}.out").read_text(), end="")
+    return int(status.read_text())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

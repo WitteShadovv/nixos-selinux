@@ -49,6 +49,27 @@ def subtest(name):
         print(f"subtest failed, going on with the next one: {name}")
 
 
+def wait_running(timeout=None):
+    """Until systemd says the system is running. A system that came up
+    degraded fails at once (after 30 s of it, a unit's restart included),
+    naming its failed units, instead of after the whole timeout."""
+    end = time.monotonic() + (timeout or (600 if SLOW else 300))
+    degraded = None
+    while True:
+        state = machine.execute("systemctl is-system-running")[1].strip()
+        if state == "running":
+            return
+        now = time.monotonic()
+        degraded = (degraded or now) if state == "degraded" else None
+        if (degraded and now - degraded >= 30) or now >= end:
+            failed = machine.execute(
+                "systemctl --failed --no-legend --no-pager;"
+                " journalctl -b -p warning -n 40 --no-pager -o short-monotonic"
+            )[1]
+            raise AssertionError(f"the system is {state}, not running:\n{failed}")
+        time.sleep(2)
+
+
 def answers():
     """Whether the VM is up and its shell answers (not booting anew)."""
     if not machine.booted or not machine.connected:
@@ -64,6 +85,9 @@ def answers():
 TWO_TIER = NEW_PATH_TYPE == "nix_store_t"
 BORN = f"system_u:object_r:{NEW_PATH_TYPE}:s0"
 BOOT_TIMEOUT = int(os.environ.get("SELINUX_BOOT_TIMEOUT", "3600"))
+# Without KVM (TCG: aarch64 in CI, a local run without /dev/kvm) everything
+# takes several times as long. With it, what hangs is given up sooner.
+SLOW = not os.access("/dev/kvm", os.R_OK | os.W_OK)
 # -n: the commands below run in the test driver's shell, whose stdin is the
 # channel the driver sends its commands on. An ssh client left reading it (one
 # is kept running in the background further down) swallows them now and then.
@@ -139,6 +163,11 @@ def serve(lab):
                     status, out = 0, "typed\n"
                 elif cmd.strip() == "!screen":
                     status, out = 0, machine.get_tty_text("1")
+                elif cmd.startswith("!py\n"):
+                    # Python with this file's helpers, such as a subtest's
+                    # body (`with subtest(...)` included), tried in the
+                    # running VM before a CI run: experiments/lab/try-subtest
+                    status, out = run_python(cmd[len("!py\n") :])
                 else:
                     status, out = machine.execute(cmd, timeout=3000)
             except Exception as e:  # keep the lab alive whatever happens
@@ -150,6 +179,28 @@ def serve(lab):
             os.rename(lab + "/out/" + name + ".status.tmp", lab + "/out/" + name + ".status")
         time.sleep(0.2)
     os.unlink(lab + "/ready")
+
+
+def run_python(code):
+    """Run code in this file's globals; its output and whether it passed. A
+    subtest that fails is recorded in FAILED, not raised: report that too."""
+    import contextlib
+    import io
+    import traceback
+
+    failed = len(FAILED)
+    buf = io.StringIO()
+    status = 0
+    with contextlib.redirect_stdout(buf):
+        try:
+            exec(compile(code, "<lab>", "exec"), globals())
+        except BaseException:
+            traceback.print_exc(file=buf)
+            status = 1
+    for f in FAILED[failed:]:
+        buf.write(f"FAILED {f}\n")
+        status = 1
+    return status, buf.getvalue()
 
 
 def context_of(pid):
@@ -1090,7 +1141,7 @@ def checks_core():
     with subtest("enforcing, and PID 1 left kernel_t"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         # the warning for a kernel without SELinux stays quiet
         cond = machine.succeed("systemctl show -p ConditionResult --value selinux-inactive")
         assert cond.strip() == "no", cond
@@ -1505,8 +1556,10 @@ def checks_core():
         uid = machine.succeed("id -u alice").strip()
         machine.wait_until_fails(f"systemctl is-active --quiet user@{uid}", timeout=120)
         since = audit_offset()
+        limit = 600 if SLOW else 240
         status, out = machine.execute(
-            f"{SSH} carol@localhost \"echo carol | sudo -S -p '' timeout 600 {rebuild} nh 2>&1\""
+            f"{SSH} carol@localhost "
+            f"\"echo carol | sudo -S -p '' timeout {limit} {rebuild} nh 2>&1\""
         )
         print(out)
         unexpected = denials(**KNOWN, since=since)
@@ -2405,7 +2458,7 @@ def checks_boots():
         assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         machine.fail("systemctl is-active postgresql.service")
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         for unit, domain in DAEMONS.items():
             ctx = unit_context(unit)
             assert f":{domain}:" in ctx, f"{unit} runs as {ctx}, expected {domain}"
@@ -2435,7 +2488,7 @@ def checks_boots():
         assert context_of(1) == "system_u:system_r:init_t:s0"
         log = machine.succeed("journalctl -b -o cat -u selinux-label | grep selinux-apply-labels")
         assert "bulk_paths=0 " in log and "special_set=0 " in log and "links_checked=0 " in log, log
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         # Activation re-creates /bin/sh, /usr/bin/env and /etc on every boot,
         # before any policy is loaded; they must have been labelled again.
         # (Not /home, /root, /var: the test itself has been creating files there.)
@@ -2569,7 +2622,7 @@ def checks_boots():
             f"chattr -i {odd}/immutable {odd}/$'immutable\\n\\xff' && rm -rf {odd}",
             *([] if had_profile else ["rm /home/alice/.nix-profile"]),
         )
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         # and the boot after that is an ordinary one again
         machine.shutdown()
         boot()
@@ -2620,9 +2673,7 @@ def checks_boots():
             assert "i" in flags, flags
             assert label("/persist/append-only") == "system_u:object_r:tmp_t:s0"
             assert label(true_bin) == installed, label(true_bin)
-            machine.wait_until_succeeds(
-                'test "$(systemctl is-system-running)" = running', timeout=600
-            )
+            wait_running()
 
             machine.shutdown()
             boot()
@@ -2663,9 +2714,7 @@ def checks_boots():
             installed = "system_u:object_r:bin_t:s0"
             assert label(mine) == installed, label(mine)
             assert label("/nix/store") == installed, label("/nix/store")
-            machine.wait_until_succeeds(
-                'test "$(systemctl is-system-running)" = running', timeout=600
-            )
+            wait_running()
 
             machine.shutdown()
             boot()
@@ -2679,9 +2728,7 @@ def checks_boots():
             assert label("/nix/store") == BORN, label("/nix/store")
             coreutils = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
             assert label(coreutils) == installed, label(coreutils)
-            machine.wait_until_succeeds(
-                'test "$(systemctl is-system-running)" = running', timeout=600
-            )
+            wait_running()
             for unit, domain in DAEMONS.items():
                 wait_unit_context(unit, domain)
             unexpected = denials(**KNOWN)
@@ -2736,7 +2783,7 @@ def impermanence_checks():
         d = "/etc/NetworkManager/dispatcher.d"
         script_dir = "system_u:object_r:NetworkManager_dispatcher_script_t:s0"
         assert label(d) == wanted(d) == script_dir, (label(d), wanted(d))
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
 
     with subtest("a home bound out of the persistent volume has a home's label"):
         # carol's (tests/lib.nix): the label the policy has for /home/carol,
@@ -2823,7 +2870,7 @@ def impermanence_checks():
         # what tmpfiles makes there for semanage (lock files, the store link)
         machine.succeed("test -L /var/lib/selinux/targeted/active")
         label_audit("/var/lib/selinux")
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
 
@@ -2952,7 +2999,7 @@ def relabel_mounts_checks():
     with subtest("nothing outside the store is without a label; no denials"):
         machine.succeed("btrfs subvolume delete /srv/snap /srv/machines-snap")
         unlabeled_scan()
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
 
@@ -3075,7 +3122,7 @@ def etc_overlay_checks():
         boot()
         assert machine.succeed("getenforce").strip() == "Enforcing"
         etc_overlay_state(True)
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
         unlabeled_scan()
@@ -3107,7 +3154,7 @@ def etc_overlay_immutable_checks():
     with subtest("enforcing, /etc an overlay of an image that carries the labels"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         etc_overlay_state(False)
         # sshd's host key, generated outside /etc (tests/lib.nix)
         key = "/var/lib/ssh/ssh_host_ed25519_key"
@@ -3136,7 +3183,7 @@ def etc_overlay_immutable_checks():
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         etc_overlay_state(False)
         domains()
 
@@ -3546,7 +3593,7 @@ def image_checks():
     def running():
         assert machine.succeed("getenforce").strip() == "Enforcing"
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
-        machine.wait_until_succeeds('test "$(systemctl is-system-running)" = running', timeout=600)
+        wait_running()
         for unit, domain in expected.items():
             wait_unit_context(unit, domain)
         assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
