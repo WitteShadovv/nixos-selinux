@@ -3798,7 +3798,9 @@ systemd 261 and later, starts the switch with `systemd-run --wait --verbose
 socket to flush. Fedora's journalctl_t is no log client (no `unix_dgram_socket` of its
 own, no `write` on journald's sockets, `syslogd_var_run_t`): it failed, and systemd-run
 waited for it forever, so the switch never started. Fedora would do the same with that
-systemd. Fixed with `logging_send_syslog_msg(journalctl_t)`. Test: carol runs the
+systemd. Fixed with `logging_send_syslog_msg(journalctl_t)`, and `sendto` to the
+datagram socket of the domain it was entered from (user_t, staff_t, sysadm_t), where it
+tells systemd-run it is ready (the test found that one once the first was allowed). Test: carol runs the
 switch through sudo exactly as nh starts it (tests/lib.nix: `admin-rebuild nh`).
 
 chrony's NetworkManager dispatcher script still ran in
@@ -3830,8 +3832,9 @@ the `genfscon`), in `sysctl_type`, readable and searchable by every domain as
 `sysctl_t` is, writable by `login_userdomain`. Its files are per-namespace limits the
 kernel lets a process set only in a namespace it owns. Test: the labels of
 `/proc/sys/user` and `/proc/sys/debug`, no `sysctl_t` write for user_t or staff_t, and
-bob and carol start a `bwrap --disable-userns` whose limit is 1 and which cannot make
-another namespace.
+bob and carol start a `bwrap --disable-userns`, in which another user namespace is
+refused (ENOSPC: bwrap sets the limit in a namespace between the caller's and the
+sandbox's, so the sandbox itself still reads the default).
 
 Left as it is: GDM's `gnome-session-init-worker` (`xdm_t`) asks systemd for the status
 of `/etc/systemd/user/graphical-session.target` (`systemd_unit_file_t`). Fedora gives
