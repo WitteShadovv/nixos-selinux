@@ -3,16 +3,16 @@
     "cockpit": {
       "flake": false,
       "locked": {
-        "lastModified": 1796311649,
-        "narHash": "sha256-KoiVt73Ea9vcWTsNgOmX5gNBSif59lCaSg0IgdgH/BQ=",
+        "lastModified": 1797419623,
+        "narHash": "sha256-AsY2OdsNnEcpHQhoCLRaqRRA6553CN5V8wrs9lx//S8=",
         "owner": "cockpit-project",
         "repo": "cockpit",
-        "rev": "b7de6156607a02d729eb5ed51b0ae618b1afab5c",
+        "rev": "eef5145fe0caaf1a312ec8f3b5d300fb8a242a0b",
         "type": "github"
       },
       "original": {
         "owner": "cockpit-project",
-        "ref": "374",
+        "ref": "375",
         "repo": "cockpit",
         "type": "github"
       }
@@ -37,17 +37,21 @@
     "fedora-fail2ban": {
       "flake": false,
       "locked": {
-        "lastModified": 1794352384,
-        "narHash": "sha256-oAJCZNuTc2sMX7f6sp9afDIAGsBXhM9NZMBL2KzX3eU=",
-        "ref": "rawhide",
-        "rev": "3ab71cea6a751c80f3bd90463e30a0c5dbd54725",
-        "shallow": true,
+        "allRefs": true,
+        "lastModified": 1784155801,
+        "narHash": "sha256-CWw/z6DnvCoZBFs/hXOWzfXvHFQC2FTTyY2e5oZkRAU=",
+        "ref": "f45",
+        "rev": "36927bc2e4c50f101c2ee7288034903ecc40e451",
+        "revCount": 257,
+        "shallow": false,
         "type": "git",
         "url": "https://src.fedoraproject.org/rpms/fail2ban"
       },
       "original": {
-        "ref": "rawhide",
-        "shallow": true,
+        "allRefs": true,
+        "ref": "f45",
+        "rev": "36927bc2e4c50f101c2ee7288034903ecc40e451",
+        "shallow": false,
         "type": "git",
         "url": "https://src.fedoraproject.org/rpms/fail2ban"
       }
@@ -55,17 +59,21 @@
     "fedora-frr": {
       "flake": false,
       "locked": {
-        "lastModified": 1794343545,
-        "narHash": "sha256-w+N3QhEtcOHq9qVpzwroSMudUcknVNKRJ2EZDw5BB4Q=",
-        "ref": "rawhide",
-        "rev": "95c3265b6dc2f2b26f9cf839dc9e91fa6814487b",
-        "shallow": true,
+        "allRefs": true,
+        "lastModified": 1786430702,
+        "narHash": "sha256-WVyHmEQNDtsXXRtW2ZdlRcci/ZMnXyViFZRXOcu7pt8=",
+        "ref": "f45",
+        "rev": "fdf21f893f94aafc4a6a3c1eb6f25bd66f27e662",
+        "revCount": 139,
+        "shallow": false,
         "type": "git",
         "url": "https://src.fedoraproject.org/rpms/frr"
       },
       "original": {
-        "ref": "rawhide",
-        "shallow": true,
+        "allRefs": true,
+        "ref": "f45",
+        "rev": "fdf21f893f94aafc4a6a3c1eb6f25bd66f27e662",
+        "shallow": false,
         "type": "git",
         "url": "https://src.fedoraproject.org/rpms/frr"
       }
@@ -73,17 +81,21 @@
     "fedora-grafana": {
       "flake": false,
       "locked": {
-        "lastModified": 1796213412,
-        "narHash": "sha256-Hh++ZGcDUkxG7Y5hZ9jOWTAq0ZXqCRN3eiL/YMbOXFQ=",
-        "ref": "rawhide",
-        "rev": "d98df9491e23ab6a3eb750d359e182b70dc87287",
-        "shallow": true,
+        "allRefs": true,
+        "lastModified": 1796243058,
+        "narHash": "sha256-gJoLPfIp0geT1sr4mNwHj+KmaK3IVpN4w3dTUlncS1o=",
+        "ref": "f45",
+        "rev": "cdcc158bbc7f9ad26d3e056760882a1d79a8ac73",
+        "revCount": 142,
+        "shallow": false,
         "type": "git",
         "url": "https://src.fedoraproject.org/rpms/grafana"
       },
       "original": {
-        "ref": "rawhide",
-        "shallow": true,
+        "allRefs": true,
+        "ref": "f45",
+        "rev": "cdcc158bbc7f9ad26d3e056760882a1d79a8ac73",
+        "shallow": false,
         "type": "git",
         "url": "https://src.fedoraproject.org/rpms/grafana"
       }
@@ -91,33 +103,33 @@
     "fedora-selinux-policy": {
       "flake": false,
       "locked": {
-        "lastModified": 1796135904,
-        "narHash": "sha256-EE1DTWKtXQS+h0ZISWpcwtpEaB1x8chDkia8iCkPS5E=",
+        "lastModified": 1797527684,
+        "narHash": "sha256-D0P1DtqmWCBXpSNVjzJaGJcEUExoDdbHhumMUtATeR0=",
         "owner": "fedora-selinux",
         "repo": "selinux-policy",
-        "rev": "db5fef6de040f4f2ce798b1ac9d1ac20a7f6d290",
+        "rev": "0bc1f569f730774761087e08377b1a6cc29f33a4",
         "type": "github"
       },
       "original": {
         "owner": "fedora-selinux",
-        "ref": "v45.27",
         "repo": "selinux-policy",
+        "rev": "0bc1f569f730774761087e08377b1a6cc29f33a4",
         "type": "github"
       }
     },
     "flatpak": {
       "flake": false,
       "locked": {
-        "lastModified": 1795529181,
-        "narHash": "sha256-k0iLzfH/Z19uGC5IY80j10sUXcp9grMqM7e9WhqbyUg=",
+        "lastModified": 1795529424,
+        "narHash": "sha256-KJMyZfKeLOrSKW3gFzLCHaa4TwO5P67HrDa9PTOcET8=",
         "owner": "flatpak",
         "repo": "flatpak",
-        "rev": "d4eeb53e07f6d2e4b1ca03f76feb3402b9e43d60",
+        "rev": "7a986ba376d9e2fd8857b0afcdf5d171ef733b1f",
         "type": "github"
       },
       "original": {
         "owner": "flatpak",
-        "ref": "1.19.4",
+        "ref": "1.18.6",
         "repo": "flatpak",
         "type": "github"
       }

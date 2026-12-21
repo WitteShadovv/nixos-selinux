@@ -16,20 +16,29 @@
     # In your flake: inputs.nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # Fedora's policy, built unmodified: a release tag, a version Fedora built
-    # and shipped to rawhide. A weekly workflow (policy-update.yml) moves it to
-    # the newest tag that is a week old, runs all of CI on that, and opens a
-    # pull request with the result, which a person merges. The rawhide line,
-    # not the branch of the newest released Fedora: NixOS ships newer userland
-    # than that (f44 lacks, for example, the type kbd's memfd keymaps need), and
-    # every such gap would be a rule to backport and maintain here.
+    # Fedora's policy, built unmodified, and every policy source below: what
+    # the newest released Fedora ships, in its stable updates (the build in
+    # Koji's f<N>-updates, past Fedora's testing and gating; the comment above
+    # each url names it). A weekly workflow (policy-update.yml, with
+    # tools/fedora-stable.py) moves them to that release's newest stable
+    # builds, and to the next release once Bodhi calls it current, runs all
+    # of CI on that, and opens a pull request with the result, which a person
+    # merges. The newest release, not an older one still supported: Fedora
+    # updates it with the policy line it develops (f45 and rawhide had the
+    # same 45.x builds), while an older release gets only backports and lacks
+    # what NixOS' newer userland needs (f44 lacks, for example, the type kbd's
+    # memfd keymaps need); every such gap would be a rule to maintain here.
+    # A commit, not a tag: Fedora builds a commit (its spec's %global commit),
+    # and not every one it ships is tagged.
     fedora-selinux-policy = {
-      url = "github:fedora-selinux/selinux-policy/v45.27";
+      # selinux-policy-45.34-1.fc45, in f45-updates
+      url = "github:fedora-selinux/selinux-policy/0bc1f569f730774761087e08377b1a6cc29f33a4";
       flake = false;
     };
     # Fedora's policy uses interfaces from container-selinux (Source4 of its
     # spec); a release, not the development branch.
     container-selinux = {
+      # container-selinux-2.251.0-1.fc45, in f45-updates
       url = "github:containers/container-selinux/v2.251.0";
       flake = false;
     };
@@ -37,39 +46,49 @@
     # Policy modules Fedora ships with the package they confine, not in
     # selinux-policy, and installs with it (`Requires: (<name>-selinux if
     # selinux-policy-targeted)`): security.selinux.policy.packageModules.
-    # Unmodified: a release tag of the project where it has one, else the
-    # rawhide branch of Fedora's package (dist-git), where the policy lives.
+    # Unmodified: the release tag of the project that Fedora's stable build
+    # was made from, where the project has the policy, else the commit of
+    # Fedora's package (dist-git) the build was made from, where the policy
+    # lives (allRefs: dist-git serves only branch heads and tags by name; not
+    # shallow: Nix leaves allRefs out of a shallow fetch).
     # Locked in flake.lock; the weekly policy update moves them.
     # notes/00-research-log.md lists the others and why they are left out.
     mysql-selinux = {
+      # mysql-selinux-1.0.18-2.fc45, in f45-updates
       url = "github:devexp-db/mysql-selinux/1.0.18";
       flake = false;
     };
     # The branch: Fedora builds v0.0.5 with the two commits made after it
     # (/usr/bin paths for the daemon, systemd-homed) as patches; until a newer
-    # tag, the branch's head (locked in flake.lock) is what Fedora builds.
+    # tag, the branch's head (locked in flake.lock) is what Fedora builds (its
+    # usbguard package, the same in rawhide, f45 and f44).
     usbguard-selinux = {
       url = "github:USBGuard/usbguard-selinux/master";
       flake = false;
     };
     flatpak = {
-      url = "github:flatpak/flatpak/1.19.4";
+      # flatpak-1.19.0^really1.18.6-1.fc45, in f45-updates
+      url = "github:flatpak/flatpak/1.18.6";
       flake = false;
     };
     cockpit = {
-      url = "github:cockpit-project/cockpit/374";
+      # cockpit-375-1.fc45, in f45-updates
+      url = "github:cockpit-project/cockpit/375";
       flake = false;
     };
     fedora-fail2ban = {
-      url = "git+https://src.fedoraproject.org/rpms/fail2ban?ref=rawhide&shallow=1";
+      # fail2ban-1.1.0-19.fc45, in f45-updates
+      url = "git+https://src.fedoraproject.org/rpms/fail2ban?ref=f45&rev=36927bc2e4c50f101c2ee7288034903ecc40e451&allRefs=1&shallow=0";
       flake = false;
     };
     fedora-frr = {
-      url = "git+https://src.fedoraproject.org/rpms/frr?ref=rawhide&shallow=1";
+      # frr-10.7.0-1.fc45, in f45-updates
+      url = "git+https://src.fedoraproject.org/rpms/frr?ref=f45&rev=fdf21f893f94aafc4a6a3c1eb6f25bd66f27e662&allRefs=1&shallow=0";
       flake = false;
     };
     fedora-grafana = {
-      url = "git+https://src.fedoraproject.org/rpms/grafana?ref=rawhide&shallow=1";
+      # grafana-12.4.16-1.fc45, in f45-updates
+      url = "git+https://src.fedoraproject.org/rpms/grafana?ref=f45&rev=cdcc158bbc7f9ad26d3e056760882a1d79a8ac73&allRefs=1&shallow=0";
       flake = false;
     };
   };
