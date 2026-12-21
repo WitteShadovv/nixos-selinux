@@ -228,9 +228,9 @@ them in `fileSystems` and `systemd.mounts`, keeps its record in the persisted di
 persisted directory at the path where it is used (`/var/lib/NetworkManager`, not
 `/persistent/var/lib/NetworkManager`). What a switch writes into a persisted directory
 below `/etc` (NetworkManager's dispatcher scripts in `/etc/NetworkManager`) is labelled
-after activation, as the rest of `/etc` is. On a machine that already has such a file
-with the wrong label, only a `switch` or `test` corrects it, not a `boot` and reboot: run
-`nixos-rebuild test` (or `nh os test`) once.
+after activation, as the rest of `/etc` is, and again on every boot, once those
+directories are mounted: a label a `boot` and reboot (or an older version) left there
+is corrected by the next boot.
 
 The source of every bind mount is an alias of its mount point (`file_contexts.subs`), so
 whatever labels it by the source's path gives it the label of the place it is used: a
@@ -342,7 +342,16 @@ executables, such as Claude Code) need `execmod` on their file. Fedora's
 `selinuxuser_execmod` (on by default) allows it to `user_t` and `staff_t` for what is in
 their home directory, where such programs are installed there; here what a login
 installs is in the store, so the module extends the same boolean to the store's types.
-`setsebool -P selinuxuser_execmod off` takes it away again, from both.
+`setsebool -P selinuxuser_execmod off` takes it away again, from both. As on Fedora,
+where a login may watch `/usr` and `/etc` with inotify (an editor its configuration, a
+desktop program the time zone), it may watch the store, where those files are here.
+
+A sandbox of hers may lock user namespaces inside itself (bubblewrap's
+`--disable-userns`, as flatpak uses it): it lowers `max_user_namespaces` in its own user
+namespace, which the kernel allows only there. Fedora gives `/proc/sys/user` the type
+of what is left of `/proc/sys`, which a login may not write; here it has a type of its
+own (`nixos_sysctl_user_t`) that a login may write, and every other sysctl stays as on
+Fedora.
 
 Her own systemd user units may sandbox themselves (`PrivateTmp=`, `ProtectSystem=`,
 `InaccessiblePaths=`, as NixOS' `systembus-notify` does): her service manager, which runs
@@ -358,8 +367,9 @@ itself is unconfined, so through it she would get more than `user_t` may do. The
 fails if `nix.settings` or `nix.extraOptions` lets her in after all (`allowed-users`,
 `trusted-users`); other ways to set those (an `include`d file, `NIX_CONFIG`) are not
 checked (`notes/02-design.md` §8). Her `sudo` keeps Nix, as root
-does whatever it is mapped to, so she upgrades with `sudo nixos-rebuild switch` or `sudo
-nh os switch -R` (nh refuses root without `-R`). `nixForConfinedLogins = true` lets her
+does whatever it is mapped to, so she upgrades with `sudo nixos-rebuild switch`, `nh os
+switch` (which runs each step with sudo) or `sudo nh os switch -R` (nh refuses root
+without `-R`). `nixForConfinedLogins = true` lets her
 use the daemon and undoes much of her confinement; she needs it for a profile of her own
 (`nix-env`, `nix profile`), and so for Home Manager, which activates through that profile
 (the VM test `desktop-staff` sets it). `crontab` refuses her: vixie cron

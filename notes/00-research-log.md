@@ -3785,3 +3785,55 @@ lets a domain change a file's SELinux user only if it is in
 Decided (the maintainer's call, 2026-12-18): `user_u` stays as on Fedora, its own
 sandboxed units do not start. Test: alice's and carol's units start, bob's fails with
 exactly that refusal, nothing else is denied.
+
+## 67. A confined desktop, the second round: nh, chrony after a boot, watches, bwrap (2026-12-21)
+
+From the same staff_u desktop (GDM and niri, impermanence, `staff_t` permissive) on
+5c30577, which fixed §64 and §66 there.
+
+`nh os switch` (and `boot`) hung. nh elevates each step with sudo (sysadm_t) and, with
+systemd 261 and later, starts the switch with `systemd-run --wait --verbose
+--output=cat`; systemd-run shows the unit's output through a journalctl of its own
+(`--follow --synchronize-on-exit`, journalctl_t), which asks journald over its Varlink
+socket to flush. Fedora's journalctl_t is no log client (no `unix_dgram_socket` of its
+own, no `write` on journald's sockets, `syslogd_var_run_t`): it failed, and systemd-run
+waited for it forever, so the switch never started. Fedora would do the same with that
+systemd. Fixed with `logging_send_syslog_msg(journalctl_t)`. Test: carol runs the
+switch through sudo exactly as nh starts it (tests/lib.nix: `admin-rebuild nh`).
+
+chrony's NetworkManager dispatcher script still ran in
+`NetworkManager_dispatcher_custom_t` (chronyd's answers refused, the dispatcher busy for a
+minute after each boot), though §60's test passed. The fix there labels what a switch
+writes below a mount in `/etc`; this desktop took new generations only through `nh os
+boot` and a reboot (because of the hang above), and a boot never labelled the persisted
+`/etc/NetworkManager` (the initrd does not see it, activation writes below the mount
+point before the mount). So the script kept the label an older version had given it.
+selinux-relabel-mounts, which runs on every boot once the file systems are mounted, now
+labels the writable mounts below `/etc` too, as a switch does. Test: the impermanence
+test gives the persisted script the old label, boots, and the script runs as
+`NetworkManager_dispatcher_chronyc_t` again.
+
+Programs of the login (kitty, Claude Code, WebKit) were refused inotify watches on
+`/nix/store` (`nix_store_t`) and on store files (`bin_t`: the time zone, a settings file
+behind `/etc`). Fedora gives `login_userdomain` `watch` on `usr_t`, `etc_t`, `locale_t`:
+the same, for the store's types (`nix_store_t` and the store's default type). Test: bob
+and carol watch `/nix/store`, a program, `/etc/os-release` and `/etc/zoneinfo` (their
+store paths).
+
+bubblewrap's `--disable-userns` (flatnix) writes `/proc/sys/user/max_user_namespaces` in
+the sandbox's own user namespace; Fedora labels `/proc/sys/user` `sysctl_t`, the type of
+what is left of `/proc/sys` (`abi/`, `debug/`, `sunrpc/`, ...), which a login may not
+write, so the sandbox fails under enforcing. Allowing all of `sysctl_t` would have left
+those to the kernel's checks alone. Decided (the maintainer, 2026-12-21): only
+`/proc/sys/user`, as a type of its own (`nixos_sysctl_user_t`, a CIL module because of
+the `genfscon`), in `sysctl_type`, readable and searchable by every domain as
+`sysctl_t` is, writable by `login_userdomain`. Its files are per-namespace limits the
+kernel lets a process set only in a namespace it owns. Test: the labels of
+`/proc/sys/user` and `/proc/sys/debug`, no `sysctl_t` write for user_t or staff_t, and
+bob and carol start a `bwrap --disable-userns` whose limit is 1 and which cannot make
+another namespace.
+
+Left as it is: GDM's `gnome-session-init-worker` (`xdm_t`) asks systemd for the status
+of `/etc/systemd/user/graphical-session.target` (`systemd_unit_file_t`). Fedora gives
+`/usr/lib/systemd/user` the same type and `xdm_t` no `status` on it either, so it is
+Fedora's own; nothing visible came of it.

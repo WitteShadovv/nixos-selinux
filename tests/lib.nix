@@ -683,6 +683,9 @@ rec {
           systemPackages = [
             # an AMQP client for the round trip through rabbitmq
             pkgs.amqpcat
+            # a login's sandbox that locks user namespaces (--disable-userns:
+            # flatpak, flatnix)
+            pkgs.bubblewrap
             # What `sudo nixos-rebuild switch` does as root (nixos-rebuild-ng):
             # build (here a derivation of its own, new each time), set the
             # system profile, and run the switch in a unit of its own. Run by
@@ -713,10 +716,15 @@ rec {
                   nix-build --no-out-link --argstr nonce "$(date +%s%N)" ${build}
                   system=$(readlink -f /run/current-system)
                   nix-env -p /nix/var/nix/profiles/system --set "$system"
-                  # as nixos-rebuild starts it (tests/lab.py: REBUILD)
+                  # as nixos-rebuild starts it (tests/lab.py: REBUILD); with `nh`,
+                  # as nh does with systemd 261 and later: systemd-run then shows
+                  # the unit's output through a journalctl of its own (--follow
+                  # --synchronize-on-exit), which it waits for
+                  output=()
+                  if [ "''${1:-}" = nh ]; then output=(--verbose --output=cat); fi
                   systemd-run -E LOCALE_ARCHIVE -E NIXOS_INSTALL_BOOTLOADER -E NIXOS_NO_CHECK \
                     --collect --no-ask-password --quiet --service-type=exec \
-                    --unit=nixos-rebuild-switch-to-configuration --wait \
+                    --unit=nixos-rebuild-switch-to-configuration --wait "''${output[@]}" \
                     "$system/bin/switch-to-configuration" test
                   echo "admin rebuild: ok"
                 '';
