@@ -843,7 +843,9 @@ copy goes). There is no lock between the labeller and the optimiser: `nix-optimi
 is followed by a relabel of the running system, but `auto-optimise-store` links during
 builds, where nothing can be locked, so a race there lasts until labels are next applied
 (boot, switch, `selinux-relabel-store`). The fix at the right place is in Nix
-(`upstream-proposals/`).
+(`upstream-proposals/`). The canonical links are a stopgap until then, not part of the
+design: they are removed once a Nix that keeps differently labelled files apart is
+released.
 
 **What user-built store content can do.** With one tier it is born `bin_t`, like software
 an administrator installed. A confined daemon made to execute a path of the attacker's
