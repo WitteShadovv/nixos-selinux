@@ -4,6 +4,8 @@ VM (start-lab.sh), before a CI run: a subtest's own failure in seconds, not
 after a whole test.
 
 usage: try-subtest [--pre FILE] PATTERN...
+  (core_setup() first: the ssh keys and the password the core part's
+  subtests rely on)
   PATTERN  a part of the subtest's name (each subtest whose name contains one)
   --pre    Python run first, for the names a subtest takes from the function
            it is in (such as `rebuild` in checks_core)
@@ -56,7 +58,7 @@ def main(argv):
     lab = os.environ.get("LAB") or os.path.join(os.environ.get("TMPDIR", "/tmp"), "selinux-lab")
     if not os.path.exists(f"{lab}/ready"):
         sys.exit(f"try-subtest: lab not ready ({lab}/ready missing)")
-    code = pre + "\n".join(block for _, block in found)
+    code = "core_setup()\n" + pre + "\n".join(block for _, block in found)
     for name, _ in found:
         print(f"try-subtest: {name}", file=sys.stderr)
     cid = str(time.time_ns())
