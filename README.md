@@ -65,7 +65,9 @@ Much of the code, the tests and the notes were written with an AI coding assista
 claim; the raw output of most is in the repository. CI runs about 30 VM test jobs on
 every change.
 
-Checked by hand by the author: **TODO (author): list the parts you reviewed line by line.**
+What has been checked is the behaviour: the author runs it on their own desktop
+and turns every problem found there into a VM test. No part has had an independent
+line-by-line review yet.
 
 This project changes how the machine boots, labels its files and logs users in. A
 focused review of these parts is the most useful help:
