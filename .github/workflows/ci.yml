@@ -68,12 +68,39 @@ jobs:
           NIXPKGS=""
           [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
+          set -o pipefail
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
             ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy" \
             ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.domain-templates" \
             ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions" \
             ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
-            ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers"
+            ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers" 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: What failed
+        # the tail of a job's log is the Cachix daemon's (thousands of lines at
+        # its end): the failures, short, here, in the step summary and for the
+        # failures jobs below
+        if: failure()
+        run: |
+          {
+            echo "## $GITHUB_JOB $NIXPKGS_BRANCH ${TEST:-}"
+            echo '```'
+            grep -aA60 'failed subtests:' "$RUNNER_TEMP/build.log" | cut -c1-3000 | head -n 300 || true
+            echo '--- errors, assertions and denials'
+            grep -aE '!!! Test|AssertionError|avc: +denied|(^|> )error:|[Tt]imed out' "$RUNNER_TEMP/build.log" \
+              | cut -c1-3000 | awk '!seen[$0]++' | head -n 200 || true
+            echo '--- the last subtests'
+            grep -a 'subtest: ' "$RUNNER_TEMP/build.log" | tail -n 5 || true
+            echo '--- the end of the build'
+            tail -n 80 "$RUNNER_TEMP/build.log" | cut -c1-3000
+            echo '```'
+          } > "$RUNNER_TEMP/failure.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/failure.md"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: failure()
+        with:
+          name: failure-${{ github.job }}-${{ matrix.nixpkgs }}
+          path: ${{ runner.temp }}/failure.md
+          retention-days: 7
 
   build-aarch64:
     strategy:
@@ -126,7 +153,34 @@ jobs:
           NIXPKGS=""
           [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
-          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST"
+          set -o pipefail
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST" 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: What failed
+        # the tail of a job's log is the Cachix daemon's (thousands of lines at
+        # its end): the failures, short, here, in the step summary and for the
+        # failures jobs below
+        if: failure()
+        run: |
+          {
+            echo "## $GITHUB_JOB $NIXPKGS_BRANCH ${TEST:-}"
+            echo '```'
+            grep -aA60 'failed subtests:' "$RUNNER_TEMP/build.log" | cut -c1-3000 | head -n 300 || true
+            echo '--- errors, assertions and denials'
+            grep -aE '!!! Test|AssertionError|avc: +denied|(^|> )error:|[Tt]imed out' "$RUNNER_TEMP/build.log" \
+              | cut -c1-3000 | awk '!seen[$0]++' | head -n 200 || true
+            echo '--- the last subtests'
+            grep -a 'subtest: ' "$RUNNER_TEMP/build.log" | tail -n 5 || true
+            echo '--- the end of the build'
+            tail -n 80 "$RUNNER_TEMP/build.log" | cut -c1-3000
+            echo '```'
+          } > "$RUNNER_TEMP/failure.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/failure.md"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: failure()
+        with:
+          name: failure-${{ github.job }}-${{ matrix.nixpkgs }}-${{ matrix.test }}
+          path: ${{ runner.temp }}/failure.md
+          retention-days: 7
 
   vm-tests-x86_64:
     needs: build-x86_64
@@ -181,7 +235,57 @@ jobs:
           NIXPKGS=""
           [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
-          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST"
+          set -o pipefail
+          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST" 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: What failed
+        # the tail of a job's log is the Cachix daemon's (thousands of lines at
+        # its end): the failures, short, here, in the step summary and for the
+        # failures jobs below
+        if: failure()
+        run: |
+          {
+            echo "## $GITHUB_JOB $NIXPKGS_BRANCH ${TEST:-}"
+            echo '```'
+            grep -aA60 'failed subtests:' "$RUNNER_TEMP/build.log" | cut -c1-3000 | head -n 300 || true
+            echo '--- errors, assertions and denials'
+            grep -aE '!!! Test|AssertionError|avc: +denied|(^|> )error:|[Tt]imed out' "$RUNNER_TEMP/build.log" \
+              | cut -c1-3000 | awk '!seen[$0]++' | head -n 200 || true
+            echo '--- the last subtests'
+            grep -a 'subtest: ' "$RUNNER_TEMP/build.log" | tail -n 5 || true
+            echo '--- the end of the build'
+            tail -n 80 "$RUNNER_TEMP/build.log" | cut -c1-3000
+            echo '```'
+          } > "$RUNNER_TEMP/failure.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/failure.md"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: failure()
+        with:
+          name: failure-${{ github.job }}-${{ matrix.nixpkgs }}-${{ matrix.test }}
+          path: ${{ runner.temp }}/failure.md
+          retention-days: 7
+
+  # The failures of the jobs above in one short log (`ci log`, the run's
+  # summary page): in each job's own log they are thousands of lines before
+  # its end. aarch64 apart: it takes hours longer.
+  failures:
+    if: failure()
+    needs: [lint, build-x86_64, build-aarch64, vm-tests-x86_64]
+    runs-on: ubuntu-24.04
+    steps: &failure-steps
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: failure-*
+          path: failures
+      - name: What failed, job by job
+        run: |
+          shopt -s nullglob
+          for f in failures/*/failure.md; do cat "$f"; echo; done
+
+  failures-aarch64:
+    if: failure()
+    needs: [vm-tests-aarch64]
+    runs-on: ubuntu-24.04
+    steps: *failure-steps
 
   # The one check that branch rules require: green only if every job above
   # succeeded (a skipped or cancelled job counts as a failure), so the rules
