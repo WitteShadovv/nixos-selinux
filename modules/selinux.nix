@@ -354,6 +354,35 @@ let
       ')
       allow staff_t init_var_run_t:dir mounton;
       allow staff_t tmp_t:dir { relabelto rmdir };
+
+      ########################################
+      # Watching what does not change. Fedora lets a login watch /usr and
+      # /etc (login_userdomain: usr_t, etc_t, locale_t), which an editor or a
+      # desktop program does with its configuration and the time zone; on
+      # NixOS those files are in the store (/etc's are links into it).
+      gen_require(`
+      	attribute login_userdomain;
+      ')
+      allow login_userdomain { ${
+        lib.concatStringsSep " " (
+          lib.unique [
+            "nix_store_t"
+            storeType
+          ]
+        )
+      } }:{ dir file lnk_file } watch;
+
+      ########################################
+      # journalctl may log, as a log client: systemd-run --wait --output=cat
+      # (systemd 261 and later; nh runs switch-to-configuration that way)
+      # starts journalctl --follow --synchronize-on-exit, which asks journald
+      # over its Varlink socket to flush. Refused (Fedora: journalctl_t is no
+      # syslog_client_type), it fails, and systemd-run waits for it forever:
+      # an administrator's `nh os switch` never starts the switch.
+      gen_require(`
+      	type journalctl_t;
+      ')
+      logging_send_syslog_msg(journalctl_t)
     ''
     + ''
 
@@ -619,6 +648,24 @@ let
     }
   '';
 
+  # /proc/sys/user: the limits of the user namespaces (max_user_namespaces,
+  # ...), each a namespace's own, set by a process only in a namespace it
+  # owns. bubblewrap's --disable-userns lowers max_user_namespaces to 1 in
+  # the sandbox's namespace (flatpak, flatnix). Fedora gives them sysctl_t,
+  # the type of what is left of /proc/sys (abi/, debug/, ...), which a login
+  # may not write: a type of their own, writable by logins; every domain
+  # reads and searches it as it does sysctl_t, and sysctl_type's rules hold.
+  # A CIL module: genfscon.
+  sysctlUser = pkgs.writeTextDir "nixos_sysctl_user.cil" ''
+    (type nixos_sysctl_user_t)
+    (roletype object_r nixos_sysctl_user_t)
+    (typeattributeset sysctl_type (nixos_sysctl_user_t))
+    (genfscon proc "/sys/user" (system_u object_r nixos_sysctl_user_t ((s0) (s0))))
+    (allow domain nixos_sysctl_user_t (dir (getattr open search)))
+    (allow domain nixos_sysctl_user_t (file (getattr open read ioctl lock)))
+    (allow login_userdomain nixos_sysctl_user_t (file (write)))
+  '';
+
   policy = pkgs.callPackage ../pkgs/selinux-policy {
     src =
       if isFedora then
@@ -635,7 +682,9 @@ let
       fc = nixosFc;
     };
     extraLinkModules =
-      cfg.policy.extraModules ++ lib.optional nixDomain "${nixBuilds}/nixos_builds.cil";
+      cfg.policy.extraModules
+      ++ lib.optional nixDomain "${nixBuilds}/nixos_builds.cil"
+      ++ lib.optional isFedora "${sysctlUser}/nixos_sysctl_user.cil";
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
     # (two modules may declare the same entry)
@@ -2972,7 +3021,21 @@ in
             };
             restartIfChanged = false;
             # (the policy is built from the units: not this generation's path)
-            script = "/run/current-system/selinux/relabel --late --sysroot / < /proc/self/mountinfo";
+            # And what activation copied below a mount in /etc (etcMounts), as a
+            # switch does: after `nixos-rebuild boot`, or a switch of a
+            # generation without this, a file there kept its directory's type
+            # for good (chrony's NetworkManager dispatcher script ran as
+            # NetworkManager_dispatcher_custom_t, and chronyd may not answer it).
+            script = ''
+              /run/current-system/selinux/relabel --late --sysroot / < /proc/self/mountinfo
+              mapfile -t mounts < <(
+                ${etcMounts}
+              )
+              if [ ''${#mounts[@]} -gt 0 ]; then
+                ${setfiles} -F -q ${fileContexts} "''${mounts[@]}" \
+                  || echo "SELinux: labelling the mounts below /etc failed" >&2
+              fi
+            '';
           };
         }
         {

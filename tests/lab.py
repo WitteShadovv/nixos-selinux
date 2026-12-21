@@ -1495,6 +1495,85 @@ def checks_core():
         unexpected = denials(**KNOWN, since=since)
         assert not unexpected, explain(unexpected)
 
+    with subtest("a confined administrator's switch the way nh starts it"):
+        # `nh os switch` without -R elevates each step with sudo, and starts
+        # the switch with systemd-run --wait --verbose --output=cat (systemd
+        # 261 and later), which follows the unit's output with a journalctl of
+        # its own (journalctl_t from sysadm_t). That journalctl was refused
+        # journald's socket, and systemd-run waited forever: on a staff_u
+        # desktop the switch never started.
+        uid = machine.succeed("id -u alice").strip()
+        machine.wait_until_fails(f"systemctl is-active --quiet user@{uid}", timeout=120)
+        since = audit_offset()
+        status, out = machine.execute(
+            f"{SSH} carol@localhost \"echo carol | sudo -S -p '' timeout 600 {rebuild} nh 2>&1\""
+        )
+        print(out)
+        unexpected = denials(**KNOWN, since=since)
+        assert status == 0 and "admin rebuild: ok" in out, (status, out, explain(unexpected))
+        assert not unexpected, explain(unexpected)
+
+    with subtest("a login's program may watch what is in the store (inotify)"):
+        # Fedora lets a login watch /usr and /etc (an editor its configuration,
+        # a desktop program the time zone); here those are in the store
+        probe = (
+            "import ctypes, os, sys\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "fd = libc.inotify_init1(0)\n"
+            "for path in sys.argv[1:]:\n"
+            "    r = libc.inotify_add_watch(fd, path.encode(), 2)\n"  # IN_MODIFY
+            "    print(path, 'ok' if r >= 0 else f'refused {ctypes.get_errno()}')\n"
+        )
+        paths = [
+            "/nix/store",
+            machine.succeed("readlink -f /run/current-system/sw/bin/true").strip(),
+            machine.succeed("readlink -f /etc/os-release").strip(),
+            machine.succeed("readlink -f /etc/zoneinfo").strip(),
+        ]
+        print({p: label(p) for p in paths})
+        python = vm_python()
+        since = audit_offset()
+        seen = {}
+        for user in ("bob", "carol"):
+            user_file(user, f"/home/{user}/watch.py", probe)
+            seen[user] = machine.succeed(
+                f"{SSH} {user}@localhost '{python}/bin/python3 -I ~/watch.py {' '.join(paths)}'"
+            )
+        print(seen)
+        unexpected = denials(**KNOWN, since=since)
+        for user, out in seen.items():
+            assert out.count(" ok\n") == len(paths), (user, out, explain(unexpected))
+        assert not unexpected, explain(unexpected)
+
+    with subtest("a login's sandbox may lock user namespaces in it (/proc/sys/user)"):
+        # bubblewrap's --disable-userns lowers max_user_namespaces in the
+        # sandbox's own user namespace. /proc/sys/user has a type of its own,
+        # which a login may write; the rest of what Fedora labels sysctl_t
+        # (abi/, debug/, ...) stays as it is: not for a login to write.
+        assert label("/proc/sys/user/max_user_namespaces") == (
+            "system_u:object_r:nixos_sysctl_user_t:s0"
+        ), label("/proc/sys/user/max_user_namespaces")
+        assert label("/proc/sys/debug") == "system_u:object_r:sysctl_t:s0", label("/proc/sys/debug")
+        for domain in ("user_t", "staff_t"):
+            rules = machine.succeed(f"sesearch -A -s {domain} -t sysctl_t -c file -p write")
+            assert rules.strip() == "", rules
+        bwrap = (
+            "bwrap --unshare-user --disable-userns --ro-bind / / --proc /proc --dev /dev"
+            " sh -c 'cat /proc/sys/user/max_user_namespaces; unshare --user true"
+            " && echo nested || echo no nested'"
+        )
+        since = audit_offset()
+        seen = {}
+        for user in ("bob", "carol"):
+            seen[user] = machine.execute(f'{SSH} {user}@localhost "{bwrap} 2>&1"')
+        print(seen)
+        unexpected = denials(**KNOWN, since=since)
+        for user, (status, out) in seen.items():
+            # the sandbox starts, its limit is 1, and nothing in it makes another
+            assert status == 0 and out.split("\n")[0] == "1", (user, out, explain(unexpected))
+            assert "no nested" in out, (user, out)
+        assert not unexpected, explain(unexpected)
+
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let
         # user_t message (sesearch -A -s user_t -t systemd_importd_t -c dbus)
@@ -2722,6 +2801,16 @@ def impermanence_checks():
         machine.succeed(f"{REBUILD} /run/current-system/bin/switch-to-configuration test")
         chrony_hook_runs()
 
+    with subtest("a persisted dispatcher script with an older version's label"):
+        # what a switch without the fix above left there: the desktop where
+        # this was found then took new generations only through `nh os boot`
+        # and a reboot, so no switch ever labelled it again
+        hook = machine.succeed(
+            "grep -l chronyc /etc/NetworkManager/dispatcher.d/03userscript*"
+        ).strip()
+        machine.succeed(f"chcon -t NetworkManager_dispatcher_script_t {hook}")
+        assert ":NetworkManager_dispatcher_script_t:" in label(hook), label(hook)
+
     with subtest("the next boot has nothing to relabel"):
         machine.shutdown()
         boot()
@@ -2736,7 +2825,9 @@ def impermanence_checks():
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
 
-    with subtest("the label of what a switch wrote below a mount in /etc survives a boot"):
+    with subtest("a boot labels what was written below a mount in /etc"):
+        # the label the switch gave it, and the one an older version gave it
+        # (selinux-relabel-mounts)
         chrony_hook_runs()
 
     with subtest("the bound home keeps its label across a boot (tmpfiles' z ran again)"):
