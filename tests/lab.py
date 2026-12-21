@@ -1557,10 +1557,12 @@ def checks_core():
         for domain in ("user_t", "staff_t"):
             rules = machine.succeed(f"sesearch -A -s {domain} -t sysctl_t -c file -p write")
             assert rules.strip() == "", rules
+        # (bwrap sets the limit in a namespace between the caller's and the
+        # sandbox's: the sandbox reads its own, unchanged, and may not make
+        # another)
         bwrap = (
             "bwrap --unshare-user --disable-userns --ro-bind / / --proc /proc --dev /dev"
-            " sh -c 'cat /proc/sys/user/max_user_namespaces; unshare --user true"
-            " && echo nested || echo no nested'"
+            " sh -c 'unshare --user true && echo nested || echo no nested'"
         )
         since = audit_offset()
         seen = {}
@@ -1569,9 +1571,9 @@ def checks_core():
         print(seen)
         unexpected = denials(**KNOWN, since=since)
         for user, (status, out) in seen.items():
-            # the sandbox starts, its limit is 1, and nothing in it makes another
-            assert status == 0 and out.split("\n")[0] == "1", (user, out, explain(unexpected))
-            assert "no nested" in out, (user, out)
+            # the sandbox starts, and nothing in it makes another namespace
+            assert status == 0 and "no nested" in out, (user, out, explain(unexpected))
+            assert "No space left on device" in out, (user, out)
         assert not unexpected, explain(unexpected)
 
     with subtest("the D-Bus bus asks the policy who may message whom"):

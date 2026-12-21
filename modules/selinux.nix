@@ -378,11 +378,14 @@ let
       # starts journalctl --follow --synchronize-on-exit, which asks journald
       # over its Varlink socket to flush. Refused (Fedora: journalctl_t is no
       # syslog_client_type), it fails, and systemd-run waits for it forever:
-      # an administrator's `nh os switch` never starts the switch.
+      # an administrator's `nh os switch` never starts the switch. It then
+      # tells systemd-run that it is ready (sd_notify, to a socket of the
+      # login that ran systemd-run: the domains journalctl_t is entered from).
       gen_require(`
-      	type journalctl_t;
+      	type journalctl_t, user_t, staff_t, sysadm_t;
       ')
       logging_send_syslog_msg(journalctl_t)
+      allow journalctl_t { user_t staff_t sysadm_t }:unix_dgram_socket sendto;
     ''
     + ''
 
