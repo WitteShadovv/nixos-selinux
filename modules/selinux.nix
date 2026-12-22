@@ -2269,7 +2269,10 @@ in
         script = ''
           mkdir -p /var/lib/selinux
           f=/var/lib/selinux/boots
-          { [ -e $f ] && tail -n 99 $f; tr -d - < /proc/sys/kernel/random/boot_id; } > $f.new
+          id=$(tr -d - < /proc/sys/kernel/random/boot_id)
+          # (a switch runs this again)
+          if [ -e $f ] && [ "$(tail -n 1 $f)" = "$id" ]; then exit 0; fi
+          { [ -e $f ] && tail -n 99 $f; echo "$id"; } > $f.new
           mv $f.new $f
         '';
       };
@@ -3595,7 +3598,7 @@ in
                     # not this system's to change; this system gets its own on its
                     # boot (the initrd labels the store and /etc, and a new installation's
                     # first boot relabels all file systems).
-                    echo "SELinux: not the running system (nixos-enter or a chroot); its policy, booleans and mode are left alone, this system is labelled when it boots" >&2
+                    echo "SELinux: not the running system (nixos-enter or a chroot); its policy, booleans and mode are left alone, this system is labelled when it boots (through its initrd: not by systemctl soft-reboot)" >&2
                   elif [ -e /sys/fs/selinux/enforce ]; then
                     # Live switch. Load the new policy first so that its types are known,
                     # then fix up what activation wrote and label the new closure. The

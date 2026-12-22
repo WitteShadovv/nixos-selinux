@@ -525,7 +525,13 @@ ln "$S"/bbb-user/bin/lib2 "$(entry "$S"/bbb-user/bin/lib2)"
 SVC=system_u:object_r:httpd_exec_t:s0
 printf '%s\t%s\n' "$SVC" "$S"/aaa-sys/bin/svc > manifest
 echo "$S"/aaa-sys > trusted
+# a run that was killed between its two steps; and the store's directories keep
+# their time, which Nix sets to 1
+: > "$S"/.tmp-selinux-link-1
+touch -d @1 "$S"/aaa-sys/bin
 two --register-links > /dev/null
+[ ! -e "$S"/.tmp-selinux-link-1 ] || { echo "FAIL: a killed run's file stays"; exit 1; }
+[ "$(stat -c %Y "$S"/aaa-sys/bin)" = 1 ] || { echo "FAIL: a directory's time changed"; exit 1; }
 want "$S"/.links nix_store_t
 for f in svc lib lib2; do one "$S"/aaa-sys/bin/$f "$(entry "$S"/aaa-sys/bin/$f)"; done
 one "$S"/aaa-sys/bin/lib2 "$S"/bbb-user/bin/lib2

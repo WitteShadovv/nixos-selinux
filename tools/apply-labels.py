@@ -187,6 +187,7 @@ def write_state(path, text):
         setcon(path, ctx)
 
 
+TMP_LINK = ".tmp-selinux-link-"
 INODE = re.compile(r"[0-9]+")
 
 
@@ -463,6 +464,10 @@ def main():
     if register:
         try:
             os.makedirs(links, exist_ok=True)
+            # left by a run that was killed (only one runs at a time: flock)
+            for name in os.listdir(args.store):
+                if name.startswith(TMP_LINK):
+                    os.unlink(os.path.join(args.store, name))
         except OSError as e:
             failed(links, e)
             register = False
@@ -488,10 +493,15 @@ def main():
                     # a corrupt entry; Nix deals with those itself
                     print(f"warning: {entry} does not look like {p}; left alone", file=sys.stderr)
                     return None
-                # Do what the optimiser would do sooner or later.
-                tmp = os.path.join(os.path.dirname(p), f".tmp-selinux-link-{os.getpid()}")
+                # Do what the optimiser would do sooner or later, and as it
+                # does: the temporary link outside the package, the
+                # directory's time (1) kept.
+                parent = os.path.dirname(p)
+                dst = os.stat(parent)
+                tmp = os.path.join(args.store, f"{TMP_LINK}{os.getpid()}")
                 os.link(entry, tmp, follow_symlinks=False)
                 os.replace(tmp, p)
+                os.utime(parent, ns=(dst.st_atime_ns, dst.st_mtime_ns))
                 stats["links_adopted"] += 1
                 return est.st_ino
         except OSError as e:
