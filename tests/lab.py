@@ -3547,7 +3547,7 @@ def etc_overlay_switch(mutable, system, then=None):
     """Switch to another generation the way nixos-rebuild does, and back:
     each time /etc shows that generation's image and nothing else changes
     (etc_overlay_state). then: what else to look at in the other one."""
-    start = audit_offset()
+    window = Window()
     before, _ = etc_lower()
     machine.succeed(f"{REBUILD} {system}/bin/switch-to-configuration test")
     point, _ = etc_lower()
@@ -3557,8 +3557,12 @@ def etc_overlay_switch(mutable, system, then=None):
         then()
     machine.succeed("/run/booted-system/bin/switch-to-configuration test")
     etc_overlay_state(mutable)
-    unexpected = denials(**KNOWN, since=start)
-    assert not unexpected, explain(unexpected)
+    # userborn puts new files in place, which are labelled right after it: who
+    # reads one in between is refused (seen without KVM; etc_overlay_state has
+    # looked at the labels)
+    for name in ("passwd", "group"):
+        window.may(expect("nscd_t", "var_lib_t", "file", "read", comm="nsncd", name=name))
+    window.clean()
 
 
 def etc_overlay_checks():
