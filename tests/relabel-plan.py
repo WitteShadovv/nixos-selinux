@@ -842,6 +842,12 @@ with tempfile.TemporaryDirectory() as top:
         walk = (f"{top}/{target}", [], [], f"{top}/src/{src}")
         assert relabel.prepare(walk, problems) == walk
     assert os.path.isdir(f"{top}/new/a/d") and os.path.isfile(f"{top}/new/b/f")
+    # ... nor is one used that is there, but through such a link (systemd mounts
+    # nothing there, and setfiles would fail, and the pass with it)
+    os.makedirs(f"{top}/etc/there")
+    walk, problems = (f"{top}/home/there", [], [], f"{top}/src/d"), []
+    assert relabel.prepare(walk, problems) is None and len(problems) == 1, problems
+    os.rmdir(f"{top}/etc/there")
     # nor is one walked whose source a user has made a link, itself or a
     # directory above it (the test's links are, unless it runs as root)
     os.symlink(f"{top}/etc", f"{top}/src/link")

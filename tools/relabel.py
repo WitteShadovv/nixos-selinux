@@ -790,7 +790,8 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         # -A: no table of every file labelled (only good for warnings about
         # hard links with conflicting labels), which takes memory by the file.
         # Without -F (force): customizable types stay, like fixfiles -C.
-        c = [args.setfiles, *(["-F"] if force else []), "-q", "-A", "-T", str(threads)]
+        # -C: status 1 when all went through but for single files, 255 when not
+        c = [args.setfiles, *(["-F"] if force else []), "-q", "-A", "-C", "-T", str(threads)]
         for e in excludes:
             c += ["-e", e]
         return c + [fc, literal(path)]
@@ -807,7 +808,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
             if bind:
                 # without its mount, the walk would label something else
                 say(f"  cannot bind {bind[0]} to {bind[1]}: {e}", file=sys.stderr)
-                return 1, [f"cannot bind {bind[0]} to {bind[1]}"]
+                return 255, [f"cannot bind {bind[0]} to {bind[1]}"]
             # the exclusions alone, then
             say(f"  cannot detach {' '.join(detach)}: {e}", file=sys.stderr)
             code, text = said(cmd(excludes))
@@ -815,7 +816,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         # setfiles did not start (missing, or an argument list too long): a
         # walk that failed, not a pass that dies
         say(f"  cannot run setfiles on {path}: {e}", file=sys.stderr)
-        return 1, [f"cannot run setfiles on {path}: {e}"]
+        return 255, [f"cannot run setfiles on {path}: {e}"]
     lines = messages(text)
     # (not all: it may be every file there is, on a slow console; the files are
     # listed in relabel-failures)
@@ -1078,8 +1079,11 @@ def prepare(walk, problems=None):
                 problems.append(problem)
             return None
         # what the mount goes on (on a tmpfs root, often not there yet)
-        if not os.path.lexists(path) and not make(path, os.path.isdir(source)):
-            problem = f"{path}: not relabelled, its mount point cannot be made"
+        there = os.path.lexists(path) or make(path, os.path.isdir(source))
+        if not there or os.path.realpath(path) != path:
+            # (behind a link, systemd does not mount it either)
+            why = "is behind a symbolic link" if there else "cannot be made"
+            problem = f"{path}: not relabelled, its mount point {why}"
             say(f"SELinux: {problem}", file=sys.stderr)
             if problems is not None:
                 problems.append(problem)
@@ -1189,10 +1193,15 @@ def execute(args, runs, cpus, full=True, problems=()):
     ):
         a, b = spent.get(path, (t, t1))
         spent[path] = (min(a, t), max(b, t1))
-        # (below zero: killed, by the kernel when memory runs out)
-        if code < 0 or (code != 0 and not (lines and all(PER_FILE.match(x) for x in lines))):
+        # Its status says so, not its messages: a user chooses the names in them, and
+        # can have one end and another begin there. (1: but for single files; below
+        # zero: killed, by the kernel when memory runs out. A directory that is gone
+        # needs no label: then that is all it says.)
+        only = named(lines[0]) if len(lines) == 1 else None
+        if code not in (0, 1) and not (only and only[0] == "open" and only[2] == ENOENT):
             went_through = False
-        if code != 0 and not writable(source or path):
+        # (which libselinux 3.11 does not count as an error)
+        if not writable(source or path):
             went_through = False
             failed.append(f"{path}: its file system is read-only or fails (see journalctl -k)")
         bind = (source, path) if source else None
@@ -1210,15 +1219,16 @@ def execute(args, runs, cpus, full=True, problems=()):
             kind, p, why = m
             if kind in ("open", "entry") and why == ENOENT:
                 continue  # gone: nothing to label
-            if kind == "open" or (kind == "read" and p.rstrip("/") == d.rstrip("/")):
-                # the directory the run was to walk: it did not happen (a
-                # symbolic link on the way, which setfiles does not follow)
+            if kind == "read" and p.rstrip("/") == d.rstrip("/") and not listed(seen(d)):
+                # the directory the run was to walk: it did not happen
                 went_through = False
             if kind == "set" and why == os.strerror(1) and immutable(args, seen(p), seen(d)):
                 if lifted(args, seen(p), p, excludes, detach, bind, force):
                     say(f"  {p}: immutable, labelled with the flag lifted")
                     continue
-            if why in ("No space left on device", "Disk quota exceeded"):
+            # (or no space left for one file's attributes: ext4 has 4 KB, and its owner
+            # can fill them)
+            if why in ("No space left on device", "Disk quota exceeded") and full_up(seen(d)):
                 went_through = False
                 full_disk = True
             # one line per file in the list
@@ -1240,6 +1250,24 @@ def execute(args, runs, cpus, full=True, problems=()):
     elif full and os.path.exists(failures_file):
         keep(os.unlink, failures_file)
     return went_through
+
+
+def listed(path):
+    """Whether the directory path can be read"""
+    try:
+        os.listdir(path)
+        return True
+    except OSError:
+        return False
+
+
+def full_up(path):
+    """Whether the file system of path has no space left"""
+    try:
+        st = os.statvfs(path)
+        return st.f_bavail * st.f_frsize < 1 << 20
+    except OSError:
+        return False
 
 
 def immutable(args, real, top):

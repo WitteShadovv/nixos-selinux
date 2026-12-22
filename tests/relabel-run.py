@@ -62,6 +62,14 @@ os.utime = utime
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
+# relabel.py on a full disk
+FULL = """
+import os, runpy, sys, types
+del sys.argv[0]
+os.statvfs = lambda p: types.SimpleNamespace(f_bavail=2, f_frsize=4096, f_fsid=1)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 # relabel.py with the descriptors that a unit gets
 FEW_FILES = """
 import resource, runpy, sys
@@ -109,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write(
             "#!/bin/sh\n"
             'case "$FAKE" in\n'
-            "  fail) echo 'Error obtaining file context handle' >&2; exit 1 ;;\n"
+            "  fail) echo 'Error obtaining file context handle' >&2; exit 255 ;;\n"
             # only ever the relabel itself (never what runs the test)
             '  kill) : > "$STARTED"; exec sleep 5 >&- ;;\n'
             # immutable files refuse their label in the walk of the whole tree
@@ -124,11 +132,13 @@ with tempfile.TemporaryDirectory() as tmp:
             # file
             "  oom) echo 'Could not stat /x: No such file or directory' >&2; kill -9 $$ ;;\n"
             "  enospc) echo 'Could not set context for /x:  No space left on device' >&2\n"
-            "    exit 255 ;;\n"
+            "    exit 1 ;;\n"
             # the file system turned read-only under the walk (errors=remount-ro)
             "  erofs) i=0; while [ $i -lt 300 ]; do i=$((i+1))\n"
             '    echo "Could not set context for /x$i:  Read-only file system" >&2; done\n'
-            "    exit 255 ;;\n"
+            "    exit 1 ;;\n"
+            # the same with libselinux 3.11: no error, a line on stdout
+            "  rofs) echo 'Read only filesystem, relabel not possible: /x' ;;\n"
             # names made to look like the end of a message, a directory it
             # cannot read, and a file reached through a symbolic link
             '  names) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -143,8 +153,13 @@ with tempfile.TemporaryDirectory() as tmp:
             "  user) for last; do :; done\n"
             "    printf 'Could not open %s/mnt: Permission denied.\\n' \"$last\" >&2\n"
             "    printf 'Could not open %s/gone: No such file or directory.\\n' \"$last\" >&2\n"
-            '    [ "$(ulimit -S -n)" = "$(ulimit -H -n)" ] || echo "too few descriptors" >&2\n'
-            "    exit 255 ;;\n"
+            '    [ "$(ulimit -S -n)" = "$(ulimit -H -n)" ] || exit 255\n'
+            # and a path that is too long, whose names look like messages
+            "    printf 'Path name too long under %s/a\\nb\\nopen(%s) failed: Not a directory\\n'"
+            ' "$last" "$last" >&2\n'
+            "    printf 'Could not read %s: Permission denied\\nc/d, skipping.\\n' \"$last\" >&2\n"
+            # (its status says that this was about single files, if asked to)
+            '    case " $* " in *" -C "*) exit 1 ;; esac; exit 255 ;;\n'
             # the directory to walk cannot be opened (a symbolic link on the
             # way), or is gone
             '  eloop|gone) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -304,10 +319,15 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # a full disk: files without labels, not a matter of one file
     state = os.path.join(tmp, "s8-full")
-    r = run(state, "enospc")
+    r = run(state, "enospc", wrap=("-c", FULL))
     assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
     assert "enforcing=0" in r.stderr and "disk is full" in r.stderr, r.stderr
-    print("ok   a full disk fails the pass")
+    # ... but one file without room for a label is one (user.* attributes fill it)
+    state = os.path.join(tmp, "s8-full-file")
+    r = run(state, "enospc")
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert "/x: No space left on device" in read(state, "relabel-failures")
+    print("ok   a full disk fails the pass, one full file does not")
 
     # a file system that turned read-only under the walk: the same; and the
     # console (a serial one, say) is not kept busy with a line for each file
@@ -318,6 +338,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(failures) == 301 and any("is read-only or fails" in x for x in failures), failures
     # (of 300 in each of the three runs)
     assert r.stderr.count("Could not set context") <= 60, r.stderr.count("Could not set context")
+    state = os.path.join(tmp, "s8-ro-3.11")
+    r = run(state, "rofs", wrap=("-c", READ_ONLY))
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
     # single files that are read-only (a snapshot inside a bcachefs) do not
     state = os.path.join(tmp, "s8-ro-files")
     r = run(state, "erofs")
@@ -794,7 +817,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go() == [f"-F {tree}"]
     failing = os.path.join(tmp, "setfiles-fail")
     with open(failing, "w") as f:
-        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 1\n")
+        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 255\n")
     os.chmod(failing, 0o755)
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", failing]
