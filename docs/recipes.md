@@ -76,8 +76,7 @@ paths, not these moves.
 Bind mounts need nothing: the source of every bind mount is an alias of its mount point
 already (this covers impermanence).
 
-Files that exist already keep their old label until you relabel them:
-`sudo restorecon -R /data/pg`.
+The switch also labels the files that are already there.
 
 **Check:** `matchpathcon /data/pg` shows what the policy says, and `ls -dZ /data/pg`
 shows the service's type (`postgresql_db_t`).
@@ -225,17 +224,9 @@ switch (a tmpfiles `d` line), labelled. That is meant for state directories.
 3. `sudo setenforce 0`: permissive until the next boot.
 4. `sudo selinux-why` shows what was refused. Fix the configuration and switch.
 
-If no login works at all, make one boot permissive: add `enforcing=0` to the kernel
-command line in the boot menu.
-
-- GRUB: select the entry, press `e`, add it to the `linux` line, then `Ctrl+X`.
-- systemd-boot: select the entry, press `e`, add it, then `Enter`. This needs
-  `boot.loader.systemd-boot.editor` (on by default).
-- lanzaboote (Secure Boot): the command line is signed and cannot be edited, so this
-  does not work. Keep a way in that does not need it, such as a root password on the
-  text console, before you enforce.
-
-**Check:** `getenforce` says `Permissive`.
+If no login works at all, make one boot permissive: the README's
+[Recovery](../README.md#the-machine-does-not-boot-or-nobody-can-log-in) says how, also where
+the boot menu's entries are signed (lanzaboote).
 
 ## Does it work with my setup?
 
