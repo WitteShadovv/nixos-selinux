@@ -1,0 +1,40 @@
+# The rules of Fedora's policy that break one of its neverallow rules, as
+# the neverallow check (flake.nix, checkNeverallow) prints them:
+# "module: (allow ...) breaks (neverallow ...)". The check fails when the
+# policy's set differs from this one: a rule of this module's own policy or
+# of policy.extraModules must break none, and a policy update that breaks a
+# new one, or no longer breaks one, is to be reviewed and this list updated.
+#
+# container (container-selinux): container domains may use any device
+# node, and spc_t may enter unlabeled_t files. Fedora ships it so.
+container: (allow container_device_plugin_init_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * fixed_disk_device_t (chr_file (read)))
+container: (allow container_device_plugin_init_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * fixed_disk_device_t (chr_file (write append)))
+container: (allow container_device_plugin_init_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * memory_device_t (chr_file (read)))
+container: (allow container_device_plugin_init_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * memory_device_t (chr_file (write append)))
+container: (allow container_device_plugin_init_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * scsi_generic_device_t (chr_file (read)))
+container: (allow container_device_plugin_init_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * scsi_generic_device_t (chr_file (write append)))
+container: (allow container_device_plugin_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * fixed_disk_device_t (chr_file (read)))
+container: (allow container_device_plugin_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * fixed_disk_device_t (chr_file (write append)))
+container: (allow container_device_plugin_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * memory_device_t (chr_file (read)))
+container: (allow container_device_plugin_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * memory_device_t (chr_file (write append)))
+container: (allow container_device_plugin_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * scsi_generic_device_t (chr_file (read)))
+container: (allow container_device_plugin_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * scsi_generic_device_t (chr_file (write append)))
+container: (allow container_device_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * fixed_disk_device_t (chr_file (read)))
+container: (allow container_device_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * fixed_disk_device_t (chr_file (write append)))
+container: (allow container_device_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * memory_device_t (chr_file (read)))
+container: (allow container_device_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * memory_device_t (chr_file (write append)))
+container: (allow container_device_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * scsi_generic_device_t (chr_file (read)))
+container: (allow container_device_t device_node (chr_file (ioctl read write getattr lock append open))) breaks (neverallow * scsi_generic_device_t (chr_file (write append)))
+container: (allow container_domain device_node (blk_file (ioctl read write getattr lock append map open))) breaks (neverallow * fixed_disk_device_t (blk_file (read)))
+container: (allow container_domain device_node (blk_file (ioctl read write getattr lock append map open))) breaks (neverallow * fixed_disk_device_t (blk_file (write append)))
+container: (allow container_domain device_node (blk_file (ioctl read write getattr lock append map open))) breaks (neverallow * memory_device_t (blk_file (read)))
+container: (allow container_domain device_node (blk_file (ioctl read write getattr lock append map open))) breaks (neverallow * memory_device_t (blk_file (write append)))
+container: (allow container_domain device_node (blk_file (ioctl read write getattr lock append map open))) breaks (neverallow * scsi_generic_device_t (blk_file (read)))
+container: (allow container_domain device_node (blk_file (ioctl read write getattr lock append map open))) breaks (neverallow * scsi_generic_device_t (blk_file (write append)))
+container: (allow container_domain device_node (chr_file (ioctl read write getattr lock append map open))) breaks (neverallow * fixed_disk_device_t (chr_file (read)))
+container: (allow container_domain device_node (chr_file (ioctl read write getattr lock append map open))) breaks (neverallow * fixed_disk_device_t (chr_file (write append)))
+container: (allow container_domain device_node (chr_file (ioctl read write getattr lock append map open))) breaks (neverallow * memory_device_t (chr_file (read)))
+container: (allow container_domain device_node (chr_file (ioctl read write getattr lock append map open))) breaks (neverallow * memory_device_t (chr_file (write append)))
+container: (allow container_domain device_node (chr_file (ioctl read write getattr lock append map open))) breaks (neverallow * scsi_generic_device_t (chr_file (read)))
+container: (allow container_domain device_node (chr_file (ioctl read write getattr lock append map open))) breaks (neverallow * scsi_generic_device_t (chr_file (write append)))
+container: (allow spc_t unlabeled_t (file (entrypoint))) breaks (neverallow * unlabeled_t (file (entrypoint)))
