@@ -20,8 +20,6 @@
   # (policy.packageModules)
   packageModuleSrcs ? { },
   refpolicySrc ? null,
-  # the nixos-selinux commit, which `selinux-why --report` names
-  revision ? "unknown",
 }:
 {
   config,
@@ -3421,7 +3419,6 @@ in
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
             # what `selinux-why --report` names
-            echo ${lib.escapeShellArg revision} > $out/selinux/revision
             echo ${cfg.policy.flavor} > $out/selinux/flavor
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''

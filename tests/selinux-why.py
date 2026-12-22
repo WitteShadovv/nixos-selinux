@@ -1191,17 +1191,16 @@ with tempfile.TemporaryDirectory() as root:
         with open(p, "w") as f:
             f.write(text)
 
-    put("run/current-system/selinux/revision", "abc1234\n")
     put("run/current-system/nixos-version", "26.11.20261220.1fbe61b\n")
     put("run/current-system/selinux/flavor", "fedora\n")
     put("etc/selinux/config", "SELINUX=enforcing\nSELINUXTYPE=targeted\n")
     head = why.facts(root)
     assert head == [
-        "nixos-selinux: abc1234",
+        "nixos-selinux: (the revision of the nixos-selinux input in your flake.lock)",
         "NixOS: 26.11.20261220.1fbe61b",
         "policy: fedora (SELINUXTYPE=targeted)",
     ], head
-    assert why.facts(os.path.join(root, "none"))[0] == "nixos-selinux: unknown"
+    assert why.facts(os.path.join(root, "none"))[1] == "NixOS: unknown"
 
 SECRET = "/home/bob/secret```plans"
 leak = [
