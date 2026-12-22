@@ -11,7 +11,8 @@ Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Data in another place](#data-in-another-place) · [Secrets](#secrets) ·
 [Container volumes](#container-volumes) · [Backups with rsync](#backups-with-rsync) ·
 [SSH keys in another place](#ssh-keys-in-another-place) ·
-[A program you built, run from a unit](#a-program-you-built-run-from-a-unit).
+[A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
+[A machine nobody watches](#a-machine-nobody-watches).
 Nobody can log in: the README's
 [Recovery](../README.md#the-machine-does-not-boot-or-nobody-can-log-in).
 
@@ -217,3 +218,35 @@ other store programs itself. The same program works from a unit's `script =`.
   software (see the README, "What differs from Fedora").
 
 **Check:** `systemctl status <unit>` is running.
+
+## A machine nobody watches
+
+**What you see:** nothing. New terminals of root and `wheel` say when files lack labels or
+the mode is not the configured one, but nobody opens one there.
+
+**Fix:** run `selinux-audit` every night. It exits with 1 when SELinux is off or permissive
+against the configuration, when files lack labels, and when a service runs outside its
+domain. That is a failed unit like any other:
+
+```nix
+systemd.services.selinux-audit = {
+  startAt = "daily";
+  serviceConfig.ExecStart = "/run/current-system/sw/bin/selinux-audit";
+  # onFailure = [ "tell-me.service" ];   # a unit of yours
+};
+```
+
+- `systemctl --failed` lists it, and `journalctl -u selinux-audit` has the reason. Denials
+  are listed there too, but alone they do not make it fail.
+- **Prometheus:** `services.prometheus.exporters.node.enabledCollectors = [ "systemd" ];`,
+  and an alert on `node_systemd_unit_state{state="failed"} == 1`. For the mode alone:
+  `node_selinux_enabled == 0 or node_selinux_current_mode != node_selinux_config_mode`
+  (without SELinux only the first of the three exists).
+- **Try the alarm once, in enforcing mode.** Mail that a unit sends through msmtp runs in
+  `sendmail_t`, which may not read a password below `/run`, although the same mail goes out
+  from your shell.
+
+**`system.autoUpgrade`:** watch `nixos-upgrade.service` too. It fails when an update does not
+build, or when its policy or labels could not be applied. The build also stops for a service
+that the update would leave unconfined, and then every later update stops with it, security
+fixes included. `security.selinux.checks.domains = "warn";` installs it and warns in the log.

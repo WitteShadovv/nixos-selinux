@@ -86,6 +86,8 @@ Before you start:
 
 - You need NixOS 26.11 or unstable, and a way to the boot menu (on a server: the
   provider's console).
+- A new machine can have it from its first boot: `nixos-install` and nixos-anywhere take the
+  two `--option` lines of step 2. The installer itself needs no SELinux.
 - To try it in a VM, install NixOS in one. `nixos-rebuild build-vm`, ISO and netboot
   images keep the store in an overlay, which cannot take labels well. If you use `build-vm`
   for other tests, leave SELinux out of it:
@@ -127,6 +129,9 @@ imports = [
   (builtins.getFlake "github:WitteShadovv/nixos-selinux/<commit>").nixosModules.default
 ];
 ```
+
+With npins, `${(import ./npins).nixos-selinux.revision}` in place of `<commit>` takes the
+one it keeps (niv: `.rev`). A commit written by hand gets no fixes, and nothing tells you.
 
 ### 2. Use the binary cache
 
@@ -212,8 +217,8 @@ generation is still there.
 
 **Several machines:** put `enable`, booleans, ports and aliases into the module they share,
 and only `mode = "permissive"` into each host. Remove that line where `selinux-audit` has
-nothing left to look at. For monitoring, Prometheus' node_exporter has
-`node_selinux_current_mode` and `node_selinux_config_mode`.
+nothing left to look at. To be told when one of them stops enforcing or lacks labels:
+[A machine nobody watches](docs/recipes.md#a-machine-nobody-watches).
 
 If something is denied, see [When something is denied](#when-something-is-denied), and
 please report it. It is a missing label in this module, or a known gap.
