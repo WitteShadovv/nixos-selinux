@@ -55,6 +55,8 @@ with tempfile.TemporaryDirectory() as tmp:
             # the kernel kills setfiles (out of memory) after a message about one
             # file
             "  oom) echo 'Could not stat /x: No such file or directory' >&2; kill -9 $$ ;;\n"
+            "  enospc) echo 'Could not set context for /x:  No space left on device' >&2\n"
+            "    exit 255 ;;\n"
             "esac\n"
             "exit 0\n"
         )
@@ -174,6 +176,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
     print("ok   a setfiles that is killed fails the pass")
 
+    # a full disk: files without labels, not a matter of one file
+    state = os.path.join(tmp, "s8-full")
+    r = run(state, "enospc")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert "enforcing=0" in r.stderr and "disk is full" in r.stderr, r.stderr
+    print("ok   a full disk fails the pass")
+
     # a full disk (/dev/full; a directory where a file should go): the walk
     # comes first, whatever cannot be written down
     everything = (".relabel-attempts", ".relabelling", ".relabelled", "relabel-report.json")
@@ -234,7 +243,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and "file contexts changed: relabelling" in out, (code, out)
     assert read(state, "applied/file_contexts") == read(fc_dir, "file_contexts")
     code, out = since("ok")
-    assert code == 0 and "file contexts unchanged" in out, (code, out)
+    assert code == 0 and not out, (code, out)
     print("ok   --since: a failed setfiles exits 1 and is tried again")
 
     # a new Fedora release changes some hundred specs, most of them of

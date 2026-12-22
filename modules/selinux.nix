@@ -1066,17 +1066,16 @@ let
         # What the check is for; MISPLACED: a daemon Fedora confines, installed
         # where nothing gives its program the label. UNRESOLVED (a unit
         # naming a program that does not exist) cannot start at all.
-        grep -E '^(UNCONFINED|DENIED|MISPLACED) ' $out/report.txt > $out/problems || true
-        # Right domain, but its own directory has a label it may not write to: a
-        # switch says so. (New, 2026-12-22: it does not stop the build yet.)
-        grep '^STATE ' $out/report.txt | tee $out/state || true
+        # STATE: right domain, but its own directory has a label it may not write
+        # to. (New, 2026-12-22: a switch says so, it does not stop the build yet.)
+        grep -E '^(UNCONFINED|DENIED|MISPLACED|STATE) ' $out/report.txt | tee $out/problems || true
         # Information, not a problem: every service that runs unconfined, in
         # the domain of a service the policy has nothing for or as an init
         # script (unit, domain, type, program)
         awk -F '\t' 'NF == 4 && ($2 == "unconfined_service_t" || $2 == "initrc_t")' \
           $out/report.txt > $out/unconfined
         echo "selinux: $(wc -l < $out/unconfined) service(s) run unconfined (unconfined_service_t, initrc_t): $out/unconfined"
-        n=$(wc -l < $out/problems)
+        n=$(grep -vc '^STATE ' $out/problems || true)
         ${lib.optionalString (cfg.checks.domains == "error") ''
           if [ "$n" != 0 ]; then
             cat $out/problems >&2
@@ -3379,6 +3378,7 @@ in
                 case " $cmdline " in
                   *" autorelabel "* | *" autorelabel="*)
                     echo "autorelabel on the kernel command line"
+                    rm -f $state/.relabel-attempts
                     full=1
                     ;;
                 esac
@@ -3504,14 +3504,8 @@ in
                 # it is computed from the labels, which are computed from what this
                 # script refers to (labelRoots), so naming its store path here is a loop.
                 lib.optionalString (cfg.checks.domains != "off") ''
-                  if [ -s "$systemConfig/selinux/domains/state" ]; then
-                    echo "warning: SELinux: these services are refused their own directories when enforcing:" >&2
-                    sed 's/^/  /' "$systemConfig/selinux/domains/state" >&2
-                  fi
-                ''
-                + lib.optionalString (cfg.checks.domains == "warn") ''
                   if [ -s "$systemConfig/selinux/domains/problems" ]; then
-                    echo "warning: SELinux: these services would not run as the upstream policy intends:" >&2
+                    echo "warning: SELinux: these services would not run as the upstream policy intends, or are refused their own directories (to accept one: security.selinux.checks.ignoreUnits):" >&2
                     sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
                   fi
                 ''
@@ -3724,7 +3718,9 @@ in
               '';
             };
           };
+          # (-t: for a person, not for `ssh host command` or a backup job)
           environment.extraInit = ''
+            if [ -t 2 ]; then
             if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
               echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: rm /var/lib/selinux/.relabelled, and reboot" >&2
             fi
@@ -3741,6 +3737,7 @@ in
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
             elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
               echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode}" >&2
+            fi
             fi
           '';
         }

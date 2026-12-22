@@ -2339,7 +2339,7 @@ def checks_switches():
         assert label("/srv/fc-other/g").split(":")[2] == "tmp_t"
         machine.succeed(f"! grep -q fc-probe {applied}")
         out = machine.succeed("/run/current-system/bin/switch-to-configuration test 2>&1")
-        assert "file contexts unchanged" in out, out
+        assert "relabelling" not in out, out
         machine.succeed("rm -rf /srv/fc-probe /srv/fc-other")
 
     with subtest("the man page cache is built (rsync and mandb from one script)"):

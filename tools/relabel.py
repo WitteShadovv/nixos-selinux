@@ -98,6 +98,9 @@ LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "bcachefs", "zfs", "
 # never walked
 BASE_EXCLUDES = ("/proc", "/sys", "/dev", "/run")
 ATTEMPTS = 3
+NO_LOGIN = (
+    "If nobody can log in: add enforcing=0 autorelabel to the kernel command line in the boot menu"
+)
 # seconds between progress lines of a long pass
 PROGRESS = 15
 # the split: how deep, how many runs (CPUs times RUNS_PER_CPU; a cap), and a
@@ -901,7 +904,7 @@ def main():
     if attempts + 1 >= ATTEMPTS:
         return give_up(args, mounts, binds, attempts + 1, marker, attempts_file, gave_up, t0)
     print(
-        "SELinux: the one-off relabel failed; it will run again on the next boot",
+        f"SELinux: the one-off relabel failed; it will run again on the next boot. {NO_LOGIN}",
         file=sys.stderr,
     )
     return 1
@@ -920,7 +923,7 @@ def give_up(args, mounts, binds, attempts, marker, attempts_file, gave_up, t0):
     holds up a boot for minutes), and say so until a full pass is asked for."""
     msg = (
         f"SELinux: the one-off relabel failed or did not finish {attempts} times;"
-        " not trying again (to: rm /var/lib/selinux/.relabelled, and reboot)"
+        f" not trying again (to: rm /var/lib/selinux/.relabelled, and reboot). {NO_LOGIN}"
     )
     print(msg, file=sys.stderr)
     keep(write, gave_up, msg + "\n")
@@ -1046,6 +1049,7 @@ def execute(args, runs, cpus, full=True):
         stop.set()
 
     went_through = True
+    full_disk = False
     failed = []
     spent = {}
     for ((path, excludes, detach, source), _, _, force), (code, lines, t, t1) in zip(
@@ -1076,6 +1080,9 @@ def execute(args, runs, cpus, full=True):
                     if code == 0:
                         print(f"  {p}: immutable, labelled with the flag lifted")
                         continue
+            if why in ("No space left on device", "Disk quota exceeded"):
+                went_through = False
+                full_disk = True
             # one line per file in the list
             shown = p.replace("\n", "\\n")
             failed.append(f"{shown}: {why}")
@@ -1088,7 +1095,8 @@ def execute(args, runs, cpus, full=True):
                 failed = [x for x in f.read().split("\n") if x] + failed
         keep(write, failures_file, "".join(f + "\n" for f in dict.fromkeys(failed)))
         print(
-            f"SELinux: {len(failed)} files could not be labelled (listed in {failures_file})",
+            f"SELinux: {len(failed)} files could not be labelled (listed in {failures_file})"
+            + (": the disk is full, free some space" if full_disk else ""),
             file=sys.stderr,
         )
     elif full and os.path.exists(failures_file):
@@ -1293,7 +1301,6 @@ def since(args, walks, binds, cpus, mounts, skipped=()):
         old_binds = set()
     new_sources = {a for a, b in binds if (a, b) not in old_binds}
     if not roots and not broad and not new_sources:
-        print("file contexts unchanged")
         return 0
 
     runs = []

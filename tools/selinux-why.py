@@ -70,8 +70,8 @@ MODES = [
 
 VERDICT_POLICY = (
     "no label or boolean allows this; the policy denies it on purpose, or has a gap:"
-    " report that, and security.selinux.permissiveDomains lets one domain do everything"
-    " until it is closed"
+    ' report that. Until it is closed: security.selinux.permissiveDomains = [ "{}" ];'
+    " (it may then do everything)"
 )
 # Types that say no more than where a file is: a service's data with one of
 # these is in a directory the policy knows nothing of.
@@ -898,7 +898,7 @@ def render(r):
             " with its package is enough"
         )
     if "policy" in r["verdict"]:
-        lines.append(f"  => {VERDICT_POLICY}")
+        lines.append(f"  => {VERDICT_POLICY.format(r['source'])}")
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this; the file's label was not checked")
     return "\n".join(lines)
@@ -947,9 +947,12 @@ def run(lines, files, policy, as_json=False, out=sys.stdout, one_boot=False):
         out.write("\n")
     elif not results:
         out.write(
-            "no denials in this boot. In all boots on record: sudo selinux-why --all\n"
-            if one_boot
-            else "no denials. Denials that dontaudit rules hide are not logged:"
+            (
+                "no denials in this boot. In all boots on record: sudo selinux-why --all\n"
+                if one_boot
+                else "no denials.\n"
+            )
+            + "Denials that dontaudit rules hide are not logged:"
             " security.selinux.policy.disableDontaudit = true links the policy without them.\n"
         )
     else:
