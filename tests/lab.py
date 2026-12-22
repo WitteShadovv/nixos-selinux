@@ -429,9 +429,10 @@ def parse_avc(line):
 
     return dict(
         perms=frozenset(perms),
-        # a USER_SELINUX_ERR names the program's context as subj
-        source=type_of("scontext" if "scontext" in fields else "subj"),
-        target=type_of("tcontext"),
+        # a USER_SELINUX_ERR names the program's context subj, a refused
+        # transition's SELINUX_ERR oldcontext and newcontext
+        source=type_of(next((k for k in ("scontext", "subj", "oldcontext") if k in fields), "")),
+        target=type_of("tcontext" if "tcontext" in fields else "newcontext"),
         tclass=fields.get("tclass", "?"),
         fields=fields,
     )
@@ -3971,10 +3972,11 @@ def package_module_checks():
 
 # A denial provoked at the end of every suite (end_of_suite): it must reach the
 # audit log, or "no denials" would prove nothing. runcon asks for chronyd_t (a
-# confined daemon's domain), whose entry point a program of bin_t is not: the
-# kernel refuses the exec, and nothing runs.
-CANARY = "selinux-lab-canary"
-CANARY_DENIAL = expect("chronyd_t", "bin_t", "file", "entrypoint", name=CANARY)
+# confined daemon's domain) for true(1), which is no entry point of it: the
+# kernel refuses the exec, and nothing runs. (true in the store: a file
+# system mounted nosuid, as /run and /tmp are, refuses the change of domain
+# itself, with a denial of another kind.)
+CANARY = "/run/current-system/sw/bin/true"
 # Domains that confine something, none of which may be permissive (where
 # every denial is logged and nothing is refused): the daemons', the logins',
 # builds' and containers'
@@ -4005,11 +4007,11 @@ def end_of_suite():
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
     with subtest("end of suite: a denial reaches the audit log (canary)"):
-        machine.succeed(
-            f"cp /run/current-system/sw/bin/true /run/{CANARY} && chcon -t bin_t /run/{CANARY}"
+        true = machine.succeed(f"readlink -f {CANARY}").strip()
+        entrypoint = expect(
+            "chronyd_t", label(true).split(":")[2], "file", "entrypoint", name="true"
         )
-        refused(f"runcon system_u:system_r:chronyd_t:s0 /run/{CANARY}", CANARY_DENIAL)
-        machine.succeed(f"rm /run/{CANARY}")
+        refused(f"runcon system_u:system_r:chronyd_t:s0 {true}", entrypoint)
 
     with subtest("end of suite: no audit record lost"):
         status = machine.succeed("auditctl -s")
