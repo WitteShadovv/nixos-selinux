@@ -189,6 +189,34 @@
                   aarch64=${pkgs.pkgsCross.aarch64-multiplatform.linuxHeaders}
                 touch $out
               '';
+          # The module's shell with Nix' values filled in, as it runs: only
+          # there is `$mode''${bit}` seen to be another variable.
+          generated-shell =
+            let
+              c = (minimal system).config;
+              units =
+                prefix: services:
+                lib.concatMapAttrs (n: s: {
+                  "${prefix}-${n}" = s.script;
+                }) (lib.filterAttrs (n: s: lib.hasInfix "selinux" n && s.script != "") services);
+              scripts = {
+                activation = "systemConfig=/x\n" + c.system.activationScripts.selinux.text;
+                login = c.environment.extraInit;
+              }
+              // units "initrd" c.boot.initrd.systemd.services
+              // units "unit" c.systemd.services;
+            in
+            pkgs.runCommand "selinux-generated-shell" { nativeBuildInputs = [ pkgs.shellcheck ]; } (
+              # SC2043, SC2194: loops and cases over what is one value here;
+              # SC1007: `VAR= command`
+              lib.concatStrings (
+                lib.mapAttrsToList (n: text: ''
+                  echo ${n}
+                  shellcheck -s bash -S warning -e SC2043,SC2194,SC1007 ${pkgs.writeText n (builtins.unsafeDiscardStringContext text)}
+                '') scripts
+              )
+              + "touch $out"
+            );
           # The build-time domain check fails the build when a service would
           # run outside the domain upstream has for it. libvirt-guests is one
           # the check reports and the module accepts (Fedora runs that script

@@ -3576,7 +3576,7 @@ in
                       # their labels: that locks everyone out.
                       _selinux_mode=$(cat /sys/fs/selinux/enforce)
                       if [ "$_selinux_prev_mode" != ${cfg.mode} ]; then
-                        if [ "$_selinux_mode${modeBit}" = 01 ] && {
+                        if [ "$_selinux_mode-${modeBit}" = 0-1 ] && {
                           [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
                         }; then
                           echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). The next boot enforces. Have it label everything first: rm /var/lib/selinux/.relabelled" >&2
