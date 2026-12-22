@@ -26,20 +26,13 @@ updates:
       interval: "monthly"
     cooldown:
       default-days: 7
-    # The policy sources are left to policy-update.yml: it takes the versions
-    # Fedora ships, while Dependabot takes the newest tag of each project
+    # nixpkgs only, also when an input is added: the policy sources are left to
+    # policy-update.yml, which takes the versions Fedora ships and shows what
+    # changes on machines. Dependabot takes the newest tag of each project
     # (flatpak 1.19, which Fedora 45 went back from; the stray tag v2026 of the
     # Fedora policy).
-    ignore:
-      - dependency-name: "fedora-selinux-policy"
-      - dependency-name: "container-selinux"
-      - dependency-name: "mysql-selinux"
-      - dependency-name: "usbguard-selinux"
-      - dependency-name: "flatpak"
-      - dependency-name: "cockpit"
-      - dependency-name: "fedora-fail2ban"
-      - dependency-name: "fedora-frr"
-      - dependency-name: "fedora-grafana"
+    allow:
+      - dependency-name: "nixpkgs"
     commit-message:
       prefix: "build"
       include: "scope"
