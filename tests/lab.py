@@ -819,6 +819,12 @@ INIT_NEW_STC = expect("init_t", "nix_store_t", "file", "execute", comm="(switch-
 # a builder that executes nix, whose domain would be the unconfined
 # nix_hook_t, under no_new_privs
 BUILD_HOOK_NNP = expect("nix_daemon_t", "nix_hook_t", "process2", "nnp_transition")
+# and the kernel's record of the same refusal: with nnp_transition refused it
+# falls back to a bounded transition (nix_hook_t is no child of
+# nix_daemon_t), which fails and logs a SELINUX_ERR every time
+BUILD_HOOK_BOUNDED = expect(
+    "nix_daemon_t", "nix_hook_t", "?", "selinux_err", op="security_bounded_transition"
+)
 BUILD_HOOK_NO_TRANS = expect(
     "nix_daemon_t", "nix_daemon_exec_t", "file", "execute_no_trans", comm="nix-daemon"
 )
@@ -1505,19 +1511,16 @@ def checks_core():
             ).strip()
             assert label(added) == BORN, label(added)
         else:
-            # nixForConfinedLogins = false: the daemon refuses the confined
-            # logins (nix.settings.allowed-users; the policy is not involved),
-            # an unconfined one (alice, below) and root still use it
-            for user in ("bob", "carol"):
-                status, out = machine.execute(
-                    f"{SSH} {user}@localhost 'echo data > f && nix-store --add f 2>&1'"
+            # nixForConfinedLogins = false: the policy refuses the confined
+            # logins the daemon's socket (nix.settings.allowed-users would
+            # refuse them too); an unconfined one (alice, below) and root
+            # still use it
+            for user, domain in (("bob", "user_t"), ("carol", "staff_t")):
+                out = refused(
+                    f"{SSH} {user}@localhost 'echo data > f && nix-store --add f 2>&1'",
+                    expect(domain, "nix_daemon_t", "unix_stream_socket", "connectto"),
                 )
-                assert status != 0, f"{user} added to the store: {out}"
-                machine.wait_until_succeeds(
-                    "journalctl -b -u nix-daemon -o cat"
-                    f" | grep -q \"user '{user}' is not allowed to connect\"",
-                    timeout=60,
-                )
+                print(f"{user}: {out}")
         wait_unit_context("nix-daemon", "nix_daemon_t")
         # Something ordinary file permissions allow and only the policy forbids:
         # appending to a world-writable file of a system type. (Reading
@@ -1988,6 +1991,7 @@ def checks_core():
             f"{SSH} alice@localhost 'nix-build /tmp/confined.nix --no-out-link"
             " --argstr mode hook --argstr builder nix 2>&1'",
             BUILD_HOOK_NNP,
+            BUILD_HOOK_BOUNDED,
             BUILD_HOOK_NO_TRANS,
         )
         assert "executing" in out, out

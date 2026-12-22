@@ -437,15 +437,24 @@ let
       # login starts it and hands it its environment), so a secure exec
       # protects the login from nothing. Unconfined logins have this already
       # (unconfined_domain_type).
-      # Fedora's interface names every login domain, but a session bus
-      # enters only its own role's login domain (<role>_dbusd_t to <role>_t),
-      # so this allows what the rule per role did.
-      optional_policy(`
-      	gen_require(`
-      		attribute session_bus_type;
-      	')
-      	userdom_noatsecure_login_userdomain(session_bus_type)
-      ')
+      # Per role: a session bus enters only its own role's login domain
+      # (Fedora's userdom_noatsecure_login_userdomain would name every one).
+      ${lib.concatMapStrings
+        (role: ''
+          optional_policy(`
+          	gen_require(`
+          		type ${role}_t, ${role}_dbusd_t;
+          	')
+          	allow ${role}_dbusd_t ${role}_t:process noatsecure;
+          ')
+        '')
+        [
+          "user"
+          "staff"
+          "sysadm"
+          "xguest"
+        ]
+      }
       # NixOS puts ~/.nix-profile/share in XDG_DATA_DIRS, where a session bus
       # looks for services. The link is user_home_t: a session bus may follow
       # the links of the XDG directories (gnome_home_type: ~/.local, ~/.config)
@@ -494,8 +503,18 @@ let
       # the daemon's program is also everybody's `nix`
       can_exec(userdomain, nix_daemon_exec_t)
       # Not the guest users: the daemon fetches from the network on behalf of
-      # its clients, which those users may not do themselves.
-      stream_connect_pattern({ user_usertype staff_usertype sysadm_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+      # its clients, which those users may not do themselves. The confined
+      # logins (user_t, staff_t) only with nixForConfinedLogins; without it
+      # they may still open the socket (Nix then names the socket in its
+      # error, instead of falling back to a local store it cannot write),
+      # but not connect. sysadm_t is root through sudo, which keeps Nix.
+      stream_connect_pattern(sysadm_usertype, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+      ${
+        if cfg.nixForConfinedLogins then
+          "stream_connect_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)"
+        else
+          "write_sock_files_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t)"
+      }
     ''
     + lib.optionalString nixBuildDomain ''
 
@@ -2129,16 +2148,21 @@ in
         Confined users can still run what is in the store; they cannot add,
         build or fetch store paths. Root and system users keep the daemon: a
         confined administrator (`staff_u`) upgrades as root, with
-        `sudo nixos-rebuild switch` or `sudo nh os switch -R`; a system user
-        (not `isNormalUser`) keeps it even if it logs in confined through
-        `%group` or `__default__` (name it in {option}`security.selinux.logins`
-        to have it refused). The build fails if {option}`nix.settings` or a
-        line of {option}`nix.extraOptions` lets a confined login in after all
-        (`*`, their name or a group of theirs in `allowed-users` or
-        `trusted-users`, or the `extra-` variants of these). Not checked: a
-        file an `include` line names, and settings that do not come from these
-        two options (`NIX_CONFIG` in the daemon's environment, the other files
-        it reads: root's `~/.config/nix/nix.conf`, `/etc/xdg/nix/nix.conf`).
+        `sudo nixos-rebuild switch` or `sudo nh os switch -R`. With
+        {option}`nixDaemonDomain` (the default) the policy refuses them as
+        well: the confined login domains (`user_t`, `staff_t`) may not
+        connect to the daemon's socket, whatever nix.conf says. This also
+        refuses a system user (not `isNormalUser`) that logs in confined
+        through `%group` or `__default__`, while its services keep the daemon;
+        nix.conf alone cannot tell the two apart and lets it in. The build
+        fails if {option}`nix.settings` or a line of {option}`nix.extraOptions`
+        lets a confined login in after all (`*`, their name or a group of
+        theirs in `allowed-users` or `trusted-users`, or the `extra-` variants
+        of these). Not checked: a file an `include` line names, and settings
+        that do not come from these two options (`NIX_CONFIG` in the daemon's
+        environment, the other files it reads: root's `~/.config/nix/nix.conf`,
+        `/etc/xdg/nix/nix.conf`); without {option}`nixDaemonDomain` these let
+        confined logins in.
       '';
     };
 
