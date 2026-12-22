@@ -407,12 +407,16 @@ def parse_avc(line):
     USER_SELINUX_ERR line the same way, its permission "selinux_err". None
     for other lines."""
     m = AVC.search(line)
-    err = None if m else SELINUX_ERR.search(line)
-    if not m and not err:
-        return None
+    if m:
+        perms, rest = m.group(1).split(), m.group(2)
+    else:
+        err = SELINUX_ERR.search(line)
+        if not err:
+            return None
+        perms, rest = ["selinux_err"], err.group(1)
     fields = {}
     # auditd appends its enriched fields (UID="root", ...) after a 0x1d byte
-    for key, value in AVC_FIELD.findall((m or err).group(2 if m else 1).split("\x1d")[0]):
+    for key, value in AVC_FIELD.findall(rest.split("\x1d")[0]):
         if value.startswith('"'):
             value = value[1:-1]
         elif key in ("comm", "name", "path", "exe") and HEX.fullmatch(value):
@@ -424,8 +428,9 @@ def parse_avc(line):
         return parts[2] if len(parts) > 2 else "?"
 
     return dict(
-        perms=frozenset(m.group(1).split() if m else ["selinux_err"]),
-        source=type_of("scontext"),
+        perms=frozenset(perms),
+        # a USER_SELINUX_ERR names the program's context as subj
+        source=type_of("scontext" if "scontext" in fields else "subj"),
         target=type_of("tcontext"),
         tclass=fields.get("tclass", "?"),
         fields=fields,
