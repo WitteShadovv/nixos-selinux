@@ -2958,6 +2958,10 @@ def impermanence_checks():
     # which chronyd may not answer, so chronyc retried for a minute and the
     # dispatcher waited (modules/selinux.nix: etcMounts).
     hook_type = "system_u:object_r:NetworkManager_dispatcher_chronyc_script_t:s0"
+    # chronyd's answer to chronyc run by that hook with the older label
+    OLD_HOOK_ANSWER = expect(
+        "chronyd_t", "NetworkManager_dispatcher_custom_t", "unix_dgram_socket", "sendto"
+    )
 
     def chrony_hook_runs():
         """A network change runs chrony's hook; chronyc runs in chronyc_t (the
@@ -3015,8 +3019,21 @@ def impermanence_checks():
     with subtest("the next boot has nothing to relabel (a /.autorelabel is lost)"):
         # Fedora's trigger, on the tmpfs root: gone before the initrd looks
         machine.succeed("touch /.autorelabel")
+        # Going down, NetworkManager may run its dispatcher scripts once more,
+        # chrony's with the older label the step above gave it on purpose
+        # (NetworkManager_dispatcher_custom_t): chronyd may not answer it. Only
+        # when the dispatcher gets there before chronyd stops. Expected up to
+        # where auditd starts again: the boot relabels the script before
+        # NetworkManager starts, so not after that.
+        start = audit_offset()
         machine.shutdown()
         boot()
+        restart = machine.succeed(
+            f"tail -c +{start + 1} /var/log/audit/audit.log"
+            " | grep -ab -m1 'type=DAEMON_START' | cut -d: -f1"
+        ).strip()
+        assert restart, "no DAEMON_START: auditd's log did not survive the boot?"
+        ACKNOWLEDGED.append((start, start + int(restart), (OLD_HOOK_ANSWER,)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
