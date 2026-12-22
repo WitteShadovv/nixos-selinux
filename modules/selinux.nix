@@ -2148,7 +2148,10 @@ in
           say, a daemon's program to the store; without this the program can
           end up as a link to that copy and carry the copy's label, and the
           daemon then starts unconfined. With it the copy becomes a link to
-          the program.
+          the program. With `nix.settings.auto-optimise-store` Nix links
+          while it builds, when nothing can be locked: a copy can win until
+          the next boot or switch. `nix.optimise.automatic` does not have
+          that gap, the labels are applied after it.
 
           A stopgap: it relies on the layout of `/nix/store/.links`, an
           internal of Nix, and stays only until Nix itself keeps files with
