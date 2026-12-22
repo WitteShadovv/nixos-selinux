@@ -443,6 +443,8 @@ for code, text, want in (
         False,
     ),
     (1, f"Could not read /h: {EACCES}\n", False),
+    # setfiles -C can exit 0 after a file it could not label
+    (0, f"Could not read /h: {EACCES}\n", False),
     (1, f"Could not read directory /h: {EIO}.\n", True),
     (255, f"open(/h) failed: {relabel.ENOENT}\n", True),
     (255, f"open(/h) failed: {os.strerror(40)}\n", False),

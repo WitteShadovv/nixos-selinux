@@ -90,11 +90,17 @@ with tempfile.TemporaryDirectory() as tmp:
             "    printf 'Could not set context for %s:  Operation not permitted\\n'"
             ' "$ELSEWHERE" >&2\n'
             "    printf 'Could not open %s/a/b: Permission denied.\\n' \"$last\" >&2\n"
+            # a line inside a name that names a file in the run
+            "    printf 'Could not open %s/x: No such file or directory.\\n' \"$last\" >&2\n"
+            "    printf 'Could not set context for %s/a/b:  Operation not permitted\\n'"
+            ' "$last" >&2\n'
+            "    printf 'y: No such file or directory.\\n' >&2\n"
             "    exit 1 ;;\n"
             # the directory to walk cannot be read (it is labelled, nothing
             # below it is)
             '  unreadable) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
-            "    printf 'Could not read %s: Permission denied\\n' \"$last\" >&2; exit 1 ;;\n"
+            "    printf 'Could not read %s: Permission denied\\n' \"$last\" >&2\n"
+            '    [ -n "$CODE" ] && exit "$CODE"; exit 1 ;;\n'
             # the directory to walk cannot be opened (a symbolic link on the
             # way), or is gone
             '  eloop|gone) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -128,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "sys.exit(relabel.main())\n"
         )
 
-    def run(state, mode, odd=False, since=False):
+    def run(state, mode, odd=False, since=False, code=""):
         cmd = [sys.executable, "-I", *([flagged] if odd else []), relabel_py]
         cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
@@ -145,6 +151,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 "FAKE": mode,
                 "TREE": tree,
                 "ELSEWHERE": os.path.join(tmp, "elsewhere", "f"),
+                "CODE": code,
                 "PATH": os.environ["PATH"],
             },
         )
@@ -318,6 +325,9 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run(state, "unreadable")
     assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
     assert f"Could not read {tree}: Permission denied" in read(state, "relabel-failures")
+    # (setfiles -C exits 0 there too when errno was left set)
+    r = run(state, "unreadable", code="0")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
     print("ok   a run whose directory cannot be read has not gone through")
 
     # the directory a run is to walk cannot be opened: not gone through

@@ -229,7 +229,7 @@ def messages(text):
 def through(code, text, d):
     """Whether a setfiles -C run that walked d went through: it exits 255 on
     a fatal error (d cannot be opened, a directory cycle, no file contexts),
-    1 when it could not label some files (listed). Only its first message
+    0 or 1 when it could not label some files (listed). Only its first message
     is read, which comes before any file below d is named: d gone (open
     fails with ENOENT: nothing to label), or d not readable (labelled
     itself, nothing below it). The messages after it can hold file names,
@@ -240,7 +240,9 @@ def through(code, text, d):
         return first == f"open({d}) failed: {ENOENT}"
     if code not in (0, 1):
         return False
-    return not (first.startswith(f"Could not read {d}: ") and code == 1)
+    # (also with status 0: setfiles -C can exit 0 after files it could not
+    # label, when errno was left set)
+    return not first.startswith(f"Could not read {d}: ")
 
 
 def plain(name):
@@ -820,6 +822,12 @@ def main():
         help="--boot, unless a full pass: label PATH if it has no label yet (a new home)",
     )
     args = ap.parse_args()
+    # setfiles holds a descriptor per directory level of its walk, and a
+    # user can nest directories two thousand deep: with too few, its walk
+    # skips other files too (Too many open files)
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft != hard:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
     if not args.boot:
         return run(args)
     try:
@@ -1222,6 +1230,9 @@ def execute(args, runs, cpus, full=True, problems=()):
         if not through(code, "\n".join(lines), d):
             went_through = False
         bind = (source, path) if source else None
+        # lines not understood: part of a file name, which can make a line
+        # that names any file; then no immutable flag is lifted in this run
+        odd = [x for x in lines if not named(x) and not EXCLUDE_WARNING.match(x)]
 
         def seen(p, source=source, path=path):
             # where that file is outside the run's own mounts
@@ -1230,10 +1241,9 @@ def execute(args, runs, cpus, full=True, problems=()):
         for line in lines:
             m = named(line)
             if not m:
-                # in a run that could not label some files, a line not
-                # understood (part of a file name, or a message this does
-                # not know): listed as it is
-                if code == 1 and not EXCLUDE_WARNING.match(line):
+                # a line not understood (part of a file name, or a message
+                # this does not know): listed as it is
+                if code != 255 and not EXCLUDE_WARNING.match(line):
                     failed.append(line.replace("\n", "\\n"))
                 continue
             kind, p, why = m
@@ -1241,7 +1251,7 @@ def execute(args, runs, cpus, full=True, problems=()):
                 continue  # gone: nothing to label
             # (a file in this run's walk only: a message made with a file
             # name can name any)
-            lift = kind == "set" and why == os.strerror(1) and under(p, d)
+            lift = kind == "set" and why == os.strerror(1) and under(p, d) and not odd
             fd = immutable(seen(p), seen(d)) if lift else None
             if fd is not None:
                 try:
