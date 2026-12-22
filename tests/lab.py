@@ -267,8 +267,11 @@ def audit_offset():
 def audit_not_rotated():
     """denials() reads one file, and offsets into it (audit_offset, SKIP)
     hold only while auditd has not rotated it (max_log_file, 8 MB by
-    default; the test writes about 2 MB)."""
+    default; the test writes about 2 MB). Nor may the kernel have dropped
+    records of this boot, before auditd ran (security.audit.backlogLimit)."""
     machine.fail("test -e /var/log/audit/audit.log.1")
+    lost = machine.succeed("journalctl -k -b -o cat | grep -E 'audit_lost=[1-9]' | tail -1 || true")
+    assert not lost.strip(), lost
 
 
 def vm_python():
@@ -388,9 +391,11 @@ def relabel_failures():
     (this boot): a read-only mount in the module's list (the /etc overlay's
     image, systemd's credentials) logs an error for every entry. PID 1's: a
     user_u login's manager logs the same for a sandboxed unit's private /tmp,
-    which it may not label (the subtest on user units)."""
+    which it may not label (the subtest on user units). At that point PID 1
+    logs through the kernel, where the journal has its PID in another field."""
     out = machine.succeed(
-        "journalctl -b -o cat _PID=1 | grep 'Unable to fix SELinux security context' || true"
+        "journalctl -b -o cat _PID=1 + SYSLOG_PID=1"
+        " | grep 'Unable to fix SELinux security context' || true"
     )
     assert out.strip() == "", out[:2000]
 

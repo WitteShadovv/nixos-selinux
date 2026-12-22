@@ -13,7 +13,8 @@ OLD and NEW are built policy packages (packages.<system>.policy: etc/selinux/
   will do), and the changes it leaves to a full pass (touch /.autorelabel)
   because they can match too much;
 - the booleans added and removed, and those whose default changed;
-- the types added and removed (with setools; left out without it).
+- the domains that become permissive, or no longer are, and the types added
+  and removed (with setools; left out without it).
 
 Lists are cut at --max items each, so that the text fits a pull request.
 """
@@ -55,7 +56,8 @@ def read_booleans(package):
 
 
 def read_types(root):
-    """the set of type names of the compiled policy; None without setools"""
+    """the type names of the compiled policy and those of its permissive
+    domains, two sets; None without setools"""
     try:
         import setools
     except ImportError:
@@ -63,7 +65,8 @@ def read_types(root):
     policies = sorted(glob.glob(os.path.join(root, "policy", "policy.*")))
     if not policies:
         return None
-    return {str(t) for t in setools.SELinuxPolicy(policies[-1]).types()}
+    types = list(setools.SELinuxPolicy(policies[-1]).types())
+    return {str(t) for t in types}, {str(t) for t in types if t.ispermissive}
 
 
 def spec_changes(old, new):
@@ -199,6 +202,14 @@ def report(old_pkg, new_pkg, limit=50):
 
     ot, nt = read_types(old_root), read_types(new_root)
     if ot is not None and nt is not None:
+        (ot, op), (nt, np) = ot, nt
+        for title, names in (
+            ("**No longer confined** (permissive: enforcing mode only logs them)", np - op),
+            ("No longer permissive (enforced from now on)", op - np),
+        ):
+            if names:
+                out.append(f"{title}: " + ", ".join(code(t) for t in sorted(names)))
+                out.append("")
         t_added, t_removed = sorted(nt - ot), sorted(ot - nt)
         out.append(f"**Types**: {len(t_added)} added, {len(t_removed)} removed.")
         out.append("")

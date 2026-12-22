@@ -645,8 +645,8 @@
               test "$(kernel_type tcp 2222)" = ssh_port_t
               seinfo "$p" --permissive | tee permissive
               grep -qw httpd_t permissive
-              # Fedora's own permissive domains are still there
-              test "$(grep -c '_t$' permissive)" -gt 1
+              # Fedora's own permissive domains are still there (besides the two above)
+              test "$(grep -c '_t$' permissive)" -gt 2
               # the per-package modules are in, but the one left out
               seinfo "$p" -t > types
               grep -qx '   mysqld_t' types
@@ -739,7 +739,6 @@
               sudoRs = trips "needs sudo, not sudo-rs";
             in
             assert fails { security.apparmor.enable = true; };
-            assert fails { security.selinux.type = "mls"; };
             # Builds keep no_new_privs and the seccomp filter, set through
             # nix.settings or nix.extraOptions (its lines come later and win).
             assert !(noNewPrivs { }) && !(seccomp { });

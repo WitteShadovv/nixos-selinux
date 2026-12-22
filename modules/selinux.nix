@@ -2387,7 +2387,12 @@ in
 
           # Denials in /var/log/audit/audit.log (ausearch, audit2allow), as on Fedora;
           # without auditd they only reach the kernel log, rate-limited.
-          security.audit.enable = lib.mkDefault true;
+          security.audit = {
+            enable = lib.mkDefault true;
+            # as Fedora's rules (-b 8192); with nixpkgs' 1024 the kernel drops
+            # records of the boot before auditd reads them
+            backlogLimit = lib.mkDefault 8192;
+          };
         }
         {
           # the initrd runs its getfattr from the store

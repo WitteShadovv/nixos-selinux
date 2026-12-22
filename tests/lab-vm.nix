@@ -37,7 +37,6 @@
       ${pkgs.nix}/bin/nix-store --load-db < /nix-path-registration && rm /nix-path-registration
     fi
   '';
-  boot.kernelParams = [ "audit_backlog_limit=65536" ];
 
   environment.systemPackages = [
     pkgs.audit

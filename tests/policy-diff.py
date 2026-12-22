@@ -115,6 +115,20 @@ with tempfile.TemporaryDirectory() as top:
     # no compiled policy in a fake package: no type summary, and no failure
     check("no types without a policy", got, unwanted=["**Types**"])
 
+    # a domain that an update makes permissive is confined no more
+    types, real = {"httpd_t", "sshd_t"}, policy_diff.read_types
+    seen = iter([(types, {"sshd_t"}), (types, {"httpd_t"})])
+    policy_diff.read_types = lambda root: next(seen)
+    check(
+        "permissive domains",
+        policy_diff.report(old, new),
+        [
+            "**No longer confined** (permissive: enforcing mode only logs them): `httpd_t`",
+            "No longer permissive (enforced from now on): `sshd_t`",
+        ],
+    )
+    policy_diff.read_types = real
+
     got = policy_diff.report(old, new, limit=1)
     check("lists cut at the limit", got, ["- ... and 1 more"])
 
