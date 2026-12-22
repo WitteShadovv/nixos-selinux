@@ -20,7 +20,7 @@ when it is recall, inference, or something a third party claims.
 
 - Host: NixOS 26.11 (Zokor), nixpkgs rev `dd3cfcafd3168dacca0c76edcb40f60247041ade`,
   kernel 6.18.66, Nix 2.35.6.
-- 2 cores, 3.7 GiB RAM, 69 GiB free disk.
+- 2 cores, about 4 GiB of RAM, tens of GiB of free disk.
 - No `/dev/kvm` (no vmx/svm flags) -> any VM test runs under QEMU TCG, i.e. slow.
 - The research ran as an unprivileged user (`uid=1000`), not in `trusted-users`. Flakes enabled.
   Substituter: cache.nixos.org only.
@@ -1475,7 +1475,7 @@ shared config) until the module has users.
 
 ## 30. Who reads `~/.nix-profile` as `system_dbusd_t`, and the `jaq` denial (2026-12-12)
 
-**What was seen** [verified by the owner, a desktop, GNOME, permissive]: `system_dbusd_t`
+**What was seen** [verified on a bare-metal desktop, GNOME, permissive]: `system_dbusd_t`
 denied `read` on a user's `~/.nix-profile` (`user_home_t`, `lnk_file`), and `jaq` in
 `initrc_t` denied `map` on a pipe. Odd, because the session bus runs as
 `unconfined_dbusd_t` and the system bus never looks at homes.
@@ -1487,7 +1487,7 @@ standard directories from `system.conf` and keeps them in `session.conf` ("becau
 includes XDG dirs and therefore user Nix profile"). So the reader is a *session* bus that
 runs in the system bus' domain. Fedora's policy has `dbusd_exec_t` lead to
 `system_dbusd_t` from `init_t` and `initrc_t` (and to `unconfined_dbusd_t` from
-`unconfined_t`). The owner's configuration uses Home Manager as a NixOS module:
+`unconfined_t`). That configuration uses Home Manager as a NixOS module:
 `home-manager-<user>.service` is a system unit with `User=<user>` whose `ExecStart=` is a
 one-file shell script (`hm-setup-env`, a login shell, so `XDG_DATA_DIRS` holds
 `$HOME/.nix-profile/share`). The module labels such a script as an init script
@@ -1510,8 +1510,8 @@ same dbus-run-session and jaq calls):
   search }` hides that it may not enter the home. jaq: `map` denied on its own pipe
   (`initrc_t` → `initrc_t`, `fifo_file`, `mmap` returns `EACCES`); jaq then reads the pipe
   and succeeds.
-- Permissive (as on the owner's machine): the silent directory denial lets the bus pass,
-  and the next step is audited, exactly what the owner saw:
+- Permissive (as on that desktop): the silent directory denial lets the bus pass,
+  and the next step is audited, exactly what was seen there:
   `comm=dbus-daemon exe=…/dbus-1.16.4/bin/dbus-daemon syscall=openat
   name=/home/alice/.nix-profile/share/dbus-1/services`, `avc: denied { read }` on
   `.nix-profile` (`user_home_t`, `lnk_file`) and on `profile` in
@@ -1543,7 +1543,7 @@ same dbus-run-session and jaq calls):
 - jaq: harmless. A pipe cannot be mapped (`ENODEV` without the denial); jaq falls back to
   reading it. It also disappears with `startAsUserService`.
 
-**For the owner** [open]: on that desktop, to confirm it is the same,
+**Still to check** [open]: on that desktop, to confirm it is the same,
 `sudo ausearch -m avc,syscall -i -c dbus-daemon` and `sudo ausearch -m avc,syscall -i -c jaq`
 (the PROCTITLE should read `dbus-daemon --nofork --print-address 4 --session` and
 `jaq … --slurpfile … /dev/fd/63`), and `systemctl status home-manager-<user>.service`.
@@ -1862,12 +1862,12 @@ check `domain-check` builds a system in that mode; the matrix is not in CI.
 
 ## 36. Home Manager's activation: the units of login users are not init scripts (2026-12-13)
 
-**What was seen** [verified by the owner, NixOS 26.11, enforcing, Home Manager as a
+**What was seen** [verified on a bare-metal desktop, NixOS 26.11, enforcing, Home Manager as a
 NixOS module]: `home-manager-<user>.service` failed after about 25 s in its
 `dconfSettings` step ("Timeout was reached" while activating `ca.desrt.dconf`). The
 session bus it started with `dbus-run-session` ran as `system_dbusd_t`: `read` on
 `~/.nix-profile` denied, the inotify on `~/.local/share/dbus-1/services` refused without
-an AVC (dontaudit). §30 in enforcing mode on the owner's machine, which does not set
+an AVC (dontaudit). §30 in enforcing mode on that desktop, which does not set
 `startAsUserService`.
 
 **Options weighed.**

@@ -519,7 +519,10 @@ domain_entry_file(unconfined_service_t, nix_daemon_exec_t)
 type_transition init_t nix_daemon_exec_t:process unconfined_service_t;
 files_pid_file(nix_var_run_t)
 can_exec(userdomain, nix_daemon_exec_t)
-stream_connect_pattern({ user_usertype staff_usertype sysadm_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+stream_connect_pattern(sysadm_usertype, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+# user_t and staff_t: only with nixForConfinedLogins; else they may open the socket
+# (Nix then names it in its error) but not connect
+stream_connect_pattern({ user_usertype staff_usertype }, ...)   # or write_sock_files_pattern
 
 # builds (nixBuildDomain): what the daemon executes leaves its domain; its own
 # program (the build hook, hooks given as store paths) for nix_hook_t, unconfined
