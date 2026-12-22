@@ -1529,6 +1529,9 @@ def checks_core():
                     expect(domain, "nix_daemon_t", "unix_stream_socket", "connectto"),
                 )
                 print(f"{user}: {out}")
+            # The daemon is socket-activated and nobody above got to it:
+            # alice's use starts it.
+            machine.succeed(f"{SSH} alice@localhost 'echo alices-data > f && nix-store --add f'")
         wait_unit_context("nix-daemon", "nix_daemon_t")
         # Something ordinary file permissions allow and only the policy forbids:
         # appending to a world-writable file of a system type. (Reading
