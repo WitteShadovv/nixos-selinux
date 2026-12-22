@@ -3028,12 +3028,14 @@ def impermanence_checks():
         start = audit_offset()
         machine.shutdown()
         boot()
-        restart = machine.succeed(
-            f"tail -c +{start + 1} /var/log/audit/audit.log"
-            " | grep -ab -m1 'type=DAEMON_START' | cut -d: -f1"
-        ).strip()
-        assert restart, "no DAEMON_START: auditd's log did not survive the boot?"
-        ACKNOWLEDGED.append((start, start + int(restart), (OLD_HOOK_ANSWER,)))
+        # (the byte offsets of all auditd's start records: tail | grep -m1
+        # would end tail with SIGPIPE, which pipefail makes a failure)
+        starts = machine.succeed(
+            "grep -ab 'type=DAEMON_START' /var/log/audit/audit.log | cut -d: -f1"
+        ).split()
+        restart = next((int(s) for s in starts if int(s) >= start), None)
+        assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
+        ACKNOWLEDGED.append((start, restart, (OLD_HOOK_ANSWER,)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
