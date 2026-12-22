@@ -255,9 +255,6 @@ switch`. The switch itself starts enforcing, and so does every boot after it. Ke
 shell open meanwhile, and reboot once while you can reach the boot menu: the permissive
 generation is still there.
 
-[CHANGELOG.md](CHANGELOG.md) says what a later update needs from you. Seeing what one changes
-before you switch, and going back with the policy alone: [An update](docs/recipes.md#an-update).
-
 **Several machines:** put `enable`, booleans, ports and aliases into the module they share,
 and only `mode = "permissive"` into each host. Remove that line where `selinux-audit` has
 nothing left to look at. To be told when one of them refuses something, stops enforcing or
@@ -265,6 +262,13 @@ lacks labels: [A machine nobody watches](docs/recipes.md#a-machine-nobody-watche
 
 If something is denied, see [When something is denied](#when-something-is-denied), and
 please report it. It is a missing label in this module, or a known gap.
+
+### 6. Update
+
+`nix flake update`, and a switch as always: it labels what is new, and needs no reboot of its
+own. When an update needs something from you, the switch says so and names
+[CHANGELOG.md](CHANGELOG.md). Seeing what one changes before you switch, and going back with
+the policy alone: [An update](docs/recipes.md#an-update).
 
 ## Recovery
 
