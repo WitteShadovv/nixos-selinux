@@ -191,6 +191,19 @@ def read_manifest(path):
     return m
 
 
+# path -> why it could not be read or labelled (a damaged file system, a full
+# disk). One such file must not keep init, sshd and login from their types:
+# the run goes on without it, and exits 1.
+errors = {}
+
+
+def failed(path, e):
+    if path not in errors:
+        errors[path] = e.strerror or str(e)
+        if len(errors) <= 20:
+            print(f"{path}: {errors[path]}", file=sys.stderr)
+
+
 def walk(top):
     """Yield every path below top (not top itself), without following symlinks.
     A directory that is gone (the garbage collector got there first) is
@@ -202,11 +215,22 @@ def walk(top):
             it = os.scandir(d)
         except (NotADirectoryError, FileNotFoundError):
             continue
+        except OSError as e:
+            failed(d, e)
+            continue
         with it:
-            for e in it:
-                yield e.path
-                if e.is_dir(follow_symlinks=False):
-                    stack.append(e.path)
+            while True:
+                try:
+                    entry = next(it, None)
+                    if entry is None:
+                        break
+                    is_dir = entry.is_dir(follow_symlinks=False)
+                except OSError as e:
+                    failed(d, e)
+                    break
+                yield entry.path
+                if is_dir:
+                    stack.append(entry.path)
 
 
 def main():
@@ -290,7 +314,7 @@ def main():
 
     if args.hash_file:
         print(links_name(args.hash_file, os.lstat(args.hash_file)))
-        return
+        return 0
     if not args.manifest or not args.default_context:
         ap.error("--manifest and --default-context are required")
 
@@ -370,15 +394,27 @@ def main():
                 and known[ctx] is None
                 and os.path.exists(os.path.join(SELINUXFS, "enforce"))
             ):
-                raise
+                failed(path, e)
+                return False
             deferred[path] = ctx
             return False
         return True
 
+    def save(path, text):
+        try:
+            write_state(path, text)
+        except OSError as e:
+            failed(path, e)
+
     links = os.path.join(args.store, ".links")
     register = args.register_links and not args.dry_run
     if register:
-        os.makedirs(links, exist_ok=True)
+        try:
+            os.makedirs(links, exist_ok=True)
+        except OSError as e:
+            failed(links, e)
+            register = False
+    if register:
         stats.update(links_checked=0, links_made=0, links_adopted=0)
 
     def canonicalise(p, st):
@@ -426,6 +462,16 @@ def main():
                     own.add(p)
             except FileNotFoundError:
                 pass
+            except OSError as e:
+                failed(p, e)
+
+    # Store paths with entries an earlier run had to leave out: looked at again.
+    redo_state = args.state + ".redo"
+    redo = set()
+    if os.path.exists(redo_state):
+        with open(redo_state, encoding="utf-8", errors="surrogateescape") as f:
+            redo.update(line.rstrip("\n") for line in f)
+    again = set()
 
     # 1. bulk default for unlabelled (or all, with --force) store paths, and
     #    raising of newly trusted ones
@@ -448,16 +494,24 @@ def main():
                     st = os.lstat(p)
                 except FileNotFoundError:
                     continue
+                except OSError as e:
+                    failed(p, e)
+                    continue
                 if not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
                     trusted_inodes.add((st.st_dev, st.st_ino))
     for top in tops:
         stats["store_paths"] += 1
         is_trusted = two_tier and top in trusted
         want = untrusted if two_tier and not is_trusted else default
+        before = len(errors)
         try:
             cur = getcon(top)
         except FileNotFoundError:
             continue  # collected meanwhile
+        except OSError as e:
+            failed(top, e)
+            again.add(top)
+            continue
         # trusted (all paths are, with one tier) but labelled untrusted
         raise_ = (is_trusted or not two_tier) and cur is not None and type_of(cur) == untrusted_type
         lower_ = lower and not is_trusted and cur is not None and type_of(cur) == default_type
@@ -470,7 +524,9 @@ def main():
             and top not in own
             and type_of(cur) not in (default_type, untrusted_type)
         )
-        deep = is_trusted and args.deep
+        # (with the entries of a wrong type, as in a repair)
+        retry = top in redo
+        deep = (is_trusted and args.deep) or retry
         if not (args.force or cur is None or raise_ or lower_ or repair or deep):
             continue
         if repair:
@@ -503,6 +559,9 @@ def main():
                     shared = False
             except FileNotFoundError:
                 continue  # collected meanwhile
+            except OSError as e:
+                failed(p, e)
+                continue
             # An entry of a trusted path can carry the untrusted label although
             # the path itself is done: it is a hard link to a file that an
             # untrusted path got labelled through.
@@ -510,12 +569,18 @@ def main():
                 c is None
                 or (args.force and c != want)
                 or ((is_trusted or not two_tier) and type_of(c) == untrusted_type)
-                or (repair and type_of(c) not in (default_type, untrusted_type))
+                or ((repair or retry) and type_of(c) not in (default_type, untrusted_type))
                 or (lower_ and not shared and type_of(c) == default_type)
             ):
                 set_label(p, want)
                 stats["bulk_files"] += 1
+        if len(errors) > before:
+            again.add(top)
+            if lower_:
+                continue  # keeps its label, and is lowered again next time
         # top-level last: its label is the "this path has been done" marker
+        # (also with entries left out: no domain could enter it without one;
+        # those are on record in redo_state)
         # (a single-file path that is one inode with a trusted file is shared
         # like an entry above)
         if lower_:
@@ -523,6 +588,10 @@ def main():
                 tst = os.lstat(top)
             except FileNotFoundError:
                 continue  # collected meanwhile
+            except OSError as e:
+                failed(top, e)
+                again.add(top)
+                continue
             if (tst.st_dev, tst.st_ino) in trusted_inodes:
                 continue
         if top not in own and (cur is None or type_of(cur) != type_of(want)):
@@ -531,8 +600,11 @@ def main():
     # New store paths inherit the label of /nix/store.
     born = untrusted if two_tier else default
     for extra in (args.store, os.path.join(args.store, ".links")):
-        if os.path.lexists(extra) and type_of(getcon(extra)) != type_of(born):
-            set_label(extra, born)
+        try:
+            if os.path.lexists(extra) and type_of(getcon(extra)) != type_of(born):
+                set_label(extra, born)
+        except OSError as e:
+            failed(extra, e)
 
     # 2. reset specials applied earlier that the current manifest no longer wants
     for p, ctx in old.items():
@@ -541,6 +613,9 @@ def main():
         try:
             cur = getcon(p)
         except FileNotFoundError:
+            continue
+        except OSError as e:
+            failed(p, e)
             continue
         # None: the loaded policy no longer knows the type this tool gave it
         # (a switch back to a policy without it), which reads as unlabeled
@@ -554,12 +629,18 @@ def main():
         except FileNotFoundError:
             stats["special_missing"] += 1
             continue
+        except OSError as e:
+            failed(p, e)
+            continue
         if cur == ctx:
             continue
         try:
             st = os.lstat(p)
         except FileNotFoundError:
             continue  # collected meanwhile
+        except OSError as e:
+            failed(p, e)
+            continue
         if stat.S_ISREG(st.st_mode) and st.st_size == 0:
             # `nix-store --optimise` hard-links files by content with no size
             # threshold, so every empty file in an optimised store is one inode.
@@ -602,11 +683,14 @@ def main():
         if args.add_only:
             now = {p: ino for p, ino in registered.items() if p not in manifest}
         for p, ctx in manifest.items():
-            if p in deferred:
+            if p in deferred or p in errors:
                 continue  # entered once it has its label
             try:
                 st = os.lstat(p)
             except FileNotFoundError:
+                continue
+            except OSError as e:
+                failed(p, e)
                 continue
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
                 continue
@@ -616,26 +700,39 @@ def main():
             ino = canonicalise(p, st)
             if ino is None:
                 continue
-            if ino != st.st_ino and getcon(p) != ctx:
-                # p is now a link to a copy that was canonical before; the
-                # label goes onto the inode both share
-                set_label(p, ctx)
+            try:
+                if ino != st.st_ino and getcon(p) != ctx:
+                    # p is now a link to a copy that was canonical before; the
+                    # label goes onto the inode both share
+                    set_label(p, ctx)
+            except OSError as e:
+                failed(p, e)
+                continue
             now[p] = ino
-        write_state(reg_state, "".join(f"{ino}\t{p}\n" for p, ino in sorted(now.items())))
+        save(reg_state, "".join(f"{ino}\t{p}\n" for p, ino in sorted(now.items())))
 
     if not args.dry_run:
         # A deferred path is not done, so not recorded as applied; the label
         # an earlier run gave it stays on record while the path still has it,
         # for step 2 of a later run to reset.
-        applied = {p: ctx for p, ctx in manifest.items() if p not in deferred}
-        for p in deferred:
-            if p in old and getcon(p) == old[p]:
+        # The same for what failed, here or in step 2.
+        applied = {p: ctx for p, ctx in manifest.items() if p not in deferred and p not in errors}
+        for p in (*deferred, *errors):
+            try:
+                if p in old and getcon(p) == old[p]:
+                    applied[p] = old[p]
+            except OSError:
                 applied[p] = old[p]
         if args.add_only:
             applied.update((p, ctx) for p, ctx in old.items() if p not in manifest)
-        write_state(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(applied.items())))
-        if record_mode is not None:
-            write_state(args.tiers_state, record_mode + "\n")
+        save(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(applied.items())))
+        if again or redo:
+            if args.add_only:
+                again |= redo & set(tops)
+            save(redo_state, "".join(f"{p}\n" for p in sorted(again)))
+        # (a lowering with something left out is done again)
+        if record_mode is not None and not (lower and errors):
+            save(args.tiers_state, record_mode + "\n")
 
     stats["deferred"] = len(deferred)
     stats["seconds"] = round(time.time() - t0, 2)
@@ -648,7 +745,15 @@ def main():
             "does is loaded (the generation's activation, or its next boot)",
             file=sys.stderr,
         )
+    if errors:
+        print(
+            f"selinux-apply-labels: {len(errors)} path(s) could not be read, labelled or "
+            "written (a full disk, a damaged file system?); the next run tries them again",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

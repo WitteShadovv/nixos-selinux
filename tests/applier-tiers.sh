@@ -304,4 +304,105 @@ if grep -q /g1-pg/ state; then
   echo "FAIL: still on record"
   exit 1
 fi
+
+# A damaged file system or a full disk: entries that cannot be read or
+# labelled (BAD: a part of their path, comma separated) are left out and
+# counted; init, sshd and login get their types all the same.
+broken() {
+  BAD=$1 python3 -I - "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
+    --manifest manifest --default-context "$T" "${@:2}" <<'PY'
+import errno, os, runpy, sys
+
+bad = [x for x in os.environ["BAD"].split(",") if x]
+
+
+def refuse(f, e):
+    def g(path, *a, **kw):
+        if isinstance(path, str) and any(b in path for b in bad):
+            raise OSError(e, os.strerror(e), path)
+        return f(path, *a, **kw)
+
+    return g
+
+
+os.getxattr = refuse(os.getxattr, errno.EIO)
+os.setxattr = refuse(os.setxattr, errno.ENOSPC)
+os.lstat = refuse(os.lstat, errno.EUCLEAN)
+os.scandir = refuse(os.scandir, errno.EIO)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+}
+echo "== entries that fail: the others are labelled, exit 1, the path done again later"
+rm -f state tiers
+mkdir -p "$S"/h1-sys/bin "$S"/h1-sys/lost "$S"/h2-sys/bin
+echo init > "$S"/h1-sys/bin/init
+echo eio > "$S"/h1-sys/bin/eio
+echo deep > "$S"/h1-sys/lost/deep
+echo sshd > "$S"/h2-sys/bin/sshd
+echo eio > "$S"/h2-sys/bin/eio2
+INIT=system_u:object_r:init_exec_t:s0
+SSHD=system_u:object_r:sshd_exec_t:s0
+printf '%s\t%s\n' "$SSHD" "$S"/h1-sys/bin/eio "$INIT" "$S"/h1-sys/bin/init "$SSHD" "$S"/h2-sys/bin/sshd > manifest
+for args in "" "--force"; do
+  # shellcheck disable=SC2086
+  if out=$(broken /bin/eio,/lost,/h3 $args 2> err); then
+    echo "FAIL: exit 0 with entries left out"
+    exit 1
+  fi
+  echo "$out"
+  if grep Traceback err; then
+    cat err
+    exit 1
+  fi
+  grep -q "/h1-sys/bin/eio: " err
+  want "$S"/h1-sys/bin/init init_exec_t
+  want "$S"/h2-sys/bin/sshd sshd_exec_t
+  want "$S"/h1-sys bin_t # a directory no domain may enter would lose all of it
+  want "$S"/h1-sys/bin bin_t
+  [ "$(lab "$S"/h1-sys/lost/deep)" != bin_t ] # (its label is that it was born with)
+  if grep -q /bin/eio state; then
+    echo "FAIL: recorded as applied"
+    exit 1
+  fi
+done
+run > /dev/null # the file system is well again
+want "$S"/h1-sys/bin/eio sshd_exec_t
+want "$S"/h1-sys/lost bin_t
+want "$S"/h1-sys/lost/deep bin_t
+want "$S"/h2-sys/bin/eio2 bin_t
+out=$(run)
+case "$out" in *" bulk_paths=0 deep_paths=0 "* | *" bulk_paths=0 "*) ;; *)
+  echo "FAIL: still repeated: $out"
+  exit 1
+  ;;
+esac
+echo "== a label to take back that fails stays on record"
+: > manifest
+broken /h2-sys/bin/sshd > /dev/null 2>&1 && exit 1
+want "$S"/h2-sys/bin/sshd sshd_exec_t
+want "$S"/h1-sys/bin/init bin_t
+grep -q /h2-sys/bin/sshd state
+run > /dev/null
+want "$S"/h2-sys/bin/sshd bin_t
+echo "== lowering that fails is not on record as done"
+echo "$S"/h1-sys > trusted
+broken /h2-sys/bin/eio2 --untrusted-context "$U" --trusted-paths trusted --allow-lower > /dev/null 2>&1 && exit 1
+mode one
+want "$S"/h2-sys/bin/sshd nix_store_t
+two --allow-lower > /dev/null
+mode two
+want "$S"/h2-sys/bin/eio2 nix_store_t
+want "$S"/h2-sys nix_store_t
+echo "== a full disk: no state, the labels all the same"
+mkdir -p "$S"/h4-new
+echo x > "$S"/h4-new/x
+rm -rf state
+mkdir state.tmp
+echo "$S"/h4-new > trusted
+printf '%s\t%s\n' "$INIT" "$S"/h4-new/x > manifest
+two > /dev/null 2>&1 || :
+want "$S"/h4-new/x init_exec_t
+want "$S"/h4-new bin_t
+rmdir state.tmp
 echo "OK"
