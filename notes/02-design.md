@@ -28,8 +28,8 @@ not. The chronological record, including dead ends and my own bugs, is
   cockpit, frr, usbguard and flatpak's system helper (VM test `package-modules`).
 - Logins (ssh, console, su, sudo) get `unconfined_u:unconfined_r:unconfined_t`, as on
   Fedora. Users can be mapped to confined SELinux users (`user_u`, `staff_u`); by
-  default they can still use Nix, which undoes much of their confinement;
-  `nixForConfinedLogins = false` keeps them out of the Nix daemon (6).
+  default the policy keeps them out of the Nix daemon; `nixForConfinedLogins = true`
+  lets them in, which undoes much of their confinement (6).
 - Switching generations, rolling back live or by booting an older generation,
   `nix build` (also by unprivileged users), `nix-store --verify`, `--optimise` keep
   working.
@@ -319,9 +319,9 @@ Stock tools and the unmodified contexts:
   so is `/` when the root is a tmpfs. **Labels written to a tmpfs before a policy is
   loaded are lost at the load** (every existing tmpfs inode becomes `tmpfs_t`; verified on
   a real machine, log §26), so anything on a tmpfs must be labelled afterwards, by PID 1;
-- the setuid-wrapper tmpfs is mounted by systemd *after* policy load with
-  `rootcontext=`, so its root has the right type before `suid-sgid-wrappers.service`
-  fills it;
+- the setuid-wrapper tmpfs is mounted by systemd *after* policy load; its root gets the
+  right type before `suid-sgid-wrappers.service` fills it (not with `rootcontext=`: a
+  kernel without SELinux refuses such a mount, and then nobody can log in);
 - state directories that NixOS keeps somewhere else than upstream are aliased
   (`file_contexts.subs`) and pre-created by tmpfiles, which looks the label up;
 - `/nix/store/.+` is `<<none>>` in `file_contexts`: `restorecon`, `fixfiles` and systemd
@@ -636,7 +636,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 ### 3.11 Build-time check: which domain each service will run in
 
 `tools/predict-domains.py`, option `security.selinux.checks.domains`
-(`"warn"` by default, `"error"` fails the build), report in `$toplevel/selinux/domains`.
+(`"error"`, the default, fails the build; `"warn"` lists them), report in `$toplevel/selinux/domains`.
 
 From the unit files, the label manifest and the linked policy, it follows each service's
 exec chain the way the kernel will (file label, `type_transition`, script interpreter,
@@ -821,8 +821,8 @@ added at run time carries the store default.
 This is about users, not about the closure itself. The FHS mapping gives *every*
 package's `bin/<name>` the name `/usr/bin/<name>`, so if some dependency in the closure
 ships its own `bin/passwd` or `bin/su`, that file gets the privileged entrypoint type
-too. Nothing reports such collisions yet; the manifest computation should list every
-special type that more than one path received.
+too. The manifest computation lists every such collision (`collisions.tsv` next to the
+manifest).
 
 **The store optimiser (demonstrated, then worked around).** Preconditions: root runs the
 optimiser (by hand, `nix.optimise.automatic`, or `auto-optimise-store`), and the outcome
@@ -1355,15 +1355,15 @@ Not tested at all:
   override of one package) or a rule for `mysqld_t` of the module's own; neither is done
   (log §51).
 - **MLS**.
-- The Nix optimiser proposal is a sketch; it was not compiled.
+- The Nix optimiser patch is compiled and tested (log §69), not sent.
 - **aarch64 in CI**: CI is set up to boot only the `enforcing` test, under TCG
-  (GitHub's arm runners have no `/dev/kvm`); not yet seen passing, and it is not a merge
+  (GitHub's arm runners have no `/dev/kvm`); it passes since 2026-12-18, and is not a merge
   gate (not in `ci-result`); the desktop, container, image and other layout tests run on
   x86_64 only (log §55). aarch64 was also booted on a Hetzner CAX machine by hand
   (log §29).
 
 And a caveat on every "no denials" above: it means none during those tests. 25 services
-were exercised, lightly, in a VM; 204 units were only checked at build time. Each time the test was made stricter it found
+were exercised, lightly, in a VM; 224 units were only checked at build time. Each time the test was made stricter it found
 something (log §15, §17, §20).
 
 ## 9. Path to nixpkgs
@@ -1376,8 +1376,7 @@ something (log §15, §17, §20).
 3. The labeller as a small compiled tool with two front ends: build-time manifest
    computation and the run-time applier. Take the `.links` hash from libstore.
 4. The module: options as in `modules/selinux.nix`. Put the initrd units into
-   `stage-2`/`initrd.nix` proper (label before the store is bind-mounted read-only) and
-   add `rootcontext=` to the wrapper mount.
+   `stage-2`/`initrd.nix` proper (label before the store is bind-mounted read-only).
 5. `nixos-rebuild`: start `switch-to-configuration` through `env` (one list element in
    `SWITCH_TO_CONFIGURATION_CMD_PREFIX` handling), so that two tiers can be the default.
 6. VM tests (the prototype's `tests/lab.py` is the starting point). The existing

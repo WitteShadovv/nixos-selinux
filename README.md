@@ -16,7 +16,7 @@ Switch SELinux on in NixOS the way other distributions have it.
 
 - The policy is Fedora's targeted policy, unmodified.
 - The labels of the Nix store are computed at build time.
-- Daemons run in the domains Fedora gives them. The D-Bus buses ask the policy who may
+- Daemons run in the domains Fedora has for them. The D-Bus buses ask the policy who may
   talk to whom.
 - No FUSE, no kernel patch, no policy to write.
 
@@ -24,6 +24,12 @@ Switch SELinux on in NixOS the way other distributions have it.
 does not either. With a confined login all of that user's applications share one
 domain. For per-application sandboxing, look at Flatpak-style tools; they complement
 this.
+
+It does not confine what Fedora has no policy for either: Traefik, Forgejo, Vaultwarden,
+Jellyfin, Prometheus and many others run unconfined. `sudo selinux-audit` counts them,
+`/run/current-system/selinux/domains/unconfined` names them; systemd's own hardening
+options still matter there. And every domain may read the Nix store: a label does not
+protect a secret in it.
 
 Contents: [Status and limits](#status-and-limits) ·
 [Try it](#try-it) · [Recovery](#recovery) · [Known gaps](#known-gaps) ·
@@ -120,7 +126,7 @@ In your flake:
 
 ### 2. Use the binary cache
 
-systemd, PAM, OpenSSH and coreutils are rebuilt with SELinux support. On aarch64 the
+systemd, PAM, OpenSSH, sudo, D-Bus and coreutils are rebuilt with SELinux support. On aarch64 the
 kernel is too. CI builds them and pushes them to a binary cache. Add it:
 
 ```nix
@@ -144,8 +150,8 @@ sudo nixos-rebuild boot \
 Using the cache means trusting this project's key for programs such as PAM and sudo.
 Without it, your machine builds them.
 
-The build stops if a service that Fedora confines would run unconfined on your machine.
-`security.selinux.checks.domains = "warn"` turns that into a warning.
+The build stops if a service runs a program that Fedora confines, and would run it
+unconfined. `security.selinux.checks.domains = "warn"` turns that into a warning.
 
 The cache only has what CI built for the nixpkgs revisions it tested. With another
 nixpkgs revision your machine compiles these itself: systemd takes 10-30 minutes, the
@@ -153,7 +159,7 @@ aarch64 kernel about an hour.
 
 ### 3. Reboot
 
-Run `nixos-rebuild boot` and reboot. The kernel needs SELinux enabled at boot. The first
+Reboot into the generation step 2 built. The kernel needs SELinux enabled at boot. The first
 boot labels the store and all other files before anyone can log in. That takes from under
 a minute to several minutes, by the disk and the number of files. Do not power off.
 
@@ -169,7 +175,21 @@ sudo ausearch -m avc,user_avc -ts boot     # what enforcing mode would have refu
 sudo selinux-why                           # the same, explained
 ```
 
+What servers usually need:
+
+- **nginx as a reverse proxy:** `security.selinux.booleans.httpd_can_network_connect =
+  true;`. Without it, as on Fedora, nginx may not connect to an application's port.
+- **Data outside the usual directories** (`/srv/photos`, `/persist/...`): `pathAliases`
+  gives a directory the labels of the one the service knows.
+- **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
+  anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
+  Look for them in `selinux-why` before you enforce.
+
 ### 5. Enforce
+
+On a machine you only reach over the network, run `sudo shutdown -r +15` first: if you
+lock yourself out, the reboot undoes step 1. Once a new login and `sudo` work, `sudo
+shutdown -c`.
 
 If nothing you use is denied, try it before you declare it. A reboot undoes both steps:
 
@@ -180,6 +200,8 @@ If nothing you use is denied, try it before you declare it. A reboot undoes both
 Then remove the `mode` line (the default is enforcing) and run `sudo nixos-rebuild
 switch`. The switch itself starts enforcing, and so does every boot after it. Keep a root
 shell open meanwhile, and the permissive generation in the boot menu.
+
+[CHANGELOG.md](CHANGELOG.md) says what a later update needs from you.
 
 If something is denied, see [When something is denied](#when-something-is-denied), and
 please report it. It is a missing label in this module, or a known gap.
@@ -224,31 +246,6 @@ be set) still does what it can. It says what failed and exits non-zero, so
 nor while the relabel of the first boot is not done. The next boot does enforce, so
 repair that first.
 
-### Upgrading from a version before 2026-12-16
-
-This applies with `store.trust = "system"` (the default). The first rebuild still runs
-the old labeller. It stops at the first file of a type the running policy does not know
-(`OSError: [Errno 22] Invalid argument`), and no boot entry is written.
-
-Run that one rebuild in permissive mode. The labeller runs as root, and in permissive
-mode the kernel stores a label it does not know yet as it is (until the new policy is
-loaded it reads as `unlabeled_t`):
-
-```sh
-sudo setenforce 0
-sudo nixos-rebuild boot ...    # or nh os boot ..., or switch
-sudo setenforce 1
-```
-
-Or, staying enforcing: the failed run has labelled the rest of the new system. Run its
-switch directly, once:
-
-```sh
-# the path from "SELinux: labelling /nix/store/...-nixos-system-... before switching to it"
-sudo nix-env -p /nix/var/nix/profiles/system --set /nix/store/...-nixos-system-...
-sudo /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # or switch
-```
-
 ### The relabel gave up
 
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
@@ -257,7 +254,10 @@ shells warn. Then:
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label;
 - `/var/lib/selinux/relabel-report.json` has how long it took and how much memory it
-  used;
+  used.
+
+### Moving to another disk, or labelling everything again
+
 - Moving to another disk, or restoring a backup: copy the labels (`rsync -aX`, `tar --selinux`).
   A copy of the whole system without them is noticed at boot and relabelled. For files
   restored into a running system, run `sudo restorecon -R <path>`.
@@ -289,8 +289,8 @@ again. Turn it on in the configuration you boot, in permissive mode.
 - **Some domains are permissive in Fedora's policy itself** (`seinfo --permissive` lists
   them). The one most machines have is `dhcpc_hook_t`, the scripts dhcpcd runs.
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
-  lays out its files differently, and mapping that would need upkeep. The build-time
-  check names it.
+  lays out its files differently, and mapping that would need upkeep. `selinux-audit`
+  names it.
 - **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on the author's
   machine); Plasma with a
   `staff_u` login; nixos-container; systemd-sysusers in place of userborn.
@@ -429,11 +429,6 @@ The first boot with SELinux does the same pass.
   (`file_contexts.subs`). Whatever labels it by the source's path gives it the label of
   the place it is used: a tmpfiles `z /persistent/home/<user> ...` rule, or a
   `restorecon -R /persistent`.
-
-Fixed recently, corrected by one `nixos-rebuild switch` (or `nh os switch`) and a reboot:
-before 2026-12-18 such a tmpfiles rule left a persisted home `default_t`; before
-2026-12-21 a label that a `boot` and reboot left below `/etc` stayed until the next
-switch.
 
 ### The `/etc` overlay and nixos-init
 
@@ -603,63 +598,14 @@ alone, which takes the context from the policy. What they start gets the user's 
 user that runs a program keeps the domain the policy gives the program
 (`unconfined_service_t` if none), as on Fedora. So **Home Manager as a NixOS module**
 needs nothing: `home-manager-<user>.service` runs as the user, as it would with
-`home-manager.startAsUserService = true`. Until 2026-12-13 its script ran as an init
-script (`initrc_t`), and the session bus it starts for dconf became the system bus
-(`system_dbusd_t`), which cannot enter homes: `dconf.settings` failed to load. Details:
+`home-manager.startAsUserService = true`. Details:
 `notes/00-research-log.md` §30, §36 and §37.
 
 ### Image-based systems
 
-An image built with nixpkgs' `image.repart`, whose store is an erofs partition, gets its
-labels while it is built: `mkfs.erofs` labels the store from the policy's file contexts
-and the label manifest. The module does this by itself once the configuration imports
-the repart module. Nothing is labelled in the store at run time (it is read-only);
-everything outside it is labelled as on any other system.
-
-A store partition of its own, next to a writable root (the other partitions as in
-nixpkgs' `appliance-repart-image` test):
-
-```nix
-{ config, modulesPath, ... }:
-{
-  imports = [ "${modulesPath}/image/repart.nix" ];
-  security.selinux.enable = true;
-  fileSystems."/nix/store" = {
-    device = "/dev/disk/by-partlabel/nix-store";
-    fsType = "erofs";
-  };
-  image.repart = {
-    enable = true;
-    name = "my-image";
-    partitions."20-store" = {
-      storePaths = [ config.system.build.toplevel ];
-      nixStorePrefix = "/";
-      repartConfig = {
-        Type = "linux-generic";
-        Format = "erofs";
-        Label = "nix-store";
-        Minimize = "best";
-      };
-    };
-    # partitions."10-esp" (boot loader, UKI) and the root: as nixpkgs' test
-  };
-}
-```
-
-- `nix build .#nixosConfigurations.<host>.config.system.build.image` builds it.
-- `image.repart.verityStore` (the store as a dm-verity protected `/usr`) works the same
-  way.
-- To label, the module sets `image.repart.package` (a systemd-repart that finds an
-  erofs-utils with SELinux support) and `image.repart.mkfsOptions.erofs`. With a package
-  of your own, put such an erofs-utils first on its `PATH`.
-- Another image builder gets the file contexts from
-  `security.selinux.store.imageFileContexts` (`mkfs.erofs
-  --file-contexts=<that>/file_contexts --mount-point=/nix/store`).
-- `security.selinux.store.readOnlyImage` (derived from the store's file system) turns
-  the store labelling at boot and on a switch off.
-
-What is not covered is under [Known gaps](#known-gaps). Details: `notes/02-design.md`
-§3.13 and §8.
+An image built with nixpkgs' `image.repart`, whose store is an erofs partition (alone or
+as a dm-verity `/usr`), gets its labels while it is built, by itself. An example and the
+details: [`notes/image-based-systems.md`](notes/image-based-systems.md).
 
 ## When something is denied
 
@@ -764,95 +710,9 @@ Not available here:
 
 ## The research behind it
 
-The question this started from: how should SELinux be done on NixOS, so that it can be
-switched on like on other distributions and reuse the policies that already exist, with
-any necessary adaptation done automatically? The notes record the answer, the
-experiments behind it, and what is still open.
-
-### Related work
-
-The closest earlier work is [nix-selinux](https://github.com/alisonjenkins/nix-selinux)
-(exact store paths, labels written from the initrd). [SENix](https://github.com/Naxdy/SENix)
-takes a different route (labels in a FUSE layer, policy written for NixOS). Both are
-compared in `notes/01-prior-art.md`.
-
-### Where things are
-
-| Path | What |
-|---|---|
-| `notes/03-roadmap.md` | **Status**: what is done, what is planned and what each item needs |
-| `notes/02-design.md` | **The proposed design**: how it works, why, what was verified, what was not, path to nixpkgs |
-| `notes/01-prior-art.md` | The existing attempts (SENix and at least five others) compared |
-| `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and bugs |
-| `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents (their claims carry their own verified/unverified marks; the ones the design rests on were re-checked) |
-| `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
-| `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
-| `upstream-proposals/` | The one change this design would ask of Nix: a patch with a test, not sent yet |
-
-### Reproducing the research
-
-Needs Nix with flakes on x86_64-linux and about 4 GB of free RAM. KVM is optional: the
-timings in the notes were measured without it. Each automated test then takes about 10
-minutes of test time, on top of building the policy and the VM.
-
-```sh
-# the policy: Fedora's selinux-policy, unmodified, plus the NixOS add-on module
-nix build .#policy
-
-# the automated test: enforcing boot, domains, logins, passwd, confined user,
-# switch + rollback, no unexpected denials, second boot relabels nothing
-nix build .#checks.x86_64-linux.enforcing -L
-
-# a lab: runs single subtests of tests/lab.py in seconds, and shell commands
-nix build .#checks.x86_64-linux.enforcing-core.driver -o lab-driver
-experiments/lab/start-lab.sh "$(readlink -f lab-driver)" /tmp/selinux-lab &
-experiments/lab/wait-ready /tmp/selinux-lab
-LAB=/tmp/selinux-lab experiments/lab/try-subtest "part of a subtest's name"
-LAB=/tmp/selinux-lab experiments/lab/vmrun 'getenforce; cat /proc/1/attr/current'
-touch /tmp/selinux-lab/quit
-```
-
-The build-time domain check over ~75 service modules at once, without booting anything:
-`nix build .#service-matrix-domains` (report in `result/report.txt`).
-
-The first experiments (other policies and labellings, real machines per file system) used
-a flake of their own, `prototype/`, removed on 2026-12-22. The scripts in `experiments/`
-that name it, and the notes, refer to commit
-[`f094dea`](https://github.com/WitteShadovv/nixos-selinux/tree/f094dea).
-
-### What is and is not established
-
-Established by running it (details and raw logs: `notes/02-design.md` §7):
-
-- unmodified Fedora policy builds in the Nix sandbox and loads on the stock NixOS kernel;
-- an unattended first boot labels the store and the rest, and reaches enforcing
-  multi-user with no failed units;
-- 25 services exercised; those Fedora has policy for land in Fedora's domains. A
-  build-time check predicts the domain of each service (204 units of ~75 modules) and
-  flags those that would silently run unconfined. It currently reports tomcat (see
-  [Known gaps](#known-gaps)); it cannot catch every such case (`notes/02-design.md`
-  §8). haproxy, which it cannot resolve (NixOS starts it through a symlink in `/run`),
-  runs in `haproxy_t`, and rabbitmq in `rabbitmq_t` (VM tests);
-- ssh, sudo, su, passwd (reaching `passwd_t` from the store), cron, nginx and
-  unprivileged `nix-build` work under enforcement;
-- switch to a generation with another confined service and back;
-- GNOME enforcing with no denials observed (summary only, see design §8); podman and
-  docker containers in `container_t` and libvirt guests in `svirt_t`, each with
-  categories of its own (VM test `containers`);
-- fresh installs on cloud VMs with ext4, XFS, btrfs, ZFS, a separate `/nix` and a tmpfs
-  root, and enabling SELinux on an existing installation;
-- NixOS' `/etc` overlay, mutable and immutable (with userborn), and nixos-init: boot
-  enforcing, switch to another generation and back, and keep the labels across a
-  reboot, with nothing of the overlay's image copied up (VM tests, 26.11 and unstable);
-- an image built by `image.repart` whose store is an erofs partition, alone or as a
-  dm-verity `/usr`, boots enforcing with the labels written while it was built, and
-  nothing labels the store when it runs (VM tests);
-- the same mechanism with the Reference Policy needs far more adaptation (34 denial
-  rules at boot against 6).
-
-Not established: bare metal beyond one desktop, large stores, desktops other than
-GNOME, Plasma, Xfce and Niri, nixos-container, image-based NixOS beyond an erofs store
-built by `image.repart` (and that only in VMs), systemd-sysusers in place of userborn,
-use by many people over weeks, confined users who also use Nix (`nixForConfinedLogins =
-true`, which undoes much of their confinement). "No denials" always means "none during
-these tests".
+`notes/` has the design (`02-design.md`), the status (`03-roadmap.md`), the earlier
+attempts compared (`01-prior-art.md`) and the log of everything tried; start with
+[`notes/README.md`](notes/README.md). The closest earlier work is
+[nix-selinux](https://github.com/alisonjenkins/nix-selinux) (exact store paths, labels
+written from the initrd). [SENix](https://github.com/Naxdy/SENix) takes a different route
+(labels in a FUSE layer, policy written for NixOS).
