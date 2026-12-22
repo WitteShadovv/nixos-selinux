@@ -1528,6 +1528,87 @@ let
 
   pamPackage = config.security.pam.package;
 
+  # Settings that build but leave the system with less SELinux than it
+  # declares, in one list. A fatal one stops the evaluation (logins that fail
+  # at pam_selinux, a policy never loaded, a bus that asks no policy, a kernel
+  # that runs without SELinux); the others are warnings. The programs are
+  # checked at evaluation, without building them: one built with SELinux
+  # links libselinux (nixpkgs' withSelinux, or this module's dbus and sudo).
+  withLibselinux =
+    pkg:
+    lib.any (p: lib.isDerivation p && lib.getName p == "libselinux") (
+      (pkg.buildInputs or [ ]) ++ (pkg.propagatedBuildInputs or [ ])
+    );
+  builtWithout =
+    option: fix:
+    "${option} is built without SELinux: ${fix}, or leave ${option} unset (security.selinux sets one built with SELinux).";
+  params = config.boot.kernelParams;
+  lsmWithoutSelinux = lib.filter (
+    p: lib.hasPrefix "lsm=" p && !lib.elem "selinux" (lib.splitString "," (lib.removePrefix "lsm=" p))
+  ) params;
+  bus =
+    if config.services.dbus.implementation == "broker" then
+      {
+        option = "services.dbus.brokerPackage";
+        pkg = config.services.dbus.brokerPackage;
+        flag = "-Dselinux=true";
+      }
+    else
+      {
+        option = "services.dbus.dbusPackage";
+        pkg = config.services.dbus.dbusPackage;
+        flag = "-Dselinux=enabled";
+      };
+  fallOpen = [
+    {
+      fatal = true;
+      ok = !config.security.apparmor.enable;
+      # Both evaluate, but the kernel runs one major LSM: with SELinux
+      # first, AppArmor is silently inactive.
+      message = "security.selinux and security.apparmor cannot both be enabled: the kernel runs only one of them, and AppArmor would silently be inactive.";
+    }
+    {
+      fatal = true;
+      ok = withLibselinux pamPackage;
+      message = builtWithout "security.pam.package" "every login's PAM stack requires pam_selinux.so, which it lacks, so no one could log in (console, ssh, user sessions). Use pkgs.linux-pam.override { withSelinux = true; }";
+    }
+    {
+      fatal = true;
+      ok = withLibselinux config.systemd.package;
+      message = builtWithout "systemd.package" "systemd would load no policy at boot, and the system would run without SELinux. Use pkgs.systemd.override { withSelinux = true; }";
+    }
+    {
+      fatal = true;
+      ok = !config.services.dbus.enable || withLibselinux bus.pkg;
+      message = builtWithout bus.option "the bus would not ask the policy who may own a name or send a message (Fedora's policy controls both). Build it with libselinux and ${bus.flag}";
+    }
+    {
+      fatal = true;
+      ok = !lib.elem "selinux=0" params;
+      message = "security.selinux: selinux=0 in boot.kernelParams turns SELinux off at every boot. Remove it (security.selinux.mode = \"permissive\" logs without enforcing).";
+    }
+    {
+      fatal = true;
+      ok = lsmWithoutSelinux == [ ];
+      message = "security.selinux: an lsm= without selinux in boot.kernelParams (${lib.concatStringsSep " " lsmWithoutSelinux}) starts the kernel without SELinux. Remove it and list the LSMs in security.lsm, which security.selinux adds selinux to.";
+    }
+    {
+      fatal = false;
+      ok = !(cfg.mode == "enforcing" && lib.elem "enforcing=0" params);
+      message = "security.selinux.mode is \"enforcing\", but enforcing=0 in boot.kernelParams boots every generation permissive. Remove it, or set security.selinux.mode = \"permissive\" if that is what you want.";
+    }
+    {
+      fatal = false;
+      ok = !config.security.sudo.enable || withLibselinux config.security.sudo.package;
+      message = builtWithout "security.sudo.package" "sudo cannot change roles (sudo -r, role= in sudoers), so a confined administrator's sudo stays in their own domain. Build it with libselinux and --with-selinux";
+    }
+    {
+      fatal = false;
+      ok = !config.services.openssh.enable || withLibselinux config.services.openssh.package;
+      message = builtWithout "services.openssh.package" "sshd does not set the SELinux context of a login itself and relies on pam_selinux alone (Fedora builds it with SELinux). Use pkgs.openssh.override { withSelinux = true; }";
+    }
+  ];
+
   # The system being booted, for the initrd's units: initrd-find-nixos-closure
   # links it as /nixos-closure. nixos-init has no such unit; with it, this
   # finds the system the way nixos-init does, as the directory of the last
@@ -2319,12 +2400,6 @@ in
               message = "security.selinux needs nix.settings.filter-syscalls (the default), in nix.settings and nix.extraOptions: it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
             }
             {
-              # Both evaluate, but the kernel runs one major LSM: with SELinux
-              # first, AppArmor is silently inactive.
-              assertion = !config.security.apparmor.enable;
-              message = "security.selinux and security.apparmor cannot both be enabled: the kernel runs only one of them, and AppArmor would silently be inactive.";
-            }
-            {
               assertion = isFedora -> cfg.type == "targeted";
               message = "security.selinux.type: Fedora's policy is built as \"targeted\" only (MLS is not built).";
             }
@@ -2342,10 +2417,16 @@ in
               message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false, in nix.settings and nix.extraOptions: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
           ]
+          ++ map (c: {
+            assertion = c.ok;
+            inherit (c) message;
+          }) (lib.filter (c: c.fatal) fallOpen)
           ++ lib.mapAttrsToList (name: _: {
             assertion = (config.users.users ? ${name}) && config.users.users.${name}.uid != null;
             message = "security.selinux.logins.${name}: users.users.${name}.uid must be set (the user's file contexts name /run/user/<uid>).";
           }) userLogins;
+
+          warnings = map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen);
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
@@ -3639,7 +3720,8 @@ in
         }
         {
           # Configured, but not active: a kernel without SELinux (one built
-          # without it, as arm64's defconfig, or a custom one) or selinux=0. The
+          # without it, as arm64's defconfig, or a custom one), selinux=0 given
+          # at the boot prompt (fallOpen refuses it in the configuration). The
           # system then runs entirely without SELinux and nothing else says so.
           # Fail a unit (the system shows as degraded) and tell every login.
           systemd.services.selinux-inactive = {
@@ -3655,7 +3737,7 @@ in
                   echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
                   exit 0
                 fi
-                echo "<2>SELinux is enabled in the configuration, but the kernel runs without it (built without SELinux, or booted with an lsm= without selinux, or selinux=0)"
+                echo "<2>SELinux is enabled in the configuration, but no policy is loaded (a kernel built without SELinux, an lsm= without selinux, selinux=0, or a systemd built without SELinux)"
                 exit 1
               '';
             };
