@@ -12,9 +12,12 @@ OLD and NEW are built policy packages (packages.<system>.policy: etc/selinux/
   (selinux_lib.changed_roots(), the function it uses, so that this says what
   machines will do), and the changes it leaves to a full pass (touch
   /var/lib/selinux/autorelabel) because they can match too much;
+- first, because a service is confined by them or not: the modules added and
+  removed, the programs that get a domain or lose it (their type is an
+  entrypoint, *_exec_t, or no longer is), and the domains that become
+  permissive or unconfined, or no longer are (with setools);
 - the booleans added and removed, and those whose default changed;
-- the domains that become permissive, or no longer are, and the types added
-  and removed (with setools; left out without it).
+- the types added and removed (with setools; left out without it).
 
 Lists are cut at --max items each, so that the text fits a pull request.
 """
@@ -54,8 +57,8 @@ def read_booleans(package):
 
 
 def read_types(root):
-    """the type names of the compiled policy and those of its permissive
-    domains, two sets; None without setools"""
+    """the type names of the compiled policy, those of its permissive domains
+    and those of its unconfined ones, three sets; None without setools"""
     try:
         import setools
     except ImportError:
@@ -63,8 +66,20 @@ def read_types(root):
     policies = sorted(glob.glob(os.path.join(root, "policy", "policy.*")))
     if not policies:
         return None
-    types = list(setools.SELinuxPolicy(policies[-1]).types())
-    return {str(t) for t in types}, {str(t) for t in types if t.ispermissive}
+    policy = setools.SELinuxPolicy(policies[-1])
+    types = list(policy.types())
+    unconfined = policy.lookup_typeattr("unconfined_domain_type").expand()
+    return (
+        {str(t) for t in types},
+        {str(t) for t in types if t.ispermissive},
+        {str(t) for t in unconfined},
+    )
+
+
+def read_modules(package):
+    """the names in the package's module store"""
+    store = os.path.join(package, "var", "lib", "selinux", "*", "active", "modules", "*", "*", "")
+    return {os.path.basename(os.path.dirname(d)) for d in glob.glob(store)}
 
 
 def spec_changes(old, new):
@@ -95,6 +110,44 @@ def sub_changes(old, new):
 
     a, b = subs(old), subs(new)
     return sorted(b - a), sorted(a - b)
+
+
+def is_program(ctx):
+    """Whether a file with this context starts a domain, by the name of its type"""
+    return (selinux_lib.ctx_type(ctx) or "").endswith("_exec_t")
+
+
+def confinement(changes, old_modules, new_modules, old_types, new_types):
+    """What decides whether a service is confined, as markdown lines: never
+    cut, and before the long lists, where it would be overlooked"""
+    out = []
+
+    def say(title, names):
+        if names:
+            out.extend([f"{title}: " + ", ".join(code(n) for n in sorted(names)), ""])
+
+    say(
+        "**Modules removed** (what they confined runs unconfined, unless Fedora now ships them in a"
+        " package of their own: pkgs/selinux-policy/package-modules.nix)",
+        old_modules - new_modules,
+    )
+    say("Modules added", new_modules - old_modules)
+    started = [c for c in changes if is_program(c[4])]
+    lost = [c for c in changes if is_program(c[3]) and not is_program(c[4])]
+    for title, specs in (
+        ("**Programs that lose their domain** (unconfined, unless their path only moved)", lost),
+        ("**Programs that get a domain**, or another one (confined by it from now on)", started),
+    ):
+        if specs:
+            out.extend([f"{title}:", "", *bullets([spec_line(c) for c in specs], len(specs)), ""])
+    if old_types and new_types:
+        (ot, op, ou), (nt, np, nu) = old_types, new_types
+        say("**No longer confined** (permissive: enforcing mode only logs them)", (np - op) & ot)
+        say("**No longer confined** (unconfined: allowed nearly everything)", (nu - ou) & ot)
+        say("New domains that are permissive for now", np - ot)
+        say("No longer permissive (enforced from now on)", (op - np) & nt)
+        say("No longer unconfined (confined from now on)", (ou - nu) & nt)
+    return out
 
 
 def code(s):
@@ -128,9 +181,14 @@ def report(old_pkg, new_pkg, limit=50):
     old_root, new_root = policy_root(old_pkg), policy_root(new_pkg)
     old = selinux_lib.read_contexts(os.path.join(old_root, "contexts", "files"))
     new = selinux_lib.read_contexts(os.path.join(new_root, "contexts", "files"))
-    out = ["### What changes on machines", ""]
-
     changes = spec_changes(old, new)
+    ot, nt = read_types(old_root), read_types(new_root)
+    out = [
+        "### What changes on machines",
+        "",
+        *confinement(changes, read_modules(old_pkg), read_modules(new_pkg), ot, nt),
+    ]
+
     added = [c for c in changes if c[3] is None]
     removed = [c for c in changes if c[4] is None]
     changed = [c for c in changes if c[3] is not None and c[4] is not None]
@@ -203,16 +261,8 @@ def report(old_pkg, new_pkg, limit=50):
         out += bullets([f"{code(n)}: {ob[n]} -> {nb[n]}" for n in b_default], limit)
         out.append("")
 
-    ot, nt = read_types(old_root), read_types(new_root)
     if ot is not None and nt is not None:
-        (ot, op), (nt, np) = ot, nt
-        for title, names in (
-            ("**No longer confined** (permissive: enforcing mode only logs them)", np - op),
-            ("No longer permissive (enforced from now on)", op - np),
-        ):
-            if names:
-                out.append(f"{title}: " + ", ".join(code(t) for t in sorted(names)))
-                out.append("")
+        ot, nt = ot[0], nt[0]
         t_added, t_removed = sorted(nt - ot), sorted(ot - nt)
         out.append(f"**Types**: {len(t_added)} added, {len(t_removed)} removed.")
         out.append("")

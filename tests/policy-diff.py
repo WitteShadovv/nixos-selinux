@@ -112,19 +112,53 @@ with tempfile.TemporaryDirectory() as top:
         ],
         ["`kept`"],
     )
+    # what decides whether a service is confined comes first, and is never cut
+    check(
+        "programs",
+        policy_diff.report(old, new, limit=0).split("**File contexts**")[0],
+        [
+            "**Programs that lose their domain** (unconfined, unless their path only moved):\n\n"
+            "- `/usr/libexec/gone` `--`: was `system_u:object_r:gone_exec_t:s0`\n",
+            "or another one (confined by it from now on):\n\n"
+            "- `/usr/libexec/new-daemon` `--`: `system_u:object_r:new_exec_t:s0`\n",
+        ],
+        ["bar_runtime_t", "more"],
+    )
+    for package_dir, module in ((old, "leaves"), (new, "comes"), (old, "stays"), (new, "stays")):
+        os.makedirs(
+            os.path.join(package_dir, "var/lib/selinux/targeted/active/modules/100", module)
+        )
+    check(
+        "modules",
+        policy_diff.report(old, new),
+        ["package-modules.nix): `leaves`\n", "Modules added: `comes`\n"],
+        ["`stays`"],
+    )
+
     # no compiled policy in a fake package: no type summary, and no failure
     check("no types without a policy", got, unwanted=["**Types**"])
 
-    # a domain that an update makes permissive is confined no more
-    types, real = {"httpd_t", "sshd_t"}, policy_diff.read_types
-    seen = iter([(types, {"sshd_t"}), (types, {"httpd_t"})])
+    # a domain that an update makes permissive or unconfined is confined no more
+    before = {"httpd_t", "sshd_t", "named_t", "squid_t", "old_t"}
+    after = {"httpd_t", "sshd_t", "named_t", "squid_t", "new_t"}
+    real = policy_diff.read_types
+    seen = iter(
+        [
+            (before, {"sshd_t", "old_t"}, {"named_t"}),
+            (after, {"httpd_t", "new_t"}, {"squid_t"}),
+        ]
+    )
     policy_diff.read_types = lambda root: next(seen)
     check(
-        "permissive domains",
+        "permissive and unconfined domains",
         policy_diff.report(old, new),
         [
-            "**No longer confined** (permissive: enforcing mode only logs them): `httpd_t`",
-            "No longer permissive (enforced from now on): `sshd_t`",
+            "**No longer confined** (permissive: enforcing mode only logs them): `httpd_t`\n",
+            "**No longer confined** (unconfined: allowed nearly everything): `squid_t`\n",
+            "New domains that are permissive for now: `new_t`\n",
+            "No longer permissive (enforced from now on): `sshd_t`\n",
+            "No longer unconfined (confined from now on): `named_t`\n",
+            "**Types**: 1 added, 1 removed.",
         ],
     )
     policy_diff.read_types = real

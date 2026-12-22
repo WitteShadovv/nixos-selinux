@@ -69,11 +69,14 @@ cache is then no longer filled for new nixpkgs revisions, and nobody is told.
 ## Reading a policy pull request
 
 A green CI says that machines boot and the tested services work, not that a new rule
-grants nothing it should not. Look at:
+grants nothing it should not. Look at (the first three stand at the top of its text):
 
-- new `*_exec_t` file contexts: these services become confined on users' machines;
-- domains that became permissive, or are no longer: then what was only logged for them is
-  refused (Fedora did that to 14 at once in the summer of 2026);
+- programs that get a domain, or lose it: these services become confined on users' machines,
+  or unconfined;
+- modules removed: Fedora may ship them in a package of their own from now on. Without a
+  line in `pkgs/selinux-policy/package-modules.nix` their services run unconfined;
+- domains that became permissive or unconfined, or are no longer: then what was only logged
+  for them is refused (Fedora did that to 14 at once in the summer of 2026);
 - removed types and booleans: they stop the build of whoever names them;
 - "Too broad to relabel at a switch": users must ask for a full pass.
 
