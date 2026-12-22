@@ -280,9 +280,14 @@ Stock tools and the unmodified contexts:
   of `/persistent` would otherwise label `default_t`), and the directories other mounts
   of the same file system come from, which are labelled at the path where they are
   used. A file that refuses its label because it is immutable gets the flag lifted for
-  the moment. Files that still cannot be labelled are listed in
+  the moment (not one whose name holds a control character, which setfiles' messages
+  cannot name for sure, nor one reached through a symbolic link; the file is noted
+  first, and the next run sets the flag again if this one died). Files and directories
+  that still cannot be labelled are listed in
   `/var/lib/selinux/relabel-failures` and do not make the pass count as failed; a
-  failure of setfiles itself is retried on the next boots, three times at most. Bind
+  failure of setfiles itself, or a directory to walk that it cannot open, is retried on
+  the next boots, three times at most. Then it gives up, and
+  `selinux-relabel-mounts.service` fails at every boot until a full pass goes through. Bind
   mounts the system makes only after the initrd (impermanence's persisted directories)
   are taken from `fileSystems` and `systemd.mounts` and made for their own run, in its mount namespace, so
   that their files too are labelled where they are used; the record of the pass

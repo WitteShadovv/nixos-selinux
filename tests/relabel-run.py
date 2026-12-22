@@ -6,18 +6,27 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 - after ATTEMPTS passes that never finished it gives up without walking
 - a pass that went through: the record, the copy of the contexts, the report
   (with the cgroup's memory, read through descriptors)
-- immutable files whose names hold a newline or bytes that are not UTF-8 are
-  labelled with the flag lifted, and the pass goes through
+- an immutable file whose name holds bytes that are not UTF-8 is labelled
+  with the flag lifted; not one whose name holds a newline, nor one reached
+  through a symbolic link (listed in relabel-failures); a flag a run that died
+  left lifted is set again by the next, on the same file only
+- setfiles' messages: a name made to look like the end of one neither fails
+  the pass nor names another file; every file it names goes to
+  relabel-failures; a run whose own directory cannot be opened has not gone
+  through (unless it is gone)
+- a garbage attempt counter counts as none
 - --since: a setfiles that fails makes it exit 1 and record nothing
 - a setfiles that cannot be started (an argument list too long) fails the
   pass; relabel.py does not crash
-- a pass that crashes is counted first, and given up after ATTEMPTS
+- a pass that crashes is counted first, and given up after ATTEMPTS (exit
+  status 1, the trigger used up)
 - a btrfs subvolume that cannot be placed is listed in relabel-failures, the
   pass goes on
 - --late (the running system): the file systems the initrd did not mount,
   once after each full pass, and a change of the file contexts in them that
   the initrd's --since could not reach; one that fails is not tried again,
-  and root's logins say so (relabel-gave-up)"""
+  and root's logins say so (relabel-gave-up); while a pass has given up it
+  exits 1 (the unit fails); btrfs subvolumes it cannot place are listed"""
 
 import json
 import os
@@ -55,6 +64,21 @@ with tempfile.TemporaryDirectory() as tmp:
             "    printf 'Could not set context for %s/bad\\377:  Operation not permitted\\n'"
             ' "$last" >&2\n'
             "    exit 1 ;;\n"
+            # names made to look like the end of a message, a directory it
+            # cannot read, and a file reached through a symbolic link
+            '  names) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
+            "    printf 'Could not set context for %s/x:  y\\nfoo:  Operation not supported\\n'"
+            ' "$last" >&2\n'
+            "    printf 'Could not read directory %s/a/b: Permission denied.\\n' \"$last\" >&2\n"
+            "    printf 'Could not set context for %s/link/f:  Operation not permitted\\n'"
+            ' "$last" >&2\n'
+            "    exit 1 ;;\n"
+            # the directory to walk cannot be opened (a symbolic link on the
+            # way), or is gone
+            '  eloop|gone) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
+            '    [ "$FAKE" = eloop ] && why="Too many levels of symbolic links"\n'
+            '    [ "$FAKE" = gone ] && why="No such file or directory"\n'
+            '    printf \'open(%s) failed: %s\\n\' "$last" "$why" >&2; exit 255 ;;\n'
             "esac\n"
             "exit 0\n"
         )
@@ -135,7 +159,7 @@ with tempfile.TemporaryDirectory() as tmp:
         r = run(state, "fail")
         if i < 3:
             assert r.returncode == 1 and not has(state, ".relabelled"), (i, r.stderr)
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 1, r.stderr
     assert has(state, ".relabelled") and has(state, "relabel-gave-up"), os.listdir(state)
     # given up: the trigger is used up too, or every boot would ask again
     assert not has(state, "autorelabel"), os.listdir(state)
@@ -147,7 +171,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for _ in range(3):
         assert run(state, "kill").returncode == -9
     r = run(state, "kill")  # would kill the pass again if it walked
-    assert r.returncode == 0, (r.returncode, r.stderr)
+    assert r.returncode == 1, (r.returncode, r.stderr)
     assert has(state, ".relabelled") and has(state, "relabel-gave-up")
     # a full pass asked for later goes through and clears it
     os.unlink(os.path.join(state, ".relabelled"))
@@ -169,19 +193,91 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
     print("ok   a setfiles that cannot be started fails the pass")
 
-    # immutable files with odd names: the flag lifted, labelled, set again
+    # immutable files with odd names: one not UTF-8 gets the flag lifted, is
+    # labelled, and gets it again; one with a newline is left to the list
+    t = os.fsencode(tree)
+    for name in (b"odd\nname", b"bad\xff"):
+        open(t + b"/" + name, "w").close()
+
+    def chattr_calls():
+        if not os.path.exists(chattr_log):
+            return []
+        with open(chattr_log, "rb") as f:
+            calls = [x for x in f.read().split(b"\0") if x]
+        os.unlink(chattr_log)
+        return calls
+
     state = os.path.join(tmp, "s4")
     r = run(state, "odd", odd=True)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
-    assert has(state, ".relabelled") and not has(state, "relabel-failures"), os.listdir(state)
-    assert r.stdout.count("immutable, labelled with the flag lifted") == 2, r.stdout
-    with open(chattr_log, "rb") as f:
-        calls = [x for x in f.read().split(b"\0") if x]
-    t = os.fsencode(tree)
+    assert has(state, ".relabelled"), os.listdir(state)
+    assert r.stdout.count("immutable, labelled with the flag lifted") == 1, r.stdout
+    assert chattr_calls() == [b"-i " + t + b"/bad\xff", b"+i " + t + b"/bad\xff"]
+    assert read(state, "relabel-failures") == f"{tree}/odd\\nname: Operation not permitted\n"
+    assert not has(state, ".relabel-immutable"), os.listdir(state)
+    print("ok   an immutable file not UTF-8 in its name is labelled, one with a newline listed")
+
+    # a run that died with the flag lifted: the next sets it again, on the
+    # same file only (not on one a user has put there since)
     for name in (b"odd\nname", b"bad\xff"):
-        assert calls.count(b"-i " + t + b"/" + name) == 1, calls
-        assert calls.count(b"+i " + t + b"/" + name) == 1, calls
-    print("ok   immutable files with a newline or bytes not UTF-8 in the name are labelled")
+        os.unlink(t + b"/" + name)
+    f1 = os.path.join(tree, "lifted")
+    open(f1, "w").close()
+    st = os.lstat(f1)
+    with open(os.path.join(state, ".relabel-immutable"), "w") as f:
+        f.write(f"{st.st_dev} {st.st_ino} {f1}\n")
+    assert run(state, "ok", odd=True, since=True).returncode == 0
+    assert chattr_calls() == [b"+i " + os.fsencode(f1)]
+    assert not has(state, ".relabel-immutable")
+    with open(os.path.join(state, ".relabel-immutable"), "w") as f:
+        f.write(f"{st.st_dev} {st.st_ino + 1} {f1}\n")
+    assert run(state, "ok", odd=True, since=True).returncode == 0
+    assert chattr_calls() == [] and not has(state, ".relabel-immutable")
+    os.unlink(f1)
+    print("ok   a flag a run that died left lifted is set again, on the same file only")
+
+    # setfiles' messages, made with file names: a name with a newline and what
+    # looks like a reason, a directory it cannot read, and an immutable file
+    # reached through a symbolic link a user swapped in (not touched)
+    elsewhere = os.path.join(tmp, "elsewhere")
+    os.makedirs(elsewhere)
+    open(os.path.join(elsewhere, "f"), "w").close()
+    os.symlink(elsewhere, os.path.join(tree, "link"))
+    state = os.path.join(tmp, "s9")
+    r = run(state, "names", odd=True)
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert chattr_calls() == []
+    assert read(state, "relabel-failures").split("\n")[:-1] == [
+        f"{tree}/x:  y\\nfoo: Operation not supported",
+        f"Could not read directory {tree}/a/b: Permission denied.",
+        f"{tree}/link/f: Operation not permitted",
+    ], read(state, "relabel-failures")
+    os.unlink(os.path.join(tree, "link"))
+    print("ok   names made to look like messages; every file named is listed")
+
+    # the directory a run is to walk cannot be opened: not gone through
+    # (a full pass and --since), unless it is gone
+    state = os.path.join(tmp, "s10")
+    r = run(state, "eloop")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert "Too many levels" in read(state, "relabel-failures")
+    r = run(state, "gone")
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    with open(fc, "a") as f:
+        f.write(f"{tree}(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+    r = run(state, "eloop", since=True)
+    assert r.returncode == 1 and "nothing recorded" in r.stdout, (r.returncode, r.stdout)
+    assert run(state, "ok", since=True).returncode == 0
+    print("ok   a run whose directory cannot be opened has not gone through")
+
+    # a garbage attempt counter counts as none (and is written anew)
+    state = os.path.join(tmp, "s11")
+    os.makedirs(state)
+    with open(os.path.join(state, ".relabel-attempts"), "w") as f:
+        f.write("garbage\n")
+    r = run(state, "kill")
+    assert r.returncode == -9 and read(state, ".relabel-attempts") == "1\n", r.stderr
+    print("ok   a garbage attempt counter counts as none")
 
     # --since (a live switch): a change of the contexts whose setfiles fails
     # exits 1 and records nothing; the next run walks it again
@@ -241,8 +337,10 @@ with tempfile.TemporaryDirectory() as tmp:
         r = planted(state, "crash")
         assert r.returncode == 1 and "a bug in the planning" in r.stderr, (r.returncode, r.stderr)
         assert read(state, ".relabel-attempts").strip() == str(i), os.listdir(state)
+    open(os.path.join(state, "autorelabel"), "w").close()
     r = planted(state, "crash")
-    assert r.returncode == 0 and has(state, "relabel-gave-up"), (r.returncode, r.stderr)
+    assert r.returncode == 1 and has(state, "relabel-gave-up"), (r.returncode, r.stderr)
+    assert not has(state, "autorelabel"), os.listdir(state)
     print("ok   a pass that crashes counts as an attempt; after three it gives up")
 
     # a subvolume whose place cannot be found: listed, the pass goes through
@@ -265,13 +363,13 @@ with tempfile.TemporaryDirectory() as tmp:
     initrd = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
     system = initrd.replace("/sysroot", "") + f"3 1 8:2 / {home} rw shared:2 - ext4 /dev/y rw\n"
 
-    def go(*extra, mounts=initrd):
+    def go(*extra, mounts=initrd, code=0):
         if os.path.exists(walked):
             os.unlink(walked)
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
         cmd += ["--lsattr", true, "--chattr", true, "--state", state, *extra]
         r = subprocess.run(cmd, input=mounts, capture_output=True, text=True)
-        assert r.returncode == 0, (extra, r.stdout, r.stderr)
+        assert r.returncode == code, (extra, r.stdout, r.stderr)
         if not os.path.exists(walked):
             return []
         # the trees walked (split into runs: their directories too)
@@ -323,9 +421,47 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
     assert home in read(state, "relabel-gave-up"), r.stderr
-    assert late() == []
+    # not walked again, but the unit fails while it has given up
+    assert go("--late", "--sysroot", "/", mounts=system, code=1) == []
     os.unlink(os.path.join(state, ".relabelled"))
     assert go() == [f"-F {tree}"]
     assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
     print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
+
+    # a full pass given up: --late fails at every boot, and the notice names
+    # the list of what could not be labelled
+    state = os.path.join(tmp, "s2")
+    assert has(state, "relabel-gave-up") and not has(state, "relabel-failures")
+    with open(os.path.join(state, "relabel-failures"), "w") as f:
+        f.write("/x: Operation not supported\n")
+    os.unlink(os.path.join(state, "relabel-gave-up"))
+    with open(os.path.join(state, ".relabel-attempts"), "w") as f:
+        f.write("3\n")
+    assert go(code=1) == []
+    assert "relabel-failures" in read(state, "relabel-gave-up")
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        input=system,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 1 and "not trying again" in r.stderr, (r.returncode, r.stderr)
+    print("ok   given up: --late fails at every boot; the notice names relabel-failures")
+
+    # --late lists the btrfs subvolumes it cannot place too
+    state = os.path.join(tmp, "s8")
+    os.unlink(os.path.join(state, "relabel-failures"))
+    r = subprocess.run(
+        [sys.executable, "-I", wrapped, relabel_py, "loop", "--file-contexts", fc]
+        + ["--setfiles", fake, "--lsattr", true, "--chattr", true, "--state", state]
+        + ["--late", "--sysroot", "/"],
+        input=mountinfo.replace("ext4", "btrfs").replace("/sysroot", ""),
+        capture_output=True,
+        text=True,
+        env={"FAKE": "ok", "PATH": os.environ["PATH"]},
+    )
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert read(state, "relabel-failures").count("btrfs subvolume") == 2, r.stderr
+    print("ok   --late lists the btrfs subvolumes it cannot place")
 print("OK")

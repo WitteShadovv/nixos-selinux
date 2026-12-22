@@ -2610,7 +2610,8 @@ def checks_boots():
         machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
         # What a real home holds, unlabelled: names with a newline and with
         # bytes that are not UTF-8, a FIFO, a socket, a file hard linked from
-        # another directory, immutable files (one with an odd name too), and
+        # another directory, immutable files (one with a name not UTF-8 too; one
+        # with a newline is listed in relabel-failures: tests/relabel-run.py), and
         # the link nix-env makes.
         odd = "/home/alice/odd-tree"
         had_profile = machine.execute("test -L /home/alice/.nix-profile")[0] == 0
@@ -2621,10 +2622,10 @@ def checks_boots():
             f"{vm_python()}/bin/python3 -I -c 'import socket;"
             f' socket.socket(socket.AF_UNIX).bind("{odd}/socket")\'',
             f"echo x > {odd}/a/linked && ln {odd}/a/linked {odd}/b/linked",
-            f"echo x > {odd}/immutable && echo x > {odd}/$'immutable\\n\\xff'",
+            f"echo x > {odd}/immutable && echo x > {odd}/$'immutable-\\xff'",
             "ln -sfn /nix/var/nix/profiles/per-user/alice/profile /home/alice/.nix-profile",
             f"chown -R alice:users {odd} && chown -h alice:users /home/alice/.nix-profile",
-            f"chattr +i {odd}/immutable {odd}/$'immutable\\n\\xff'",
+            f"chattr +i {odd}/immutable {odd}/$'immutable-\\xff'",
             f"test -S {odd}/socket && test -p {odd}/fifo",
         )
         machine.succeed("test ! -e /.autorelabel")
@@ -2658,12 +2659,11 @@ def checks_boots():
         ).split()
         assert len(flags) == 2 and all("i" in x for x in flags), flags
         odd_label = machine.succeed(
-            f"getfattr -h --only-values -n security.selinux {odd}/$'immutable\\n\\xff'"
-            " | tr -d '\\0'"
+            f"getfattr -h --only-values -n security.selinux {odd}/$'immutable-\\xff' | tr -d '\\0'"
         ).strip()
         assert odd_label == wanted, (odd_label, wanted)
         machine.succeed(
-            f"chattr -i {odd}/immutable {odd}/$'immutable\\n\\xff' && rm -rf {odd}",
+            f"chattr -i {odd}/immutable {odd}/$'immutable-\\xff' && rm -rf {odd}",
             *([] if had_profile else ["rm /home/alice/.nix-profile"]),
         )
         wait_running()
