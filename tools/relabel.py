@@ -1254,7 +1254,8 @@ def boot_full(args):
 def label_of(path):
     """The label path has on disk, or None"""
     try:
-        return os.getxattr(path, "security.selinux", follow_symlinks=False).decode().strip("\0")
+        label = os.getxattr(path, "security.selinux", follow_symlinks=False)
+        return label.decode(errors="replace").strip("\0")
     except OSError:
         return None
 

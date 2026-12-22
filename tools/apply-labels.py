@@ -95,7 +95,8 @@ UNLABELED_TYPES = {"unlabeled_t", "file_t"}
 
 def getcon(path):
     try:
-        ctx = os.getxattr(path, XATTR, follow_symlinks=False).rstrip(b"\0").decode()
+        # (replace: a damaged file system can have anything here)
+        ctx = os.getxattr(path, XATTR, follow_symlinks=False).rstrip(b"\0").decode(errors="replace")
     except OSError as e:
         if e.errno in (errno.ENODATA, errno.ENOTSUP):
             return None

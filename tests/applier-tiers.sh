@@ -476,7 +476,16 @@ def cut(path, name, value, *a, **kw):
 
 if os.environ.get("CUT"):
     os.setxattr = cut
-os.getxattr = refuse(os.getxattr, errno.EIO)
+junk, real_getxattr = os.environ.get("JUNK"), os.getxattr
+
+
+def damaged(path, *a, **kw):
+    if junk and str(path).endswith(junk):
+        return b"system_u:object_r:b\xff\xfen_t:s0\0"
+    return real_getxattr(path, *a, **kw)
+
+
+os.getxattr = refuse(damaged, errno.EIO)
 os.setxattr = refuse(os.setxattr, errno.ENOSPC)
 os.lstat = refuse(os.lstat, errno.EUCLEAN)
 os.scandir = refuse(os.scandir, errno.EIO)
@@ -796,5 +805,14 @@ want "$S"/g3-sys/bin/job init_exec_t # (cut off after this label)
 : > manifest
 two --allow-lower > /dev/null
 want "$S"/g3-sys/bin/job bin_t
+
+echo "== a label that is no text (a damaged file system): this path is repaired, the others labelled"
+echo unit > "$S"/i1-junk
+echo sshd > "$S"/i2-sshd
+SSHD=system_u:object_r:sshd_exec_t:s0
+printf '%s\t%s\n' "$SSHD" "$S"/i2-sshd > manifest
+JUNK=/i1-junk broken "" > /dev/null
+want "$S"/i1-junk bin_t
+want "$S"/i2-sshd sshd_exec_t
 
 echo "OK"
