@@ -510,8 +510,9 @@ type nix_build_t;  allow nix_build_t { entry_type nix_store_t }:file entrypoint;
 type_transition nix_daemon_t { entry_type nix_store_t -nix_daemon_exec_t ... }:process nix_build_t;
 allow nix_daemon_t nix_build_t:process2 nnp_transition;
 allow nix_build_t nix_daemon_t:fd use;  ...fifo_file, sigchld
-allow nix_build_t self:process ~{ transition dyntransition setcurrent setexec set*create };
-allow nix_build_t self:{ sockets, IPC, cap_userns, cap2_userns, user_namespace, key } *;
+allow nix_build_t self:process { every permission but transition dyntransition setcurrent setexec set*create };
+allow nix_build_t self:{ sockets, IPC, cap_userns, cap2_userns, user_namespace, key } { every permission };
+  (each named: one a later kernel adds is not granted without review)
 corecmd_exec_all_executables  domain_read_all_entry_files  systemd_read_unit_files
 files_read_kernel_modules     can_exec(nix_store_t)          (the store, 3.2)
 manage_*_pattern(nix_build_t, <new path type>)               (its output, chroot, build dir)
@@ -519,7 +520,8 @@ dev_rw_null  dev_rw_zero  dev_read_rand  dev_read_urand  dev_rw_kvm  dev_read_sy
 term_use_controlling_term  term_use_generic_ptys  term_use_ptmx
 fs_manage_tmpfs_dirs/files  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
 kernel_read_system_state  kernel_read_all_sysctls
-corenet_tcp_connect_all_ports  corenet_{tcp,udp}_bind_{generic_node,all_ports}
+corenet_tcp_connect_all_ports  corenet_{tcp,udp}_bind_generic_node
+allow nix_build_t port_type:{ tcp_socket udp_socket } name_bind;   (no host net_bind_service)
 sysnet_dns_name_resolve  auth_read_passwd
 kernel_io_uring_use(_inherited)  kernel_userfaultfd_use(_inherited)   (test suites)
 fs_mount_tmpfs  fs_unmount_tmpfs  fs_mounton_tmpfs  kernel_mount_proc  kernel_unmount_proc
@@ -581,7 +583,7 @@ security.selinux.pathAliases."/var/lib/cups" = "/etc/cups";
 security.selinux.relabelBeforeStart.cups = [ "/var/lib/cups" ];
 # 4. rules for behaviour that really is different       (policy)
 security.selinux.policy.extraRules = ''
-  allow NetworkManager_t net_conf_t:dir manage_dir_perms;
+  create_dirs_pattern(NetworkManager_t, net_conf_t, net_conf_t)
 '';
 ```
 
@@ -969,7 +971,7 @@ tmpfiles creates and labels a `build-dir` of one's own); use the devices of the
 sandbox (`null`, `zero`, `full`, `random`, `urandom`, `tty`, `kvm`, a `tmpfs` on
 `/dev/shm`, a `devpts` of its own), `/proc`, `/sys`, sysctls, cgroups (read); connect to
 any port and bind any (below 1024 only in a network namespace of its own: in the host's
-the build user has no capability for it), look names up; anything to its own processes,
+the policy grants no capability for it, so not even a build running as root may), look names up; anything to its own processes,
 sockets, IPC and keys (a session keyring of its own; the one the daemon inherits from
 PID 1, `init_t`, is refused), io_uring and userfaultfd (Fedora's `kernel_io_uring_use`,
 `kernel_userfaultfd_use`); capabilities inside a user namespace of its own, and in one
@@ -1027,7 +1029,13 @@ constraints.
 The consequence for confined users stays: a `user_u` or `staff_u` user who may talk to
 the daemon has code of their choosing run in `nix_build_t`, which may read the whole
 store and use the network, more than `user_t` may do, and feeds Nix's builtin builders
-in the unconfined daemon.
+in the unconfined daemon. Fedora's booleans for those users' network
+(`selinuxuser_tcp_server` and the like) do not apply to that path. A fixed-output build
+runs in the host's network namespace, so it may listen on any port of 1024 or above,
+whatever its label: it can take a service's port (a database's, a web cache's) while that
+service is down or not yet started, and receive what its clients send, credentials
+included. It may also connect to any local port, such as a database without a password
+on localhost.
 So **giving a confined user Nix access still undoes part of that user's confinement**,
 and the default does not (`nixForConfinedLogins = false`, since log §41). `true` exists
 because confined users otherwise cannot use Nix at all; it should not be read as
