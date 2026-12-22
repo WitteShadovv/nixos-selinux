@@ -58,9 +58,11 @@ count, and prints for each only what it checked:
             one command or that kind of build or container go on instead.
 
 selinux-why nginx: only the denials of the domain the build predicts for
-nginx.service, and those of PID 1 starting its programs; first what the build's
-check found about it. A first argument that the build's report lists as a
-service is that service; every other one is a file (./nginx, too).
+nginx.service, and those of PID 1 starting its programs (for docker, podman,
+libvirtd and nix-daemon also those of the containers, guests and builds, which
+have domains of their own); first what the build's check found about it. A
+first argument that the build's report lists as a service is that service;
+every other one is a file (./nginx, too).
 
 Each ends with the next step, and the text ends with one line that counts
 the kinds of denial by what fixes them. Reading this boot's log, a status
@@ -158,6 +160,13 @@ CONTAINERS = {"container_t", "container_init_t", "container_userns_t"}
 # where sops-nix, agenix, NixOS and systemd put secrets: an alias is no answer
 # (it would name one generation's directory, /run/secrets.d/7)
 SECRETS = ("/run/secrets", "/run/agenix", "/run/keys/", "/run/credentials/")
+# What runs in a domain of its own for a service: its containers, guests, builds.
+# A denial of one names no service.
+STARTS = {
+    "container_runtime_t": ("containers", CONTAINERS),
+    "virtd_t": ("guests", {"svirt_t", "svirt_tcg_t"}),
+    "nix_daemon_t": ("builds", {"nix_build_t"}),
+}
 HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
 # Domains with a better way out than being permissive, which would be no
 # confinement at all for every such login, build or container
@@ -283,7 +292,8 @@ def part_of(s, domain):
 
 def of_service(d, domain, comms):
     s = type_of(d["scontext"])
-    return part_of(s, domain) or (s == "init_t" and d["comm"] in comms)
+    started = s in STARTS.get(domain, ("", ()))[1]
+    return part_of(s, domain) or started or (s == "init_t" and d["comm"] in comms)
 
 
 def selinux_errors(lines):
@@ -2030,12 +2040,16 @@ def run(
     confined = True
     if unit:
         name, domain, _, findings = unit
-        confined = domain not in ("unconfined_service_t", "initrc_t")
+        free = policy.members("unconfined_domain_type") or ()
+        confined = domain not in ("unconfined_service_t", "initrc_t", *free)
         if not as_json:
             about = (
                 f"{name}: denials of its domain ({domain}) and those named after it"
                 f" ({stem(domain)}_*_t), and of systemd starting it:"
                 if confined
+                else f"{name} runs in {domain}, where SELinux refuses it nothing. What was refused"
+                f" to {STARTS[domain][0]} (which one, the log does not say):"
+                if domain in STARTS
                 else f"{name} runs in {domain}: SELinux does not confine it. Why it fails is"
                 f" more likely in: journalctl -u {name}"
             )

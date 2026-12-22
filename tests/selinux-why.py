@@ -1361,6 +1361,18 @@ with tempfile.TemporaryDirectory() as tmp:
     why.run(lines, FakeFiles(), FakePolicy([]), out=out, unit=why.asked("myapp"))
     text = out.getvalue()
     assert "SELinux does not confine it" in text and "journalctl -u myapp.service" in text, text
+    # nor what has a domain of its own, but one that may do everything; what
+    # its containers were refused is what its user looks for
+    free = FakePolicy([], attrs={"unconfined_domain_type": {"container_runtime_t", "crond_t"}})
+    volume = avc(1607, "read", "container_t", "var_lib_t", "file", "ino=1")
+    for unit, domain, n in (("podman-app", "container_runtime_t", 1), ("cron", "crond_t", 0)):
+        out = io.StringIO()
+        unit = (f"{unit}.service", domain, set(), [])
+        res = why.run([*lines, volume], FakeFiles(), free, out=out, unit=unit)
+        text = out.getvalue()
+        assert [r["source"] for r in res] == ["container_t"] * n, text
+        assert ("refused to containers" in text) == bool(n), text
+        assert ("SELinux does not confine it" in text) != bool(n) and "dontaudit" not in text, text
     assert "setenforce" not in text and "no denials" in text, text
     # through main(): the name of a service, a file, a name that is neither
     log = os.path.join(tmp, "log")
