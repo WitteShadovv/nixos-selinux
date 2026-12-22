@@ -10,7 +10,7 @@
 
 Switch SELinux on in NixOS the way other distributions have it.
 
-- A service that is broken into (nginx, sshd, PostgreSQL) reaches only what Fedora's
+- A service that is broken into (nginx, PostgreSQL) reaches only what Fedora's
   policy gives it, even as root. Your own programs run as before.
 - The policy is Fedora's targeted policy, unmodified. No policy to write, no kernel patch.
 - It costs a reboot that labels every file (minutes), and builds of systemd, PAM and sudo
@@ -161,9 +161,10 @@ line. It moves once a month, and so do your security updates.
 
 ### 3. Reboot
 
-Reboot into the generation step 2 built. The kernel needs SELinux enabled at boot. The first
-boot labels the store and all other files before anyone can log in. That takes from under
-a minute to several minutes, by the disk and the number of files. Do not power off. A
+Reboot into the generation step 2 built. The kernel needs SELinux enabled at boot. The
+first boot labels the store and all other files before anyone can log in. That takes from
+under a minute to several minutes, by the disk and the number of files. If it is cut off,
+the next boot starts over (three times at most); the generation from before still boots. A
 splash screen may hide the progress, and a server does not answer SSH until it is done.
 
 ### 4. Check it
@@ -181,13 +182,10 @@ On a server, see [What servers usually need](#what-servers-usually-need) first.
 
 ### 5. Enforce
 
-Try it before you declare it. A reboot undoes both steps:
+Try it first: `sudo setenforce 1`, and use the machine: a new login, `sudo`, your
+services. A reboot undoes it.
 
-1. `sudo setenforce 1`, and use the machine: a new login, `sudo`, your services.
-2. Reboot, and add `enforcing=1` to the kernel command line in the boot menu. That boot
-   enforces from the start.
-
-On a machine you only reach over the network, have step 1 undone by itself, in case you
+On a machine you only reach over the network, have it undone by itself, in case you
 lock yourself out:
 
 ```sh
@@ -199,7 +197,8 @@ sudo systemctl stop undo-enforcing.timer
 
 Then remove the `mode` line (the default is enforcing) and run `sudo nixos-rebuild
 switch`. The switch itself starts enforcing, and so does every boot after it. Keep a root
-shell open meanwhile, and the permissive generation in the boot menu.
+shell open meanwhile, and reboot once while you can reach the boot menu: the permissive
+generation is still there.
 
 [CHANGELOG.md](CHANGELOG.md) says what a later update needs from you.
 
@@ -281,14 +280,15 @@ it). Nothing is enforced or labelled until that is fixed.
 
 ### Turning it off
 
-Rebuild with `security.selinux.enable = false` (`nixos-rebuild boot`, not `switch`) and
-reboot. Or boot a generation without SELinux. A live `switch` leaves the kernel running
-SELinux, in permissive mode, until you reboot. deploy-rs, colmena and others that do not
-use `nixos-rebuild` or `nh` (or with `NIXOS_REBUILD_NO_SYSTEMD_RUN` or `NH_NO_SYSTEMD_RUN` set): do not switch live to a generation from before this module
-was added; it stays enforcing, and nobody may be able to log in.
+Remove the module and its options (for a while only: set `security.selinux.enable = false`),
+run `nixos-rebuild boot`, and reboot. Or boot a generation without SELinux. After a live
+`switch` the kernel runs SELinux until you reboot, in permissive mode. deploy-rs, colmena
+and others that do not use `nixos-rebuild` or `nh` (or with `NIXOS_REBUILD_NO_SYSTEMD_RUN`
+or `NH_NO_SYSTEMD_RUN` set): do not switch live to a generation without this module; it
+stays enforcing, and nobody may be able to log in.
 
-After that reboot you can remove the module and its options. What stays does no harm: the
-labels, `/var/lib/selinux`, `/var/log/audit` and `/.autorelabel`.
+What stays does no harm: the labels, `/var/lib/selinux`, `/nix/var/nix/selinux`,
+`/var/log/audit` (up to 40 MB) and `/.autorelabel`.
 
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything
@@ -297,36 +297,21 @@ again. Turn it on in the configuration you boot, in permissive mode.
 ## When something is denied
 
 ```sh
-sudo selinux-audit                         # mode, labels, services not in the domain the build predicted
-sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
-sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
-sudo selinux-why nginx                     # only those of this service, and what the build found
-ps -eZ | grep <service>                    # the domain the service runs in
-ls -Z <file>                               # the label of the file it touched
-sudo setenforce 0                          # permissive until reboot (see Recovery)
+sudo selinux-why nginx   # what this service was refused, and what would allow it
+sudo selinux-why         # everything refused in this boot (--all: in every boot on record)
+sudo selinux-audit       # the whole system: mode, labels, services outside their domain
+sudo setenforce 0        # is it SELinux at all? permissive until reboot (see Recovery)
 ```
 
 A service that logs "Permission denied" although owner and mode are right was probably
 refused by SELinux; its own log does not say so.
 
-`selinux-why` groups identical denials. For each, it prints only what it checked:
-
-- the file's label against the one the file contexts (in the store: the label manifest)
-  give it, with the `restorecon` that would fix it;
-- for data in a place of your own (`/data/pg`, `/srv/site`): up to 3 `pathAliases` lines
-  that label its directory like a path whose type the service may use, e.g.
-  `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`;
-- for a port no service has (nginx on 8888): a ready `ports` line with a type the service
-  may use, e.g. `{ port = 8888; type = "http_port_t"; }`;
-- the booleans that would allow that access, with their values now. One whose rule is for a
-  group of domains (`nis_enabled` opens most ports to most services) is marked broad;
-- otherwise, that no label or boolean allows it;
-- that a denial is known to be harmless (MariaDB's io_uring, for one), and why;
-- last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
-
+`selinux-why` checks the file's label, `pathAliases`, `ports` and the booleans, and prints
+the line that would allow the access, that none does, or that the denial is known to be
+harmless. Its last resort is to stop confining that one service (`permissiveDomains`).
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
-stdin; a name that is a service's is the service, `./name` the file); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
-says it could not check.
+stdin; a name that is a service's is the service, `./name` the file); `--json` prints the
+same as JSON. It makes no guesses: what it cannot check, it says it could not check.
 
 It also prints SELinux errors that are no denials, as they were logged: the policy refused
 a context or a transition (a `logins` entry with a role its SELinux user may not have, a
