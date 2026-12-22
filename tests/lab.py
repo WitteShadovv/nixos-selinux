@@ -1308,6 +1308,24 @@ def checks_core():
         assert report["mysql.service"]["domain"] == "mysqld_t", report["mysql.service"]
         assert "system_u:object_r:mysqld_db_t:s0" in machine.succeed("ls -dZ /var/lib/mysql")
 
+    with subtest("nginx in front of an application: a boolean for the web's ports only"):
+        # (README, "nginx": httpd_can_network_relay and a label for the port)
+        app, other = (f"curl -sSf http://127.0.0.1/{x}" for x in ("app", "other"))
+        to_port = expect(
+            "httpd_t", "http_port_t", "tcp_socket", "name_connect", comm="nginx", dest="8096"
+        )
+        refused(app, to_port)
+        machine.succeed("setsebool httpd_can_network_relay on")
+        try:
+            assert "hello from the application" in allowed(app)
+            unlabelled = {"comm": "nginx", "dest": "8097"}
+            refused(
+                other,
+                expect("httpd_t", "unreserved_port_t", "tcp_socket", "name_connect", **unlabelled),
+            )
+        finally:
+            machine.succeed("setsebool httpd_can_network_relay off")
+
     with subtest("port labels and permissive domains, as semanage records them"):
         # sshd_t binds 2222 because the module labels services.openssh.ports
         machine.wait_for_open_port(2222, timeout=60)

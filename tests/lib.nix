@@ -652,6 +652,13 @@ rec {
           # nothing here runs in. (Port 2222 of services.openssh.ports, which
           # sshd_t may bind only with its label, gets that by itself.)
           permissiveDomains = [ "tftpd_t" ];
+          # an application behind nginx (/app below)
+          ports = [
+            {
+              port = 8096;
+              type = "http_port_t";
+            }
+          ];
         };
         # A hook the Nix daemon runs itself after each build: like the build
         # hook it is not a build (nixBuildDomain), it records its domain.
@@ -713,13 +720,27 @@ rec {
               };
             };
           };
-          nginx.virtualHosts.localhost.locations."= /php".extraConfig = ''
-            include ${config.services.nginx.package}/conf/fastcgi_params;
-            fastcgi_param SCRIPT_FILENAME ${pkgs.writeText "lab.php" ''
-              <?php echo preg_replace('/x+/', 'hello from php', 'xxx');
-            ''};
-            fastcgi_pass unix:${config.services.phpfpm.pools.lab.socket};
-          '';
+          nginx.virtualHosts.localhost.locations = {
+            "= /php".extraConfig = ''
+              include ${config.services.nginx.package}/conf/fastcgi_params;
+              fastcgi_param SCRIPT_FILENAME ${pkgs.writeText "lab.php" ''
+                <?php echo preg_replace('/x+/', 'hello from php', 'xxx');
+              ''};
+              fastcgi_pass unix:${config.services.phpfpm.pools.lab.socket};
+            '';
+            # to a port with the web's label, and to one without
+            "= /app".proxyPass = "http://127.0.0.1:8096/";
+            "= /other".proxyPass = "http://127.0.0.1:8097/";
+          };
+          nginx.virtualHosts.app = {
+            listen = [
+              {
+                addr = "127.0.0.1";
+                port = 8096;
+              }
+            ];
+            locations."/".return = "200 'hello from the application'";
+          };
           # rabbitmq, in rabbitmq_t through one equivalence (modules/selinux.nix),
           # with the management plugin: AMQP and HTTP on amqp_port_t, Erlang
           # distribution (rabbitmqctl) on rabbitmq_port_t. tests/lab.py: checks.
