@@ -3,6 +3,8 @@ result-*
 /prior-art/*/
 *.qcow2
 __pycache__/
+*.orig
+*.rej
 /.gcroots/
 /.lab/
 
