@@ -37,7 +37,6 @@ import sys
 import tempfile
 
 relabel_py = os.path.abspath(sys.argv[1])
-true = shutil.which("true")
 
 with tempfile.TemporaryDirectory() as tmp:
     tree = os.path.join(tmp, "tree")
@@ -85,23 +84,32 @@ with tempfile.TemporaryDirectory() as tmp:
     os.chmod(fake, 0o755)
     mountinfo = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
 
-    # lsattr prints the name as it is, whatever bytes it holds; chattr keeps
-    # a log of its calls
-    lsattr = os.path.join(tmp, "lsattr")
-    with open(lsattr, "w") as f:
-        f.write("#!/bin/sh\nprintf -- '----i---------e------- %s\\n' \"$2\"\n")
-    os.chmod(lsattr, 0o755)
-    chattr = os.path.join(tmp, "chattr")
+    # relabel.py where every file is immutable (the flag cannot be set
+    # without privileges), and the flags it sets logged, with the file
     chattr_log = os.path.join(tmp, "chattr.log")
-    with open(chattr, "w") as f:
-        f.write(f'#!/bin/sh\nprintf \'%s %s\\0\' "$1" "$2" >> {chattr_log}\n')
-    os.chmod(chattr, 0o755)
+    flagged = os.path.join(tmp, "flagged.py")
+    with open(flagged, "w") as f:
+        f.write(
+            "import importlib.util, os, sys\n"
+            "spec = importlib.util.spec_from_file_location('relabel', sys.argv.pop(1))\n"
+            "relabel = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(relabel)\n"
+            "lib = relabel.selinux_lib\n"
+            "lib.get_flags_fd = lambda fd: lib.FS_IMMUTABLE_FL\n"
+            "def set_flags_fd(fd, flags):\n"
+            "    name = os.readlink(b'/proc/self/fd/%d' % fd)\n"
+            "    on = b'+i ' if flags & lib.FS_IMMUTABLE_FL else b'-i '\n"
+            f"    with open({chattr_log!r}, 'ab') as f:\n"
+            "        f.write(on + name + b'\\0')\n"
+            "lib.set_flags_fd = set_flags_fd\n"
+            "sys.exit(relabel.main())\n"
+        )
 
     def run(state, mode, odd=False, since=False):
-        cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
+        cmd = [sys.executable, "-I", *([flagged] if odd else []), relabel_py]
+        cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
             cmd.append("--since")
-        cmd += ["--lsattr", lsattr if odd else true, "--chattr", chattr if odd else true]
         cmd += ["--state", state]
         r = subprocess.run(
             cmd,
@@ -187,7 +195,7 @@ with tempfile.TemporaryDirectory() as tmp:
     state = os.path.join(tmp, "s6")
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", tmp + "/none"]
-        + ["--lsattr", true, "--chattr", true, "--state", state],
+        + ["--state", state],
         input=mountinfo,
         capture_output=True,
         text=True,
@@ -334,7 +342,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def planted(state, bug):
         return subprocess.run(
             [sys.executable, "-I", wrapped, relabel_py, bug, "--file-contexts", fc]
-            + ["--setfiles", fake, "--lsattr", true, "--chattr", true, "--state", state],
+            + ["--setfiles", fake, "--state", state],
             input=mountinfo.replace("ext4", "btrfs"),
             capture_output=True,
             text=True,
@@ -376,7 +384,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("--bind", os.path.join(tree, "plink", "real"), os.path.join(tree, "t2")),
     ]
     cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
-    cmd += ["--lsattr", true, "--chattr", true, "--state", state]
+    cmd += ["--state", state]
     r = subprocess.run(
         cmd + [x for b in binds for x in b],
         input=mountinfo,
@@ -409,7 +417,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if os.path.exists(walked):
             os.unlink(walked)
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
-        cmd += ["--lsattr", true, "--chattr", true, "--state", state, *extra]
+        cmd += ["--state", state, *extra]
         r = subprocess.run(cmd, input=mounts, capture_output=True, text=True)
         assert r.returncode == code, (extra, r.stdout, r.stderr)
         if not os.path.exists(walked):
@@ -456,7 +464,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.chmod(failing, 0o755)
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", failing]
-        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        + ["--state", state, "--late", "--sysroot", "/"],
         input=system,
         capture_output=True,
         text=True,
@@ -493,7 +501,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "relabel-failures" in read(state, "relabel-gave-up")
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
-        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        + ["--state", state, "--late", "--sysroot", "/"],
         input=system,
         capture_output=True,
         text=True,
@@ -506,7 +514,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.unlink(os.path.join(state, "relabel-failures"))
     r = subprocess.run(
         [sys.executable, "-I", wrapped, relabel_py, "loop", "--file-contexts", fc]
-        + ["--setfiles", fake, "--lsattr", true, "--chattr", true, "--state", state]
+        + ["--setfiles", fake, "--state", state]
         + ["--late", "--sysroot", "/"],
         input=mountinfo.replace("ext4", "btrfs").replace("/sysroot", ""),
         capture_output=True,

@@ -38,12 +38,13 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(fake, "w") as f:
         f.write(
             "#!/bin/sh\n"
-            f"exec >> {walked}\n"
-            'case "$1" in -F) printf "F" ;; *) printf "-" ;; esac\n'
+            # one write per run (runs go side by side)
+            'case "$1" in -F) line=F ;; *) line=- ;; esac\n'
             # (not what it leaves out, -e)
             'skip=; for a; do [ -n "$skip" ] && { skip=; continue; }\n'
             '[ "$a" = -e ] && { skip=1; continue; }\n'
-            'case "$a" in */file_contexts) ;; /*) printf " %s" "$a" ;; esac; done\necho\n'
+            'case "$a" in */file_contexts) ;; /*) line="$line $a" ;; esac; done\n'
+            f'echo "$line" >> {walked}\n'
         )
     os.chmod(fake, 0o755)
     autorelabel = os.path.join(tmp, "dot-autorelabel")
@@ -75,7 +76,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if os.path.exists(walked):
             os.unlink(walked)
         cmd = [sys.executable, "-I", wrapped, relabel_py, "--boot"]
-        cmd += ["--file-contexts", fc, "--setfiles", fake, "--lsattr", true, "--chattr", true]
+        cmd += ["--file-contexts", fc, "--setfiles", fake]
         cmd += ["--state", state, "--cmdline", cmdline, *extra]
         cmd += [f"--label={p}" for p in label]
         cmd += [f"--home={h}" for h in (new_home, old_home, missing_home)]
@@ -155,7 +156,7 @@ with tempfile.TemporaryDirectory() as tmp:
     open(os.path.join(state, "autorelabel"), "w").close()
     r = subprocess.run(
         [sys.executable, "-I", wrapped, relabel_py, "--boot", "--file-contexts", fc]
-        + ["--setfiles", failing, "--lsattr", true, "--chattr", true, "--state", state],
+        + ["--setfiles", failing, "--state", state],
         input=mountinfo,
         capture_output=True,
         text=True,
@@ -174,7 +175,7 @@ with tempfile.TemporaryDirectory() as tmp:
     target = os.path.join(tree, "x=y")
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--plan", "--file-contexts", fc, "--setfiles", fake]
-        + ["--lsattr", true, "--chattr", true, "--bind", src, target],
+        + ["--bind", src, target],
         input=mountinfo,
         capture_output=True,
         text=True,

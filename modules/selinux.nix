@@ -1570,7 +1570,6 @@ let
     exec ${pkgs.python3}/bin/python3 -I -u ${tool "relabel.py"} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
-      --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr \
       --state ${stateDir} \
       ${
         lib.concatMapStringsSep " " (
@@ -3341,8 +3340,8 @@ in
             pkgs.setools
             selinuxPython
             policyDoc
-            # lsattr/chattr: what the one-off relabel lifts the immutable flag
-            # with, for anyone who wants to look at the files it lists
+            # lsattr/chattr: to look at the immutable files the one-off relabel
+            # lists or lifts the flag of
             pkgs.e2fsprogs
           ]
           ++ lib.optional labelStore relabelStore

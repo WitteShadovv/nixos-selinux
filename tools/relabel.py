@@ -123,6 +123,8 @@ from selinux_lib import (  # noqa: E402, F401 (the tests name some)
     MAX_ROOTS,
     changed_roots,
     join,
+    open_flags,
+    open_nofollow,
     parse_specs,
     parse_subs,
     read_contexts,
@@ -631,34 +633,6 @@ def since_runs(walks, roots, skipped=()):
     return runs
 
 
-# open_tree(2) and move_mount(2): the same numbers on every architecture
-OPEN_TREE, MOVE_MOUNT = 428, 429
-OPEN_TREE_CLONE, AT_EMPTY_PATH = 1, 0x1000
-MOVE_MOUNT_F_EMPTY, MOVE_MOUNT_T_EMPTY = 0x4, 0x40
-
-
-def open_nofollow(path):
-    """An O_PATH descriptor of path, opened a name at a time from /, none of
-    them a symbolic link (OSError ELOOP if one is, as any other error)."""
-    fd = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
-    try:
-        for name in path.split("/"):
-            if name in ("", "."):
-                continue
-            if name == "..":
-                raise OSError(22, f"{path}: not a plain path")
-            below = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
-            os.close(fd)
-            fd = below
-            # (O_PATH | O_NOFOLLOW opens a link itself)
-            if stat.S_ISLNK(os.fstat(fd).st_mode):
-                raise OSError(40, f"{path}: reached through a symbolic link")
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 def linked(path):
     """Why path cannot be opened without following a symbolic link, or None"""
     try:
@@ -675,7 +649,7 @@ def detached(paths, bind=None):
     libc = ctypes.CDLL(None, use_errno=True)
     # looked up here, not in the child of a parent with threads
     mount, umount2, syscall = libc.mount, libc.umount2, libc.syscall
-    ms_rec, ms_private, mnt_detach = 0x4000, 0x40000, 2
+    ms_rec, ms_private, mnt_detach, umount_nofollow = 0x4000, 0x40000, 2, 8
 
     def call(r):
         if r != 0:
@@ -686,41 +660,23 @@ def detached(paths, bind=None):
         os.unshare(os.CLONE_NEWNS)
         call(mount(None, b"/", None, ms_rec | ms_private, None))
         for p in paths:
-            call(umount2(os.fsencode(p), mnt_detach))
+            call(umount2(os.fsencode(p), mnt_detach | umount_nofollow))
         if bind:
             # Source and target opened without following a symbolic link on
             # the way (a user's persisted directory, swapped for a link to /
             # or /etc/ssh, would have that labelled as the target), and the
-            # mount made from and onto what was opened: nothing to swap in
-            # between (mount(2) takes paths, and the chroot has no /proc).
-            source, target = (open_nofollow(x) for x in bind)
+            # mount made from and onto what was opened.
+            source = open_nofollow(bind[0])
             try:
-                tree = syscall(OPEN_TREE, source, b"", OPEN_TREE_CLONE | AT_EMPTY_PATH)
-                call(-1 if tree < 0 else 0)
+                target = open_nofollow(bind[1])
                 try:
-                    call(
-                        syscall(
-                            MOVE_MOUNT,
-                            tree,
-                            b"",
-                            target,
-                            b"",
-                            MOVE_MOUNT_F_EMPTY | MOVE_MOUNT_T_EMPTY,
-                        )
-                    )
+                    selinux_lib.bind_fd(source, target, syscall)
                 finally:
-                    os.close(tree)
+                    os.close(target)
             finally:
                 os.close(source)
-                os.close(target)
 
     return prepare
-
-
-def lsattr_immutable(lsattr, path):
-    # bytes: lsattr prints the name as it is, which need not be UTF-8
-    r = subprocess.run([lsattr, "-d", path], capture_output=True)
-    return r.returncode == 0 and b"i" in r.stdout.split(b" ", 1)[0]
 
 
 def needed(path, excludes, bind=None):
@@ -786,8 +742,6 @@ def main():
     )
     ap.add_argument("--file-contexts", required=True)
     ap.add_argument("--setfiles", required=True)
-    ap.add_argument("--lsattr", required=True)
-    ap.add_argument("--chattr", required=True)
     ap.add_argument(
         "--state",
         default="/var/lib/selinux",
@@ -1256,8 +1210,13 @@ def execute(args, runs, cpus, full=True, problems=()):
                 # the directory the run was to walk: it did not happen (a
                 # symbolic link on the way, which setfiles does not follow)
                 went_through = False
-            if kind == "set" and why == os.strerror(1) and immutable(args, seen(p), seen(d)):
-                if lifted(args, seen(p), p, excludes, detach, bind, force):
+            fd = immutable(seen(p), seen(d)) if kind == "set" and why == os.strerror(1) else None
+            if fd is not None:
+                try:
+                    done = lifted(args, fd, seen(p), p, excludes, detach, bind, force)
+                finally:
+                    os.close(fd)
+                if done:
                     print(shown(f"  {p}: immutable, labelled with the flag lifted"))
                     continue
             # one line per file in the list
@@ -1280,36 +1239,50 @@ def execute(args, runs, cpus, full=True, problems=()):
     return went_through
 
 
-def immutable(args, real, top):
-    """real refused its label as it is immutable, and the flag can be lifted
-    with care: its name holds no control character, it is reached through
-    no symbolic link (one a user swapped in after the walk), and it lies
-    on the file system of the run's directory top"""
+def immutable(real, top):
+    """A descriptor of real, which refused its label as it is immutable, if
+    the flag can be lifted with care: its name holds no control character,
+    it is reached through no symbolic link (one a user swapped in after the
+    walk), it lies on the file system of the run's directory top, and it is
+    immutable; else None. The flag is read and set through it: nothing can
+    be swapped in between."""
+    if not plain(real):
+        return None
     try:
-        return (
-            plain(real)
-            and os.path.realpath(real) == real
-            and os.lstat(real).st_dev == os.lstat(top).st_dev
-            and lsattr_immutable(args.lsattr, real)
-        )
+        fd = open_flags(real)
     except OSError:
-        return False
+        return None
+    if fd is None:
+        return None
+    try:
+        if os.fstat(fd).st_dev == os.lstat(top).st_dev and (
+            selinux_lib.get_flags_fd(fd) & selinux_lib.FS_IMMUTABLE_FL
+        ):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
 
 
-def lifted(args, real, p, excludes, detach, bind, force):
-    """Lift real's immutable flag, label it (p, in the run's mounts), set
-    the flag again; whether it is labelled. Noted first in IMMUTABLE: a run
-    that dies in between leaves it, and the next sets the flag again."""
+def lifted(args, fd, real, p, excludes, detach, bind, force):
+    """Lift the immutable flag of real (open as fd), label it (p, in the
+    run's mounts), set the flag again; whether it is labelled. Noted first
+    in IMMUTABLE: a run that dies in between leaves it, and the next sets
+    the flag again."""
     note = os.path.join(args.state, IMMUTABLE)
-    st = os.lstat(real)
+    st = os.fstat(fd)
     write(note, f"{st.st_dev} {st.st_ino} {real}\n", sync=True)
     try:
-        if subprocess.run([args.chattr, "-i", real]).returncode != 0:
+        flags = selinux_lib.get_flags_fd(fd)
+        try:
+            selinux_lib.set_flags_fd(fd, flags & ~selinux_lib.FS_IMMUTABLE_FL)
+        except OSError:
             return False
         try:
             code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
         finally:
-            subprocess.run([args.chattr, "+i", real])
+            selinux_lib.set_flags_fd(fd, flags)
         return code == 0
     finally:
         os.unlink(note)
@@ -1325,10 +1298,18 @@ def restore_immutable(args):
     except (FileNotFoundError, ValueError):
         return
     try:
-        st = os.lstat(real)
-        if (st.st_dev, st.st_ino) == (int(dev), int(ino)) and os.path.realpath(real) == real:
-            print(shown(f"  {real}: immutable again (a run before died with the flag lifted)"))
-            subprocess.run([args.chattr, "+i", real])
+        fd = open_flags(real)
+        if fd is not None:
+            try:
+                st = os.fstat(fd)
+                if (st.st_dev, st.st_ino) == (int(dev), int(ino)):
+                    print(
+                        shown(f"  {real}: immutable again (a run before died with the flag lifted)")
+                    )
+                    flags = selinux_lib.get_flags_fd(fd)
+                    selinux_lib.set_flags_fd(fd, flags | selinux_lib.FS_IMMUTABLE_FL)
+            finally:
+                os.close(fd)
     except (OSError, ValueError):
         pass
     os.unlink(note)
