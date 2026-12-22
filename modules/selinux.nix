@@ -2735,7 +2735,20 @@ in
               path = "${config.systemd.package}/lib/systemd/systemd-bless-boot";
               fhs = "/usr/bin/bootctl";
             }
+            # Fedora's policycoreutils-newrole, not installed there by default. It
+            # runs any command, and by its label in initrc_t, unconfined, also when
+            # NetworkManager, D-Bus or logrotate start it.
+            {
+              path = "${pkgs.policycoreutils}/bin/open_init_pty";
+              fhs = "/usr/libexec/open_init_pty";
+            }
           ]
+          # sshd-session and sshd-auth, which talks to clients before they have
+          # logged in: domains of their own, not all that sshd_t may.
+          ++ lib.optional config.services.openssh.enable {
+            path = "${config.services.openssh.package}/libexec";
+            fhs = "/usr/libexec/openssh";
+          }
           # NixOS runs nsncd as its nscd; every program's NSS lookups talk to it.
           ++ lib.optional (config.services.nscd.enable && config.services.nscd.enableNsncd) {
             path = "${pkgs.nsncd}/bin/nsncd";

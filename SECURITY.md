@@ -11,6 +11,8 @@ not, a system that says it enforces and does not.
 What does not:
 
 - a service without a Fedora policy runs unconfined (`selinux-audit` lists them);
+- a unit's own setup scripts (`preStart`, `script`) run unconfined: a service that can
+  change what they read or run can get out through them;
 - what root, or a user in `nix.settings.trusted-users`, can do;
 - a rule of Fedora's policy: report that to
   [Fedora](https://github.com/fedora-selinux/selinux-policy).

@@ -749,6 +749,14 @@ HIDDEN = [
     expect("sshd_t", "user_t", "process", "noatsecure"),
     expect("sshd_t", "staff_t", "process", "noatsecure"),
     expect("sshd_t", "chkpwd_t", "process", "noatsecure"),
+    # the same from the process of the connection (OpenSSH 10's sshd-session)
+    expect("sshd_t", "sshd_session_t", "process", "noatsecure"),
+    expect("sshd_session_t", "sshd_auth_t", "process", "noatsecure"),
+    expect("sshd_session_t", "unconfined_t", "process", "noatsecure"),
+    expect("sshd_session_t", "user_t", "process", "noatsecure"),
+    expect("sshd_session_t", "staff_t", "process", "noatsecure"),
+    expect("sshd_session_t", "chkpwd_t", "process", "noatsecure"),
+    expect("sshd_session_t", "shadow_t", "file", "read", name="shadow"),
     expect("staff_t", "chkpwd_t", "process", "noatsecure"),
     # the console: agetty starting login(1), which starts the login shell
     # (with an environment login(1) has cleared) and unix_chkpwd
@@ -1305,6 +1313,8 @@ def checks_core():
         assert sysv, "no SysV init script in the store: nothing was checked"
         for p in sysv:
             assert "initrc_exec_t" not in label(p), f"{p}: {label(p)}"
+        # ... nor has anything else (policycoreutils' open_init_pty had)
+        machine.fail("grep ':initrc_exec_t:' /run/current-system/selinux/labels/manifest.tsv")
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
@@ -1359,6 +1369,18 @@ def checks_core():
             f"{SSH} alice@localhost \"tr -d '\\0' < /proc/self/attr/current\""
         ).strip()
         assert alice == "unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023", alice
+        # the connection's process has a domain of its own, as on Fedora, and
+        # may forward ports, which sshd_t may not
+        session = machine.succeed(f"{SSH} alice@localhost 'cat /proc/$PPID/attr/current'")
+        assert ":sshd_session_t:" in session, session
+        libexec = machine.succeed("readlink -f /run/current-system/sw/bin/sshd").strip()
+        libexec = libexec.removesuffix("/bin/sshd") + "/libexec"
+        assert ":sshd_auth_exec_t:" in label(f"{libexec}/sshd-auth"), label(f"{libexec}/sshd-auth")
+        machine.succeed(
+            f"{SSH} -f -o ExitOnForwardFailure=yes -L 8088:localhost:80 alice@localhost"
+            " sleep 15 > /dev/null 2>&1",
+            "curl -sf http://localhost:8088/ | grep 'hello from nginx'",
+        )
         manager = machine.succeed("pgrep -u alice -x systemd").split()[0]
         assert ":unconfined_t:" in context_of(manager), context_of(manager)
         assert (
