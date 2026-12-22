@@ -2441,6 +2441,9 @@ def checks_switches():
         assert r["label"]["current"] == "system_u:object_r:etc_t:s0", r
         assert "relabel_to" not in r["label"], r
         assert r["booleans"] == [] and r["verdict"] == ["policy"], r
+        # /etc is a path of the file contexts: no alias for it
+        assert r["path_aliases"] == [], r
+        assert r["stopgap"] == 'security.selinux.permissiveDomains = [ "user_t" ];', r
         # bob's D-Bus message: no file, no boolean
         bus = [
             r
@@ -2456,6 +2459,10 @@ def checks_switches():
             " echo 'type=AVC msg=audit(1765530000.100:1): avc:  denied  { name_connect } for"
             ' pid=4 comm="nginx" dest=5432 scontext=system_u:system_r:httpd_t:s0'
             " tcontext=system_u:object_r:postgresql_port_t:s0 tclass=tcp_socket"
+            " permissive=0' >> /tmp/why.log;"
+            " echo 'type=AVC msg=audit(1765530000.100:2): avc:  denied  { name_bind } for"
+            ' pid=4 comm="nginx" src=8888 scontext=system_u:system_r:httpd_t:s0'
+            " tcontext=system_u:object_r:unreserved_port_t:s0 tclass=tcp_socket"
             " permissive=0' >> /tmp/why.log"
         )
         machine.succeed(f"chcon -t tmp_t /etc/{PROBE}")
@@ -2466,13 +2473,28 @@ def checks_switches():
         assert r["label"]["relabel_to"] == "system_u:object_r:etc_t:s0", r
         assert r["label"]["fix"] == f"restorecon -v /etc/{PROBE}", r
         assert r["label"]["allowed_after"] is False and r["verdict"] == ["relabel"], r
-        (r,) = [r for r in results if r["source"] == "httpd_t"]
+        (r,) = [
+            r for r in results if r["source"] == "httpd_t" and r["target"] != "unreserved_port_t"
+        ]
         fixes = [sorted(f) for f in r["booleans"]]
         assert ["httpd_can_network_connect_db"] in fixes, r
         assert r["booleans"][fixes.index(["httpd_can_network_connect_db"])] == {
-            "httpd_can_network_connect_db": {"set": True, "now": False}
+            "httpd_can_network_connect_db": {"set": True, "now": False, "broad": []}
         }, r
-        assert r["verdict"] == ["boolean"], r
+        # a port a service has is not to be relabelled
+        assert r["verdict"] == ["boolean"] and r["ports"] == [], r
+        assert r["stopgap"] == 'security.selinux.permissiveDomains = [ "httpd_t" ];', r
+        # nginx on an odd port: a ports entry first; nis_enabled, which lets
+        # every name-lookup daemon bind it, marked broad
+        (r,) = [r for r in results if r["target"] == "unreserved_port_t"]
+        assert r["ports"][0]["type"] == "http_port_t", r
+        assert r["ports"][0]["nix"] == (
+            'security.selinux.ports = [ { port = 8888; type = "http_port_t"; } ];'
+        ), r
+        for fix in r["booleans"]:
+            if "nis_enabled" in fix:
+                assert fix["nis_enabled"]["broad"], r
+        assert r["verdict"][0] == "port", r
 
     with subtest("audit2allow, audit2why, semanage and sepolicy against this layout"):
         # audit2allow -a: the whole audit log, through ausearch. bob appending

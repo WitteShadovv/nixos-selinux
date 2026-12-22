@@ -301,22 +301,32 @@ again. Turn it on in the configuration you boot, in permissive mode.
 sudo selinux-audit                         # mode, labels, services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
+sudo selinux-why nginx                     # only those of this service, and what the build found
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (see Recovery)
 ```
 
+A service that logs "Permission denied" although owner and mode are right was probably
+refused by SELinux; its own log does not say so.
+
 `selinux-why` groups identical denials. For each, it prints only what it checked:
 
 - the file's label against the one the file contexts (in the store: the label manifest)
   give it, with the `restorecon` that would fix it;
-- for a port, the types the service may use, and the `ports` line for it;
-- for data in a directory the policy does not know, the `pathAliases` line;
-- the booleans that would allow that access, with their values now;
-- otherwise, that no label or boolean allows it.
+- for data in a place of your own (`/data/pg`, `/srv/site`): up to 3 `pathAliases` lines
+  that label its directory like a path whose type the service may use, e.g.
+  `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`;
+- for a port no service has (nginx on 8888): a ready `ports` line with a type the service
+  may use, e.g. `{ port = 8888; type = "http_port_t"; }`;
+- the booleans that would allow that access, with their values now. One whose rule is for a
+  group of domains (`nis_enabled` opens most ports to most services) is marked broad;
+- otherwise, that no label or boolean allows it;
+- that a denial is known to be harmless (MariaDB's io_uring, for one), and why;
+- last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
-stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
+stdin; a name that is a service's is the service, `./name` the file); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
 says it could not check.
 
 It also prints SELinux errors that are no denials, as they were logged: the policy refused
@@ -490,10 +500,6 @@ Not available here:
 - **Image-based systems:** no squashfs store; specialisations inside an image carry the
   default system's labels only; a read-only root holding `/etc` together with
   `system.etc.overlay` is untested; no `/usr/share/zoneinfo` on a verity store.
-- **MariaDB without native AIO:** nixpkgs builds it with liburing instead of Fedora's
-  libaio, and `mysqld_t` may not use io_uring. Each start logs a denial and InnoDB runs with `innodb_use_native_aio=OFF`.
-- **GNOME's programs are refused `/dev/udmabuf`** (`dma_device_t`, Fedora's own denial). They work
-  without it.
 - **Encrypted disk and the first boot:** the full relabel runs in the initrd. On that
   boot, what uses the passphrase systemd caches after unlocking (for about two and a
   half minutes) misses it: GDM's
