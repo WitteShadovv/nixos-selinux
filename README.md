@@ -122,16 +122,14 @@ In your flake:
 }
 ```
 
-Without flakes for your system, the `flakes` feature of Nix is enough:
+Without flakes, keep it as you keep your other sources (npins, niv, or a channel of
+`https://github.com/WitteShadovv/nixos-selinux/archive/main.tar.gz`), so that it is updated
+with them, and import it in one of these ways:
 
 ```nix
-imports = [
-  (builtins.getFlake "github:WitteShadovv/nixos-selinux/<commit>").nixosModules.default
-];
+imports = [ (import (import ./npins).nixos-selinux).nixosModules.default ];
+imports = [ (import <nixos-selinux>).nixosModules.default ];   # a channel of that name
 ```
-
-With npins, `${(import ./npins).nixos-selinux.revision}` in place of `<commit>` takes the
-one it keeps (niv: `.rev`). A commit written by hand gets no fixes, and nothing tells you.
 
 ### 2. Build it
 
@@ -722,8 +720,6 @@ unmodified, whether the service is enabled or not (`policy.packageModules`).
 - Left out: `tpm2-abrmd-selinux` (nixpkgs' tpm2-abrmd is a wrapper script its domain may
   not run) and `passt-selinux` (nixpkgs' `pasta` is a symlink to `passt`, so it would
   get passt's label). See `notes/02-design.md` §8.
-- Evaluating the flake fetches these sources too, cockpit's and flatpak's whole trees
-  (about 40 MB) among them.
 
 ### Containers and guests
 

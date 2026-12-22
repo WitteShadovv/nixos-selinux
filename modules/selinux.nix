@@ -16,9 +16,9 @@
 {
   fedoraPolicySrc,
   containerSelinuxSrc,
-  # Fedora's per-package policy modules: { <module> = <directory>; }
+  # Fedora's per-package policy modules: pkgs -> { <module> = <directory>; }
   # (policy.packageModules)
-  packageModuleSrcs ? { },
+  packageModuleSrcs ? _: { },
 }:
 {
   config,
@@ -2560,7 +2560,7 @@ in
   config = lib.mkMerge [
     {
       # one by one, so that setting one to null leaves the others
-      security.selinux.policy.packageModules = lib.mapAttrs (_: lib.mkDefault) packageModuleSrcs;
+      security.selinux.policy.packageModules = lib.mapAttrs (_: lib.mkDefault) (packageModuleSrcs pkgs);
 
       # In every system that has the module, SELinux on or off (in nixpkgs: in
       # every system). A machine that once ran with SELinux and is now booted

@@ -99,8 +99,8 @@
       nixpkgs,
       fedora-selinux-policy,
       container-selinux,
-      ... # the per-package policy modules
-    }@inputs:
+      ... # the per-package policy modules: pkgs/selinux-policy/package-modules.nix
+    }:
     let
       inherit (nixpkgs) lib;
       systems = [
@@ -112,7 +112,7 @@
       module = import ./modules/selinux.nix {
         fedoraPolicySrc = fedora-selinux-policy;
         containerSelinuxSrc = container-selinux;
-        packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
+        packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix;
       };
 
       # A minimal system with SELinux, to build the policy and to check that the
@@ -143,16 +143,33 @@
       # mode line (the default is enforcing). README: "Try it".
       # The revision (for selinux-audit) only here: in the systems of the
       # tests it would make every commit run all of them again.
-      nixosModules.default = {
-        key = "nixos-selinux";
-        imports = [ module ];
-        security.selinux.revision = self.rev or self.dirtyRev or "unknown";
-        # (with `follows`, nixpkgs is the user's)
-        warnings = lib.optional ((nixpkgs.lastModified or 0) - (self.lastModified or 0) > 120 * 86400) ''
-          nixos-selinux is more than 120 days older than your nixpkgs: update that input. If
-          there is nothing newer, nobody maintains the project, and fixes in Fedora's policy
-          do not reach you.'';
-      };
+      nixosModules.default =
+        { lib, ... }:
+        let
+          months =
+            date: 12 * lib.toIntBase10 (lib.substring 0 4 date) + lib.toIntBase10 (lib.substring 4 2 date);
+          # The day of the user's nixpkgs, from its version (".20261205.c555305"; a channel
+          # has none). Not from the input `nixpkgs`: without `follows` that is another
+          # one, and to look at it is to download it.
+          theirs = builtins.match "[.]([0-9]{8})[.].*" lib.trivial.versionSuffix;
+        in
+        {
+          key = "nixos-selinux";
+          imports = [ module ];
+          security.selinux.revision = self.rev or self.dirtyRev or "unknown";
+          warnings =
+            lib.optional
+              (
+                theirs != null
+                # (0: a copy without git's data, from npins or a channel)
+                && self.lastModified or 0 != 0
+                && months (lib.head theirs) - months self.lastModifiedDate > 4
+              )
+              ''
+                nixos-selinux is more than four months older than your nixpkgs: update that input. If
+                there is nothing newer, nobody maintains the project, and fixes in Fedora's policy
+                do not reach you.'';
+        };
       nixosModules.selinux = self.nixosModules.default;
 
       packages = forAllSystems (pkgs: rec {
@@ -1180,6 +1197,26 @@
             # Settings that leave something open or do not work say so, and
             # nothing else warns.
             assert !(warns "security.selinux" { });
+            # An old revision of this project; by ./default.nix (from npins or a
+            # channel) no revision has a date.
+            assert
+              let
+                old =
+                  flake: versionSuffix:
+                  (flake.nixosModules.default {
+                    lib = lib.extend (
+                      _: prev: {
+                        trivial = prev.trivial // {
+                          inherit versionSuffix;
+                        };
+                      }
+                    );
+                  }).warnings != [ ];
+              in
+              old self ".29991231.abcdef0"
+              && !(old self ".20261201.abcdef0")
+              && !(old self "pre-git")
+              && !(old (import ./.) ".29991231.abcdef0");
             assert warns "nixDaemonDomain is off" { security.selinux.nixDaemonDomain = false; };
             assert warns "names nix_build_t" { security.selinux.permissiveDomains = [ "nix_build_t" ]; };
             assert warns "canonicalLinks is off" { security.selinux.store.canonicalLinks = false; };
