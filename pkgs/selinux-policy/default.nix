@@ -1,8 +1,9 @@
 # Builds an upstream SELinux policy (Fedora's selinux-policy or the Reference
-# Policy) *unmodified*, plus a small NixOS add-on module, in two stages:
+# Policy) *unmodified*, plus a small NixOS add-on module, in three stages:
 #
-#   modules : compile every upstream module to a .pp       (~1 min, config independent)
-#   linked  : link them with semodule into policy.NN       (~20 s, cheap to redo)
+#   modules        : compile every upstream module to a .pp  (~1 min, depends only on the source)
+#   extraModulesPp : compile the add-on modules against the policy's headers (seconds)
+#   linked         : link them with semodule into policy.NN  (~20 s, cheap to redo)
 #
 # The result has the same layout a distribution installs:
 #   $out/etc/selinux/<name>/{policy/policy.NN,contexts/...,seusers,...}
@@ -44,8 +45,9 @@
   # SELINUXTYPE, i.e. the directory name below /etc/selinux
   name ? "targeted",
   # Extra policy modules in source form: { name = { te = path; fc = path; if = path; }; }
-  # They are dropped into the upstream tree (layer "system") so that they can use
-  # every upstream interface, and compiled exactly like upstream modules.
+  # Compiled against the policy's headers, as a module outside the policy is
+  # (they can use every upstream interface), so that a change to them does not
+  # compile the upstream modules again.
   extraModules ? { },
   # Extra already-compiled modules (.cil or .pp) to add when linking.
   extraLinkModules ? [ ],
@@ -114,8 +116,6 @@ let
     export GREP="${gnugrep}/bin/grep -E"
   '';
 
-  extraModuleNames = lib.attrNames extraModules;
-
   modules = stdenv.mkDerivation {
     pname = "selinux-policy-${flavor}-modules";
     inherit version src;
@@ -139,15 +139,7 @@ let
     + lib.optionalString isFedora ''
       cp ${containerSelinuxSrc}/container.{te,if,fc} policy/modules/contrib/
       chmod u+w policy/modules/contrib/container.*
-    ''
-    + lib.concatMapStrings (n: ''
-      cp ${extraModules.${n}.te} policy/modules/system/${n}.te
-      cp ${extraModules.${n}.fc or (builtins.toFile "empty.fc" "")} policy/modules/system/${n}.fc
-      cp ${
-        extraModules.${n}."if" or (builtins.toFile "stub.if" "## <summary>${n}</summary>\n")
-      } policy/modules/system/${n}.if
-      chmod u+w policy/modules/system/${n}.*
-    '') extraModuleNames;
+    '';
 
     configurePhase = ''
       runHook preConfigure
@@ -169,11 +161,6 @@ let
         printf '\ncontainer = module\n' >> policy/modules.conf
       fi
     ''
-    + lib.concatMapStrings (n: ''
-      # Leading newline on purpose: Fedora's modules.conf has no trailing one, and
-      # a plain append silently fuses with (and disables) its last module.
-      printf '\n%s = module\n' "${n}" >> policy/modules.conf
-    '') extraModuleNames
     + ''
       runHook postConfigure
     '';
@@ -214,16 +201,14 @@ let
     dontFixup = true;
   };
 
-  # Fedora's per-package modules, built as their packages build them: with the
+  # Modules built outside the policy, as a package builds one: with the
   # policy's development Makefile, against its headers, where a module's own
-  # .if is read after all of them (its guarded copies of other modules'
-  # interfaces, for older policies, stay unused). The interfaces selinux-policy
-  # keeps for such a module make way for the module's own, as installing the
-  # package does on Fedora. A derivation of its own, so that leaving one out
-  # does not compile the policy's modules again. Linked like any other module.
-  packageModuleNames = lib.attrNames packageModules;
-  packageModulesPp =
-    runCommand "selinux-policy-${flavor}-package-modules-${version}"
+  # .if is read after all of them. `setup` puts the sources into build/.
+  # A derivation of its own, so that it does not compile the policy's modules
+  # again.
+  buildAgainstHeaders =
+    what: names: setup:
+    runCommand "selinux-policy-${flavor}-${what}-${version}"
       {
         nativeBuildInputs = [
           gnum4
@@ -240,26 +225,47 @@ let
         inc=$PWD/include
         substituteInPlace $inc/Makefile --replace-quiet "/bin/bash" "${bash}/bin/bash"
         mkdir build
-        ${lib.concatStrings (
-          lib.mapAttrsToList (n: dir: ''
-            cp ${dir}/${n}.te build/
-            for f in ${dir}/${n}.if ${dir}/${n}.fc; do
-              if [ -e "$f" ]; then cp "$f" build/; fi
-            done
-            rm -f $inc/*/${n}.if
-          '') packageModules
-        )}
+        ${setup}
         chmod u+w build/*
         # (its tool paths are fixed in the Makefile: given here, -M as for mcs)
         make -C build -f $inc/Makefile HEADERDIR=$inc NAME=${name} \
           CHECKMODULE="${checkpolicy}/bin/checkmodule -M" \
           SEMOD_PKG=${semodule-utils}/bin/semodule_package \
-          ${lib.concatMapStringsSep " " (n: "${n}.pp") packageModuleNames}
+          ${lib.concatMapStringsSep " " (n: "${n}.pp") names}
         mkdir $out
         ${lib.concatMapStrings (n: ''
           install -m0644 build/${n}.pp $out/
-        '') packageModuleNames}
+        '') names}
       '';
+
+  # Fedora's per-package modules, built as their packages build them (their
+  # guarded copies of other modules' interfaces, for older policies, stay
+  # unused). The interfaces selinux-policy keeps for such a module make way for
+  # the module's own, as installing the package does on Fedora. Linked like any
+  # other module.
+  packageModuleNames = lib.attrNames packageModules;
+  packageModulesPp = buildAgainstHeaders "package-modules" packageModuleNames (
+    lib.concatStrings (
+      lib.mapAttrsToList (n: dir: ''
+        cp ${dir}/${n}.te build/
+        for f in ${dir}/${n}.if ${dir}/${n}.fc; do
+          if [ -e "$f" ]; then cp "$f" build/; fi
+        done
+        rm -f $inc/*/${n}.if
+      '') packageModules
+    )
+  );
+
+  # The add-on modules: they depend on the configuration, the upstream
+  # modules do not.
+  extraModuleNames = lib.attrNames extraModules;
+  extraModulesPp = buildAgainstHeaders "extra-modules" extraModuleNames (
+    lib.concatMapStrings (n: ''
+      cp ${extraModules.${n}.te} build/${n}.te
+      cp ${extraModules.${n}.fc or (builtins.toFile "empty.fc" "")} build/${n}.fc
+      ${lib.optionalString (extraModules.${n} ? "if") "cp ${extraModules.${n}."if"} build/${n}.if"}
+    '') extraModuleNames
+  );
 
   # What `audit2allow -R` and `sepolicy generate` read to express rules as the
   # policy's interfaces: sepolgen-ifgen's index of every interface in the
@@ -326,6 +332,7 @@ let
           inherit
             modules
             packageModulesPp
+            extraModulesPp
             flavor
             name
             semanageConf
@@ -347,6 +354,9 @@ let
         ${lib.concatMapStrings (n: ''
           args+=(-i ${packageModulesPp}/${n}.pp)
         '') (lib.optionals isFedora packageModuleNames)}
+        ${lib.concatMapStrings (n: ''
+          args+=(-i ${extraModulesPp}/${n}.pp)
+        '') extraModuleNames}
         ${lib.concatMapStrings (m: ''
           args+=(-i ${m})
         '') extraLinkModules}

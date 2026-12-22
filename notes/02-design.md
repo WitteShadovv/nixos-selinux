@@ -73,13 +73,14 @@ not. The chronological record, including dead ends and my own bugs, is
 
 ## 3. How it works
 
-### 3.1 Policy: upstream source, built in two derivations
+### 3.1 Policy: upstream source, built in three derivations
 
 `prototype/pkgs/selinux-policy/default.nix`
 
 | Stage | What | Cost here (2 cores) | Depends on |
 |---|---|---|---|
-| `modules` | compile every upstream module to `.pp`, exactly as Fedora's spec does (`bare`, `conf`, their `modules.conf`/`booleans.conf`/`users`, `base.pp`, `modules`) plus one NixOS module dropped into the tree | ~1 min | upstream source, the NixOS add-on |
+| `modules` | compile every upstream module to `.pp`, exactly as Fedora's spec does (`bare`, `conf`, their `modules.conf`/`booleans.conf`/`users`, `base.pp`, `modules`) | ~1 min | upstream source only |
+| `extraModulesPp` | compile the NixOS add-on module against the policy's installed headers, as Fedora's per-package modules are (below) | seconds | `modules`, the NixOS options |
 | `linked` | `semodule -n -p $out` links them into `policy.NN`, `file_contexts`, `seusers`, `file_contexts.homedirs`; applies declared booleans, login mappings, path aliases; records every boolean's value | ~25 s | `modules`, a few NixOS options |
 
 Output layout is what a distribution installs: `$out/etc/selinux/targeted/...` and the
@@ -111,7 +112,10 @@ Pitfalls found by building it (all handled in the derivation):
   replaces it, as installing the package does on Fedora. The development Makefile
   fixes its tool paths (`CHECKMODULE :=`), so they are given on its command line,
   with `-M` as for `mcs`. A derivation of their own, on a copy of the headers: leaving
-  one out recompiles only them, not the policy's ~400 modules;
+  one out recompiles only them, not the policy's ~400 modules. The NixOS add-on module
+  is built the same way, so a configuration change does not compile them either: the
+  `modules` derivation depends only on the upstream source, and a binary cache serves it
+  to every configuration;
 - Fedora's `modules.conf` has no trailing newline (appending a line silently drops its
   last module);
 - libsemanage must be told where `setfiles`, `sefcontext_compile`, `load_policy` and the
