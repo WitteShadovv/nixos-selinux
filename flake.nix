@@ -710,7 +710,8 @@
           # system, and (x86_64) on the GNOME desktop, whose NixOS options add
           # rules (NetworkManager, avahi, colord, auditd); a policy build, no VM.
           # And the check itself: a rule in an extra module that lets logins
-          # write shadow_t fails it.
+          # write shadow_t fails it, and no other does, in a system with the
+          # options of this module's own that add rules.
           neverallow =
             let
               bad = pkgs.writeTextDir "site_local.cil" ''
@@ -718,7 +719,18 @@
               '';
               withBad =
                 ((minimal system).extendModules {
-                  modules = [ { security.selinux.policy.extraModules = [ "${bad}/site_local.cil" ]; } ];
+                  modules = [
+                    {
+                      security.selinux = {
+                        store.trust = "everything";
+                        nixForConfinedLogins = true;
+                        policy = {
+                          nnpTransitions = "all";
+                          extraModules = [ "${bad}/site_local.cil" ];
+                        };
+                      };
+                    }
+                  ];
                 }).config;
             in
             pkgs.runCommand "selinux-neverallow" { } ''
@@ -732,6 +744,10 @@
                 exit 1
               fi
               grep -F '+site_local: (allow login_userdomain shadow_t (file (read write)))' bad.txt
+              if grep '^[+-][^+-]' bad.txt | grep -v '^+site_local: '; then
+                echo "an option of this module adds a rule that breaks a neverallow rule" >&2
+                exit 1
+              fi
               touch $out
             '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
