@@ -1971,6 +1971,20 @@ def checks_core():
         finally:
             machine.succeed(f"chmod o-x /home/alice /root; rm -f {secrets}")
 
+    with subtest("a wg-quick tunnel with its key in /root and a DNS server comes up"):
+        machine.succeed("umask 077; wg genkey > /root/wg-lab.key")
+        machine.succeed("systemctl start wg-quick-wglab.service")
+        machine.succeed("ip link show wglab", "grep -F 192.0.2.53 /etc/resolv.conf")
+        machine.succeed("systemctl stop wg-quick-wglab.service")
+        machine.fail("ip link show wglab", "grep -F 192.0.2.53 /etc/resolv.conf")
+        # systemd-bless-boot runs in the service domain: init_t may not rename
+        # what is on the ESP
+        bless = machine.succeed(
+            "systemctl show -P ExecStart systemd-bless-boot.service"
+            " | grep -o '/nix/store/[^ ;]*' | head -1"
+        ).strip()
+        assert label(bless) == "system_u:object_r:bin_t:s0", (bless, label(bless))
+
     with subtest("a console login goes through login(1) into the user's context"):
         console_login()
 
@@ -2141,11 +2155,12 @@ def checks_switches():
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
+    # (from the booted system: a switch that fails moves /run/current-system too)
     with subtest("a switch whose policy does not load changes nothing and fails"):
         # load_policy refuses (a policy too new for the running kernel, say):
         # the switch to the permissive generation must not flip the mode, and
         # must say so with its exit status.
-        perm = "/run/current-system/specialisation/permissive"
+        perm = "/run/booted-system/specialisation/permissive"
         activate = machine.succeed(f"cat {perm}/activate")
         m = re.search(r"(/nix/store/[^ ;]*/bin/load_policy)", activate)
         assert m, "no load_policy in the activation script"
@@ -2177,7 +2192,7 @@ def checks_switches():
     with subtest("a switch whose store labelling fails does the rest, and fails"):
         # the permissive generation's labeller refuses: the switch must still
         # set the mode, say what failed, and exit non-zero
-        perm = "/run/current-system/specialisation/permissive"
+        perm = "/run/booted-system/specialisation/permissive"
         al = machine.succeed(f"readlink -f {perm}/selinux/apply-labels").strip()
         machine.succeed(f"mount --bind /run/current-system/sw/bin/false {al}")
         try:
@@ -2203,7 +2218,7 @@ def checks_switches():
             print(machine.succeed(f"journalctl -o cat -u {unit} | grep selinux-apply-labels"))
 
     with subtest("a switch does not start enforcing on labels that are not there"):
-        perm = "/run/current-system/specialisation/permissive"
+        perm = "/run/booted-system/specialisation/permissive"
         launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
         machine.succeed(f"{rebuild} {launcher}{perm}/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Permissive"
@@ -3556,6 +3571,10 @@ def desktop_checks():
         for unit, domain in optional.items():
             if machine.execute(f"systemctl is-active {unit}")[0] == 0:
                 domains[unit] = domain
+        # NetworkManager starts it for a Wi-Fi device, which there is none of
+        if machine.execute("systemctl cat wpa_supplicant.service")[0] == 0:
+            machine.succeed("systemctl start wpa_supplicant.service")
+            domains["wpa_supplicant.service"] = "NetworkManager_t"
         for unit, domain in domains.items():
             wait_unit_context(unit, domain)
         print("checked:", sorted(domains))
@@ -3934,7 +3953,8 @@ def container_checks():
         assert ":unconfined_service_t:" in context_of(pid), context_of(pid)
 
     with subtest("libvirt: a guest in svirt_t, with categories of its own"):
-        machine.wait_for_unit("libvirtd.service")
+        # (it stops by itself after two minutes without work)
+        machine.succeed("systemctl start libvirtd.service")
         # virsh as an administrator runs it: from root's login (unconfined_t),
         # not from the test's shell (initrc_t), from which it enters virsh_t
         root = root_login()

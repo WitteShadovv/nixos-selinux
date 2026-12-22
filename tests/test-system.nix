@@ -14,8 +14,17 @@
     fsType = "ext4";
   };
 
-  networking.hostName = "selinux-test";
-  networking.useDHCP = lib.mkDefault true;
+  networking = {
+    hostName = "selinux-test";
+    useDHCP = lib.mkDefault true;
+    # a VPN as commercial ones hand it out (tests/lab.py starts it)
+    wg-quick.interfaces.wglab = {
+      autostart = false;
+      address = [ "198.51.100.2/32" ];
+      dns = [ "192.0.2.53" ];
+      privateKeyFile = "/root/wg-lab.key";
+    };
+  };
   services = {
 
     openssh.enable = true;

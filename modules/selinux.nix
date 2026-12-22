@@ -818,10 +818,15 @@ let
   #   of an init script, the guest's services would enter the host's domains,
   #   which may not use the guest's files (var_lib_t) or its /run (tmpfs_t).
   #   In the service domain the whole guest runs unconfined, as on Fedora.
+  # - wg-quick-: wireguard_t, for Fedora's /etc/wireguard/*.conf, may read
+  #   neither a key elsewhere nor NixOS' copy of a configFile in /tmp, nor
+  #   take openresolv's lock (dns = ...).
   programScripts = [
     "mandb"
   ]
-  ++ lib.filter (lib.hasPrefix "container@") (lib.attrNames config.systemd.services);
+  ++ lib.filter (n: lib.hasPrefix "container@" n || lib.hasPrefix "wg-quick-" n) (
+    lib.attrNames config.systemd.services
+  );
 
   # Services that run as a login user (User= an account with isNormalUser):
   # their script is that user's own program, not an init script. As an init
@@ -2709,6 +2714,12 @@ in
             {
               path = "${config.systemd.package}/example";
               fhs = "/usr/lib";
+            }
+            # Boot counting: it renames the boot entry on the ESP, which init_t
+            # (its domain by its name) may not. As bootctl, in the service domain.
+            {
+              path = "${config.systemd.package}/lib/systemd/systemd-bless-boot";
+              fhs = "/usr/bin/bootctl";
             }
           ]
           # NixOS runs nsncd as its nscd; every program's NSS lookups talk to it.

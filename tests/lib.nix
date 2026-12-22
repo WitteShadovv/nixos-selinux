@@ -1040,10 +1040,12 @@ rec {
   # Logs in alice automatically, as nixpkgs' own GNOME test does.
   gnomeDesktop =
     mode:
-    { pkgs, ... }:
+    { lib, pkgs, ... }:
     {
       imports = [ desktopCommon ];
       security.selinux.mode = mode;
+      # Wi-Fi under NetworkManager is this unit; qemu-vm.nix turns it off
+      networking.wireless.enable = lib.mkOverride 0 true;
       services = {
         displayManager.gdm.enable = true;
         desktopManager.gnome.enable = true;
