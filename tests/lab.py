@@ -3945,7 +3945,7 @@ def container_checks():
             )
 
     with subtest("a NixOS container: its services run, and not in the host's domains"):
-        machine.wait_for_unit("container@web.service")
+        machine.succeed("systemctl start container@web.service", timeout=1300)
         inside = "nixos-container run web -- "
         status, _ = machine.execute(
             f"for i in $(seq 60); do {inside}systemctl is-active postgresql sshd systemd-journald"

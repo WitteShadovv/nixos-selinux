@@ -1113,7 +1113,9 @@ rec {
         };
         # a NixOS container with services that Fedora confines on a host
         containers.web = {
-          autoStart = true;
+          # (the test starts it; a minute is not enough without KVM)
+          autoStart = false;
+          timeoutStartSec = "20min";
           config = {
             services.postgresql.enable = true;
             services.openssh = {
