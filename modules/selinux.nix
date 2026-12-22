@@ -1029,9 +1029,10 @@ let
             ) loginContextUnits
           } \
           --report $out/report.txt --json $out/report.json
-        # UNCONFINED and DENIED are what the check is for; UNRESOLVED (a unit
+        # What the check is for; MISPLACED: a daemon Fedora confines, installed
+        # where nothing gives its program the label. UNRESOLVED (a unit
         # naming a program that does not exist) cannot start at all.
-        grep -E '^(UNCONFINED|DENIED) ' $out/report.txt > $out/problems || true
+        grep -E '^(UNCONFINED|DENIED|MISPLACED) ' $out/report.txt > $out/problems || true
         # Information, not a problem: every service that runs unconfined, in
         # the domain of a service the policy has nothing for or as an init
         # script (unit, domain, type, program)
@@ -1043,7 +1044,7 @@ let
           if [ "$n" != 0 ]; then
             cat $out/problems >&2
             echo "selinux: $n service(s) would not run as the upstream policy intends." >&2
-            echo "Add them to security.selinux.checks.ignoreUnits to accept that, or set checks.domains = \"warn\"." >&2
+            echo "Take the suggestion, if there is one. Add them to security.selinux.checks.ignoreUnits to accept that, or set checks.domains = \"warn\"." >&2
             exit 1
           fi
         ''}

@@ -204,6 +204,13 @@
                   {
                     virtualisation.libvirtd.enable = true;
                     security.selinux.checks.ignoreUnits = lib.mkForce [ ];
+                    # a daemon the policy knows, where it does not look for it
+                    systemd.services.odd-nginx = {
+                      wantedBy = [ "multi-user.target" ];
+                      serviceConfig.ExecStart = "${
+                        pkgs.runCommand "odd-nginx" { } "install -D ${pkgs.nginx}/bin/nginx $out/share/odd/nginx"
+                      }/share/odd/nginx";
+                    };
                   }
                 ];
               };
@@ -235,6 +242,7 @@
               grep -q 'ports: httpd_t is not a port type' ${typo}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
+              grep -q '^MISPLACED odd-nginx.service: .*security.selinux.fhsEquivalents = .*/share/odd/nginx"' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
               grep -q 'selinux/domains/problems' ${warned}/activate
               # what runs unconfined anyway, as information
