@@ -306,10 +306,15 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 
 - the file's label against the one the file contexts (in the store: the label manifest)
   give it, with the `restorecon` that would fix it;
-- for a port, the types the service may use, and the `ports` line for it;
-- for data in a directory the policy does not know, the `pathAliases` line;
-- the booleans that would allow that access, with their values now;
-- otherwise, that no label or boolean allows it.
+- for data in a place of your own (`/data/pg`, `/srv/site`): up to 3 `pathAliases` lines
+  that label its directory like a path whose type the service may use, e.g.
+  `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`;
+- for a port no service has (nginx on 8888): a ready `ports` line with a type the service
+  may use, e.g. `{ port = 8888; type = "http_port_t"; }`;
+- the booleans that would allow that access, with their values now. One whose rule is for a
+  group of domains (`nis_enabled` opens most ports to most services) is marked broad;
+- otherwise, that no label or boolean allows it;
+- last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
 stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it

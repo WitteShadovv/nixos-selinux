@@ -27,8 +27,9 @@ class FakeFiles(why.Files):
     inode)] of one file system, ...]}, what search() walks (default: every
     file of `files` on one file system "vda")"""
 
-    def __init__(self, files=None, manifest=None, fs=None):
+    def __init__(self, files=None, manifest=None, fs=None, contexts=None):
         self.files = files or {}
+        self.fc = contexts or []
         self.mani = manifest or {}
         self.fs = fs if fs is not None else {"vda": [[(p, f[0]) for p, f in self.files.items()]]}
         self.searched = []
@@ -65,16 +66,32 @@ class FakeFiles(why.Files):
         t = self.mani.get(path)
         return ctx(t) if t else None
 
+    def contexts(self):
+        return [(spec, kind, ctx(t)) for spec, kind, t in self.fc]
+
 
 class FakePolicy(why.PolicyQuery):
     """allow: [(source, target, class, perm, condition or None)] where a
-    condition is (booleans, function of their values) for the true branch."""
+    condition is (booleans, function of their values) for the true branch;
+    a source or target may be an attribute of attrs: {attribute: {type}}.
+    ports: the types with the attribute port_type."""
 
-    def __init__(self, allow, booleans=None, types=None, permissive=()):
+    def __init__(self, allow, booleans=None, types=None, permissive=(), attrs=None, ports=()):
         self.allow = allow
         self.values = booleans or {}
         self.types = types
         self.perm = set(permissive)
+        self.attrs = attrs or {}
+        self.ports = list(ports)
+
+    def members(self, name):
+        return set(self.attrs[name]) if name in self.attrs else None
+
+    def port_types(self):
+        return list(self.ports)
+
+    def _is(self, t, name):
+        return t == name or t in self.attrs.get(name, ())
 
     def has_type(self, name):
         return self.types is None or name in self.types
@@ -85,24 +102,19 @@ class FakePolicy(why.PolicyQuery):
     def booleans(self):
         return dict(self.values)
 
-    def port_types(self, source, tclass, perm, values):
-        return [
-            t
-            for s, t, c, p, cond in self.allow
-            if (s, c, p) == (source, tclass, perm) and t.endswith("_port_t") and cond is None
-        ]
-
     def rules(self, source, target, tclass, perm):
         out = []
         for s, t, c, p, cond in self.allow:
-            if (s, t, c, p) != (source, target, tclass, perm):
+            if (c, p) != (tclass, perm) or not (self._is(source, s) and self._is(target, t)):
                 continue
             if cond is None:
-                out.append(why.Rule())
+                out.append(why.Rule(source=s))
             else:
                 names, fn = cond
                 out.append(
-                    why.Rule(names, lambda v, fn=fn, names=names: fn(*[v[n] for n in names]))
+                    why.Rule(
+                        names, lambda v, fn=fn, names=names: fn(*[v[n] for n in names]), source=s
+                    )
                 )
         return out
 
@@ -157,10 +169,12 @@ results = check(
         "label: system_u:object_r:etc_t:s0, what the file contexts give it",
         "booleans: none would allow this",
         "=> no label or boolean allows this; the policy denies it on purpose",
+        'stopgap: security.selinux.permissiveDomains = [ "user_t" ];',
     ],
     [["policy"]],
 )
 assert results[0]["count"] == 2 and results[0]["path"] == PROBE, results
+assert results[0]["stopgap"] == 'security.selinux.permissiveDomains = [ "user_t" ];', results
 
 check(
     "a relative name found through the CWD record, a file that lost its label",
@@ -488,6 +502,7 @@ check(
             + ((["nis_enabled"], lambda b: b),),
         ],
         {"httpd_can_network_connect": False, "nis_enabled": False},
+        ports=["dns_port_t", "unreserved_port_t"],
     ),
     ["httpd_can_network_connect", "!security.selinux.ports", "nis_enabled is for NIS"],
     [["boolean"]],
@@ -549,11 +564,13 @@ check(
             ("sshd_t", "unreserved_port_t", "tcp_socket", "name_bind", (["nis"], lambda b: b)),
         ],
         {"nis": False},
+        ports=["xserver_port_t", "ssh_port_t", "http_port_t", "unreserved_port_t"],
     ),
     [
         "{ name_bind } port 2222",
         "{ name_bind } port 2223",
-        "sshd_t may use ports of these types: ssh_port_t, xserver_port_t",
+        "tcp port 2222 is unreserved_port_t: label it with a type sshd_t may name_bind:",
+        "(or xserver_port_t)",
         'security.selinux.ports = [ { port = 2222; type = "ssh_port_t"; } ]',
         "(by bash; last at ",
     ],
@@ -574,6 +591,7 @@ check(
             ("httpd_t", "postgresql_port_t", "tcp_socket", "name_connect", (["db"], lambda b: b)),
         ],
         {"db": False},
+        ports=["dns_port_t", "http_port_t", "postgresql_port_t"],
     ),
     [
         "setsebool db on would allow this",
@@ -636,8 +654,11 @@ for t in ("var_lib_t", "user_home_t"):
     check(
         f"a container's volume without :z ({t})",
         [avc(743, "read", "container_t", t, "file", 'path="/data/x" ino=9')],
-        FakeFiles({"/data/x": (9, t, t, None)}),
-        FakePolicy([]),
+        FakeFiles(
+            {"/data/x": (9, t, t, None)},
+            contexts=[("/var/lib/containers(/.*)?", None, "container_file_t")],
+        ),
+        FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
         ["the host directory of a volume needs `:Z`", "!pathAliases"],
         [["volume"]],
     )
@@ -725,8 +746,6 @@ r = {
 text = why.render(r)
 text.encode()
 assert "\x1b" not in text and text.count("\n") == 1 and "\\x1b[2J" in text, text
-text = why.render(dict(r, comms=[], verdict=["policy"]))
-assert 'permissiveDomains = [ "httpd_t" ]' in text, text
 print("ok   names from an audit record are printed harmlessly")
 
 # a laptop is shut down every evening: "none" is about this boot, and says so
@@ -797,6 +816,223 @@ for raw in (
     got = subprocess.run(["bash", "-c", f"printf %s {word}"], capture_output=True).stdout
     assert got == raw, (got, raw, word)
 print("ok   a hostile file name: one quoted shell word, no control characters shown")
+
+# --- what to write in the configuration ----------------------------------------
+
+pg = ctx("postgresql_t", "system_u", "system_r")
+PG_FC = [
+    ("/var/lib/pgsql(/.*)?", None, "postgresql_db_t"),
+    ("/var/log/postgresql(/.*)?", None, "postgresql_log_t"),
+    ("/var/lib/pgsql/.*\\.conf", "--", "postgresql_db_t"),
+    ("/usr/bin/postgres", "--", "postgresql_exec_t"),
+    ("/tmp(/.*)?", None, "tmp_t"),
+    ("/etc(/.*)?", None, "etc_t"),
+]
+PG_ALLOW = [
+    ("postgresql_t", "postgresql_db_t", "file", "write", None),
+    ("postgresql_t", "postgresql_log_t", "file", "write", None),
+    ("postgresql_t", "tmp_t", "file", "write", None),
+    ("postgresql_t", "postgresql_exec_t", "file", "read", None),
+]
+results = check(
+    "moved data: a generic label the file contexts give, a path alias to a type it may use",
+    [
+        avc(1000, "write", "", "default_t", "file", 'path="/data/pg/PG_VERSION" ino=40', pg),
+        avc(1001, "write", "", "etc_t", "file", 'path="/etc/pgfoo" ino=41', pg),
+    ],
+    FakeFiles(
+        {
+            "/data/pg/PG_VERSION": (40, "default_t", "default_t", None),
+            "/etc/pgfoo": (41, "etc_t", "etc_t", None),
+        },
+        contexts=PG_FC,
+    ),
+    FakePolicy(PG_ALLOW),
+    [
+        'security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";',
+        'security.selinux.pathAliases."/data/pg" = "/var/log/postgresql";',
+        'stopgap: security.selinux.permissiveDomains = [ "postgresql_t" ];',
+    ],
+    [["alias"], ["policy"]],
+)
+text = "\n".join(why.render(r) for r in results)
+assert '/data/pg" = "/tmp' not in text and "postgresql_exec_t" not in text, text
+assert "denies it on purpose" in why.render(results[1]), results[1]
+assert "denies it on purpose" not in why.render(results[0]), results[0]
+assert "pathAliases" not in why.render(results[1]), results[1]
+assert results[0]["path_aliases"][0] == {
+    "path": "/data/pg",
+    "like": "/var/lib/pgsql",
+    "type": "postgresql_db_t",
+    "nix": 'security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";',
+}, results[0]
+
+results = check(
+    "path aliases: one per type, the one that gives the least beyond the denied access first",
+    [avc(1003, "read", "", "var_t", "file", 'path="/srv/site/index.html" ino=43', http)],
+    FakeFiles(
+        {"/srv/site/index.html": (43, "var_t", "var_t", None)},
+        contexts=[
+            ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+            ("/var/www(/.*)?", None, "httpd_sys_content_t"),
+            ("/var/www/html(/.*)?", None, "httpd_sys_content_t"),
+            ("/srv(/.*)?", None, "var_t"),
+        ],
+    ),
+    FakePolicy(
+        [
+            ("httpd_t", "httpd_sys_content_t", "file", "read", None),
+            ("httpd_t", "httpd_sys_rw_content_t", "file", "read", None),
+            ("httpd_t", "httpd_sys_rw_content_t", "file", "write", None),
+        ]
+    ),
+    ['security.selinux.pathAliases."/srv/site" = "/var/www";'],
+    [["alias"]],
+)
+assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/etc/rt"], results
+
+# the path is chosen by whoever made it: a Nix string that holds it as it is
+for raw, want in (
+    ('/data/a"b${x}\\c/f', 'pathAliases."/data/a\\"b\\${x}\\\\c" = "/var/lib/pgsql";'),
+    ("/data/a\x1b[2Jb/f", None),
+):
+    files = FakeFiles({raw: (42, "default_t", "default_t", None)}, contexts=PG_FC)
+    line = avc(
+        1002, "write", "", "default_t", "file", f"path={raw.encode().hex().upper()} ino=42", pg
+    )
+    out = io.StringIO()
+    res = why.run([line], files, FakePolicy(PG_ALLOW), out=out)
+    text = out.getvalue()
+    assert all(x.isprintable() for x in text.split("\n")), text
+    if want:
+        assert want in text, text
+    else:
+        assert "pathAliases" not in text and res[0]["path_aliases"] == [], text
+print("ok   a hostile path in a path alias: a Nix string, or no alias")
+
+PORTS = ["http_port_t", "http_cache_port_t", "unreserved_port_t", "ssh_port_t", "dns_port_t"]
+NSS = {"nsswitch_domain": {"httpd_t", "sshd_t", "postgresql_t", "named_t"}}
+PORT_ALLOW = [
+    ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
+    ("httpd_t", "http_cache_port_t", "tcp_socket", "name_bind", None),
+    ("httpd_t", "dns_port_t", "udp_socket", "name_connect", None),
+    (
+        "nsswitch_domain",
+        "unreserved_port_t",
+        "tcp_socket",
+        "name_bind",
+        (["nis_enabled"], lambda a: a),
+    ),
+]
+results = check(
+    "an odd port: a ports entry with a type it may bind; the boolean after it, marked broad",
+    [
+        avc(1100, "name_bind", "", "unreserved_port_t", "tcp_socket", "src=8888", http),
+        avc(1101, "name_connect", "", "unreserved_port_t", "udp_socket", "dest=5353", http),
+    ],
+    FakeFiles(),
+    FakePolicy(PORT_ALLOW, {"nis_enabled": False}, attrs=NSS, ports=PORTS),
+    [
+        'security.selinux.ports = [ { port = 8888; type = "http_port_t"; } ];',
+        "(or http_cache_port_t)",
+        "=> setsebool nis_enabled on would allow this",
+        "broad: the rule is for nsswitch_domain (4 domains), not only httpd_t",
+        'security.selinux.ports = [ { port = 5353; protocol = "udp"; type = "dns_port_t"; } ];',
+    ],
+    [["port", "boolean"], ["port"]],
+)
+text = why.render(results[0])
+assert text.index("security.selinux.ports") < text.index("setsebool nis_enabled"), text
+assert "ssh_port_t" not in text and "nis_enabled = true" in text, text
+assert results[0]["ports"][0] == {
+    "port": "8888",
+    "protocol": "tcp",
+    "type": "http_port_t",
+    "nix": 'security.selinux.ports = [ { port = 8888; type = "http_port_t"; } ];',
+}, results[0]
+nis = results[0]["booleans"][0]["nis_enabled"]
+assert nis["broad"] == [{"source": "nsswitch_domain", "domains": 4}], nis
+
+results = check(
+    "a boolean whose rule is for an attribute: broad, with how many domains it covers",
+    [
+        avc(
+            1200,
+            "connectto",
+            "",
+            "unconfined_service_t",
+            "unix_stream_socket",
+            'path="/run/app.sock"',
+            http,
+        )
+    ],
+    FakeFiles(),
+    FakePolicy(
+        [
+            (
+                "daemon",
+                "daemon",
+                "unix_stream_socket",
+                "connectto",
+                (["daemons_enable_cluster_mode"], lambda a: a),
+            )
+        ],
+        {"daemons_enable_cluster_mode": False},
+        attrs={"daemon": {"httpd_t", "unconfined_service_t", "sshd_t"}},
+    ),
+    [
+        "=> setsebool daemons_enable_cluster_mode on would allow this",
+        "broad: the rule is for daemon (3 domains), not only httpd_t",
+        'stopgap: security.selinux.permissiveDomains = [ "httpd_t" ];',
+    ],
+    [["boolean"]],
+)
+results = check(
+    "a boolean for this domain alone is not broad; a service's port is not relabelled",
+    [avc(1300, "name_connect", "httpd_t", "postgresql_port_t", "tcp_socket", "dest=5432", http)],
+    FakeFiles(),
+    FakePolicy(
+        [
+            ("httpd_t", "postgresql_port_t", "tcp_socket", "name_connect", (["b"], lambda a: a)),
+            ("httpd_t", "http_port_t", "tcp_socket", "name_connect", None),
+        ],
+        {"b": False},
+        ports=["postgresql_port_t", "http_port_t"],
+    ),
+    ["=> setsebool b on would allow this"],
+    [["boolean"]],
+)
+# a port the policy gives a service's type is that service's: not relabelled
+assert "broad" not in why.render(results[0]) and results[0]["ports"] == [], results
+assert results[0]["booleans"][0]["b"]["broad"] == [], results
+
+results = check(
+    "an unresolved denial ends with the stopgap for its domain, not the whole system",
+    [avc(1400, "read", "", "shadow_t", "file", 'path="/etc/shadow" ino=50', http)],
+    FakeFiles({"/etc/shadow": (50, "shadow_t", "shadow_t", None)}, contexts=PG_FC),
+    FakePolicy([]),
+    [
+        "=> no label or boolean allows this",
+        'stopgap: security.selinux.permissiveDomains = [ "httpd_t" ];',
+    ],
+    [["policy"]],
+)
+text = why.render(results[0])
+assert text.rstrip().split("\n")[-2].lstrip().startswith("=> stopgap"), text
+assert 'mode = "permissive"' not in text, text
+
+# no stopgap where there is nothing to work around
+for verdict_test in ("allowed", "permissive"):
+    pol = (
+        FakePolicy([("user_t", "x_t", "file", "read", None)])
+        if verdict_test == "allowed"
+        else FakePolicy([], permissive={"user_t"})
+    )
+    res = why.run(
+        [avc(1500, "read", "user_t", "x_t", "file", "")], FakeFiles(), pol, out=io.StringIO()
+    )
+    assert "stopgap" not in res[0], res
+print("ok   no stopgap for an access allowed now or a domain already permissive")
 
 # --- reading the audit log ----------------------------------------------------
 

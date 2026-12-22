@@ -17,12 +17,30 @@ count, and prints for each only what it checked:
             the access to the new label. Store paths are labelled from the
             system's label manifest, not the file contexts: there the manifest
             is the reference, and selinux-relabel-store the fix.
+  alias     for a file whose label is the one the file contexts give, but a
+            generic type they give paths with no entry of their own
+            (default_t, var_t, ...): up to 3 security.selinux.pathAliases lines
+            that label its directory like a directory tree of the file
+            contexts whose type is named after the domain and that the policy
+            lets the domain use this way. One per type, its shortest path; the
+            type that gives the domain the least it did not ask for first.
+  port      for name_bind or name_connect on a port no service has
+            (unreserved_port_t, ...): a security.selinux.ports line for it,
+            with a port type the policy lets the domain bind or connect to
+            with the booleans as they are now; the type whose name shares
+            most with the domain's first, up to 2 more named. Not for a
+            connection that a boolean allows: the port is another program's.
   booleans  which booleans, set the other way, would make the loaded policy's
             allow rules grant exactly this access (every permission of the
-            denial), and their values now.
-  verdict   when neither a label nor a boolean changes anything: the policy
-            denies this on purpose, or it needs a policy change, which this
-            module does not make.
+            denial), and their values now. A boolean is marked broad when a
+            rule it turns on is for an attribute (daemon, nsswitch_domain),
+            not the domain alone: it allows every domain of that attribute.
+  verdict   when neither a label, an alias, a port nor a boolean changes
+            anything: the policy denies this on purpose, or has a gap.
+  stopgap   last, unless the access is allowed now or the domain is already
+            permissive: security.selinux.permissiveDomains for this domain
+            alone, in place of the whole system permissive. Not for PID 1,
+            nor for containers, which can go without confinement one by one.
 
 SELINUX_ERR and USER_SELINUX_ERR records are not denials: the policy refused
 a context or a transition (an invalid context, a login mapped to a role its
@@ -33,7 +51,9 @@ Not root, ausearch cannot read the audit log: it says so and exits 1, rather
 than report no denials.
 
 Nothing here is a heuristic: a line is printed only for what a lookup in the
-file contexts, on the file or in the policy confirmed. What it cannot check
+file contexts, on the file or in the policy confirmed. Only the order of the
+alias and port candidates is a guess (by their names); the policy confirms
+each one. What it cannot check
 (a path it cannot find, a type the loaded policy does not have) it says it
 cannot check. It never suggests what this module does not support
 (setsebool -P, semanage, semodule).
@@ -86,26 +106,49 @@ AUDITD_PID = "/run/audit/auditd.pid"
 VERDICT_POLICY = (
     "no label or boolean allows this; the policy denies it on purpose, or has a gap: report that"
 )
-UNTIL_THEN = (
-    'Until it is closed: security.selinux.permissiveDomains = [ "{}" ]; (it may then do everything)'
-)
 # Types that say no more than where a file is: a service's data with one of
 # these is in a directory the policy knows nothing of.
-GENERIC = {"default_t", "mnt_t", "var_t", "var_lib_t"}
+UNKNOWN = {"default_t", "mnt_t", "var_t", "var_lib_t"}
 # A container reaches the host's files only through volumes.
 CONTAINERS = {"container_t", "container_init_t", "container_userns_t"}
 HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
 
-FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
-DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
-# Ports nobody in particular owns; one of these can be given a type.
-FREE_PORTS = {
+# the types the file contexts give paths they have no entry of their own for
+GENERIC = {
+    "default_t",
+    "var_t",
+    "var_lib_t",
+    "etc_t",
+    "var_run_t",
+    "tmpfs_t",
+    "mnt_t",
+    "unlabeled_t",
+}
+# the types the policy gives ports no service has: only these are relabelled
+GENERIC_PORTS = {
     "port_t",
-    "unreserved_port_t",
-    "ephemeral_port_t",
     "reserved_port_t",
     "hi_reserved_port_t",
+    "unreserved_port_t",
+    "ephemeral_port_t",
 }
+# a socket class: the protocol of security.selinux.ports
+PROTOCOLS = {
+    "tcp_socket": "tcp",
+    "udp_socket": "udp",
+    "sctp_socket": "sctp",
+    "dccp_socket": "dccp",
+}
+# what a domain may do to a file beyond reading it: the alias candidates that
+# give it the least of these come first
+MORE = ("write", "append", "create", "unlink", "rename", "setattr", "execute")
+FILE_CONTEXTS = "/etc/selinux/{}/contexts/files/file_contexts"
+# a file contexts entry for a directory and everything below it, its path
+# without regular expression characters (an escaped dot aside)
+TREE = re.compile(r"((?:/(?:[A-Za-z0-9_+,@-]|\\\.)+)+)\(/\.\*\)\?")
+
+FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
+DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
 # Directories that hold more than one service's data: no alias for these.
 SHARED = {"/", "/etc", "/home", "/media", "/mnt", "/root", "/run", "/usr", "/var"} | {
     "/var/cache",
@@ -166,6 +209,14 @@ def quoted(path):
     if path.isprintable():
         return shlex.quote(path)
     return "$'" + shown(path.replace("\\", "\\\\").replace("'", "\\'")) + "'"
+
+
+def nix_string(s):
+    """s as a Nix string literal; None when it holds a character a terminal
+    would act on (it is shown escaped, and the line would not be the path)."""
+    if not s.isprintable():
+        return None
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("${", "\\${") + '"'
 
 
 def safe(v):
@@ -414,10 +465,11 @@ class Rule:
     a branch of a conditional; test(values) says whether that branch is the
     one in effect under these boolean values."""
 
-    def __init__(self, booleans=(), test=None, text=""):
+    def __init__(self, booleans=(), test=None, text="", source=None):
         self.booleans = frozenset(booleans)
         self.test = test
         self.text = text
+        self.source = source
 
     def active(self, values):
         return self.test is None or self.test(values)
@@ -441,9 +493,12 @@ class PolicyQuery:
         """[Rule] of every allow rule granting `perm`"""
         raise NotImplementedError
 
-    def port_types(self, source, tclass, perm, values):
-        """The port types that rules name for `source` themselves (not
-        through an attribute of many)"""
+    def members(self, name):
+        """The types of attribute `name`; None when it is not an attribute."""
+        raise NotImplementedError
+
+    def port_types(self):
+        """Every type with the attribute port_type."""
         raise NotImplementedError
 
     def prepare(self, classes):
@@ -482,6 +537,15 @@ class SetoolsPolicy(PolicyQuery):
         except Exception:
             return False
 
+    def members(self, name):
+        try:
+            return {str(t) for t in self.p.lookup_typeattr(name).expand()}
+        except Exception:
+            return None
+
+    def port_types(self):
+        return sorted(self.members("port_type") or ())
+
     def booleans(self):
         values = {str(b): bool(b.state) for b in self.p.bools()}
         # the kernel's current values (setsebool since the policy was loaded)
@@ -508,7 +572,7 @@ class SetoolsPolicy(PolicyQuery):
             try:
                 cond = r.conditional
             except Exception:
-                rule = Rule(text=str(r))
+                rule = Rule(text=str(r), source=str(r.source))
             else:
                 names = [str(b) for b in cond.booleans]
                 block = bool(r.conditional_block)
@@ -516,24 +580,10 @@ class SetoolsPolicy(PolicyQuery):
                 def test(values, cond=cond, names=names, block=block):
                     return bool(cond.evaluate(**{n: values[n] for n in names})) == block
 
-                rule = Rule(names, test, str(r))
+                rule = Rule(names, test, str(r), str(r.source))
             self._index[str(r.tclass)].append(
                 (str(r.source), str(r.target), frozenset(str(p) for p in r.perms), rule)
             )
-
-    def port_types(self, source, tclass, perm, values):
-        self.prepare([tclass])
-        src = self._names(source)
-        return sorted(
-            {
-                t
-                for s, t, perms, rule in self._index[tclass]
-                if perm in perms
-                and s in src
-                and rule.active(values)
-                and "port_type" in self._names(t)
-            }
-        )
 
     def _names(self, t):
         """A type and every attribute it has: what a rule may name it by."""
@@ -580,6 +630,118 @@ def boolean_fixes(policy, source, target, tclass, perms, values, limit=3):
     return [{b: not values[b] for b in combo} for combo in found]
 
 
+def breadth(policy, source, target, tclass, perms, values, fix):
+    """{boolean: [{"source": attribute, "domains": n}]}: the attributes the
+    allow rules are for that the booleans of `fix` turn on, other than the
+    domain itself."""
+    trial = dict(values, **fix)
+    out = {b: [] for b in fix}
+    for p in perms:
+        for r in policy.rules(source, target, tclass, p):
+            if r.source in (None, source) or not r.active(trial) or r.active(values):
+                continue
+            n = policy.members(r.source)
+            for b in r.booleans & set(fix):
+                if n is not None and not any(x["source"] == r.source for x in out[b]):
+                    out[b].append({"source": r.source, "domains": len(n)})
+    return out
+
+
+def stem(domain):
+    return domain[:-2] if domain.endswith("_t") else domain
+
+
+def common(a, b):
+    return len(os.path.commonprefix([a, b]))
+
+
+def port_fixes(policy, g, source, target, values, limit=3):
+    """[{port, protocol, type, nix}]: a ports entry for the record's port with
+    each port type the domain may bind (connect to) as the booleans are now."""
+    perm = next((p for p in ("name_bind", "name_connect") if p in g["perms"]), None)
+    proto = PROTOCOLS.get(g["tclass"])
+    port = g["port"]
+    if target not in GENERIC_PORTS or not perm or not proto or not port:
+        return []
+    if not re.fullmatch(r"[0-9]{1,5}", port):
+        return []
+    if int(port) > 65535:
+        return []
+    found = [
+        t
+        for t in policy.port_types()
+        if t != target and policy.allows(source, t, g["tclass"], [perm], values)
+    ]
+    found.sort(key=lambda t: (-common(stem(source), t), len(t), t))
+    out = []
+    for t in found[:limit]:
+        entry = f"port = {int(port)}; " + (f'protocol = "{proto}"; ' if proto != "tcp" else "")
+        nix = f'security.selinux.ports = [ {{ {entry}type = "{t}"; }} ];'
+        out.append({"port": port, "protocol": proto, "type": t, "nix": nix})
+    return out
+
+
+def directory(g):
+    """The directory of a denial's file, or the directory it is about."""
+    path = g["resolved"]
+    return path if not path or g["tclass"] == "dir" else os.path.dirname(path)
+
+
+def alias_fixes(g, source, target, label, files, policy, values, limit=3):
+    """[{path, like, type, nix}]: a path alias for the directory of a file
+    the file contexts give a generic type, to a directory tree of the file
+    contexts whose type (named after the domain) the domain may use so."""
+    path = g["resolved"]
+    if (
+        target not in GENERIC
+        or not path
+        or label.get("relabel_to")
+        or label.get("changed_since")
+        or type_of(label.get("expected")) != target
+    ):
+        return []
+    where = directory(g)
+    key = nix_string(where)
+    entries = files.contexts()
+    literal = set()
+    trees = []
+    for spec, kind, context in entries:
+        m = TREE.fullmatch(spec)
+        name = m.group(1).replace("\\.", ".") if m else spec.replace("\\.", ".")
+        literal.add(name)
+        if m and kind in (None, "-d") and type_of(context):
+            trees.append((name, type_of(context)))
+    # a directory the file contexts name (/etc, /var/lib) is not one to alias
+    if key is None or where in literal | SHARED:
+        return []
+    # one path per type, its shortest
+    best = {}
+    for like, t in sorted(set(trees), key=lambda x: (len(x[0]), x[0])):
+        if t not in GENERIC and t.startswith(stem(source) + "_") and t not in best:
+            best[t] = like
+    found = [
+        t
+        for t in best
+        if policy.has_type(t) and policy.allows(source, t, g["tclass"], g["perms"], values)
+    ]
+
+    # the type that gives the domain the least it did not ask for first
+    def more(t):
+        extra = [p for p in MORE if p not in g["perms"]]
+        return sum(policy.allows(source, t, g["tclass"], [p], values) for p in extra)
+
+    found.sort(key=lambda t: (more(t), len(best[t]), best[t]))
+    return [
+        {
+            "path": where,
+            "like": best[t],
+            "type": t,
+            "nix": f"security.selinux.pathAliases.{key} = {nix_string(best[t])};",
+        }
+        for t in found[:limit]
+    ]
+
+
 # --- the files ----------------------------------------------------------------
 
 
@@ -595,10 +757,18 @@ class Files:
 
     mountinfo = "/proc/self/mountinfo"
 
-    def __init__(self, matchpathcon="matchpathcon", restorecon="restorecon", manifest=MANIFEST):
+    def __init__(
+        self,
+        matchpathcon="matchpathcon",
+        restorecon="restorecon",
+        manifest=MANIFEST,
+        file_contexts=None,
+    ):
         self.matchpathcon = matchpathcon
         self.restorecon_cmd = restorecon
         self.manifest_path = manifest
+        self.file_contexts = file_contexts
+        self._contexts = None
         self._manifest = None
         self._found = {}
         self.wanted = set()  # what search() may be asked for, to look for at once
@@ -635,6 +805,30 @@ class Files:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
         m = re.search(r"Would relabel .* from \S+ to (\S+)", r.stdout)
         return m.group(1) if m else None
+
+    def contexts(self):
+        """[(regular expression, file type or None, context)]: the entries of
+        the policy's file contexts."""
+        if self._contexts is None:
+            self._contexts = []
+            path = self.file_contexts
+            if path is None:
+                try:
+                    with open("/etc/selinux/config") as f:
+                        conf = dict(line.strip().split("=", 1) for line in f if "=" in line.strip())
+                    path = FILE_CONTEXTS.format(conf.get("SELINUXTYPE", "targeted").strip())
+                except (OSError, ValueError):
+                    return self._contexts
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        parts = line.split()
+                        if len(parts) in (2, 3) and not parts[0].startswith("#"):
+                            kind = parts[1] if len(parts) == 3 else None
+                            self._contexts.append((parts[0], kind, parts[-1]))
+            except OSError:
+                pass
+        return self._contexts
 
     def manifest(self, path):
         if self._manifest is None:
@@ -826,27 +1020,40 @@ def explain(g, files, policy, values):
         if policy.allows(s, type_of(label["current"]), c, perms, values):
             r["verdict"].append("fixed")
             return r
-    if g["port"] and "name_bind" in perms:
-        if t not in FREE_PORTS:
+    # (PID 1 permissive would be a system without most of SELinux; a container
+    # can go without confinement alone)
+    if not (r["permissive"] or r.get("permissive_domain")) and s not in CONTAINERS | {"init_t"}:
+        r["stopgap"] = f'security.selinux.permissiveDomains = [ "{s}" ];'
+    fixes = boolean_fixes(policy, s, t, c, perms, values)
+    if c in PROTOCOLS:
+        r["ports"] = port_fixes(policy, g, s, t, values)
+        if fixes and "name_connect" in perms:
+            # the port of another program, which would lose its own label
+            r["ports"] = []
+        if r["ports"]:
+            r["verdict"].append("port")
+        if g["port"] and "name_bind" in perms and t not in GENERIC_PORTS:
             # another service's: relabelling it would take it from that one
             r["verdict"].append("port-owned")
-        else:
-            # the types closest to the daemon's name first: ssh_port_t for sshd_t
-            near = policy.port_types(s, c, "name_bind", values)
-            r["port_types"] = sorted(
-                near, key=lambda x: (-len(os.path.commonprefix([x, s])), len(x), x)
-            )
-            if near:
-                r["verdict"].append("port")
-    if s == "init_t" and c == "file" and "execute" in perms and t != "nix_store_t":
-        if "relabel" not in r["verdict"]:
-            r["verdict"].append("start")
-    elif c in FILE_CLASSES and s in CONTAINERS and t in GENERIC | HOMES:
-        r["verdict"].append("volume")
-    elif c in FILE_CLASSES and t in GENERIC and "relabel" not in r["verdict"]:
-        r["verdict"].append("path")
-    fixes = boolean_fixes(policy, s, t, c, perms, values)
-    r["booleans"] = [{b: {"set": v, "now": values[b]} for b, v in f.items()} for f in fixes]
+    if c in FILE_CLASSES:
+        r["path_aliases"] = []
+        if s == "init_t" and c == "file" and "execute" in perms and t != "nix_store_t":
+            if "relabel" not in r["verdict"]:
+                r["verdict"].append("start")
+        elif s in CONTAINERS and t in UNKNOWN | HOMES:
+            r["verdict"].append("volume")
+        elif s not in CONTAINERS and "relabel" not in r["verdict"]:
+            r["path_aliases"] = alias_fixes(g, s, t, label, files, policy, values)
+            if r["path_aliases"]:
+                r["verdict"].append("alias")
+            elif t in UNKNOWN and nix_string(directory(g) or ""):
+                r["verdict"].append("path")
+    r["booleans"] = []
+    for f in fixes:
+        broad = breadth(policy, s, t, c, perms, values, f)
+        r["booleans"].append(
+            {b: {"set": v, "now": values[b], "broad": broad[b]} for b, v in f.items()}
+        )
     if fixes:
         r["verdict"].append("boolean")
     if t == "nix_store_t" and "execute" in perms and not r["verdict"]:
@@ -943,18 +1150,6 @@ def render(r):
     if "fixed" in r["verdict"]:
         lines.append("  => with its label of now the policy allows this: try again")
         return "\n".join(lines)
-    if "port" in r["verdict"]:
-        kinds = r["port_types"]
-        more = f" and {len(kinds) - 6} more" if len(kinds) > 6 else ""
-        lines.append(
-            f"  => {r['source']} may use ports of these types: {', '.join(kinds[:6])}{more};"
-            " to give this port one:"
-        )
-        proto = ' protocol = "udp";' if r["class"].startswith("udp") else ""
-        lines.append(
-            f"     security.selinux.ports = [ {{ port = {r['port']};{proto}"
-            f' type = "{kinds[0]}"; }} ]'
-        )
     if "port-owned" in r["verdict"]:
         lines.append(
             f"  => port {r['port']} is {r['target']}, another service's: use another port."
@@ -967,9 +1162,7 @@ def render(r):
             " or another one that the host's services use too"
         )
     if "path" in r["verdict"]:
-        where = r["path"] or "<directory>"
-        if r["path"] and r["class"] != "dir":
-            where = os.path.dirname(where)
+        where = directory(dict(r, resolved=r["path"], tclass=r["class"])) or "<directory>"
         lines.append(
             f"  => {r['target']}: nothing tells the policy what this is. If it is the"
             " service's data, "
@@ -981,7 +1174,27 @@ def render(r):
         )
         if where in SHARED:
             where = "<that directory>"
-        lines.append(f'     security.selinux.pathAliases."{where}" = "<such as /var/www>";')
+        lines.append(
+            f'     security.selinux.pathAliases.{nix_string(where)} = "<such as /var/www>";'
+        )
+    aliases = r.get("path_aliases")
+    if aliases:
+        lines.append(
+            f"  => {r['target']} is the type the file contexts give paths they have no entry for."
+            f" If {aliases[0]['path']} holds the service's data, label it like a path whose type"
+            f" {r['source']} may {' '.join(r['perms'])} (pick the one that fits), then switch:"
+        )
+        lines += [f"     {a['nix']}  ({a['type']})" for a in aliases]
+    ports = r.get("ports")
+    if ports:
+        p = ports[0]
+        lines.append(
+            f"  => {p['protocol']} port {p['port']} is {r['target']}: label it with a type"
+            f" {r['source']} may {' '.join(r['perms'])}:"
+        )
+        lines.append(f"     {p['nix']}")
+        if len(ports) > 1:
+            lines.append(f"     (or {', '.join(x['type'] for x in ports[1:])})")
     for fix in r.get("booleans", []):
         names = " ".join(f"{b} {onoff(v['set'])}" for b, v in fix.items())
         now = ", ".join(f"{b} is {onoff(v['now'])}" for b, v in fix.items())
@@ -989,6 +1202,12 @@ def render(r):
             f"security.selinux.booleans.{b} = {str(v['set']).lower()}" for b, v in fix.items()
         )
         lines.append(f"  => setsebool {names} would allow this (now {now})")
+        for v in fix.values():
+            for a in v.get("broad", []):
+                lines.append(
+                    f"     broad: the rule is for {a['source']} ({a['domains']} domains),"
+                    f" not only {r['source']}"
+                )
         lines.append(
             "     until the next boot, or a switch that changes its value or default;"
             f" to keep it: {keep}"
@@ -1012,15 +1231,18 @@ def render(r):
         )
     if "policy" in r["verdict"]:
         lines.append(f"  => {VERDICT_POLICY}")
-        # (PID 1 permissive would be a system without most of SELinux)
-        if r["source"] != "init_t":
+        if r["source"] in CONTAINERS:
             lines.append(
                 "     To run this container without confinement: --security-opt label=disable"
-                if r["source"] in CONTAINERS
-                else f"     {UNTIL_THEN.format(r['source'])}"
             )
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this; the file's label was not checked")
+    if r.get("stopgap"):
+        lines.append(f"  => stopgap: {r['stopgap']}")
+        lines.append(
+            f"     only {r['source']} is then refused nothing (what it does is still logged);"
+            " the rest stays enforcing"
+        )
     return "\n".join(lines)
 
 
@@ -1115,13 +1337,17 @@ def main():
     ap.add_argument("--matchpathcon", default="matchpathcon")
     ap.add_argument("--restorecon", default="restorecon")
     ap.add_argument("--manifest", default=MANIFEST)
+    ap.add_argument(
+        "--file-contexts",
+        help="the policy's file_contexts (default: that of SELINUXTYPE in /etc/selinux/config)",
+    )
     ap.add_argument("--setools", help="a directory to import setools from")
     args = ap.parse_args()
     if args.setools:
         sys.path.insert(0, args.setools)
     sys.stdin.reconfigure(errors="surrogateescape")
     lines = read_input(args)
-    files = Files(args.matchpathcon, args.restorecon, args.manifest)
+    files = Files(args.matchpathcon, args.restorecon, args.manifest, args.file_contexts)
     one_boot = not (args.files or args.all)
     run(lines, files, SetoolsPolicy(args.policy), args.json, one_boot=one_boot)
     return 0
