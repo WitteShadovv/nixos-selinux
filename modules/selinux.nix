@@ -986,7 +986,7 @@ let
     }
     resolve() {
       # trusted: every directory so far is one only root can change
-      local out= rest=$1 c t n=0 trusted=1
+      local out="" rest=$1 c t n=0 trusted=1
       while [ -n "$rest" ]; do
         rest=''${rest#/}
         c=''${rest%%/*}
@@ -1008,6 +1008,12 @@ let
       done
       printf '%s\n' "''${out:-/}"
     }
+    # booted with SELinux off (selinux=0): nothing to restore, as restorecon
+    # did; setfiles would fail on a file system without xattrs
+    if ! ${lib.getBin pkgs.libselinux}/bin/selinuxenabled; then
+      echo "selinux-relabel-paths: SELinux is disabled, not relabelling $*"
+      exit 0
+    fi
     paths=()
     for p in "$@"; do paths+=("$(resolve "$p")"); done
     exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"

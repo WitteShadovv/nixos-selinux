@@ -446,6 +446,37 @@
                 done
                 touch $out
               '';
+          # On a boot with SELinux off, relabelBeforeStart does nothing and
+          # succeeds (setfiles would fail on a file system without xattrs).
+          # The build sandbox has no selinuxfs, so SELinux is off there.
+          relabel-paths-disabled =
+            let
+              inherit
+                ((minimal system).extendModules {
+                  modules = [
+                    {
+                      systemd.services.probe.script = "true";
+                      security.selinux.relabelBeforeStart.probe = [ "/var/lib/probe/missing" ];
+                    }
+                  ];
+                })
+                config
+                ;
+              unit = config.systemd.units."probe.service".unit;
+            in
+            pkgs.runCommand "selinux-relabel-paths-disabled" { } ''
+              set -eu
+              if ${lib.getBin pkgs.libselinux}/bin/selinuxenabled; then
+                echo "SELinux is on in the build sandbox: nothing to check"
+                touch $out
+                exit 0
+              fi
+              script=$(grep -o '/nix/store/[^ ]*-selinux-relabel-paths' ${unit}/probe.service | head -1)
+              out_=$($script /var/lib/probe/missing)
+              echo "$out_"
+              [ "$out_" = "selinux-relabel-paths: SELinux is disabled, not relabelling /var/lib/probe/missing" ]
+              touch $out
+            '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t
           # by its name; the labels' collisions.tsv must name it next to shadow.
           collisions =
