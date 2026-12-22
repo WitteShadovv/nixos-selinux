@@ -848,6 +848,7 @@ INIT_NEW_STC = expect("init_t", "nix_store_t", "file", "execute", comm="(switch-
 # a builder that executes nix, whose domain would be the unconfined
 # nix_hook_t, under no_new_privs
 BUILD_HOOK_NNP = expect("nix_daemon_t", "nix_hook_t", "process2", "nnp_transition")
+BUILD_HOOK_BOUNDED = expect("nix_daemon_t", "nix_hook_t", "?", "selinux_err")
 BUILD_HOOK_NO_TRANS = expect(
     "nix_daemon_t", "nix_daemon_exec_t", "file", "execute_no_trans", comm="nix-daemon"
 )
@@ -2071,6 +2072,7 @@ def checks_core():
             f"{SSH} alice@localhost 'nix-build /tmp/confined.nix --no-out-link"
             " --argstr mode hook --argstr builder nix 2>&1'",
             BUILD_HOOK_NNP,
+            BUILD_HOOK_BOUNDED,
             BUILD_HOOK_NO_TRANS,
         )
         assert "executing" in out, out
@@ -2764,7 +2766,8 @@ def checks_switches():
             status, out = own_switch(f"{nosel}/bin/switch-to-configuration")
             print(f"switch to nosel -> {status}: {out}")
             assert "permissive from now on" in out, out
-            assert machine.succeed("getenforce").strip() == "Permissive"
+            # (that system has no getenforce)
+            assert machine.succeed("cat /sys/fs/selinux/enforce").strip() == "0"
             exe = machine.succeed("readlink /proc/1/exe").strip()
             assert exe == systemd, exe
             machine.succeed("systemctl show -P Version")
@@ -4183,6 +4186,7 @@ def container_checks():
             "</domain>\n"
             "EOF"
         )
+        window = audit_window()
         status, out = machine.execute(
             f"{root} 'virsh define /tmp/probe.xml && virsh start probe' 2>&1"
         )
@@ -4199,9 +4203,16 @@ def container_checks():
         ctx = context_of(pid)
         m = MCS.match(ctx)
         assert m and m.group(1) in ("svirt_t", "svirt_tcg_t"), ctx
-        # its emulated TPM is a process of its own, with the guest's label
+        # its emulated TPM is a process of its own, with the guest's label. What
+        # it inherits from libvirtd, the pipe for its first messages and
+        # systemd's notify socket, it may not write to (Fedora's policy has no
+        # rule for either); it runs without.
         swtpm = context_of(machine.succeed("pgrep -f 'swtpm socket' | head -1").strip())
         assert swtpm == ctx, (swtpm, ctx)
+        window.may(
+            expect(m.group(1), "virtd_t", "fifo_file", "write", comm="swtpm"),
+            expect(m.group(1), "init_var_run_t", "sock_file", "write", comm="swtpm", name="notify"),
+        )
         print(machine.succeed(f"{root} 'virsh dumpxml probe' | grep -A3 seclabel"))
         machine.succeed(f"{root} 'virsh destroy probe && virsh undefine probe'")
 

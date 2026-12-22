@@ -714,14 +714,19 @@ mysqld = avc(750, "create", "mysqld_t", "io_uring_t", "anon_inode", "")
 beam = avc(751, "execmem", "rabbitmq_t", "rabbitmq_t", "process", "")
 udmabuf = avc(752, "read write", "staff_t", "dma_device_t", "chr_file", 'name="udmabuf" ino=9')
 soft = avc(753, "setcurrent", "init_t", "init_t", "process", "").replace("bash", "systemd")
+tpm = [
+    avc(754, "write", "svirt_t", "virtd_t", "fifo_file", 'path="pipe:[17025]" ino=9'),
+    avc(755, "write", "svirt_tcg_t", "init_var_run_t", "sock_file", 'name="notify" ino=9'),
+]
 check(
     "denials known to be harmless: why, and no advice to give up the confinement",
-    [mysqld.replace("bash", "mariadbd"), beam.replace("bash", "beam.smp"), udmabuf, soft],
+    [mysqld.replace("bash", "mariadbd"), beam.replace("bash", "beam.smp"), udmabuf, soft]
+    + [r.replace("bash", "swtpm") for r in tpm],
     FakeFiles(),
     FakePolicy([]),
     ["without native AIO", "Erlang asks once", "work without it", "a soft reboot"]
-    + ["!permissiveDomains", "!report"],
-    [["harmless"]] * 4,
+    + ["emulated TPM", "!permissiveDomains", "!report"],
+    [["harmless"]] * 6,
 )
 check(
     "the same access by another program or domain, or to another device: not known",

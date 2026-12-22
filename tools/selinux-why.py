@@ -176,6 +176,21 @@ HARMLESS = [
         None,
         "after a soft reboot systemd sets the context it already has, and goes on without",
     ),
+    *(
+        (
+            {"svirt_t", "svirt_tcg_t"},
+            t,
+            tclass,
+            {"write"},
+            {"swtpm"},
+            file,
+            "a guest's emulated TPM inherits this from libvirtd, does not need it, and works",
+        )
+        for t, tclass, file in (
+            ("virtd_t", "fifo_file", None),
+            ("init_var_run_t", "sock_file", "notify"),
+        )
+    ),
 ]
 # the types the file contexts give paths they have no entry of their own for
 GENERIC = {
