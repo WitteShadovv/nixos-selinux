@@ -32,9 +32,8 @@ the git history.
   lists what a service may do, and `selinux-why --report` prints a block for a denial
   report, without your file names, host name and accounts.
 - **btrfs with `/` and `/nix` as subvolumes of one file system:** since 2026-12-09 the relabel
-  could not label `/` (`cannot run setfiles`), and gave up after three boots. If
-  `sudo selinux-audit` says that it gave up: update, `sudo touch
-  /var/lib/selinux/autorelabel`, and reboot.
+  could not label `/` (`cannot run setfiles`), and gave up after three boots. Where it gave
+  up, the first boot after the update labels everything by itself, for minutes.
 - **Bind mounts of `/home`, `/var/www` and the like into another place** (NFS'
   `/export/home`, a chroot in `/srv`): since 2026-12-18 the files got the labels of the
   second place. SELinux lets every service read `/export`, and sshd reads no key labelled as

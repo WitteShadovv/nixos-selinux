@@ -4,8 +4,9 @@ python3 -I tests/relabel-boot.py tools/relabel.py   (just test-applier)
 - a full pass when none has gone through yet (no .relabelled), when the
   state directory's autorelabel or /.autorelabel is there, with autorelabel
   (or autorelabel=...) on the kernel command line, when the journal's last
-  boot is not in the list of boots with SELinux (noticed once), and when the
-  record of the last pass does not have the label written in it (a copy);
+  boot is not in the list of boots with SELinux (noticed once), when another
+  version of the tool gave up, and when the record of the last pass does not
+  have the label written in it (a copy);
   it is not done from its start on, and a full disk does not keep it away
 - else: what activation rewrites (--label) with -F, then --since, then the
   home directories (--home) that exist and have no label yet
@@ -234,6 +235,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert f"F {tree}" in runs, (runs, out)
     assert not os.path.exists(os.path.join(state, "relabel-gave-up")), os.listdir(state)
     print("ok   given up on a full disk: asked for again, it runs again")
+
+    # given up: this version does not walk again, another one, which may have
+    # the fix, does at its first boot
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert [fails("") for _ in range(2)] == ["1\n", "2\n"]
+    with open(attempts, "w") as f:
+        f.write("3\n")
+    gave_up = os.path.join(state, "relabel-gave-up")
+    assert boot(state, code=1)[1] == [] and os.path.exists(gave_up)
+    full, runs, out = boot(state)
+    assert not full and every_boot(runs), (runs, out)
+    with open(gave_up) as f:
+        text = f.read()
+    assert text.count(relabel_py) == 1, text
+    with open(gave_up, "w") as f:
+        f.write(text.replace(relabel_py, "/nix/store/x/relabel.py"))
+    full, runs, out = boot(state)
+    assert full and f"F {tree}" in runs and "an earlier version gave up" in out, (runs, out)
+    assert not os.path.exists(gave_up) and not boot(state)[0]
+    with open(gave_up, "w") as f:
+        f.write(text.split("\n")[0] + "\n")  # (as versions before kept it)
+    assert boot(state)[0] and not boot(state)[0]
+    print("ok   given up: another version tries again")
 
     # bind mounts made later, with '=' and a newline in their paths: kept
     # apart, in the plan and in the record of them (and one in the form

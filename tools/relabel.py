@@ -64,7 +64,8 @@ it sees the mounts as they are below /sysroot.
    failed, or could not open the directory it was to walk, the next boot
    tries again, three times at most; then it gives up, writes
    relabel-gave-up, and selinux-relabel-mounts fails at every boot until a
-   full pass has gone through.
+   full pass has gone through. Another version of this tool, which may have
+   the fix, tries again at its first boot.
 
 With --since (every other boot, and a live switch): relabel only what a
 change of the file contexts touches, as Fedora's fixfiles -C does after a
@@ -1182,13 +1183,16 @@ def finish(args, mounts, binds, *over):
 
 # the trigger of a full pass that Fedora has (lost at shutdown on a tmpfs root)
 AUTORELABEL = "/.autorelabel"
+# This version of the tool: its store path, another one for every change of it
+VERSION = os.path.realpath(__file__)
 
 
 def boot_full(args):
     """--boot: whether this boot is to relabel everything. When no pass has
     gone through yet (.relabelled), when one is asked for (autorelabel on the
     kernel command line, as on Fedora; /.autorelabel; the state directory's
-    autorelabel, which a tmpfs root keeps), when the system was copied without
+    autorelabel, which a tmpfs root keeps), when another version of this tool
+    gave up (relabel-gave-up), when the system was copied without
     its labels, and when the last boot ran without SELinux, which leaves files
     without labels. A generation with this module marks that itself
     (selinux-autorelabel-mark); one from before SELinux was turned on does
@@ -1205,11 +1209,21 @@ def boot_full(args):
         return True
     done = at(".relabelled")
     asked = os.path.exists(at("autorelabel")) or os.path.exists(AUTORELABEL)
-    if asked and os.path.exists(at("relabel-gave-up")):
-        # asked for since it was given up: three attempts again (the count is
-        # still there where the disk was too full for .relabelled)
-        remove(at(".relabel-attempts"))
-        remove(at("relabel-gave-up"))
+    gave_up = at("relabel-gave-up")
+    if os.path.exists(gave_up):
+        another = False
+        if not asked:
+            with open(gave_up, errors="replace") as f:
+                another = VERSION not in f.read().split("\n")
+        if asked or another:
+            # three attempts again (the count is still there where the disk was
+            # too full for .relabelled)
+            remove(at(".relabel-attempts"))
+            remove(gave_up)
+        # (not at every boot, where the disk is too full to delete even that)
+        if another and not os.path.exists(gave_up):
+            print("SELinux: an earlier version gave up labelling all files: trying again")
+            return True
     if asked or not os.path.exists(done):
         return True
     # The record of the relabel holds its own label (label_state). Another one,
@@ -1286,7 +1300,7 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
         + f" To try again: sudo touch /var/lib/selinux/autorelabel, and reboot. {NO_LOGIN}"
     )
     say(msg, file=sys.stderr)
-    keep(write, gave_up, msg + "\n")
+    keep(write, gave_up, f"{msg}\n{VERSION}\n")
     # (also where nothing can be recorded: one that is there later is a new one)
     for asked in (AUTORELABEL, os.path.join(args.state, "autorelabel")):
         remove(asked)
@@ -1787,7 +1801,7 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         )
         say(msg, file=sys.stderr)
         # new logins say so, as after a full pass given up
-        keep(write, os.path.join(args.state, "relabel-gave-up"), msg + "\n")
+        keep(write, os.path.join(args.state, "relabel-gave-up"), f"{msg}\n{VERSION}\n")
     label_state(args)
     if not went_through:
         return 1
@@ -1798,7 +1812,7 @@ def still_given_up(args):
     """1, and what relabel-gave-up says, while it is there; else 0"""
     try:
         with open(os.path.join(args.state, "relabel-gave-up"), errors="replace") as f:
-            say(f.read().strip(), file=sys.stderr)
+            say(f.readline().strip(), file=sys.stderr)
         return 1
     except FileNotFoundError:
         return 0

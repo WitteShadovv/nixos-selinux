@@ -311,7 +311,8 @@ A full relabel that fails or never finishes (out of memory, power loss) is tried
 times. Then new terminals of root and `wheel` members warn, `selinux-audit` exits with 1, and
 `selinux-relabel-mounts` fails at every boot. `/var/lib/selinux/relabel-failures` (readable
 by root) lists what it could not label. To try again:
-`sudo touch /var/lib/selinux/autorelabel`, and reboot.
+`sudo touch /var/lib/selinux/autorelabel`, and reboot. After an update of this module that
+changes the relabel, the next boot tries again by itself.
 
 ### Moving to another disk, or labelling everything again
 
