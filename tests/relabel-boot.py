@@ -65,6 +65,9 @@ with tempfile.TemporaryDirectory() as tmp:
             "        return 'l' if p.endswith('labelled') else None\n"
             "    return os.environ.get('LABEL') or real(p)\n"
             "relabel.label_of = label_of\n"
+            "since = os.environ.get('SINCE')\n"
+            "if since:\n"
+            "    relabel.since = lambda *a: int(since)\n"
             "sys.exit(relabel.main())\n"
         )
     mountinfo = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
@@ -75,11 +78,11 @@ with tempfile.TemporaryDirectory() as tmp:
     missing_home = os.path.join(tree, "home", "gone")
     label = [os.path.join(tree, "etc"), os.path.join(tree, "bin")]
 
-    def boot(state, cmdline="", boots=None, extra=(), code=0, **env):
+    def boot(state, cmdline="", boots=None, extra=(), code=0, setfiles=True, **env):
         if os.path.exists(walked):
             os.unlink(walked)
         cmd = [sys.executable, "-I", wrapped, relabel_py, "--boot"]
-        cmd += ["--file-contexts", fc, "--setfiles", fake]
+        cmd += ["--file-contexts", fc, *(["--setfiles", fake] if setfiles else [])]
         cmd += ["--state", state, "--cmdline", cmdline, *extra]
         cmd += [f"--label={p}" for p in label]
         cmd += [f"--home={h}" for h in (new_home, old_home, missing_home)]
@@ -280,6 +283,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not os.path.lexists(t["link"]) and os.listdir(outside) == [], out
     assert f"F {t['dir']} {t['file']}" in runs, runs
     print("ok   mount points of later bind mounts made without following links, labelled")
+
+    # what does not depend on --since is done when that fails or crashes: new
+    # homes; the mount points (without them no local-fs.target on a tmpfs root)
+    full, runs, out = boot(state, code=1, SINCE="1")
+    assert not full and every_boot(runs), (runs, out)
+    t2 = os.path.join(tree, "m", "dir2")
+    full, runs, out = boot(state, extra=("--bind", os.path.join(p, "dir"), t2), code=1, SINCE="x")
+    assert os.path.isdir(t2) and f"F {t2}" in runs, (runs, out)
+    # a record that cannot be read: not minutes of relabelling at every boot
+    os.unlink(os.path.join(state, ".relabelled"))
+    os.mkdir(os.path.join(state, ".relabelled"))
+    full, runs, out = boot(state)
+    assert not full and every_boot(runs), (runs, out)
+    # a path is a name for setfiles, not a pattern; one that is not there to run
+    # ends nothing
+    full, runs, out = boot(state, extra=("--label", tree + "/{.,x}"))
+    assert runs[0].startswith("F " + tree + "/\\{.,x\\} "), runs
+    assert boot(state, extra=("--setfiles", "/nonexistent"), setfiles=False)[1] == []
+    print("ok   a --since that fails or crashes keeps nothing else from being done")
 
     # the bind mount itself, from and onto what was opened without following
     # a link a user could have put there (a user namespace, where unshare

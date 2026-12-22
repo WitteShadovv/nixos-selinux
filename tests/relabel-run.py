@@ -72,6 +72,22 @@ os.utime = utime
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
+# relabel.py where only the state directory and "lock" have a label; it says at
+# its end what it has given one
+NO_LABELS = """
+import atexit, errno, os, runpy, sys
+del sys.argv[0]
+given = []
+def getxattr(p, *a, **k):
+    if os.path.basename(p) not in ("s14", "lock", *given):
+        raise OSError(errno.ENODATA, "injected")
+    return b"u:r:t:s0"
+os.getxattr = getxattr
+os.setxattr = lambda p, *a, **k: given.append(os.path.basename(p))
+atexit.register(lambda: print("labelled:", *given))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 # relabel.py on a full disk
 FULL = """
 import os, runpy, sys, types
@@ -483,6 +499,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(state, "ok", since=True).returncode == 0
     print("ok   a run whose directory cannot be opened has not gone through")
 
+    # what is written after the walk has no label (no policy is loaded yet): it
+    # gets that of the directory, also when the pass failed or was given up;
+    # what has one keeps it (semanage's lock files)
+    state = os.path.join(tmp, "s14")
+    os.makedirs(state)
+    for name in ("lock", "relabel-failures"):
+        open(os.path.join(state, name), "w").close()
+    for i in range(1, 4):
+        r = run(state, "fail", wrap=("-c", NO_LABELS))
+        assert r.returncode == 1, r.stderr
+        labelled = set(r.stdout.partition("labelled: ")[2].split())
+        assert "relabel-report.json" in labelled and "lock" not in labelled, (i, r.stdout)
+        assert (".relabelled" in labelled) == (i == 3), (i, r.stdout)
+    print("ok   what the relabel writes gets the label of its directory")
+
     # a garbage attempt counter counts as none (and is written anew)
     state = os.path.join(tmp, "s11")
     os.makedirs(state)
@@ -829,11 +860,25 @@ with tempfile.TemporaryDirectory() as tmp:
     os.rmdir(odd)
     print("ok   a mount point that holds a line of mountinfo is a mount point")
 
-    # a change too broad to apply: noted, until a full pass
+    # what changed is relabelled without -F (customizable types stay)
     with open(fc, "a") as f:
-        f.write("/var(/.*)?\tsystem_u:object_r:var_t:s0\n")
-    go("--since")
-    assert "/var" in read(state, "relabel-pending")
+        f.write(f"{re.escape(tree)}/a(/.*)?\tsystem_u:object_r:etc_t:s0\n")
+    assert go("--since") == [f"-q {tree}/a"]
+    # two changes for /home before the system got to it: both
+    os.mkdir(os.path.join(home, "y"))
+    late()
+    for name in "xy":
+        with open(fc, "a") as f:
+            f.write(f"{re.escape(home)}/{name}(/.*)?\tsystem_u:object_r:etc_t:s0\n")
+        assert go("--since") == []
+    assert late() == [f"-q {home}/x", f"-q {home}/y"]
+
+    # a change too broad to apply: noted, until a full pass; the next one too
+    for name in ("var", "srv"):
+        with open(fc, "a") as f:
+            f.write(f"/{name}(/.*)?\tsystem_u:object_r:var_t:s0\n")
+        go("--since")
+    assert "/var" in read(state, "relabel-pending") and "/srv" in read(state, "relabel-pending")
     os.unlink(os.path.join(state, ".relabelled"))
     go()
     assert not has(state, "relabel-pending"), os.listdir(state)
