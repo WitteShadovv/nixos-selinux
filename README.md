@@ -344,7 +344,7 @@ true` lets it.
 **A lasting workaround:** make the refused domain permissive
 (`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
 (`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is
-still logged. Please report it with the
+still logged; `selinux-audit` names those domains. Please report it with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
 template: the `ausearch` output is usually enough to tell a wrong label from a known gap.
 

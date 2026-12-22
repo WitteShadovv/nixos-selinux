@@ -3273,6 +3273,8 @@ in
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
             echo ${lib.escapeShellArg cfg.revision} > $out/selinux/revision
+            # (Fedora's own are only in the policy)
+            echo ${toString (lib.unique cfg.permissiveDomains)} > $out/selinux/permissive-domains
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains

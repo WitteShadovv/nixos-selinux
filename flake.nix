@@ -405,6 +405,7 @@
                     {
                       security.selinux = {
                         checks.domains = "warn";
+                        permissiveDomains = [ "tftpd_t" ];
                         # a service confined by a policy of its own (README)
                         policy.packageModules.myapp = ./examples/myapp;
                       };
@@ -513,6 +514,8 @@
               grep -q '^MISPLACED odd-nginx.service: .*security.selinux.fhsEquivalents = .*/share/odd/nginx"' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
               grep -q 'selinux/domains/problems' ${warned}/activate
+              # what selinux-audit names: only what the configuration says
+              grep -qx tftpd_t ${warned}/selinux/permissive-domains
               grep -q '^STATE redis-lab.service: redis_t may not write to /var/lib/redis-lab (var_lib_t); .*pathAliases."/var/lib/redis-lab" = "/var/lib/redis"' ${warned}/selinux/domains/problems
               if grep '^STATE ' ${warned}/selinux/domains/problems | grep -vE '^STATE (redis-lab|dynamic).service'; then
                 echo "a service that may use its directories is reported"
