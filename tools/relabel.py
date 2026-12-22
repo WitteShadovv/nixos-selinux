@@ -1393,6 +1393,10 @@ def execute(args, runs, cpus, full=True, problems=()):
         only = named(lines[0]) if len(lines) == 1 else None
         if code not in (0, 1) and not (only and only[0] == "open" and only[2] == ENOENT):
             went_through = False
+        # (1 as well, before the walk, when it cannot load the file contexts: a type the
+        # loaded policy does not have, no memory. Then it names no file)
+        if code == 1 and not any(NAMED_START.match(x) or TOO_LONG.match(x) for x in lines):
+            went_through = False
         # (which libselinux 3.11 does not count as an error)
         if not writable(source or path):
             went_through = False
@@ -1418,10 +1422,10 @@ def execute(args, runs, cpus, full=True, problems=()):
             fd = immutable(seen(p), seen(d)) if kind == "set" and why == os.strerror(1) else None
             if fd is not None:
                 try:
-                    rc, _ = lifted(args, fd, seen(p), p, excludes, detach, bind, force)
+                    ok = lifted(args, fd, seen(p), p, excludes, detach, bind, force)
                 finally:
                     os.close(fd)
-                if rc == 0:
+                if ok:
                     say(f"  {p}: immutable, labelled with the flag lifted")
                     continue
             # (or no space left for one file's attributes: ext4 has 4 KB, and its owner
@@ -1496,19 +1500,21 @@ def immutable(real, top):
 
 def lifted(args, fd, real, p, excludes, detach, bind, force):
     """Lift the immutable flag of real (open as fd), label it (p, in the
-    run's mounts), set the flag again: what setfiles() returns"""
+    run's mounts), set the flag again; whether it is labelled"""
     flags = selinux_lib.get_flags_fd(fd)
     try:
         selinux_lib.set_flags_fd(fd, flags & ~selinux_lib.FS_IMMUTABLE_FL)
     except OSError:
-        return 1, []
+        return False
     try:
-        return setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
+        code, lines = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
     finally:
         try:
             selinux_lib.set_flags_fd(fd, flags)
         except OSError as e:
             say(f"SELinux: {real}: cannot make it immutable again: {e}", file=sys.stderr)
+    # (libselinux 3.11 with -C: 0 also for a single file that failed)
+    return code == 0 and not lines
 
 
 def label_state(args):

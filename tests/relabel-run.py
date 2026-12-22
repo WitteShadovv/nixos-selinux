@@ -118,6 +118,9 @@ with tempfile.TemporaryDirectory() as tmp:
             "  fail) echo 'Error obtaining file context handle' >&2; exit 255 ;;\n"
             # only ever the relabel itself (never what runs the test)
             '  kill) : > "$STARTED"; exec sleep 5 >&- ;;\n'
+            # file contexts it cannot load: the status that single files give, too
+            "  contexts) echo 'fc: line 1 has invalid context x' >&2\n"
+            "    echo 'fc: Invalid argument' >&2; exit 1 ;;\n"
             # immutable files refuse their label in the walk of the whole tree
             # (the last argument); labelling one alone goes through
             '  odd) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -126,6 +129,11 @@ with tempfile.TemporaryDirectory() as tmp:
             "    printf 'Could not set context for %s/bad\\377:  Operation not permitted\\n'"
             ' "$last" >&2\n'
             "    exit 1 ;;\n"
+            # one that is append-only as well: refused again, with the status that
+            # setfiles -C 3.11 has for a single file
+            "  append) for last; do :; done\n"
+            '    echo "Could not set context for $TREE/log:  Operation not permitted" >&2\n'
+            '    [ "$last" != "$TREE" ]; exit ;;\n'
             # the kernel kills setfiles (out of memory) after a message about one
             # file
             "  oom) echo 'Could not stat /x: No such file or directory' >&2; kill -9 $$ ;;\n"
@@ -311,6 +319,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
     print("ok   a setfiles that cannot be started fails the pass")
 
+    # nor one that could not load the file contexts, and walked nothing
+    state = os.path.join(tmp, "s6-contexts")
+    r = run(state, "contexts")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    print("ok   file contexts that setfiles cannot load fail the pass")
+
     # a setfiles that is killed did not go through, whatever it said before
     state = os.path.join(tmp, "s7")
     r = run(state, "oom")
@@ -414,6 +428,15 @@ with tempfile.TemporaryDirectory() as tmp:
 
     for name in (b"odd\nname", b"bad\xff"):
         os.unlink(t + b"/" + name)
+    log = os.path.join(tree, "log")
+    open(log, "w").close()
+    state = os.path.join(tmp, "s4-append")
+    r = run(state, "append", odd=True)
+    assert r.returncode == 0 and "flag lifted" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+    assert read(state, "relabel-failures") == f"{log}: Operation not permitted\n"
+    assert set(chattr_calls()) == {b"-i " + os.fsencode(log), b"+i " + os.fsencode(log)}
+    os.unlink(log)
+    print("ok   an immutable file that is refused with the flag lifted too is listed")
 
     # setfiles' messages, made with file names: a name with a newline and what
     # looks like a reason, a directory it cannot read, and an immutable file
