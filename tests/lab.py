@@ -1311,6 +1311,7 @@ def checks_core():
             "ln -s /srv/pt-target /var/lib/pt-probe/own/data",
             "chown -h nobody /var/lib/pt-probe/own/data",
             "ln -s pt-probe /var/lib/pt-alias",
+            "ln -s /srv/pt-target /var/lib/pt-probe/own/moved",
             "chcon -t user_home_t /srv/pt-target/cache /var/lib/pt-probe/x",
         )
         try:
@@ -1319,7 +1320,10 @@ def checks_core():
             out = machine.succeed(f"{setup} /var/lib/pt-probe/own/data/cache 2>&1")
             assert "could not relabel" in out, out
             assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
-            # one that root owns (as /var/run) is followed, as restorecon did
+            # nor one of root's that the service could have moved there
+            machine.fail(f"{paths} /var/lib/pt-probe/own/moved/cache")
+            assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
+            # one that root owns in a directory of root's (as /var/run) is followed
             machine.succeed(f"{paths} /var/lib/pt-alias/x")
             assert ":user_home_t:" not in label("/var/lib/pt-probe/x"), label("/var/lib/pt-probe/x")
         finally:

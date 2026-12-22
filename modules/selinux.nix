@@ -971,19 +971,28 @@ let
   # at any tree by replacing a directory of its own with a link (that tree
   # keeps the policy's labels, but loses hand-set ones, and a big one holds
   # up the start). setfiles opens each component without following links and
-  # refuses such a path. Symlinks that root owns (/var/run) are resolved
-  # first, as restorecon would; from the first link anyone else owns on, the
-  # path is passed as it is. Unlike restorecon -R, setfiles does not cross
-  # into other mounts below a path.
+  # refuses such a path. Symlinks that root owns, in a directory only root
+  # can change (/var/run, /etc/static), are resolved first, as restorecon
+  # would; from the first other link on, the path is passed as it is (a
+  # service could move a root-owned link around in its own directories).
+  # Unlike restorecon -R, setfiles does not cross into other mounts below a
+  # path.
   relabelPaths = pkgs.writeShellScript "selinux-relabel-paths" ''
+    # owned by root; a directory also writable by nobody else (or sticky, /tmp)
+    safe() {
+      local u m
+      read -r u m < <(${pkgs.coreutils}/bin/stat -c '%u %a' -- "$1") || return 1
+      [ "$u" = 0 ] && { [ -L "$1" ] || [ $((8#$m & 8#22)) = 0 ] || [ $((8#$m & 8#1000)) != 0 ]; }
+    }
     resolve() {
-      local out= rest=$1 c t n=0
+      # trusted: every directory so far is one only root can change
+      local out= rest=$1 c t n=0 trusted=1
       while [ -n "$rest" ]; do
         rest=''${rest#/}
         c=''${rest%%/*}
         rest=''${rest:''${#c}}
         if [ -n "$rest" ] && [ -L "$out/$c" ]; then
-          if [ "$(${pkgs.coreutils}/bin/stat -c %u -- "$out/$c")" != 0 ] || [ $((n += 1)) -gt 40 ]; then
+          if [ $trusted = 0 ] || ! safe "$out/$c" || [ $((n += 1)) -gt 40 ]; then
             printf '%s\n' "$out/$c$rest"
             return
           fi
@@ -994,6 +1003,7 @@ let
           out=''${out%/*}
         elif [ -n "$c" ] && [ "$c" != . ]; then
           out=$out/$c
+          [ -z "$rest" ] || safe "$out" || trusted=0
         fi
       done
       printf '%s\n' "''${out:-/}"
@@ -2217,7 +2227,9 @@ in
         scripts with plain `mkdir`, so they inherit a generic type. This is the
         hook that puts them right; it goes together with
         {option}`security.selinux.pathAliases`. A path through a symlink that
-        root does not own is refused, and the unit then fails to start.
+        root does not own, or that sits in a directory anyone but root can
+        change, is refused, and the unit then fails to start. File systems
+        mounted below a path are not relabelled.
       '';
     };
 
