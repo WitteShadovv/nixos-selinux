@@ -55,6 +55,16 @@ def subtest(name):
         machine.execute("grep -qx enforcing /run/booted-system/selinux/mode && setenforce 1")
 
 
+def no_failed_units():
+    """Fails for a failed unit, and says which one and why"""
+    failed = machine.succeed("systemctl --failed --no-legend --plain --no-pager").strip()
+    if failed:
+        units = " ".join(line.split()[0] for line in failed.splitlines())
+        raise AssertionError(
+            failed + "\n" + machine.execute(f"systemctl status -n 15 --no-pager -l {units} 2>&1")[1]
+        )
+
+
 def wait_running(timeout=None):
     """Until systemd says the system is running. A system that came up
     degraded fails at once (after 30 s of it, a unit's restart included),
@@ -1093,7 +1103,7 @@ def born(path):
 def no_unknown_denials():
     unexpected = denials(**KNOWN)
     assert not unexpected, explain(unexpected)
-    assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+    no_failed_units()
     relabel_failures()
     # for the record: invalid contexts and transitions the policy refused
     print(machine.succeed("grep -a type=SELINUX_ERR /var/log/audit/audit.log | tail -20 || true"))
@@ -3641,7 +3651,7 @@ def etc_overlay_immutable_checks():
     with subtest("no denials, and nothing without a label"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
-        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        no_failed_units()
         unlabeled_scan()
 
 
@@ -3964,7 +3974,7 @@ def desktop_checks():
         time.sleep(10)
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
-        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        no_failed_units()
 
 
 # Every entry of a store image, against the label the labeller would give it
@@ -4131,7 +4141,7 @@ def image_checks():
     with subtest("no denials, no failed units"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
-        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        no_failed_units()
 
     with subtest("the next boot: nothing to label in the store, nothing denied"):
         machine.shutdown()
@@ -4143,7 +4153,7 @@ def image_checks():
         assert verity or "relabelling all file systems" not in log, log
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
-        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        no_failed_units()
 
 
 # A container's or guest's context: its type, and the two categories that keep
@@ -4173,7 +4183,7 @@ def container_checks():
         machine.wait_until_succeeds("! systemctl is-system-running | grep -q starting", timeout=900)
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
-        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        no_failed_units()
     for engine in ("podman", "docker"):
         with subtest(f"{engine}: a container in container_t, with categories of its own"):
             machine.succeed(f"{engine} load -i /etc/containers-probe.tar")
@@ -4272,7 +4282,7 @@ def container_checks():
     with subtest("no denials but those provoked, no failed units"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
-        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        no_failed_units()
 
 
 def package_module_checks():
@@ -4355,7 +4365,7 @@ def package_module_checks():
     with subtest("no denials, no failed units"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
-        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        no_failed_units()
 
 
 # A denial provoked at the end of every suite (end_of_suite): it must reach the
