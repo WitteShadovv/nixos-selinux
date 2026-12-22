@@ -1065,19 +1065,9 @@ def run(args):
         labelled(args, args.label)
     attempts_file = os.path.join(args.state, ".relabel-attempts")
     gave_up = os.path.join(args.state, "relabel-gave-up")
-    attempts = 0
     keep(os.makedirs, args.state, exist_ok=True)
-    if full:
-        # Counted before anything else, the walk included: a boot that dies
-        # or crashes on the way counts too, or it would be tried again and
-        # again.
-        try:
-            with open(attempts_file) as f:
-                attempts = int(f.read().strip() or 0)
-        except (OSError, ValueError):
-            pass
-        if attempts < ATTEMPTS:
-            keep(write, attempts_file, f"{attempts + 1}\n", sync=True)
+    # before anything else, the walk included
+    attempts = counted(attempts_file) if full else 0
 
     binds = [(settled(source), target) for source, target in args.bind]
     mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
@@ -1149,6 +1139,20 @@ def run(args):
     return 1
 
 
+def counted(path):
+    """How many attempts path has on record; from here on one more: a boot that
+    dies or crashes on the way counts too, or it would be tried again and again"""
+    attempts = 0
+    try:
+        with open(path) as f:
+            attempts = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        pass
+    if attempts < ATTEMPTS:
+        keep(write, path, f"{attempts + 1}\n", sync=True)
+    return attempts
+
+
 def finish(args, mounts, binds, *over):
     """The record that a full pass is done, or given up; then what later
     passes compare with, and the requests for it and the files `over` go. What
@@ -1161,7 +1165,8 @@ def finish(args, mounts, binds, *over):
     keep(record, args, binds)
     keep(record_trees, args, mounts, binds)
     # (.relabelling: the marker of a pass under way that versions before kept)
-    asked = [os.path.join(args.state, n) for n in ("autorelabel", ".relabelling")]
+    names = ("autorelabel", ".relabelling", ".relabel-late-attempts")
+    asked = [os.path.join(args.state, n) for n in names]
     for done in (*over, AUTORELABEL, *asked):
         remove(done)
     return True
@@ -1694,25 +1699,30 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
             if reachable(source + d[len(path) :] if source else d):
                 say(f"file contexts changed: relabelling {d}")
                 runs.append((walk, d, excludes, False))
+    attempts_file = os.path.join(args.state, ".relabel-late-attempts")
     if not runs and not problems:
         went_through = True
     else:
-        went_through = execute(args, runs, cpus, full=False, problems=problems)
+        # (this comes before the rest of the system, with no time limit)
+        went_through = counted(attempts_file) < ATTEMPTS and execute(
+            args, runs, cpus, full=False, problems=problems
+        )
     # once, whether it went through or not (it is not repeated at every
     # boot); a full pass asked for (autorelabel) walks them again
-    keep(
+    if keep(
         write,
         done_file,
         json.dumps(sorted(done | trees(mounts, binds)), indent=0) + "\n",
         sync=True,
-    )
+    ):
+        remove(attempts_file)
     if os.path.exists(roots_file):
         keep(os.unlink, roots_file)
     if not went_through:
         msg = (
             "SELinux: relabelling the file systems mounted after the initrd ("
             + " ".join(sorted({w[0] for w, _, _, _ in runs}))
-            + ") failed, and is not tried again."
+            + ") failed or did not finish, and is not tried again."
             " To try again: sudo touch /var/lib/selinux/autorelabel, and reboot"
         )
         say(msg, file=sys.stderr)

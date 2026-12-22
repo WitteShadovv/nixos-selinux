@@ -51,6 +51,17 @@ m.execute = lambda args, runs, *a, **k: [print("planned", r[1]) for r in runs] a
 m.main()
 """
 
+# relabel.py whose boot ends in the walk (the power, a disk that hangs)
+CUT_OFF = """
+import importlib.util, os, sys
+del sys.argv[0]
+spec = importlib.util.spec_from_file_location("relabel", sys.argv[0])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.execute = lambda *a, **k: os._exit(9)
+sys.exit(m.main())
+"""
+
 # relabel.py on a file system that has turned read-only (errors=remount-ro)
 READ_ONLY = """
 import errno, os, runpy, sys
@@ -882,6 +893,31 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go() == [f"-F {tree}"]
     assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
     print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
+
+    # one whose boot ends in the walk every time (it comes before all of the
+    # system, and has no time limit) is given up too, like the initrd's
+    late_args = ["--file-contexts", fc, "--setfiles", logger, "--state", state]
+    late_args += ["--late", "--sysroot", "/"]
+
+    def cut_off():
+        cmd = [sys.executable, "-I", "-c", CUT_OFF, relabel_py, *late_args]
+        return subprocess.run(cmd, input=system, capture_output=True, text=True).returncode
+
+    assert [cut_off(), cut_off()] == [9, 9]
+    assert late() == [f"-F {home}"] and not has(state, "relabel-gave-up")
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    assert [cut_off() for _ in range(4)] == [9, 9, 9, 1]
+    assert home in read(state, "relabel-gave-up")
+    # a full pass asked for: three times again
+    for cut in (0, 3):
+        assert [cut_off() for _ in range(cut)] == [9] * cut
+        os.unlink(os.path.join(state, ".relabelled"))
+        assert go() == [f"-F {tree}"]
+        assert late() == [f"-F {home}"] and not has(state, "relabel-gave-up")
+        os.unlink(os.path.join(state, "relabelled-mounts"))
+        assert go("--since") == []
+    print("ok   --late: a walk that never ends is given up after three boots")
 
     # --late leaves a file system mounted with context= alone (it cannot be
     # relabelled; setfiles would fail on every file)
