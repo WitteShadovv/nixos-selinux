@@ -1778,6 +1778,32 @@ let
     )
   );
 
+  # A bind mount that only shows a directory in a second place (NFS' /export/home
+  # of /home, /srv/sftp/www of /var/www). Told by the places: the source is where
+  # Fedora's policy knows what belongs there, the mount point is not. The other
+  # way round (/persistent, /data) the mount point is where the files are used; as
+  # it is where the source is its path below another directory
+  # (/home/.persist/srv/git).
+  shownAgain =
+    b:
+    let
+      known =
+        path:
+        lib.any (top: covers top path) (
+          [
+            "/etc"
+            "/home"
+            "/opt"
+            "/root"
+            "/run"
+            "/usr"
+            "/var"
+          ]
+          ++ lib.attrNames aliases
+        );
+    in
+    known b.what && !known b.where && !lib.hasSuffix b.where b.what;
+
   # The source of a bind mount is labelled as its mount point
   # (file_contexts.subs): it is the same inode, so a lookup by either path
   # must give the same label, whoever looks it up. tmpfiles' `z`/`Z` on the
@@ -1786,17 +1812,20 @@ let
   # did a restorecon of the persistent volume. Not the store or what holds it,
   # on either side (its labels are the module's own; `/` bound a second time
   # would make every path an alias), not a source bound to two places, and
-  # pathAliases win.
+  # pathAliases win. The other way round where the mount point only shows it again:
+  # /home was labelled as /export/home, usr_t, which every service may read.
   bindAliases =
     let
       store = builtins.storeDir;
       ok =
         b: !(covers store b.where || covers b.where store || covers store b.what || covers b.what store);
-      targets = what: lib.unique (map (b: b.where) (lib.filter (b: b.what == what) bindMounts));
+      again = lib.partition shownAgain (lib.filter ok bindMounts);
+      targets = what: lib.unique (map (b: b.where) (lib.filter (b: b.what == what) again.wrong));
     in
     lib.listToAttrs (
-      map (b: lib.nameValuePair b.what b.where) (
-        lib.filter (b: ok b && lib.length (targets b.what) == 1) bindMounts
+      map (b: lib.nameValuePair b.where b.what) again.right
+      ++ map (b: lib.nameValuePair b.what b.where) (
+        lib.filter (b: lib.length (targets b.what) == 1) again.wrong
       )
     );
   # pathAliases (and fileAliases), and what they mean for the source of a bind

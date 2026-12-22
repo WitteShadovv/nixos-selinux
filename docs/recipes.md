@@ -87,7 +87,9 @@ The right-hand sides come from Fedora's file contexts. The VM tests cover the de
 paths, not these moves.
 
 Bind mounts need nothing: the source of every bind mount is an alias of its mount point
-already (this covers impermanence).
+already (this covers impermanence). One that shows `/home`, `/var/www` or the like in a
+second place (NFS' `/export/home`, a chroot in `/srv`) is an alias the other way round: the
+files keep the labels of the first.
 
 The switch also labels the files that are already there. It creates the directory if there
 is none: on the root disk, if the disk it belongs on is not mounted then.

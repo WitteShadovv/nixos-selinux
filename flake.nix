@@ -1647,6 +1647,39 @@
                 "/persist/srv/www /var/www"
                 "/srv/www /var/www"
               ];
+            # A bind mount that only shows a directory again (NFS' /export, a
+            # chroot) takes the labels of the first place, /home not /export/home's.
+            assert
+              let
+                bind = device: {
+                  inherit device;
+                  fsType = "none";
+                  options = [ "bind" ];
+                };
+                subs = lib.filter (l: l != "") (
+                  lib.splitString "\n"
+                    (with' {
+                      fileSystems = {
+                        "/export/home" = bind "/home";
+                        "/srv/sftp/www" = bind "/var/www/site";
+                        "/export/pg" = bind "/tank/pg";
+                        # (these are where the files are used)
+                        "/var/lib/docker" = bind "/home/docker";
+                        "/srv/git" = bind "/home/.persist/srv/git";
+                      };
+                      security.selinux.pathAliases."/tank/pg" = "/var/lib/postgresql";
+                    }).security.selinux.policy.package.extraSubs
+                );
+              in
+              lib.all (l: lib.elem l subs) [
+                "/export/home /home"
+                "/srv/sftp/www /var/www/site"
+                "/export/pg /var/lib/postgresql"
+                "/home/docker /var/lib/docker"
+                "/home/.persist/srv/git /srv/git"
+              ]
+              && !(lib.any (lib.hasPrefix "/home ") subs)
+              && !(lib.any (lib.hasPrefix "/var/www/site ") subs);
             # Who owns an aliased directory is said by a rule of the user's: of two
             # for one path tmpfiles takes the first it reads (rules: 00-nixos.conf).
             assert
