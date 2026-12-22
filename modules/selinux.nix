@@ -2639,11 +2639,18 @@ in
       systemd.services.selinux-record-boot = lib.mkIf cfg.enable {
         description = "Record this boot as one with SELinux";
         wantedBy = [ "sysinit.target" ];
-        after = [ "local-fs.target" ];
-        before = [ "sysinit.target" ];
+        # Before the journal on disk has this boot, and not only after
+        # local-fs.target: one that ended while it waited for another disk (its
+        # passphrase) would look like one without SELinux.
+        after = [ "systemd-remount-fs.service" ];
+        before = [
+          "systemd-journal-flush.service"
+          "sysinit.target"
+        ];
         unitConfig = {
           DefaultDependencies = false;
           ConditionSecurity = "selinux";
+          RequiresMountsFor = "/var/lib/selinux";
         };
         serviceConfig.Type = "oneshot";
         # The last hundred are plenty: the check looks at one boot, the one
@@ -2658,6 +2665,7 @@ in
           # in place: on a full disk its last block still has room, a new file has
           # none, and a boot that is not on record is taken for one without SELinux
           echo "$id" >> $f
+          sync $f
           if [ "$(wc -l < $f)" -gt 120 ]; then
             tail -n 99 $f > $f.new && mv $f.new $f
           fi
