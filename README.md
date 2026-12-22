@@ -119,7 +119,7 @@ In your flake:
 
 ### 2. Use the binary cache
 
-systemd, PAM, OpenSSH and coreutils are rebuilt with SELinux support. On aarch64 the
+systemd, PAM, OpenSSH, coreutils, sudo and D-Bus are rebuilt with SELinux support. On aarch64 the
 kernel is too. CI builds them and pushes them to a binary cache. Add it:
 
 ```nix
@@ -143,6 +143,20 @@ sudo nixos-rebuild boot \
 The cache only has what CI built for the nixpkgs revisions it tested. With another
 nixpkgs revision your machine compiles these itself: systemd takes 10-30 minutes, the
 aarch64 kernel about an hour.
+
+What trusting the key means. Nix accepts any store path signed with this key, not only
+this project's. So the key can sign everything your machine fetches from this cache,
+including the SELinux rebuilds of systemd, PAM, OpenSSH, sudo and D-Bus, which run as
+root. Nix cannot limit a key to some paths: you trust the cache for everything it
+serves, or not at all. Cachix holds the signing key; only this repository's CI has the
+token that uploads. Uploads are meant to come only from CI runs on `main` and
+`development`. Until the repository restricts the token to those branches, a CI run for
+any branch of this repository (not a fork) can upload as well.
+
+The cache is optional. Without it your machine builds these packages itself (the times
+above) and trusts only cache.nixos.org. To use it only for the first install, pass the
+options on the command line as above and leave them out of `nix.settings`.
+[SECURITY.md](SECURITY.md) lists everything else you trust when you use this project.
 
 ### 3. Reboot
 
