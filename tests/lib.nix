@@ -653,6 +653,26 @@ rec {
                 server local 127.0.0.1:80
             '';
           };
+          # PHP behind nginx: its regular expressions without PCRE's JIT too
+          # (httpd_t has no execmem), whatever else phpOptions has
+          phpfpm = {
+            phpOptions."date.timezone" = "UTC";
+            pools.lab = {
+              user = "nginx";
+              settings = {
+                "listen.owner" = "nginx";
+                pm = "static";
+                "pm.max_children" = 1;
+              };
+            };
+          };
+          nginx.virtualHosts.localhost.locations."= /php".extraConfig = ''
+            include ${config.services.nginx.package}/conf/fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME ${pkgs.writeText "lab.php" ''
+              <?php echo preg_replace('/x+/', 'hello from php', 'xxx');
+            ''};
+            fastcgi_pass unix:${config.services.phpfpm.pools.lab.socket};
+          '';
           # rabbitmq, in rabbitmq_t through one equivalence (modules/selinux.nix),
           # with the management plugin: AMQP and HTTP on amqp_port_t, Erlang
           # distribution (rabbitmqctl) on rabbitmq_port_t. tests/lab.py: checks.

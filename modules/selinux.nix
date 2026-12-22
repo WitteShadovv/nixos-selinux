@@ -1280,7 +1280,7 @@ let
     /run/current-system) to the Nix store. Activation and the store optimiser
     run it; run it by hand as root after `nix-store --optimise` or
     `nix-store --repair-path`. Options after TOPLEVEL go to its
-    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them;
+    selinux/apply-labels (selinux-relabel-store TOPLEVEL --help lists them;
     with two tiers, --deep checks every file of the trusted paths instead of
     only the paths that are new).
 
@@ -1896,6 +1896,22 @@ in
       (removed "store.defaultType" "It is bin_t.")
       (removed "store.extraFunctionalTypes" "Kernel modules are always kept apart, the policy marks the others.")
       (removed "store.allowSuidMount" "The store is always mounted without nosuid: domain transitions need it.")
+      {
+        # As in Fedora's php.ini: httpd_t may not have writable and executable
+        # memory. PHP goes on without PCRE's JIT, after a warning and a denial per
+        # worker, whose advice (httpd_execmem) would give it to nginx and Caddy
+        # too. In each pool: a default in phpOptions is gone as soon as a user
+        # sets another option there.
+        options.services.phpfpm.pools = mkOption {
+          type = types.attrsOf (
+            types.submodule {
+              config = lib.mkIf (cfg.enable && !(cfg.booleans.httpd_execmem or false)) {
+                settings."php_admin_value[pcre.jit]" = lib.mkDefault 0;
+              };
+            }
+          );
+        };
+      }
     ];
 
   options.systemd.services = mkOption {
@@ -2959,12 +2975,6 @@ in
               buildFlags = lib.remove "USE_PCRE2_JIT=yes" (old.buildFlags or [ ]);
             })
           );
-        })
-        # As in Fedora's php.ini: httpd_t may not have such memory either. PHP
-        # goes on without the JIT, after a warning and a denial per worker, whose
-        # advice (httpd_execmem) would give it to nginx and Caddy too.
-        (lib.mkIf (config.services.phpfpm.pools != { } && !(cfg.booleans.httpd_execmem or false)) {
-          services.phpfpm.phpOptions = lib.mkDefault { "pcre.jit" = 0; };
         })
         # NixOS' /etc overlay: the image with labels (etcMetadataImage above).
         (lib.mkIf etcOverlay.enable {

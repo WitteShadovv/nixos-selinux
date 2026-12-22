@@ -1367,6 +1367,8 @@ def checks_core():
             ctx = unit_context(unit)
             assert f":{domain}:" in ctx, f"{unit} runs as {ctx}, expected {domain}"
         assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1/")
+        # its PHP, and a regular expression there (no warning about the JIT)
+        assert machine.succeed("curl -sS http://127.0.0.1/php").strip() == "hello from php"
         # haproxy_t binds an http_port_t and connects to nginx's
         assert "hello from nginx" in machine.succeed("curl -sS http://127.0.0.1:81/")
         rabbitmq_roundtrip()
