@@ -145,7 +145,7 @@ jobs:
           # what changes on machines: the file contexts and so what the next
           # switch relabels, the booleans, the types
           nix run --accept-flake-config "git+file://$PWD?rev=$SHA#policy-diff" -- \
-            --max 30 "$old_package" "$new_package" > "$RUNNER_TEMP/machines"
+            --max 30 "$old_package" "$new_package" | sed '1{/^### /d}' > "$RUNNER_TEMP/machines"
           setools=$(nix build --inputs-from . nixpkgs#setools --no-link --print-out-paths | head -n 1)
           # sediff for everything but the type enforcement rules: comparing those
           # expands every attribute and takes more memory than is sensible here.
@@ -169,10 +169,43 @@ jobs:
             | grep '^[-+][^-+]' > "$RUNNER_TEMP/rules" || true
           echo "Type enforcement rules: $(grep -c '^+' "$RUNNER_TEMP/rules" || true) added," \
             "$(grep -c '^-' "$RUNNER_TEMP/rules" || true) removed (as written)" >> "$RUNNER_TEMP/stats"
+          # Which lines of tests/neverallow-upstream.txt the update changes
+          # (the neverallow check, flake.nix: its diff, + to add, - to remove);
+          # a policy build, no VM. On a change, CI's build fails the same way.
+          if nix build --accept-flake-config --no-link -L \
+              "git+file://$PWD?rev=$SHA#checks.x86_64-linux.neverallow" > "$RUNNER_TEMP/neverallow.log" 2>&1; then
+            : > "$RUNNER_TEMP/neverallow"
+            neverallow="The rules that break a neverallow rule are still the ones tests/neverallow-upstream.txt lists."
+          else
+            sed -n 's/^selinux-neverallow> \([-+][^-+]\)/\1/p' "$RUNNER_TEMP/neverallow.log" > "$RUNNER_TEMP/neverallow"
+            if [ -s "$RUNNER_TEMP/neverallow" ]; then
+              neverallow="The neverallow check fails: review these changes to tests/neverallow-upstream.txt (+ add, - remove), then make them on this branch."
+            else
+              tail -n 30 "$RUNNER_TEMP/neverallow.log" > "$RUNNER_TEMP/neverallow"
+              neverallow="The neverallow check failed before it compared the rules; the end of its log:"
+            fi
+          fi
+          # Everything from upstream (paths, type names, rules) goes into a
+          # code fence: it is data, not text for whoever reviews. The fence is
+          # longer than any run of backticks in it, so nothing in it can end it.
+          fenced() {
+            local fence
+            fence=$({ grep -o '`*' "$1" || true; } | awk '{ if (length > m) m = length } END { n = m < 3 ? 3 : m + 1; while (n-- > 0) printf "`" }')
+            echo "$fence"
+            if [ -n "${2:-}" ]; then
+              head -c "$2" "$1"
+              [ "$(wc -c < "$1")" -le "$2" ] || printf '\n[... cut off]'
+              echo
+            else
+              cat "$1"
+            fi
+            echo "$fence"
+          }
           # A pull request's text is at most 65536 characters: the rules and
           # sediff get what the rest leaves of 60000.
           { cat "$RUNNER_TEMP/rules"; echo; cat "$RUNNER_TEMP/sediff"; } > "$RUNNER_TEMP/diff"
-          budget=$((60000 - $(wc -c < "$RUNNER_TEMP/machines") - $(wc -c < "$RUNNER_TEMP/stats")))
+          budget=$((60000 - $(wc -c < "$RUNNER_TEMP/machines") - $(wc -c < "$RUNNER_TEMP/stats") \
+            - $(wc -c < "$RUNNER_TEMP/neverallow")))
           [ "$budget" -gt 0 ] || budget=0
           {
             echo "The weekly policy update ($SHA): $SUMMARY."
@@ -183,20 +216,27 @@ jobs:
             echo "Review the rules below before merging: CI shows that the tested"
             echo "services still work, not that nothing new is allowed."
             echo
-            cat "$RUNNER_TEMP/machines"
+            echo '### What changes on machines'
+            echo
+            echo 'File contexts (and so what the next switch relabels), booleans, types:'
+            echo
+            fenced "$RUNNER_TEMP/machines"
+            echo
+            echo '### Neverallow rules'
+            echo
+            echo "$neverallow"
+            if [ -s "$RUNNER_TEMP/neverallow" ]; then
+              echo
+              fenced "$RUNNER_TEMP/neverallow"
+            fi
             echo
             echo '### What changes in the compiled policy'
             echo
-            echo '```'
-            cat "$RUNNER_TEMP/stats"
-            echo '```'
+            fenced "$RUNNER_TEMP/stats"
             echo
             echo '<details><summary>The rules (added +, removed -), then the other components (sediff)</summary>'
             echo
-            echo '```'
-            head -c "$budget" "$RUNNER_TEMP/diff"
-            [ "$(wc -c < "$RUNNER_TEMP/diff")" -le "$budget" ] || printf '\n[... cut off]\n'
-            echo '```'
+            fenced "$RUNNER_TEMP/diff" "$budget"
             echo
             echo '</details>'
           } > "$RUNNER_TEMP/body"

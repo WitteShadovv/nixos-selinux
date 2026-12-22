@@ -36,7 +36,8 @@ worse.
   passing CI run; the owner, as admin, can override them.
 - **The binary cache, if you add it.** Nix applies its key to every path you fetch from
   it, including the SELinux rebuilds of systemd, PAM, OpenSSH, sudo and D-Bus, which run
-  as root. Cachix holds the signing key; only this repository's CI has the upload token.
+  as root. Cachix holds the signing key; only CI runs on `main` and `development` that
+  are not pull requests get the upload token.
   The cache is optional: without it you build these yourself. See the README, "Use the
   binary cache".
 - **The maintainer.** One person maintains this project and can change all of the above.

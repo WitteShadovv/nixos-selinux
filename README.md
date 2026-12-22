@@ -149,9 +149,11 @@ this project's. So the key can sign everything your machine fetches from this ca
 including the SELinux rebuilds of systemd, PAM, OpenSSH, sudo and D-Bus, which run as
 root. Nix cannot limit a key to some paths: you trust the cache for everything it
 serves, or not at all. Cachix holds the signing key; only this repository's CI has the
-token that uploads. Uploads are meant to come only from CI runs on `main` and
-`development`. Until the repository restricts the token to those branches, a CI run for
-any branch of this repository (not a fork) can upload as well.
+token that uploads, and the workflows hand it only to runs on `main` and `development`
+that are not pull requests, so to reviewed code. Pull requests and runs on other branches
+only read the cache (or push to a separate CI-only cache that users never add). Anyone
+who can push a branch here can still change a workflow, so the token is only as safe as
+write access to this repository.
 
 The cache is optional. Without it your machine builds these packages itself (the times
 above) and trusts only cache.nixos.org. To use it only for the first install, pass the
