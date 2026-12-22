@@ -187,9 +187,9 @@ CONTEXTS["file_contexts.homedirs"] = "/home/[^/]+/.+\tsystem_u:object_r:user_hom
 CONTEXTS["file_contexts.subs"] = "/.rw-etc/upper /etc\n/persistent/var/log /var/log\n"
 
 
-def left_out(options):
+def left_out(options, contexts=CONTEXTS):
     (m,) = relabel.parse_mountinfo(overlay_line("0:60", "/m", options), "/")
-    return [d for _, d in relabel.undescribed(m.storage, CONTEXTS)]
+    return [d for _, d in relabel.undescribed(m.storage, contexts)]
 
 
 STORAGE = "/var/lib/containers/storage/overlay"
@@ -224,7 +224,10 @@ for options, want in (
 with tempfile.TemporaryDirectory() as top:
     top = os.path.realpath(top)
     os.symlink("real", f"{top}/link")
-    assert left_out(f"upperdir={top}/link/upper") == [f"{top}/real/upper"]
+    # (TMPDIR may be below /home, as on GitHub's runners)
+    no_homes = {**CONTEXTS, "file_contexts.homedirs": ""}
+    got = left_out(f"upperdir={top}/link/upper", no_homes)
+    assert got == [f"{top}/real/upper"], got
 print("ok   ... but not what the file contexts describe: /etc's, containers, homes")
 
 check(

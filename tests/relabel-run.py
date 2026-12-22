@@ -268,7 +268,7 @@ with tempfile.TemporaryDirectory() as tmp:
     state = os.path.join(tmp, "s1")
     before = read(state, "applied/file_contexts")
     with open(fc, "a") as f:
-        f.write(f"{tree}/a(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+        f.write(f"{re.escape(tree)}/a(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
 
     def since(mode):
         r = run(state, mode, since=True)
@@ -288,7 +288,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # programs that are not here: only what exists counts as too much to walk
     def specs(names):
         with open(fc, "a") as f:
-            f.writelines(f"{tree}/{n}(/.*)?\tsystem_u:object_r:tmp_t:s0\n" for n in names)
+            # (escaped: with TMPDIR=/tmp/nix-shell.x, a dot would end the part of
+            # the spec that names a directory)
+            t = re.escape(tree)
+            f.writelines(f"{t}/{n}(/.*)?\tsystem_u:object_r:tmp_t:s0\n" for n in names)
 
     os.makedirs(os.path.join(tree, "there"))
     specs(["there"] + [f"missing{i}" for i in range(60)])
@@ -496,7 +499,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # ... once, also when the file contexts changed for it in the same system
     # (two walks of one directory at a time ended in a KeyError)
     with open(fc, "a") as f:
-        f.write(f"{tree}/later2(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+        f.write(f"{re.escape(tree)}/later2(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
     os.mkdir(f"{tree}/later2")
     os.mkdir(f"{tree}/persisted")
     r = subprocess.run(
