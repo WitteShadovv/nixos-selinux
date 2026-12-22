@@ -29,6 +29,8 @@ the git history.
 - `selinux-audit` names the services that are confined. Docker, libvirtd, cron and a few more,
   to which Fedora's policy allows everything, are no longer among them. Nothing changed for
   them.
+- USBGuard starts with the nixpkgs-unstable of 2026-12-22, which has it read
+  `/var/lib/usbguard/rules.d` too.
 - A directory in `pathAliases` that has a tmpfiles rule of its own gets the owner and mode
   of that rule. Until now it became root's, 0755, if the rule was read after the module's:
   look at yours if a service complains.

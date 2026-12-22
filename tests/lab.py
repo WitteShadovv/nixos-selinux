@@ -4293,6 +4293,10 @@ def package_module_checks():
 
     with subtest("usbguard: its daemon answers"):
         machine.succeed(f"{root} usbguard list-devices")
+        # (nixpkgs has the daemon read rules.d too since the end of 2026)
+        for path in ("rules.conf", "rules.d"):
+            out = machine.succeed(f"matchpathcon -n /var/lib/usbguard/{path}")
+            assert ":usbguard_rules_t:" in out, (path, out)
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(

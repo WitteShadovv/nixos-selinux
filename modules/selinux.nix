@@ -3056,7 +3056,7 @@ in
           };
         })
         # usbguard keeps its rules and IPC access files in /var/lib/usbguard
-        # (services.usbguard.ruleFile, StateDirectory=), Fedora in /etc/usbguard,
+        # (services.usbguard.ruleFile, ruleFolder, StateDirectory=), Fedora in /etc/usbguard,
         # which usbguard-selinux (policy.packageModules) labels for usbguard_t;
         # in var_lib_t usbguard_t may not read them and the daemon does not
         # start. The files only: the directories are systemd's to set up
@@ -3064,6 +3064,7 @@ in
         (lib.mkIf config.services.usbguard.enable {
           security.selinux.fileAliases = {
             "/var/lib/usbguard/rules.conf" = "/etc/usbguard/rules.conf";
+            "/var/lib/usbguard/rules.d" = "/etc/usbguard/rules.d";
             "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
           };
         })
