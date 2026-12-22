@@ -1,0 +1,63 @@
+# State files and units
+
+What the module keeps in `/var/lib/selinux`, and the units it adds. Use this page when a
+login notice or a failed unit names one of them.
+
+The state files are readable by root only. Read them with `sudo`, for example
+`sudo cat /var/lib/selinux/relabel-failures`.
+
+## Files you may act on
+
+| File | What it means | What to do |
+|---|---|---|
+| `autorelabel` | you asked for a full relabel at the next boot | nothing: the next boot does it and removes the file. `sudo touch /var/lib/selinux/autorelabel` asks for one. It also works with a tmpfs root, where `/.autorelabel` is lost at shutdown |
+| `relabel-pending` | a change of the file contexts was too broad to relabel on a switch or at boot (it could match anywhere, or a whole tree such as `/home`) | `sudo touch /var/lib/selinux/autorelabel` and reboot |
+| `relabel-failures` | the last full relabel could not label these files (and btrfs subvolumes it could not find). They show up as denials | fix what is listed (often an unusual file system or file), then ask for a full relabel to clear the list |
+| `relabel-gave-up` | the full relabel failed or did not finish three times, and is not tried again. `selinux-relabel-mounts` fails at every boot until a full pass works | read `relabel-failures` and the boot log (`journalctl -b -u selinux-relabel-mounts`), fix the cause, then ask for a full relabel |
+| `relabel-report.json` | how long the last full relabel took, how many runs, and whether it went through | nothing; useful in a report |
+
+The login notices for `relabel-pending`, `relabel-gave-up` and `relabel-failures` show
+for root, `wheel` members, and the users and groups named in the sudo, sudo-rs or doas
+rules of the configuration.
+
+## Files the module keeps for itself
+
+Do not edit these. Deleting `.relabelled` makes the next boot relabel everything.
+
+| File | What |
+|---|---|
+| `.relabelled` | a full relabel has gone through on this machine |
+| `.relabel-attempts`, `.relabelling` | a full relabel is under way or failed; counts the tries |
+| `.relabel-immutable` | a file whose immutable flag the relabel lifted for the moment, so the next run can set it again |
+| `applied` | a copy of the file contexts the last pass applied; the next boot or switch compares with it and relabels only what changed |
+| `relabelled-mounts` | the file systems the full relabel walked; one mounted later for the first time is walked once |
+| `relabel-late-roots` | what the initrd's pass could not reach, for `selinux-relabel-mounts` |
+| `boots` | the last 100 boots that ran with SELinux. A boot without SELinux (for example a generation from before you turned it on) leaves files without labels, so the next boot with SELinux relabels everything |
+| `targeted/` (the policy's name) | the policy store's locks and a link to the running generation's policy |
+
+## Units
+
+| Unit | When | What a failure means |
+|---|---|---|
+| `selinux-label` (initrd) | every boot | labels the store of the system being booted |
+| `selinux-relabel` (initrd) | every boot | the full relabel when one is due, else only what changed. It does not stop the boot; what it misses shows up as denials |
+| `selinux-store-suid` (initrd) | every boot | mounts the store without `nosuid`, so programs enter their domains |
+| `selinux-relabel-mounts` | every boot | labels file systems mounted after the initrd. Fails at every boot after the relabel gave up (`relabel-gave-up`) |
+| `selinux-record-boot` | boots with SELinux | adds the boot to `boots` |
+| `selinux-autorelabel-mark` | boots without SELinux | asks for a full relabel at the next boot with SELinux |
+| `selinux-store-suid` | every boot | fails if the store is `nosuid` after all: programs in it would not enter their domains |
+| `selinux-inactive` | boots without SELinux | fails when SELinux is configured but the kernel runs without it (see the README, "SELinux is configured but not active") |
+
+A switch started by `nixos-rebuild` runs as the unit
+`nixos-rebuild-switch-to-configuration`. With `store.trust = "system"` (the default),
+the module labels the new system's store paths before that unit starts.
+
+## Commands
+
+| Command | What |
+|---|---|
+| `sudo selinux-why` | this boot's denials and what fixes each |
+| `sudo selinux-why --report` | the same as a Markdown block for a [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml). It leaves out paths, file, host and account names unless you add `--include-paths` |
+| `sudo selinux-why --service <unit>` | what the unit's domain may do: ports it may bind, file types it may write, and the booleans that give it more, each with the Nix line. Reads no audit log |
+| `sudo selinux-audit` | services that do not run in the domain the build predicted |
+| `sudo selinux-relabel-store` | apply the running generation's store labels again |

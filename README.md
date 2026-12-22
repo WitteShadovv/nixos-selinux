@@ -30,7 +30,8 @@ Contents: [Status and limits](#status-and-limits) ·
 [How it works](#how-it-works) · [Configuration](#configuration) ·
 [When something is denied](#when-something-is-denied) ·
 [The research behind it](#the-research-behind-it) ·
-[Recipes for common problems](docs/recipes.md)
+[Recipes for common problems](docs/recipes.md) ·
+[State files and units](docs/state-and-units.md)
 
 ## Status and limits
 
@@ -47,8 +48,7 @@ What has been tested:
   KVM), for both nixpkgs versions, weekly and before a release. It has passed since
   2026-12-18 (`notes/00-research-log.md` §55, §62–§65); the other VM tests run on x86_64
   only.
-- One desktop on bare metal (GDM and Niri, impermanence, a `staff_u`
-  login), since December 2026.
+- One desktop on bare metal, since December 2026.
 
 What has not:
 
@@ -179,6 +179,7 @@ getenforce                      # Permissive
 ps -eZ | grep -E 'sshd|nginx'   # daemons in their Fedora domains (sshd_t, httpd_t, ...)
 sudo selinux-why                # what enforcing mode would have denied, and what fixes it
 sudo selinux-audit              # services that do not run in the domain predicted for them
+sudo selinux-why --service nginx   # what a service's domain may do, and how to widen it
 ```
 
 `selinux-why` groups the denials of this boot. Each ends with a next step; denials
@@ -194,10 +195,10 @@ harmless:
 2. `sudo nixos-rebuild switch --flake .#myhost`. The switch enforces at once; use
    `boot` and reboot if you prefer.
 
-For any other denial, please open a
+For any other denial, check [docs/recipes.md](docs/recipes.md) first. If none fits,
+please open a
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-with the output of `sudo selinux-why`. Each one is either a missing label in this module
-or a known gap.
+with the output of `sudo selinux-why --report`.
 
 ## Recovery
 
@@ -206,7 +207,9 @@ or a known gap.
 If it boots but nobody can log in, see [docs/recipes.md](docs/recipes.md#nobody-can-log-in).
 
 1. In the boot menu, edit the entry and add `enforcing=0` to the kernel command line.
-   That boot is permissive. Or boot the previous generation.
+   That boot is permissive. Or boot the previous generation. If that generation has no
+   SELinux, the next boot with SELinux relabels every file again, as the first one did
+   (it finds that boot in the journal).
 2. `sudo selinux-why` shows what this boot would have denied, and what fixes it.
 3. Fix the configuration, and `sudo nixos-rebuild switch`.
 
@@ -262,7 +265,8 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # or switch
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
 After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, the login
 shells of root and of `wheel` members warn, and `selinux-relabel-mounts` fails at every
-boot. Then (the files below are readable by root only: `sudo cat`):
+boot. Then (the files below are readable by root only: `sudo cat`; all of them are in
+[docs/state-and-units.md](docs/state-and-units.md)):
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
   subvolumes it could not find;
@@ -314,7 +318,9 @@ again. Turn it on in the configuration you boot, in permissive mode.
 - **Desktop applications are not confined one by one** (as on Fedora).
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
   lays out its files differently, and mapping that would need upkeep. The build-time
-  check names it.
+  check does not fail or warn on it: it is listed only in
+  `$toplevel/selinux/domains/report.txt` and `.../unconfined`. The same holds for
+  libvirt's `libvirt-guests.service`, unconfined as on Fedora.
 - **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on one bare-metal
   machine); Plasma with a
   `staff_u` login; nixos-container; systemd-sysusers in place of userborn.
@@ -553,7 +559,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6) |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
-| `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one); every service that runs unconfined anyway is listed in `$toplevel/selinux/domains/unconfined` |
+| `checks.domains` | `"error"` | fail the build if a service would run unconfined although Fedora has a domain for its program, or would be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one). It cannot catch every case, and some it only reports (`report.txt`). Every service that runs unconfined is listed in `$toplevel/selinux/domains/unconfined` |
 | `policy.packageModules` | Fedora's per-package modules | policy modules Fedora ships with the package they confine (MariaDB, fail2ban, ...); `{ cockpit = null; }` leaves one out |
 
 ### Confining your own login
@@ -708,6 +714,8 @@ reverse proxies, moved data, secrets, container volumes, backups, SSH keys, and 
 to do when nobody can log in. It also says what has been tested with which setup.
 
 ```sh
+sudo selinux-why --report                  # this boot's denials as a block for a denial report
+sudo selinux-why --service <unit>          # what the unit's domain may do, and the lines that widen it
 sudo selinux-audit                         # services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 sudo ausearch -m selinux_err,user_selinux_err -ts recent   # contexts the policy refused
@@ -758,8 +766,9 @@ to such a policy and check that it logs only denials reviewed as harmless (log �
 (`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is
 still logged. Please report it with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-template: the output of `sudo selinux-why` is usually enough to tell a wrong label from a
-known gap.
+template and the output of `sudo selinux-why --report`. It has the versions, the mode,
+the relabel state and the denials, and leaves out your paths and names unless you add
+`--include-paths`.
 
 ### Fedora's commands and their options here
 
@@ -867,7 +876,7 @@ nix build .#labels-fedora
 # the automated test: enforcing boot, domains, logins, passwd, confined user,
 # switch + rollback, no unexpected denials, second boot relabels nothing
 nix build .#checks.x86_64-linux.selinux-fedora-enforcing -L
-# the same with two tiers of store trust (security.selinux.store.trust = "system")
+# the same with security.selinux.store.trust = "system" set explicitly (the default now)
 nix build .#checks.x86_64-linux.selinux-fedora-enforcing-system-trust -L
 
 # an interactive lab VM that serves shell commands (what the experiments used)
@@ -894,8 +903,8 @@ experiments/lab/wait-ready /tmp/selinux-lab
 LAB=/tmp/selinux-lab experiments/lab/try-subtest "part of a subtest's name"
 ```
 
-The build-time domain check over ~75 service modules at once, without booting anything:
-`nix build .#service-matrix-domains` (report in `result/report.txt`).
+The build-time domain check over ~75 service modules at once, without booting anything,
+from `prototype/`: `nix build .#service-matrix-domains` (report in `result/report.txt`).
 
 The real-machine tests used `nixosConfigurations.cloud-*` (one per file system
 layout), installed with [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
