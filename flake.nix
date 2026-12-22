@@ -143,6 +143,20 @@
       packages = forAllSystems (pkgs: rec {
         policy = (minimal pkgs.stdenv.hostPlatform.system).config.security.selinux.policy.package;
         default = policy;
+        # the build-time domain prediction over ~75 service modules at once,
+        # never booted (tests/service-matrix.nix)
+        service-matrix-domains =
+          (nixpkgs.lib.nixosSystem {
+            modules = [
+              module
+              ./tests/test-system.nix
+              ./tests/service-matrix.nix
+              {
+                nixpkgs.hostPlatform = pkgs.stdenv.hostPlatform.system;
+                security.selinux.enable = true;
+              }
+            ];
+          }).config.security.selinux.domainReport;
         # policy-diff OLD NEW: what a policy update changes on machines, as
         # markdown (the weekly policy-update pull request; tools/policy-diff.py)
         policy-diff = pkgs.writeShellApplication {

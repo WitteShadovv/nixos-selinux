@@ -1,5 +1,5 @@
 # Many nixpkgs service modules at once, with defaults wherever possible. Never
-# booted: built only to run the build-time domain prediction
+# booted: built only (`nix build .#service-matrix-domains`) to run the build-time domain prediction
 # (security.selinux.checks, tools/predict-domains.py) over all of them and find
 # the services that would silently run outside the domain upstream has for them.
 { lib, pkgs, ... }:

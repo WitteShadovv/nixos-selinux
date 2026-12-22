@@ -1,7 +1,7 @@
 # SELinux on NixOS: proposed design
 
 This is the design the research converged on. It is backed by a working prototype
-(`prototype/`), two automated VM tests, and experiments whose raw logs are in
+(the root flake; until 2026-12-22 `prototype/`), two automated VM tests, and experiments whose raw logs are in
 `experiments/results/`. Section 7 says exactly what was verified and section 8 what was
 not. The chronological record, including dead ends and my own bugs, is
 `00-research-log.md` (sections are cited as "log §n").
@@ -75,7 +75,7 @@ not. The chronological record, including dead ends and my own bugs, is
 
 ### 3.1 Policy: upstream source, built in two derivations
 
-`prototype/pkgs/selinux-policy/default.nix`
+`pkgs/selinux-policy/default.nix`
 
 | Stage | What | Cost here (2 cores) | Depends on |
 |---|---|---|---|
@@ -125,7 +125,7 @@ Pitfalls found by building it (all handled in the derivation):
 
 ### 3.2 Store labels: a manifest computed at build time
 
-`prototype/tools/compute-labels.py`, driven from `prototype/nixos/selinux.nix`
+`tools/compute-labels.py`, driven from `modules/selinux.nix`
 
 Input: the closure of what the system refers to (`etc`, `system.path`, the systemd
 package, the kernel modules, everything the activation script references), the linked
@@ -210,9 +210,9 @@ new store paths were not born correct (see 5). It was removed on 2026-12-22.
 
 ### 3.3 Applying labels
 
-`prototype/tools/apply-labels.py` (Python in the prototype; a few hundred lines of C or
+`tools/apply-labels.py` (Python in the prototype; a few hundred lines of C or
 Rust in a real implementation). It needs neither a loaded policy nor libselinux, only
-`lgetxattr`/`lsetxattr`. Without root and without a VM, `prototype/tests/applier-unit-test.sh` runs it on a scratch store and prints the labels for inspection (it asserts nothing; the VM tests do).
+`lgetxattr`/`lsetxattr`. Without root and without a VM, `tests/applier-tiers.sh` runs it on a scratch store and checks the labels.
 
 1. **Bulk.** Every top-level store entry with no label is labelled recursively with the
    default, the top-level entry last (so its label doubles as the "done" marker). On a
@@ -635,7 +635,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 
 ### 3.11 Build-time check: which domain each service will run in
 
-`prototype/tools/predict-domains.py`, option `security.selinux.checks.domains`
+`tools/predict-domains.py`, option `security.selinux.checks.domains`
 (`"warn"` by default, `"error"` fails the build), report in `$toplevel/selinux/domains`.
 
 From the unit files, the label manifest and the linked policy, it follows each service's
@@ -1373,7 +1373,7 @@ something (log §15, §17, §20).
 2. Package Fedora's `selinux-policy` (two-stage, as here) next to `selinux-refpolicy`.
 3. The labeller as a small compiled tool with two front ends: build-time manifest
    computation and the run-time applier. Take the `.links` hash from libstore.
-4. The module: options as in `prototype/nixos/selinux.nix`. Put the initrd units into
+4. The module: options as in `modules/selinux.nix`. Put the initrd units into
    `stage-2`/`initrd.nix` proper (label before the store is bind-mounted read-only) and
    add `rootcontext=` to the wrapper mount.
 5. `nixos-rebuild`: start `switch-to-configuration` through `env` (one list element in

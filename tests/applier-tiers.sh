@@ -405,4 +405,48 @@ two > /dev/null 2>&1 || :
 want "$S"/h4-new/x init_exec_t
 want "$S"/h4-new bin_t
 rmdir state.tmp
+
+# --register-links: the labeller enters the system's files into .links itself,
+# as the optimiser would, so that no copy a user adds can take their place (and
+# their label with it).
+one() { [ "$(stat -c %i "$1")" = "$(stat -c %i "$2")" ] || {
+  echo "FAIL: $1 and $2 are not one file"
+  exit 1
+}; }
+entry() { echo "$S/.links/$(python3 -I "$AP" --hash-file "$1")"; }
+twin() { # the optimiser, on a copy a user added: a link to the entry in .links
+  cp -p "$1" "$2"
+  setfattr -h -n security.selinux -v "$U" "$2"
+  ln -f "$(entry "$2")" "$2"
+}
+echo "== canonical copies: a user's copy cannot take the place of the system's file"
+rm -rf "$S" state state.links tiers
+mkdir -p "$S"/aaa-sys/bin "$S"/bbb-user/bin "$S"/.links
+echo svc > "$S"/aaa-sys/bin/svc
+echo lib > "$S"/aaa-sys/bin/lib
+echo lib2 > "$S"/aaa-sys/bin/lib2
+# somebody's copy of lib2 is the canonical one already
+cp -p "$S"/aaa-sys/bin/lib2 "$S"/bbb-user/bin/lib2
+ln "$S"/bbb-user/bin/lib2 "$(entry "$S"/bbb-user/bin/lib2)"
+SVC=system_u:object_r:httpd_exec_t:s0
+printf '%s\t%s\n' "$SVC" "$S"/aaa-sys/bin/svc > manifest
+echo "$S"/aaa-sys > trusted
+two --register-links > /dev/null
+for f in svc lib lib2; do one "$S"/aaa-sys/bin/$f "$(entry "$S"/aaa-sys/bin/$f)"; done
+one "$S"/aaa-sys/bin/lib2 "$S"/bbb-user/bin/lib2
+want "$S"/aaa-sys/bin/svc httpd_exec_t
+want "$S"/aaa-sys/bin/lib bin_t
+want "$S"/aaa-sys/bin/lib2 bin_t
+for f in svc lib; do
+  twin "$S"/aaa-sys/bin/$f "$S"/bbb-user/bin/$f
+  one "$S"/aaa-sys/bin/$f "$S"/bbb-user/bin/$f
+done
+want "$S"/aaa-sys/bin/svc httpd_exec_t
+want "$S"/aaa-sys/bin/lib bin_t
+out=$(two --register-links --deep)
+case "$out" in *" links_made=0 links_adopted=0"*) ;; *)
+  echo "FAIL: not settled: $out"
+  exit 1
+  ;;
+esac
 echo "OK"

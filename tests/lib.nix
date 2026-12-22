@@ -1,5 +1,4 @@
-# The VM tests, shared by the user flake (../flake.nix) and the research flake
-# (../prototype/flake.nix). The machine boots from an ext4 image that holds the
+# The VM tests (../flake.nix). The machine boots from an ext4 image that holds the
 # whole system closure, as an installed system would: labels cannot be set on the
 # 9p-shared store of ordinary NixOS tests.
 {

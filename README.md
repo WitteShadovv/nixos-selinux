@@ -773,7 +773,6 @@ compared in `notes/01-prior-art.md`.
 | `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and bugs |
 | `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents (their claims carry their own verified/unverified marks; the ones the design rests on were re-checked) |
 | `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
-| `prototype/` | The research flake: lab VMs, the service matrix, the real-machine configurations |
 | `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
 | `upstream-proposals/` | The one change this design would ask of Nix (a sketch, untested) |
 
@@ -784,52 +783,29 @@ timings in the notes were measured without it. Each automated test then takes ab
 minutes of test time, on top of building the policy and the VM.
 
 ```sh
-cd prototype
-
 # the policy: Fedora's selinux-policy, unmodified, plus the NixOS add-on module
-nix build .#policy-fedora
-
-# the label manifest for the test system's closure (see stats.txt in the result)
-nix build .#labels-fedora
+nix build .#policy
 
 # the automated test: enforcing boot, domains, logins, passwd, confined user,
 # switch + rollback, no unexpected denials, second boot relabels nothing
-nix build .#checks.x86_64-linux.selinux-fedora-enforcing -L
-# the same with two tiers of store trust (security.selinux.store.trust = "system")
-nix build .#checks.x86_64-linux.selinux-fedora-enforcing-system-trust -L
+nix build .#checks.x86_64-linux.enforcing -L
 
-# an interactive lab VM that serves shell commands (what the experiments used)
-nix build .#lab-fedora-enforcing -o result-lab
-../experiments/lab/start-lab.sh "$PWD/result-lab" /tmp/selinux-lab &
-../experiments/lab/wait-ready /tmp/selinux-lab
-LAB=/tmp/selinux-lab ../experiments/lab/vmrun 'getenforce; cat /proc/1/attr/current'
-touch /tmp/selinux-lab/quit
-```
-
-Other labs: `lab-fedora-permissive`, `lab-fedora-enforcing-system-trust`,
-`lab-fedora-faithful-permissive`, `lab-refpolicy-permissive`,
-`lab-fedora-broad-permissive`, `lab-fedora-broad-enforcing` (~25 services),
-`lab-fedora-desktop-permissive`, `lab-fedora-desktop-enforcing` (GNOME),
-`lab-fedora-podman-enforcing`.
-
-A lab of the module's own tests runs single subtests of `tests/lab.py` in seconds,
-before a CI run:
-
-```sh
+# a lab: runs single subtests of tests/lab.py in seconds, and shell commands
 nix build .#checks.x86_64-linux.enforcing-core.driver -o lab-driver
 experiments/lab/start-lab.sh "$(readlink -f lab-driver)" /tmp/selinux-lab &
 experiments/lab/wait-ready /tmp/selinux-lab
 LAB=/tmp/selinux-lab experiments/lab/try-subtest "part of a subtest's name"
+LAB=/tmp/selinux-lab experiments/lab/vmrun 'getenforce; cat /proc/1/attr/current'
+touch /tmp/selinux-lab/quit
 ```
 
 The build-time domain check over ~75 service modules at once, without booting anything:
 `nix build .#service-matrix-domains` (report in `result/report.txt`).
 
-The real-machine tests used `nixosConfigurations.hetzner-*` (one per file system
-layout), installed with [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
-They need your SSH public key in `prototype/hetzner-key.pub` (git-ignored) and, so that
-Nix sees that untracked file, a `path:` flake reference, e.g. `nixos-anywhere --flake
-"path:$PWD#hetzner-selinux" --target-host root@<server>`.
+The first experiments (other policies and labellings, real machines per file system) used
+a flake of their own, `prototype/`, removed on 2026-12-22. The scripts in `experiments/`
+that name it, and the notes, refer to commit
+[`f094dea`](https://github.com/WitteShadovv/nixos-selinux/tree/f094dea).
 
 ### What is and is not established
 
