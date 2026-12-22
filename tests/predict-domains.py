@@ -608,7 +608,8 @@ LOGIN = {
     "b.service": start(SLEEP),
     "tomcat.service": start(SLEEP, "SELinuxContext=system_u:system_r:httpd_t:s0"),
     "d.service": start(SECRET),
-    "e.service": start(SLEEP, f"ExecStop=+{SECRET}"),
+    # (one that systemd goes on without is no reason to stop the build: lxcfs')
+    "e.service": start(SLEEP, f"ExecStop=+{SECRET}", f"ExecStopPost=-{SECRET}"),
     "redis.service": start(ODD),  # an unconfined login
 }
 STAFF = [f"--login-unit={u}.service=staff_u" for u in ("a", "tomcat", "d", "e")]

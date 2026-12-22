@@ -658,6 +658,8 @@ def predict(
         for key, lines in execs.items():
             # (the first ExecStart= is the one above; a oneshot can have more)
             for line in lines[key == "ExecStart" :]:
+                if re.match("[@:+!]*-", line):
+                    continue  # systemd goes on without it (lxcfs' fusermount -u)
                 p = program_of(line)
                 want = None if privileged(line) and not seuser else forced
                 st = chain(pol, labels, "init_t", p, sw, unit_path=upath, forced=want)
