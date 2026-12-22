@@ -358,7 +358,7 @@
                   ${pkgs.writeText "changes" (builtins.unsafeDiscardStringContext scripts.changes)} > changes
                 mkdir -p {old,new}/selinux/{domains,policy}
                 touch {old,new}/selinux/{domains/{problems,report.txt,unconfined},policy/permissive}
-                echo 2026-12-01 | tee {old,new}/selinux/policy-version
+                echo 2026-12-01 | tee {old,new}/selinux/{policy-version,changes}
                 changes() { (. ./changes) 2>&1; }
                 [ -z "$(changes)" ] || { echo "nothing changed, and it says something"; exit 1; }
                 echo "STATE a.service: x" > new/selinux/domains/problems
@@ -387,6 +387,21 @@
                 grep -q '^SELinux: confined from now on, .*: gains added\. If one fails: sudo selinux-why' said
                 grep -q '^SELinux: .* policy of 2026-12-17 (until now: 2026-12-01)' said
                 grep -q '^SELinux: no longer permissive: sshd_session_t tuned_ppd_t - ' said
+                # an update with a new section in CHANGELOG.md, once and not on the
+                # way back; from a version that kept neither day; not the first install
+                cp -r new old2; rm -r old; mv old2 old
+                echo 2026-12-22 > new/selinux/changes
+                [ "$(changes)" = "SELinux: this update of nixos-selinux may need something from you: https://github.com/WitteShadovv/nixos-selinux/blob/main/CHANGELOG.md (2026-12-22)" ]
+                echo 2027-01-31 > old/selinux/changes
+                [ -z "$(changes)" ] || { echo "the way back asks for something"; exit 1; }
+                rm old/selinux/{changes,policy-version}
+                changes | tee said
+                grep -q 'policy of 2026-12-17 (until now: an earlier one)' said
+                grep -q 'CHANGELOG.md (2026-12-22)$' said
+                rm -r old/selinux/*
+                changes | tee said
+                if grep -q 'policy of\|CHANGELOG' said; then echo "a first install is told of an update"; exit 1; fi
+                grep -Eqx '20[0-9]{2}-[01][0-9]-[0-3][0-9]' ${c.system.build.toplevel}/selinux/changes
                 # only this machine's journal: a container's can be in there too
                 cp ${pkgs.writeText "relabel" (builtins.unsafeDiscardStringContext scripts.initrd-selinux-relabel)} relabel
                 sed -n '/^journal=/,/journal+=/p' relabel | sed "s#/sysroot/#$PWD/root/#g" > f

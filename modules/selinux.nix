@@ -911,6 +911,12 @@ let
     in
     if day == null then "unknown" else lib.concatStringsSep "-" day;
 
+  # The day of the newest section of CHANGELOG.md, which has what an update needs
+  # from its user: the switch that brings one says so, once (selinux-changes).
+  changesOf = lib.removePrefix "## " (
+    lib.findFirst (lib.hasPrefix "## ") "" (lib.splitString "\n" (builtins.readFile ../CHANGELOG.md))
+  );
+
   policy = pkgs.callPackage ../pkgs/selinux-policy {
     src = fedoraPolicySrc;
     inherit containerSelinuxSrc;
@@ -3975,6 +3981,7 @@ in
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
             echo ${policyVersion} > $out/selinux/policy-version
+            echo ${changesOf} > $out/selinux/changes
             # (Fedora's own are only in the policy)
             echo ${toString (lib.unique cfg.permissiveDomains)} > $out/selinux/permissive-domains
           ''
@@ -4269,10 +4276,19 @@ in
                       END { if (new) print "SELinux: confined from now on, or a program they run:" new ". If one fails: sudo selinux-why <service>" }
                     ' "$systemConfig/selinux/domains/unconfined" "$_selinux_was" "$_selinux_now" >&2
                   fi
-                  _selinux_was=$(cat /run/current-system/selinux/policy-version 2>/dev/null || true)
-                  _selinux_now=$(cat "$systemConfig/selinux/policy-version")
-                  if [ -n "$_selinux_was" ] && [ "$_selinux_was" != "$_selinux_now" ]; then
-                    echo "SELinux: Fedora's policy of $_selinux_now (until now: $_selinux_was). If a service fails with it: sudo selinux-why <service>" >&2
+                  # (not when it is SELinux itself that is new here)
+                  if [ -e /run/current-system/selinux/policy ]; then
+                    _selinux_was=$(cat /run/current-system/selinux/policy-version 2>/dev/null || echo "an earlier one")
+                    _selinux_now=$(cat "$systemConfig/selinux/policy-version")
+                    if [ "$_selinux_was" != "$_selinux_now" ]; then
+                      echo "SELinux: Fedora's policy of $_selinux_now (until now: $_selinux_was). If a service fails with it: sudo selinux-why <service>" >&2
+                    fi
+                    _selinux_was=$(cat /run/current-system/selinux/changes 2>/dev/null || true)
+                    _selinux_now=$(cat "$systemConfig/selinux/changes")
+                    # (nor when going back)
+                    if [[ $_selinux_now > $_selinux_was ]]; then
+                      echo "SELinux: this update of nixos-selinux may need something from you: https://github.com/WitteShadovv/nixos-selinux/blob/main/CHANGELOG.md ($_selinux_now)" >&2
+                    fi
                   fi
                 ''
                 + lib.optionalString (cfg.mode == "enforcing") ''

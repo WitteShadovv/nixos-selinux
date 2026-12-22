@@ -410,7 +410,8 @@ sudo nixos-rebuild dry-activate --flake .#myhost     # changes no service
 The last one names the services that would gain or lose their domain, and the domains that the
 new policy no longer keeps permissive. Fedora has a new domain only log for some months. Then
 what was logged for it is refused: `sudo selinux-why --all` shows it. The switch says all this
-too, `nixos-rebuild boot` does not. The whole difference:
+too, and names [CHANGELOG.md](../CHANGELOG.md) when it has something new for you;
+`nixos-rebuild boot` does not. The whole difference:
 `nix run github:WitteShadovv/nixos-selinux#policy-diff -- /run/current-system/selinux/policy
 ./result/selinux/policy`.
 

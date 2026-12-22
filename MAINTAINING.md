@@ -28,6 +28,10 @@ KVM nor a VM:
 
 Before a commit: `just lint`. CI runs the rest, all VM tests included.
 
+What asks something of users goes into `CHANGELOG.md`, below a heading with the day
+(`## 2027-01-31`). The next switch of each user names the file, once per heading: a new entry
+after a merge to `main` needs a new one.
+
 When a policy update does not build, the failing check names what Fedora changed:
 
 - `keep-types: the policy has no types with attribute ...`: renamed or removed, see
