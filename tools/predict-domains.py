@@ -84,15 +84,20 @@ class Policy:
         self.daemon_entry = collections.defaultdict(
             set
         )  # exec type -> {domain} from init_t/initrc_t
-        for r in setools.TERuleQuery(
-            self.p, ruletype=["type_transition"], tclass=["process"]
-        ).results():
-            for s in r.source.expand():
-                for t in r.target.expand():
-                    self.trans[str(s)][str(t)] = str(r.default)
-                    if str(s) in ("init_t", "initrc_t"):
-                        self.daemon_entry[str(t)].add(str(r.default))
-        self._allow = None
+        self._allow = collections.defaultdict(set)
+        # one pass over the rules for all questions; a query of setools makes one each
+        allow, transition = setools.TERuletype.allow, setools.TERuletype.type_transition
+        for r in self.p.terules():
+            tclass = str(r.tclass)
+            if r.ruletype == allow:
+                if tclass in CLASSES and r.enabled():  # (not under a boolean that is off)
+                    self._allow[str(r.source), str(r.target), tclass] |= r.perms
+            elif r.ruletype == transition and tclass == "process":
+                for s in r.source.expand():
+                    for t in r.target.expand():
+                        self.trans[str(s)][str(t)] = str(r.default)
+                        if str(s) in ("init_t", "initrc_t"):
+                            self.daemon_entry[str(t)].add(str(r.default))
         self._names = {}
 
     def names(self, t):
@@ -108,17 +113,6 @@ class Policy:
             return False
 
     def allowed(self, source, target, tclass, perms):
-        if self._allow is None:
-            # one pass over the rules for all questions; a query of setools
-            # makes one each
-            self._allow = collections.defaultdict(set)
-            for r in self.p.terules():
-                if (
-                    r.ruletype == self.setools.TERuletype.allow
-                    and str(r.tclass) in CLASSES
-                    and r.enabled()  # (not under a boolean that is off)
-                ):
-                    self._allow[str(r.source), str(r.target), str(r.tclass)] |= r.perms
         granted = set()
         for s in self.names(source):
             for t in self.names(target):

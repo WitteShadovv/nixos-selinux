@@ -141,21 +141,29 @@ class FakePolicy:
             perms={"execute", "execute_no_trans"},
             on=True,
         )
-
-
-class FakeQuery:
-    def __init__(self, _policy, ruletype, tclass):
-        assert (ruletype, tclass) == (["type_transition"], ["process"])
-
-    def results(self):
         for s, t, d in TRANSITIONS:
-            yield Rule(source=Type(s), target=Type(t), default=d, on=True)
+            yield Rule(
+                ruletype="type_transition",
+                source=Type(s),
+                target=Type(t),
+                tclass="process",
+                default=d,
+                on=True,
+            )
+        # that of a file it creates is no domain
+        yield Rule(
+            ruletype="type_transition",
+            source=Type("init_t"),
+            target=Type(TRANSITIONS[0][1]),
+            tclass="file",
+            default="secret_t",
+            on=True,
+        )
 
 
 sys.modules["setools"] = types.SimpleNamespace(
     SELinuxPolicy=FakePolicy,
-    TERuleQuery=FakeQuery,
-    TERuletype=types.SimpleNamespace(allow="allow"),
+    TERuletype=types.SimpleNamespace(allow="allow", type_transition="type_transition"),
 )
 
 # what the policy's file contexts say of a path, the last match wins
