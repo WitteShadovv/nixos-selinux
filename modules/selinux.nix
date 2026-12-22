@@ -2124,6 +2124,8 @@ in
           "all"
         ];
         default = "services";
+        # (not in the manual: for debugging)
+        internal = true;
         description = ''
           Which domain transitions may happen under NoNewPrivileges.
 
@@ -2352,6 +2354,8 @@ in
     relabelAfterSetup = mkOption {
       type = types.bool;
       default = true;
+      # (not in the manual: for debugging)
+      internal = true;
       description = ''
         Restore the contexts of what a service's NixOS setup script
         (`preStart`) creates, after it ran and before `ExecStart=`: the paths
@@ -2491,6 +2495,8 @@ in
       canonicalLinks = mkOption {
         type = types.bool;
         default = true;
+        # (not in the manual: for debugging)
+        internal = true;
         description = ''
           Enter every specially labelled file (with
           {option}`security.selinux.store.trust` `= "system"`: every file of

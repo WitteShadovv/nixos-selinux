@@ -770,7 +770,6 @@ The options you are most likely to need (all under `security.selinux`):
 | `nixForConfinedLogins` | `false` | the policy keeps confined logins from the Nix daemon (through it they could have anything run unconfined); `true` lets them in |
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6). `false` for builds that need more: a GPU, NixOS tests with `containers`, `sandbox-paths` |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
-| `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one); the services without a domain of their own are listed in `$toplevel/selinux/domains/unconfined` |
 | `policy.packageModules` | Fedora's per-package modules | policy modules Fedora ships with the package they confine (MariaDB, fail2ban, ...); `{ cockpit = null; }` leaves one out |
 
