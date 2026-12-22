@@ -2310,7 +2310,8 @@ def checks_switches():
         # once more, now without the /usr/bin that this generation removes
         machine.succeed("test ! -e /usr/bin")
         out = machine.succeed(f"{rebuild} {stc} 2>&1")
-        assert "failed" not in out, out
+        # (the summary of the labels has links_failed=0)
+        assert "failed" not in out.replace("links_failed=0", ""), out
         # the switch: activation loads gen2's policy, then labels
         assert "selinux_lab_new_exec_t" in loaded_types()
         assert label(probe) == new_type, label(probe)
