@@ -150,7 +150,7 @@ let
   # babelfish). checks.login-notice (flake.nix) runs it on a fake tree (the
   # three paths below).
   noticeHook = ''
-    if [ -t 2 ] && [ -z "$__SELINUX_NOTICE_DONE" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
+    if [ -t 2 ] && [ -z "''${__SELINUX_NOTICE_DONE:-}" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
   '';
   loginNotice = pkgs.writeScript "selinux-login-notice" ''
     #!${pkgs.runtimeShell}
@@ -2047,8 +2047,8 @@ in
       description = ''
         `permissive` logs what would be denied and blocks nothing; `enforcing`
         blocks it. Start with `permissive`, use the machine for a while, and
-        switch to `enforcing` once `sudo selinux-why` shows only denials marked
-        known and harmless.
+        switch to `enforcing` once `sudo selinux-audit` lists nothing to look at
+        that concerns something you use.
 
         Written to /etc/selinux/config, so it holds from the next boot. A
         switch also sets the running mode, but only when this value differs
@@ -3500,6 +3500,9 @@ in
             wantedBy = [ "sysinit.target" ];
             after = [ "local-fs.target" ];
             before = [
+              # labels /home itself (Q /home): one made anew, whose root has no
+              # label, would look like one that has been labelled
+              "systemd-tmpfiles-setup.service"
               "sysinit.target"
               "shutdown.target"
             ];
