@@ -1634,7 +1634,14 @@ with tempfile.TemporaryDirectory() as root:
     put("sys/fs/selinux/booleans/d\x1b", "1 1")
     head = why.status(root)
     assert head[0] == "SELinux: enforcing", head
+    # (a report said "nothing pending" where no file was labelled)
+    assert "not all files are labelled yet" in why.report([], head), head
+    put("var/lib/selinux/.relabelled", "")
+    head = why.status(root)
     assert not any("relabel" in x for x in head), head
+    put("var/lib/selinux/autorelabel", "")
+    assert any("the next boot does it" in x for x in why.status(root)), why.status(root)
+    os.unlink(os.path.join(root, "var/lib/selinux/autorelabel"))
     assert "audit log: read (this boot)" in head, head
     assert (
         "boolean a is on, the configuration says off;"
@@ -1731,14 +1738,28 @@ def fake_root(root, procs=(), prediction=None):
         json.dump({u: {"domain": d} for u, d in (prediction or {}).items()}, f)
 
 
+def keeps(domain, t, cond=None):  # may keep data in files of type t
+    return [(domain, t, "file", p, cond) for p in ("create", "open", "write")]
+
+
 web = FakePolicy(
     [
         ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
         ("httpd_t", "unreserved_port_t", "udp_socket", "name_bind", None),
-        ("httpd_t", "httpd_var_lib_t", "file", "write", None),
-        ("httpd_t", "var_t", "file", "write", None),
-        ("httpd_t", "httpd_log_t", "file", "write", None),
-        ("httpd_t", "tmp_t", "file", "write", None),
+        *keeps("httpd_t", "httpd_var_lib_t"),
+        *keeps("httpd_t", "httpd_var_run_t"),
+        *keeps("httpd_t", "var_t"),
+        *keeps("httpd_t", "httpd_log_t"),
+        *keeps("httpd_t", "tmp_t"),
+        # only a file it was handed, open: no place for its data
+        ("nsswitch_domain", "user_cron_spool_t", "file", "write", None),
+        # named_t: its own port, and any for the queries it sends
+        ("named_t", "dns_port_t", "tcp_socket", "name_bind", None),
+        ("named_t", "dns_port_t", "udp_socket", "name_bind", None),
+        ("named_t", "port_type", "udp_socket", "name_bind", None),
+        # what these give needs a network with labels
+        ("named_t", "httpd_t", "peer", "recv", (["httpd_can_network_connect"], lambda b: b)),
+        ("named_t", "httpd_t", "tcp_socket", "recvfrom", (["nis_enabled"], lambda b: b)),
         ("httpd_t", "user_home_t", "file", "read", (["httpd_read_user_content"], lambda b: b)),
         (
             "httpd_t",
@@ -1755,7 +1776,7 @@ web = FakePolicy(
             (["nis_enabled"], lambda b: b),
         ),
         # already on: nothing to widen
-        ("httpd_t", "httpd_sys_rw_content_t", "file", "write", (["httpd_unified"], lambda b: b)),
+        *keeps("httpd_t", "httpd_sys_rw_content_t", (["httpd_unified"], lambda b: b)),
     ],
     booleans={
         "httpd_read_user_content": False,
@@ -1765,10 +1786,11 @@ web = FakePolicy(
     },
     attrs={
         "nsswitch_domain": {"httpd_t", "sshd_t", "init_t"},
-        "port_type": {"http_port_t", "unreserved_port_t", "ldap_port_t"},
+        "port_type": {"http_port_t", "unreserved_port_t", "ldap_port_t", "name_port_t"}
+        | {"dns_port_t"},
         "unconfined_domain_type": {"unconfined_service_t", "unconfined_t"},
     },
-    ports=("http_port_t", "unreserved_port_t", "ldap_port_t"),
+    ports=("http_port_t", "unreserved_port_t", "ldap_port_t", "name_port_t", "dns_port_t"),
     portcons=[
         ("http_port_t", "tcp", 80, 80),
         ("http_port_t", "tcp", 443, 443),
@@ -1783,23 +1805,30 @@ web_files = FakeFiles(
         ("/var/www/lib/httpd(/.*)?", None, "httpd_var_lib_t"),
         ("/var/log/httpd(/.*)?", None, "httpd_log_t"),
         ("/var(/.*)?", None, "var_t"),
+        ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
         ("/var/www/html(/.*)?", None, "httpd_sys_rw_content_t"),
+        ("/run/httpd(/.*)?", None, "httpd_var_run_t"),
+        ("/var/spool/at(/.*)?", None, "user_cron_spool_t"),
     ]
 )
 with tempfile.TemporaryDirectory() as root:
     fake_root(
         root,
-        [("nginx.service", 41, "httpd_t"), ("nginx.service", 42, "httpd_t")],
+        [("nginx.service", 41, "httpd_t"), ("nginx.service", 42, "httpd_t")]
+        + [("nginx.service", 43, "httpd_php_t")],
         {
             "nginx.service": "httpd_t",
             "stopped.service": "httpd_t",
             "free.service": "unconfined_service_t",
+            "named.service": "named_t",
+            "phpfpm-example.org.service": "httpd_t",
+            "worker@.service": "httpd_t",
         },
     )
     r = why.service("nginx", web, web_files, root)
     text = why.render_service(r)
     want = [
-        "nginx.service: runs as httpd_t (pid 41)",
+        "nginx.service: runs as httpd_t (pid 41); others of its processes as httpd_php_t",
         "http_port_t: tcp 80, tcp 443, tcp 8008-8009",
         "unreserved_port_t: udp 1024-32767 (ports no service has)",
         "=> another port for it: security.selinux.ports ="
@@ -1807,7 +1836,8 @@ with tempfile.TemporaryDirectory() as root:
         "httpd_var_lib_t: /var/lib/httpd",
         "httpd_log_t: /var/log/httpd",
         "httpd_sys_rw_content_t: /var/www/html",
-        'security.selinux.pathAliases."<dir>" = "/var/www/html";',
+        # (data, not its shorter /run/httpd or /etc/rt)
+        'its data: security.selinux.pathAliases."<dir>" = "/var/www/html";',
         "security.selinux.booleans.httpd_can_network_connect = true;",
         "security.selinux.booleans.httpd_read_user_content = true;",
         "security.selinux.booleans.nis_enabled = true;"
@@ -1818,13 +1848,20 @@ with tempfile.TemporaryDirectory() as root:
     # generic types (var_t) and types with no directory (tmp_t) are not listed;
     # a boolean already on widens nothing; the domain's own booleans first
     assert "var_t:" not in text.replace("lib_t:", "") and "tmp_t" not in text, text
-    assert "httpd_unified" not in text, text
+    assert "httpd_unified" not in text and "/var/spool/at" not in text, text
     assert text.index("httpd_read_user_content") < text.index("nis_enabled"), text
     assert [p["type"] for p in r["ports"]] == ["http_port_t", "unreserved_port_t"], r["ports"]
     assert "ldap_port_t" not in [p["type"] for p in r["ports"]], r
 
     r = why.service("stopped.service", web, web_files, root)
     assert r["domain"] == "httpd_t" and r["how"] == "not running; the build predicts httpd_t", r
+    # a dot in the name, and an instance the build knows only the template of
+    for name in "phpfpm-example.org", "worker@7":
+        assert why.service(name, web, web_files, root)["domain"] == "httpd_t", name
+    text = why.render_service(why.service("named", web, web_files, root))
+    assert "=> another port for it: security.selinux.ports =" in text, text
+    assert 'port = <port>; type = "dns_port_t"' in text, text
+    assert "sets it):\n    none" in text and "pathAliases" not in text, text
     r = why.service("gone", web, web_files, root)
     assert r["domain"] is None and "ports" not in r, r
     assert "does not list it" in why.render_service(r), r
@@ -1844,7 +1881,8 @@ with tempfile.TemporaryDirectory() as root:
         with open(p, "w") as f:
             f.write(text)
 
-    put("run/current-system/nixos-version", "26.11.20261220.1fbe61b\n")
+    put("run/current-system/nixos-version", "bobs-new-disk-26.11.20261220.1fbe61b\n")
+    put("etc/os-release", 'NAME=NixOS\nBUILD_ID="26.11.20261220.1fbe61b"\nID=nixos\n')
     put("run/current-system/selinux/policy-version", "2026-12-17\n")
     head = why.facts(root)
     assert head == [
@@ -1853,6 +1891,13 @@ with tempfile.TemporaryDirectory() as root:
         "policy: Fedora's of 2026-12-17",
     ], head
     assert why.facts(os.path.join(root, "none"))[1] == "NixOS: unknown"
+    put("proc/sys/kernel/hostname", "bobs-laptop\n")
+    put(
+        "etc/passwd",
+        "root:x:0:0::/root:/x\nbob:x:1000:100::/home/bob:/x\nnixbld1:x:30001:30000:::\n",
+    )
+    names = why.own_names(root)
+    assert names == {"bobs-laptop", "bob"}, names
 
 SECRET = "/home/bob/secret```plans"
 leak = [
@@ -1925,6 +1970,29 @@ for source, perm, target, kind in (
         text = why.report(shape, head)
         assert "bob" not in text and "tank" not in text, text
         assert "bob" in why.report(shape, head, include_paths=True), shape
+# nor in a store path, the names of programs, or a record as ausearch -i or a
+# terminal gives it (no quotes; no 0x1d byte before the names auditd adds)
+build = "/nix/store/" + "0" * 32
+system = f"{build}-nixos-system-bobs-laptop-26.11/activate"
+odd = [
+    avc(1720, "execute", "httpd_t", "nix_store_t", "file", f'path="{system}" ino=5'),
+    avc(1721, "read", "httpd_t", "tmp_t", "fifo_file", "").replace('"bash"', '"bob-backup"'),
+    "type=USER_AVC msg=audit(1765530000.100:1722): pid=1 msg='avc:  denied  { send_msg } for "
+    f" scontext={ctx('staff_t')} tcontext={ctx('init_t')} tclass=dbus permissive=0"
+    ' exe="/tank/plans/tool"\'',
+    "type=USER_SELINUX_ERR msg=audit(12/22/2026 10:00:00.100:1723) : pid=7 auid=bob msg='op=x"
+    " invalid_context=staff_u:sysadm_r:sysadm_t:s0 exe=/tank/my secret plans acct=bob res=failed'"
+    'UID="root" AUID="bob"',
+    "type=USER_SELINUX_ERR msg=audit(1765530000.100:1724): pid=7 msg='op=y"
+    ' cmdline="tool -I/tank/plans secret" res=failed\'',
+]
+shape = why.analyse(odd, FakeFiles({system: (5, "nix_store_t", None)}), FakePolicy([]))
+text = why.report(shape, head, names=names)
+for bad in ("bob", "tank", "plans", "secret"):
+    assert bad not in text, f"{bad} in\n{text}"
+for w in (f"{build}-nixos-system-<name>-26.11/activate", "<name>-backup (httpd_t)", "op=x inv"):
+    assert w in text, f"{w} not in\n{text}"
+assert "bobs-laptop" in why.report(shape, head, include_paths=True, names=names)
 text = why.report(why.analyse(gone, FakeFiles(), FakePolicy([])), head)
 assert "refused 5x" in text and "bob" not in text, text
 text = why.report(results, head, include_paths=True)
@@ -1934,9 +2002,10 @@ assert why.report([], ["SELinux: permissive"]).count("no denials") == 1
 # a line with backticks (a hostile file name with --include-paths) cannot close the fence
 long = why.report([], ["x ```` y"]).splitlines()
 assert long[2] == "`````text" and long[-3] == "`````", long
-# a store path stays: it is the same on every machine
+# a store path stays, but for the names of the host and people
 store = why.redact({"verdict": ["relabel"], "path": "/nix/store/abc-x/bin/y", "name": "y"})
 assert store["path"] == "/nix/store/abc-x/bin/y" and store["name"] == "<name>", store
+assert why.redact({"verdict": [], "comms": ["kworker/0:1"]})["comms"] == ["kworker/0:1"]
 print("ok   --report: versions, status, denials in a fence nothing closes, no private paths")
 
 # --- --help: names without .py, examples, exit status ----------------------------

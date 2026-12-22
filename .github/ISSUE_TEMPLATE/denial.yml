@@ -10,8 +10,8 @@ body:
         Every denial is either a label this module gets wrong or a known gap; the
         output of `sudo selinux-why --report` is usually all it takes to tell which.
         It leaves out paths outside /nix/store, file names, and host and account
-        names (`--include-paths` keeps the paths). Check it before you post: issues
-        are public.
+        names, but not the names of programs, your own scripts' too. Check it before
+        you post: issues are public.
   - type: textarea
     id: what
     attributes:
@@ -29,7 +29,7 @@ body:
     id: audit
     attributes:
       label: The system
-      description: "Output of `sudo selinux-audit` (mode, versions, services)."
+      description: "Output of `sudo selinux-audit` (mode, versions). It names your running services."
       render: text
     validations:
       required: true

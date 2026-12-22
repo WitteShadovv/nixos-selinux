@@ -88,10 +88,11 @@ cannot check. It never suggests what this module does not support
 --report prints the same as a Markdown block for a denial report: the
 NixOS version, the day of the policy, the status
 header, the denials and SELinux errors, in a fence no line can close. Paths
-outside /nix/store, the names of files there, and the host, address, account
-and path fields of SELinux errors are left out unless --include-paths is
-given. The nixos-selinux revision is not on the system (it would make every
-commit a new system): the report asks for the one in flake.lock.
+outside /nix/store, the names of files there, this host's name and those of
+its users, and every field of an SELinux error but those that say what is
+wrong are left out unless --include-paths is given. The nixos-selinux
+revision is not on the system (it would make every commit a new system): the
+report asks for the one in flake.lock.
 
 --service <unit> reads no audit log. It takes the unit's domain from its
 running process (else the build's prediction in
@@ -1545,6 +1546,15 @@ def status(root="/", log="this boot"):
                 f' (the configuration says {want}; to keep it: security.selinux.mode = "{mode}";)'
             )
         out.append(line)
+    state = os.path.join(root, "var/lib/selinux")
+    if enforce is not None and (
+        not os.path.exists(state + "/.relabelled") or os.path.exists(state + "/autorelabel")
+    ):
+        # (as the login notice says)
+        out.append(
+            "relabel: not all files are labelled yet, which gives denials; the next boot does it"
+            " (journalctl -b -u selinux-relabel)"
+        )
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-pending")):
         out.append(
             "relabel: pending for paths too broad to relabel on a switch;"
@@ -1599,12 +1609,11 @@ def auditd_runs():
 # --- --report: a block to paste into an issue ------------------------------------
 
 STORE_PREFIX = selinux_lib.STORE + "/"
-# the fields of an SELinux error's record that can name the host, a person or
-# a path: left out of a report
-IDENTITY = re.compile(
-    r"""(?<![\w-])(hostname|addr|acct|terminal|exe|cwd|name|path|\w*uid|\w*gid|ses)"""
-    r"""=("[^"]*"|'[^']*'|[^\s'"]+)"""
-)
+# an SELinux error's record: a field and its value (up to the next field:
+# ausearch -i leaves out the quotes), and the fields that say what is wrong.
+# Every other one can name the host, a person or a path.
+ERROR_FIELD = re.compile(r"""\b(?!msg=')(\w+)=("[^"]*"|'[^']*'|.*?(?=\s+\w+=|['"]|$))""")
+TELLING = re.compile(r"op|seresult|res|result|tclass|sclass|permissive|\w*context")
 # an absolute path outside the store, in a record's text
 OUTSIDE = re.compile(r"""(?<![\w./-])/(?!nix/store/)[^\s'"]+""")
 
@@ -1616,33 +1625,53 @@ def private(p):
 
 def redact_record(text):
     def field(m):
-        value = m.group(2).strip("\"'")
-        if m.group(1) in ("exe", "path", "name") and value.startswith(STORE_PREFIX):
-            return m.group(0)
-        return f"{m.group(1)}=<left out>"
+        return m.group(0) if TELLING.fullmatch(m.group(1)) else f"{m.group(1)}=<left out>"
 
-    return OUTSIDE.sub("<path>", IDENTITY.sub(field, text))
+    return OUTSIDE.sub("<path>", ERROR_FIELD.sub(field, text))
 
 
-def redact(r):
+def own_names(root="/"):
+    """What a report leaves out wherever it stands, also in a store path
+    (nixos-system-<host>-26.11) and a program's name: this host's name and
+    the accounts of people."""
+    names = {(read_below(root, "/proc/sys/kernel/hostname") or "").split(".")[0]}
+    for line in (read_below(root, "/etc/passwd") or "").split("\n"):
+        name, _, uid, *_ = line.split(":") + ["", ""]
+        if uid.isdigit() and 1000 <= int(uid) < 30000:  # (nixbld1 is 30001)
+            names.add(name)
+    # (the name of every NixOS that was given none)
+    return names - {"", "nixos", "localhost"}
+
+
+def redact(r, names=()):
     """A result without the paths outside the store, the names of files
-    there, and, of an SELinux error's record, the fields that can name the
-    host or a person."""
+    there, `names`, and, of an SELinux error's record, the fields that can
+    name the host or a person."""
     r = json.loads(json.dumps(r))  # a copy
+    words = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+
+    def hide(s):
+        return re.sub(rf"(?<![A-Za-z0-9])(?:{words})(?![A-Za-z0-9])", "<name>", s) if words else s
+
     if r["verdict"] == ["selinux-error"]:
-        r["record"] = redact_record(r["record"])
+        r["record"] = hide(redact_record(r["record"]))
         return r
+    # (a USER_AVC record has the program's path)
+    comms = [c.strip("\"'") for c in r.get("comms", [])]
+    r["comms"] = ["<program>" if c[:1] == "/" and private(c) else hide(c) for c in comms]
     path = r.get("path")
+    lab = r.get("label") or {}
     if private(path):
         r["path"] = "<path>"
-        lab = r.get("label") or {}
         if "fix" in lab:
             lab["fix"] = lab["fix"].replace(quoted(path), "<path>")
         for a in r.get("path_aliases") or []:
             a["path"] = "<dir>"
             a["nix"] = f'security.selinux.pathAliases."<dir>" = {nix_string(a["like"])};'
-    if private(r.get("name")):
-        r["name"] = "<name>"
+    elif path:
+        r["path"] = hide(path)
+    if r.get("name"):
+        r["name"] = "<name>" if private(r["name"]) else hide(r["name"])
     if r.get("path_note") and (private(path) or private(r.get("name")) or not path):
         r["path_note"] = "how it was looked for is left out (--include-paths shows it)"
     return r
@@ -1650,19 +1679,22 @@ def redact(r):
 
 def facts(root="/"):
     """The lines a report starts with: what runs, and its versions."""
+    # (not nixos-version: that is system.nixos.label, any text the owner likes)
+    release = read_below(root, "/etc/os-release") or ""
+    version = re.search(r'^BUILD_ID="?([^"\n]+)', release, re.M)
     return [
         "nixos-selinux: (the revision of the nixos-selinux input in your flake.lock)",
-        "NixOS: " + (read_below(root, "/run/current-system/nixos-version") or "unknown"),
+        "NixOS: " + (version[1] if version else "unknown"),
         "policy: Fedora's of "
         + (read_below(root, "/run/current-system/selinux/policy-version") or "unknown"),
     ]
 
 
-def report(results, head, include_paths=False):
+def report(results, head, include_paths=False, names=()):
     """A Markdown block for the issue template: the header lines and the
-    denials, in a fence no line of them can close."""
+    denials, in a fence no line of them can close. names: own_names()"""
     if not include_paths:
-        results = [redact(r) for r in results]
+        results = [redact(r, names) for r in results]
     if not any(x.startswith("relabel:") for x in head):
         head = head + ["relabel: nothing pending"]
     body = [shown(x) for x in head] + [""]
@@ -1677,7 +1709,8 @@ def report(results, head, include_paths=False):
         "Paths outside /nix/store are shown; check them before you post."
         if include_paths
         else "Paths outside /nix/store, file names, host and account names are left out"
-        " (selinux-why --report --include-paths keeps the paths)."
+        " (selinux-why --report --include-paths keeps the paths). The names of programs, also of"
+        " your own scripts, are shown: check them before you post."
     )
     return f"### selinux-why --report\n\n{fence}text\n{text}\n{fence}\n\n{note}\n"
 
@@ -1686,12 +1719,19 @@ def report(results, head, include_paths=False):
 
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
+# what it takes to keep data in a file: many domains may write a type but not
+# open it (a file they were handed: /var/spool/at, for every daemon)
+KEEP = {"create", "open", "write"}
+# rules on these, and recvfrom, are for networks that carry labels (IPsec, CIPSO):
+# without one httpd_can_network_connect_db gives the database nothing, httpd a lot
+LABELLED_NETWORK = {"association", "peer"}
 # the most lines of each list --service prints (--json has them all)
 SHOW = 8
 
 
 def unit_name(name):
-    return name if "." in name else name + ".service"
+    # (a dot alone says nothing: phpfpm-cloud.example.org)
+    return name if name.endswith(".service") else name + ".service"
 
 
 def service_domain(unit, root="/"):
@@ -1699,13 +1739,18 @@ def service_domain(unit, root="/"):
     in; when it does not run, the build's prediction; (None, why) when
     neither tells."""
     pids = selinux_lib.units(os.path.join(root, CGROUP.lstrip("/"))).get(unit, [])
-    for pid in pids:
-        dom = selinux_lib.domain_of(os.path.join(root, "proc"), pid)
-        if dom:
-            return dom, f"runs as {dom} (pid {pid})"
+    runs = [(selinux_lib.domain_of(os.path.join(root, "proc"), pid), pid) for pid in pids]
+    runs = [x for x in runs if x[0]]
+    if runs:
+        dom, pid = runs[0]
+        others = sorted({d for d, _ in runs} - {dom})
+        also = f"; others of its processes as {', '.join(others)}" if others else ""
+        return dom, f"runs as {dom} (pid {pid}){also}"
     try:
         with open(os.path.join(root, REPORT.lstrip("/"))) as f:
-            pred = json.load(f).get(unit)
+            known = json.load(f)
+        # (an instance started by hand is only known as its template)
+        pred = known.get(unit) or known.get(re.sub("@.*", "@.service", unit))
     except (OSError, ValueError, AttributeError):
         pred = None
     if isinstance(pred, dict) and isinstance(pred.get("domain"), str):
@@ -1723,7 +1768,7 @@ def port_ranges(policy):
 
 def service_access(domain, policy, files, values):
     """What `domain` may do that people commonly need, as the booleans are
-    now: {ports: [{type, protocols, ports, nix}], files: [{type, like}],
+    now: {ports: [{type, protocols, ports, nix}], files: [{type, like, data}],
     booleans: [{name, set, broad, nix}]}"""
 
     def expand(t):
@@ -1732,15 +1777,20 @@ def service_access(domain, policy, files, values):
 
     port_types = set(policy.port_types())
     bind = collections.defaultdict(set)  # port type -> protocols
-    write = set()
+    meant = set()  # the port types a rule names, not only an attribute of theirs
+    may = collections.defaultdict(set)  # file type -> those of KEEP
     widen = {}
     for target, tclass, perms, rule in policy.rules_from(domain):
+        if tclass in LABELLED_NETWORK or perms == {"recvfrom"}:
+            continue
         if rule.active(values):
             if "name_bind" in perms and tclass in PROTOCOLS:
+                meant.add(target)
                 for t in expand(target) & port_types:
                     bind[t].add(PROTOCOLS[tclass])
-            if tclass == "file" and "write" in perms:
-                write |= expand(target)
+            if tclass == "file" and perms & KEEP:
+                for t in expand(target):
+                    may[t] |= perms & KEEP
             continue
         for b in sorted(rule.booleans):
             if b not in values or not rule.active(dict(values, **{b: not values[b]})):
@@ -1750,15 +1800,33 @@ def service_access(domain, policy, files, values):
             if n is not None and not any(x["source"] == rule.source for x in w["broad"]):
                 w["broad"].append({"source": rule.source, "domains": len(n)})
 
+    write = {t for t, perms in may.items() if perms == KEEP}
+
     def mine(t):
         return 0 if t.startswith(stem(domain) + "_") else 1
 
     ranges = port_ranges(policy)
     ports = []
-    # the type named most like the domain first (ssh_port_t for sshd_t), then
-    # the one with the most ports (http_port_t before http_cache_port_t)
+
+    def rank(t):
+        # named after the domain; or meant for it (named_t: dns_port_t, not one
+        # of the 240 it may bind for its queries)
+        if t in GENERIC_PORTS:
+            return 2
+        return 0 if not mine(t) else 1 if t in meant else 3
+
+    # then the one with the most protocols, named most like the domain
+    # (ssh_port_t for sshd_t), with the most ports (http_port_t before
+    # http_cache_port_t)
     order = sorted(
-        bind, key=lambda t: (t in GENERIC_PORTS, -common(stem(domain), t), -len(ranges[t]), t)
+        bind,
+        key=lambda t: (
+            rank(t),
+            -len(bind[t]),
+            -common(stem(domain), t),
+            -len(ranges[t]),
+            t,
+        ),
     )
     for t in order:
         protos = sorted(bind[t])
@@ -1772,18 +1840,26 @@ def service_access(domain, policy, files, values):
                 "nix": f'security.selinux.ports = [ {{ {entry}type = "{t}"; }} ];',
             }
         )
-    # a directory tree of the file contexts for each type, its shortest path
+
+    # a directory tree of the file contexts for each type: its shortest path,
+    # not one in /etc if there is another (/etc/rt)
+    def example(path):
+        return path.startswith("/etc/"), len(path), path
+
+    def runtime(t):  # of a service, or its configuration and logs: not its data
+        return like[t].startswith(APART) or t.endswith(("_run_t", "_log_t"))
+
     like = {}
     for spec, kind, context in files.contexts():
         m = TREE.fullmatch(spec)
         t = type_of(context)
         if m and kind in (None, "-d") and t in write and t not in GENERIC:
             path = m.group(1).replace("\\.", ".")
-            if t not in like or (len(path), path) < (len(like[t]), like[t]):
+            if t not in like or example(path) < example(like[t]):
                 like[t] = path
     written = [
-        {"type": t, "like": like[t]}
-        for t in sorted(like, key=lambda t: (mine(t), len(like[t]), like[t]))
+        {"type": t, "like": like[t], "data": not mine(t) and not runtime(t)}
+        for t in sorted(like, key=lambda t: (mine(t), runtime(t), example(like[t])))
     ]
     booleans = []
     # the domain's own first: not broad, named after it
@@ -1846,10 +1922,11 @@ def render_service(r):
     lines += more(fs)
     if not fs:
         lines.append("    no directory of the file contexts")
-    if fs:
+    # (nothing for a domain with no data of its own: /var/spool/at is no example)
+    if fs and fs[0]["data"]:
         lines.append(
-            "  => a directory of yours labelled like one of them:"
-            f' security.selinux.pathAliases."<dir>" = {nix_string(fs[0]["like"]) or "..."};'
+            "  => a directory of yours for its data:"
+            f' security.selinux.pathAliases."<dir>" = {nix_string(fs[0]["like"])};'
         )
     bs = r["booleans"]
     lines.append(f"  booleans that give {d} more (each with the line that sets it):")
@@ -2102,7 +2179,8 @@ def main():
     )
     if args.report:
         results = analyse(lines, files, policy, known, unit)
-        sys.stdout.write(report(results, facts() + status(log=log), args.include_paths))
+        head = facts() + status(log=log + ("; one service only" if unit else ""))
+        sys.stdout.write(report(results, head, args.include_paths, own_names()))
         return 0
     if not args.files and not args.json:
         print("\n".join(status(log=log)) + "\n")
