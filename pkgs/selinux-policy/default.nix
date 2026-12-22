@@ -480,6 +480,8 @@ let
         ${subsCandidates}
         EOF
         touch $fc/derived-subs
+        # libselinux takes the last line that matches: what is below another one after it
+        LC_ALL=C sort -o $fc/file_contexts.subs $fc/file_contexts.subs
         cat > $fc/file_contexts.local <<'EOF'
         ${localFileContexts}
         EOF

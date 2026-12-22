@@ -863,6 +863,11 @@
                     { nix.settings.build-dir = "/var/tmp/nix-builds"; }
                     # Fedora's per-package modules, one left out
                     { security.selinux.policy.packageModules.cockpit = null; }
+                    # an alias below a directory that is looked up as one in /etc
+                    {
+                      environment.etc.cups.source = "/var/lib/cups";
+                      security.selinux.pathAliases."/var/lib/cups/www" = "/var/www";
+                    }
                     # m4 has macros of these names
                     {
                       security.selinux.policy.extraFileContexts = ''
@@ -972,6 +977,12 @@
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               grep -P '^/srv/index\(/\.\*\)\?\tsystem_u:object_r:httpd_sys_content_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               grep -P '^/srv/dnl/format\(/\.\*\)\?\t--\tsystem_u:object_r:httpd_sys_content_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              # (libselinux takes the last line that matches)
+              grep -E '^/var/lib/cups(/www)? ' ${policy}/etc/selinux/targeted/contexts/files/file_contexts.subs > subs
+              diff subs - <<'EOF'
+              /var/lib/cups /etc/cups
+              /var/lib/cups/www /var/www
+              EOF
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
