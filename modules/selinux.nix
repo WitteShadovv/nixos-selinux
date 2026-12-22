@@ -3462,11 +3462,13 @@ in
                     full=1
                     ;;
                 esac
+                # (autorelabel: as Fedora's /.autorelabel, which a tmpfs root loses)
                 # The record of the relabel holds its own label (tools/relabel.py).
                 # Another one, or none: a copy, made without the labels.
                 was=
                 [ ! -e $state/.relabelled ] || read -r was < $state/.relabelled || true
-                if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
+                if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] \
+                  || [ -e $state/autorelabel ] || [ -e /sysroot/.autorelabel ]; then
                   full=1
                 elif [ -n "$was" ] && [ "$was" != "$(chroot /sysroot ${pkgs.attr}/bin/getfattr -h --only-values \
                   -n security.selinux ${stateDir}/.relabelled 2>/dev/null | tr -d '\0')" ]; then
@@ -3716,7 +3718,7 @@ in
                         if [ "$_selinux_mode-${modeBit}" = 0-1 ] && {
                           [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
                         }; then
-                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. To have everything labelled first: sudo rm /var/lib/selinux/.relabelled, and reboot" >&2
+                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. To have everything labelled first: sudo touch /var/lib/selinux/autorelabel, and reboot" >&2
                           : > "$_selinux_mode_unapplied"
                           _selinux_failed=1
                         elif echo ${modeBit} > /sys/fs/selinux/enforce; then
@@ -3787,20 +3789,26 @@ in
           # (-t: for a person, not for `ssh host command` or a backup job)
           environment.extraInit = ''
             if [ -t 2 ]; then
-            # (-x: a guest may not look into it, and is told nothing)
-            if [ ! -x /var/lib/selinux ]; then
-              :
-            elif [ ! -e /var/lib/selinux/.relabelled ]; then
-              if [ -e /sys/fs/selinux/enforce ]; then
-                echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel" >&2
-              fi
-            elif [ -e /var/lib/selinux/relabel-gave-up ]; then
-              echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo rm /var/lib/selinux/.relabelled, and reboot" >&2
-            elif [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
-              echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: rm /var/lib/selinux/.relabelled, and reboot" >&2
-            fi
+            # those who can do something about it: root, and who may use sudo
+            case "$(id -u) $(id -Gn 2>/dev/null) " in
+              "0 "* | *" wheel "*)
+                if [ ! -e /sys/fs/selinux/enforce ]; then
+                  :
+                elif [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/autorelabel ]; then
+                  echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel" >&2
+                else
+                  if [ -e /var/lib/selinux/relabel-pending ]; then
+                    echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
+                  fi
+                  if [ -e /var/lib/selinux/relabel-gave-up ]; then
+                    echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo touch /var/lib/selinux/autorelabel and reboot" >&2
+                  fi
+                fi
+                ;;
+            esac
             if [ ! -e /run/booted-system/selinux/apply-labels ]; then
-              : # installed by a switch: the switch said to reboot
+              # installed by a switch
+              [ -e /sys/fs/selinux/enforce ] || echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
             elif [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
             elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then

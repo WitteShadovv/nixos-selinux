@@ -249,8 +249,8 @@ fails: repair, and switch again.
 ### The relabel gave up
 
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
-After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and new
-shells warn. Then:
+After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and new shells
+of root and `wheel` members warn. Then:
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label;
 - `/var/lib/selinux/relabel-report.json` has how long it took and how much memory it
@@ -261,14 +261,18 @@ shells warn. Then:
 - Moving to another disk, or restoring a backup: copy the labels (`rsync -aX`, `tar --selinux`).
   A copy of the whole system without them is noticed at boot and relabelled. For files
   restored into a running system, run `sudo restorecon -R <path>`.
-- To have everything labelled again: `sudo rm /var/lib/selinux/.relabelled`, and reboot.
-  Fedora's `touch /.autorelabel` works too, but not on a root that is wiped at boot.
-  `autorelabel` on the kernel command line does it for that boot.
+- To have everything labelled again: `sudo touch /var/lib/selinux/autorelabel`, and reboot.
+  Fedora's `/.autorelabel` works too, but not on a root that is wiped at boot.
+  `autorelabel` on the kernel command line does it for that boot. A full relabel resets
+  labels set by hand and those podman or docker gave volumes (`:z`, `:Z`).
 
 ### `SELinux is configured but not active`
 
-If this shows at login (and the unit `selinux-inactive` failed), the kernel runs without
-SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SELINUX`, or an `lsm=`
+After the first `nixos-rebuild switch` to SELinux (instead of `boot`), logins say
+`SELinux is configured and starts with the next boot`. That is expected: reboot.
+
+If the warning shows after a reboot (and the unit `selinux-inactive` failed), the kernel
+runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SELINUX`, or an `lsm=`
 on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
 it). Nothing is enforced or labelled until that is fixed.
 
@@ -412,7 +416,7 @@ installed policy do not work. Declare under `security.selinux` what they would r
 | `semodule -i local.pp` | `policy.extraModules = [ ./local.pp ];`, or the rules in `policy.extraRules` |
 | `dnf install mysql-selinux` (a policy module in source form) | `policy.packageModules.foo = ./dir;` (`./dir/foo.te`, and `foo.if`, `foo.fc` if it has them) |
 | `semodule -DB` | `policy.disableDontaudit = true;` |
-| `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
+| `fixfiles onboot` | `touch /var/lib/selinux/autorelabel`, or `/.autorelabel` (or `autorelabel` on the kernel command line) |
 | `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value or its default in the policy |
 
 `extraRules` takes policy text as `audit2allow` prints it. Keep it to what you
@@ -555,8 +559,9 @@ It is merged by hand, after a look at the new rules.
 - When a policy update changes the file contexts, each switch and boot relabels only
   the directories the changed specs can match. A change that can match too much (`/`,
   `/home`, `/var` and the like, or more than 50 directories) is not applied by itself.
-  The switch says so, and root's shells warn (from `/var/lib/selinux/relabel-pending`),
-  until `rm /var/lib/selinux/.relabelled` and a reboot apply it.
+  The switch says so, and new shells of root and `wheel` members warn (from
+  `/var/lib/selinux/relabel-pending`), until `sudo touch /var/lib/selinux/autorelabel`
+  and a reboot apply it.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
 

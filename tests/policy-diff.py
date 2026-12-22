@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as top:
         got,
         [
             "**Too broad to relabel at a switch**",
-            "touch /.autorelabel",
+            "touch /var/lib/selinux/autorelabel",
             "- `/var/lib/[^/]+/cache(/.*)?`",
         ],
     )

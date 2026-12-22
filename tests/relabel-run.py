@@ -125,10 +125,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == -9, (r.returncode, r.stdout, r.stderr)
     assert read(state, ".relabel-attempts").strip() == "1"
     assert not has(state, ".relabelled")
-    # then goes through: done, the copy of the contexts, the report
+    # then goes through: done, the copy of the contexts, the report; the
+    # trigger in the state directory (one that a tmpfs root keeps) is used up
+    open(os.path.join(state, "autorelabel"), "w").close()
     r = run(state, "ok", fds=True)
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert has(state, ".relabelled") and not has(state, ".relabel-attempts")
+    assert not has(state, "autorelabel"), os.listdir(state)
     # it holds its own label, which a copy without labels does not have
     try:
         mine = os.getxattr(os.path.join(state, ".relabelled"), "security.selinux")
@@ -145,12 +148,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # fails three times: gives up, says so, counts as done
     state = os.path.join(tmp, "s2")
+    os.makedirs(state)
+    open(os.path.join(state, "autorelabel"), "w").close()
     for i in range(1, 4):
         r = run(state, "fail")
         if i < 3:
             assert r.returncode == 1 and not has(state, ".relabelled"), (i, r.stderr)
     assert r.returncode == 0, r.stderr
     assert has(state, ".relabelled") and has(state, "relabel-gave-up"), os.listdir(state)
+    # given up: the trigger is used up too, or every boot would ask again
+    assert not has(state, "autorelabel"), os.listdir(state)
     assert "not trying again" in r.stderr, r.stderr
     print("ok   after three failed passes it gives up, and says so")
 

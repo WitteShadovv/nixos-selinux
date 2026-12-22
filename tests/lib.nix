@@ -313,9 +313,10 @@ rec {
       assert failed.strip() == "", failed
       out = machine.succeed("journalctl -b -o cat -u first-switch")
       assert "SELinux: installed, but not active before you reboot" in out, out
-      # no warning at logins before that boot
+      # a login says so as expected, not as a warning
       out = machine.succeed("script -qec 'env -u __NIXOS_SET_ENVIRONMENT_DONE bash -lc true' /dev/null")
-      assert "SELinux" not in out, out
+      assert "SELinux is configured and starts with the next boot: reboot to activate it" in out, out
+      assert "WARNING" not in out, out
     '';
   };
 

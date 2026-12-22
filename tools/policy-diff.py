@@ -10,8 +10,8 @@ OLD and NEW are built policy packages (packages.<system>.policy: etc/selinux/
 - the file-context specs added, removed and changed, and so what the next
   switch or boot relabels: the directories tools/relabel.py --since walks
   (its changed_roots(), the same function, so that this says what machines
-  will do), and the changes it leaves to a full pass (touch /.autorelabel)
-  because they can match too much;
+  will do), and the changes it leaves to a full pass (touch
+  /var/lib/selinux/autorelabel) because they can match too much;
 - the booleans added and removed, and those whose default changed;
 - the domains that become permissive, or no longer are, and the types added
   and removed (with setools; left out without it).
@@ -151,8 +151,9 @@ def report(old_pkg, new_pkg, limit=50):
     if broad:
         out.append(
             "**Too broad to relabel at a switch**: these changes can match below a whole"
-            " tree, so machines apply them only with a full pass (`touch /.autorelabel` and"
-            " a reboot; root's shells say so until then):"
+            " tree, so machines apply them only with a full pass (`touch"
+            " /var/lib/selinux/autorelabel` and a reboot; the shells of root and wheel"
+            " say so until then):"
         )
         out.append("")
         out += bullets([code(b) for b in dict.fromkeys(broad)], limit)
