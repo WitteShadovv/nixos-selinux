@@ -2037,6 +2037,26 @@ bad = subprocess.run(
 assert bad.returncode == 2 and "--include-paths is for --report" in bad.stderr, bad.stderr
 print("ok   --help of selinux-why and selinux-audit: their names, examples, exit status")
 
+# no policy to read (none loaded before the first boot with SELinux, or a wrong
+# --policy): a sentence, not a traceback
+with tempfile.TemporaryDirectory() as tmp:
+    for error in (
+        "FileNotFoundError(2, 'No such file', '/p')",
+        "SyntaxError('Invalid policy: /p')",
+    ):
+        with open(os.path.join(tmp, "setools.py"), "w") as f:
+            f.write(f"def SELinuxPolicy(path=None):\n    raise {error}\n")
+        for given in (["--policy", "/p"], []):
+            r = subprocess.run(
+                [sys.executable, "-I", sys.argv[1], "--setools", tmp, *given, os.devnull],
+                capture_output=True,
+                text=True,
+            )
+            assert r.returncode == 1 and "Traceback" not in r.stderr, r.stderr
+            assert "selinux-why: cannot read the policy" in r.stderr and "/p" in r.stderr, r.stderr
+            assert ("SELinux is not running" in r.stderr) == (not given), r.stderr
+print("ok   no policy to read: a sentence")
+
 LIBSELINUX = os.environ.get("LIBSELINUX")
 if LIBSELINUX:
     with tempfile.TemporaryDirectory() as tmp:

@@ -526,7 +526,11 @@ class SetoolsPolicy(PolicyQuery):
 
         self.st = setools
         # no path: the policy the kernel has loaded
-        self.p = setools.SELinuxPolicy(path) if path else setools.SELinuxPolicy()
+        try:
+            self.p = setools.SELinuxPolicy(path) if path else setools.SELinuxPolicy()
+        except (OSError, SyntaxError) as e:  # (its InvalidPolicy is a SyntaxError)
+            why = "" if path else " (SELinux is not running: is a reboot due? See sestatus)"
+            sys.exit(f"selinux-why: cannot read the policy: {e}{why}")
         self.selinuxfs = None if path else selinuxfs
         self._rules = {}
         self._index = {}  # class -> [(source, target, perms, Rule)]
