@@ -3213,7 +3213,6 @@ def impermanence_checks():
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         print(log)
         assert "relabelling all file systems" in log, log
-        assert "is on a tmpfs" not in log, log
         # each persisted directory at the path where it is used, and not again
         # as part of /persist
         for d in ("/var/lib/selinux", "/var/lib/later", "/run/later"):
@@ -4155,11 +4154,10 @@ def image_checks():
         machine.fail("test -e /run/current-system/sw/bin/selinux-relabel-store")
         machine.fail("systemctl cat nix-optimise.service 2>/dev/null | grep -q relabel-store")
         # the empty root of the image was labelled by the one-off relabel; a
-        # tmpfs root (verity) is relabelled on every boot, with nothing to
-        # persist and nothing to warn of
+        # tmpfs root (verity) is relabelled on every boot
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         print(log)
-        assert "relabelling all file systems" in log and "is on a tmpfs" not in log, log
+        assert "relabelling all file systems" in log, log
 
     with subtest("the store carries the labels of the manifest, from the image's build"):
         coreutils = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()

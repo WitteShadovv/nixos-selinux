@@ -1082,7 +1082,6 @@
                 lsm = trips "an lsm= without selinux in boot.kernelParams";
                 initrd = trips "needs an initrd (boot.initrd.enable)";
                 permissive = warns "enforcing=0 in boot.kernelParams";
-                sudo = warns "security.sudo.package is built without SELinux";
                 openssh = warns "services.openssh.package is built without SELinux";
                 audit = warns "audit=0 in boot.kernelParams";
                 store = warns "does not keep SELinux labels";
@@ -1114,12 +1113,18 @@
                 fsType = "9p";
               };
             };
-            assert fallOpen.determinate {
-              systemd.services.nix-daemon.serviceConfig.ExecStart = [
-                ""
-                "@${pkgs.hello}/bin/determinate-nixd determinate-nixd"
-              ];
-            };
+            # (and is quiet once told)
+            assert
+              let
+                determinate = {
+                  systemd.services.nix-daemon.serviceConfig.ExecStart = [
+                    ""
+                    "@${pkgs.hello}/bin/determinate-nixd determinate-nixd"
+                  ];
+                };
+              in
+              fallOpen.determinate determinate
+              && !(warns "security.selinux" (determinate // { security.selinux.nixDaemonDomain = false; }));
             # host keys where sshd may not read them, unless their place has a label
             assert
               let
@@ -1140,11 +1145,40 @@
                   security.selinux.pathAliases."/persist/etc/ssh" = "/etc/ssh";
                 }
               ))
-              && !(warns "may not read its host key" sshd);
+              && !(warns "may not read its host key" sshd)
+              # (not a directory that holds more than keys)
+              && !(warns "pathAliases.\"/persist\" " (
+                lib.recursiveUpdate sshd {
+                  services.openssh.hostKeys = [
+                    {
+                      path = "/persist/ssh_host_ed25519_key";
+                      type = "ed25519";
+                    }
+                  ];
+                }
+              ));
+            # an administrator whose SELinux user has no sudo, by __default__ too;
+            # not one who is no administrator (dave: staff_u)
+            assert
+              let
+                named =
+                  logins:
+                  lib.filter (lib.hasInfix "may not become root")
+                    (confined { security.selinux.logins = lib.mkForce logins; }).warnings;
+              in
+              map (lib.hasInfix "logins.bob = \"staff_u\";") (named {
+                __default__ = "user_u";
+              }) == [ true ]
+              &&
+                named {
+                  __default__ = "user_u";
+                  bob = "staff_u";
+                } == [ ];
             # homes on a network file system need a boolean
             assert
               let
                 home = {
+                  services.openssh.enable = true;
                   users.users.alice.isNormalUser = true;
                   fileSystems."/home" = {
                     device = "server:/home";
@@ -1154,7 +1188,27 @@
                 homes = warns "security.selinux.booleans.use_nfs_home_dirs = true";
               in
               homes home
-              && !(homes (lib.recursiveUpdate home { security.selinux.booleans.use_nfs_home_dirs = true; }));
+              && !(homes (lib.recursiveUpdate home { security.selinux.booleans.use_nfs_home_dirs = true; }))
+              # (nobody reads them who may not)
+              && !(homes (lib.recursiveUpdate home { services.openssh.enable = false; }));
+            # and homes outside /home an alias
+            assert
+              let
+                home = {
+                  services.openssh.enable = true;
+                  users.users.alice = {
+                    isNormalUser = true;
+                    home = "/data/alice";
+                  };
+                };
+                alias = "security.selinux.pathAliases.\"/data/alice\" = \"/home/alice\";";
+                quiet = extra: !(warns "is not below /home" (lib.recursiveUpdate home extra));
+              in
+              warns alias home
+              && quiet { services.openssh.enable = false; }
+              && quiet { users.users.alice.home = "/home/alice"; }
+              && quiet { users.users.alice.openssh.authorizedKeys.keys = [ "ssh-ed25519 x" ]; }
+              && quiet { security.selinux.pathAliases."/data" = "/home"; };
             # a display manager without a domain is named while anyone is confined
             assert
               let
@@ -1190,7 +1244,8 @@
               boot.kernelParams = [ "enforcing=1" ];
               security.selinux.mode = "permissive";
             };
-            assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            # (harmless while no login is staff_u, for whom it is an error)
+            assert !(warns "sudo" { security.sudo.package = pkgs.sudo.override { withInsults = true; }; });
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert trips "security.apparmor cannot both be enabled" { security.apparmor.enable = true; };
@@ -1226,6 +1281,38 @@
                 fsType = "ext4";
               };
             };
+            # a root on a tmpfs, unless the record is kept
+            assert
+              let
+                wiped = {
+                  fileSystems."/" = lib.mkForce {
+                    device = "none";
+                    fsType = "tmpfs";
+                  };
+                  fileSystems."/persist" = {
+                    device = "/dev/vda";
+                    fsType = "ext4";
+                    neededForBoot = true;
+                  };
+                };
+                bound = {
+                  what = "/persist/var/lib/selinux";
+                  where = "/var/lib/selinux";
+                  options = "bind";
+                };
+                lost = warns "/var/lib/selinux is on a tmpfs";
+              in
+              lost wiped
+              && !(lost (wiped // { systemd.mounts = [ bound ]; }))
+              && !(lost (
+                lib.recursiveUpdate wiped {
+                  fileSystems.${bound.where} = {
+                    device = bound.what;
+                    fsType = "none";
+                    options = [ "bind" ];
+                  };
+                }
+              ));
             assert warns "is a squashfs image" {
               fileSystems."/nix/store" = {
                 device = "/dev/vdb";

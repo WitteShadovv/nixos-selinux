@@ -253,7 +253,8 @@ number. For a domain of its own see the README's
 **What can cost you the login** once it enforces:
 
 - sshd's host keys outside `/etc/ssh`, and homes outside `/home`: see
-  [above](#ssh-keys-in-another-place). The build warns of a host key sshd may not read.
+  [above](#ssh-keys-in-another-place). The build warns of a host key sshd may not read, and
+  of homes there.
 - Homes on NFS, SMB or sshfs: sshd reads the keys there only with
   `security.selinux.booleans.use_nfs_home_dirs = true;` (`use_samba_home_dirs`,
   `use_fusefs_home_dirs`). The build warns of these too.

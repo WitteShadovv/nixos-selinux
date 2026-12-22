@@ -54,6 +54,11 @@ let
 
   # A domain of its own for the Nix daemon (see the policy text below).
   nixDomain = config.nix.enable && cfg.nixDaemonDomain;
+  determinate = lib.hasInfix "determinate-nixd" (
+    toString (config.systemd.services.nix-daemon.serviceConfig.ExecStart or "")
+  );
+  # Daemons that cannot run in that domain: the module asks to turn it off.
+  otherDaemon = determinate || (config.nix.daemonUser or "root") != "root";
   # Builds in a confined domain of their own (nix_build_t).
   nixBuildDomain = nixDomain && cfg.nixBuildDomain;
   # Where the daemon makes the builds' directories (Nix's build-dir setting).
@@ -133,6 +138,9 @@ let
     sshfs = "use_fusefs_home_dirs";
     "fuse.sshfs" = "use_fusefs_home_dirs";
   };
+
+  # whether sshd looks into homes for keys
+  sshKeysInHomes = config.services.openssh.enable && config.services.openssh.authorizedKeysInHomedir;
 
   # Shell text that runs `command` (shell text in single quotes, whose
   # arguments follow it as "$0" "$@") with the store writable, in a private
@@ -227,6 +235,14 @@ let
     lib.optional (config.services.displayManager.ly.enable or false) "ly"
     ++ lib.optional (config.services.displayManager.lemurs.enable or false) "lemurs"
     ++ lib.optional (config.services.xrdp.enable or false) "xrdp-sesman";
+  # Those whose role has no way to the administrator's (Fedora's guests and users).
+  noSudo =
+    name:
+    lib.elem (seuserOf name) [
+      "guest_u"
+      "user_u"
+      "xguest_u"
+    ];
   # Those whose sudo takes them to the administrator role.
   staffLogins = lib.filter (n: seuserOf n == "staff_u") confinedLogins;
   # The words of a nix.conf setting as the daemon reads them: nix.settings,
@@ -1821,12 +1837,8 @@ let
     }
     {
       fatal = false;
-      ok =
-        !nixDomain
-        || !lib.hasInfix "determinate-nixd" (
-          toString (config.systemd.services.nix-daemon.serviceConfig.ExecStart or "")
-        );
-      message = "security.selinux: nix-daemon.service starts determinate-nixd, which may not enter the Nix daemon's domain: enforcing, there would be no Nix daemon. Set security.selinux.nixDaemonDomain = false.";
+      ok = !nixDomain || !determinate;
+      message = "security.selinux: nix-daemon.service starts determinate-nixd, which may not enter the Nix daemon's domain: enforcing, there would be no Nix daemon. Set security.selinux.nixDaemonDomain = false (the policy then cannot stop a build from giving its output any label it likes).";
     }
     {
       fatal = false;
@@ -1834,11 +1846,6 @@ let
       message = "security.selinux.mode is \"${cfg.mode}\", but ${otherMode} in boot.kernelParams boots every generation ${
         if cfg.mode == "enforcing" then "permissive" else "enforcing"
       }. Remove it, and set the mode with security.selinux.mode alone.";
-    }
-    {
-      fatal = false;
-      ok = !config.security.sudo.enable || withLibselinux config.security.sudo.package;
-      message = builtWithout "security.sudo.package" "sudo cannot change roles (sudo -r, role= in sudoers), so a confined administrator's sudo stays in their own domain. Build it with libselinux and --with-selinux";
     }
     {
       fatal = false;
@@ -3370,9 +3377,15 @@ in
               map
                 (
                   key:
-                  "security.selinux: sshd may not read its host key ${key} in enforcing mode, and does not start with none."
-                  + " Label the directory as /etc/ssh:"
-                  + " security.selinux.pathAliases.\"${dirOf key}\" = \"/etc/ssh\";"
+                  let
+                    # (never /persist or /var/lib as /etc/ssh: all that is in it
+                    # would lose its labels)
+                    own = baseNameOf (dirOf key) == "ssh";
+                    dir = if own then dirOf key else "${dirOf key}/ssh";
+                  in
+                  "security.selinux: sshd may not read its host key ${key} in enforcing mode, and does not start with none. "
+                  + lib.optionalString (!own) "Move it to a directory of its own, such as ${dir}. "
+                  + "Label the directory as /etc/ssh: security.selinux.pathAliases.\"${dir}\" = \"/etc/ssh\";"
                 )
                 (
                   lib.optionals config.services.openssh.enable (
@@ -3418,6 +3431,10 @@ in
               name:
               "security.selinux: Fedora's policy has no domain for ${name}, so the sessions it starts are not those of a confined login: ${lib.concatStringsSep ", " confinedLogins} would be unconfined in them, or could not log in. Use greetd, GDM, SDDM or LightDM for them, or keep them from logging in through ${name}."
             ) (lib.optionals (confinedLogins != [ ]) openersWithoutDomain)
+            ++ map (
+              name:
+              "security.selinux.logins makes ${name} (in wheel) ${seuserOf name}, who may not become root with sudo in enforcing mode: security.selinux.logins.${name} = \"staff_u\";, or take ${name} out of wheel."
+            ) (lib.filter (n: lib.elem n config.users.groups.wheel.members && noSudo n) confinedLogins)
             ++
               map
                 (
@@ -3427,13 +3444,41 @@ in
                 (
                   lib.filter (
                     fs:
-                    networkHomes ? ${fs.fsType}
+                    (sshKeysInHomes || confinedLogins != [ ])
+                    && networkHomes ? ${fs.fsType}
                     && !(cfg.booleans.${networkHomes.${fs.fsType}} or false)
                     && lib.any (u: u.isNormalUser && covers fs.mountPoint u.home) (lib.attrValues config.users.users)
                   ) (lib.attrValues config.fileSystems)
                 )
+            # Fedora labels the homes of all users in /etc/passwd wherever they are
+            # (genhomedircon); here those below /home, and of the users in `logins`.
             ++
-              lib.optional (config.nix.enable && !nixDomain)
+              map
+                (
+                  u:
+                  "security.selinux: ${u.home}, the home of ${u.name}, is not below /home: sshd may not read its authorized_keys in enforcing mode. Label it as one: security.selinux.pathAliases.\"${u.home}\" = \"/home/${u.name}\";"
+                )
+                (
+                  lib.filter (
+                    u:
+                    sshKeysInHomes
+                    && u.isNormalUser
+                    # (keys in the configuration are read from /etc/ssh)
+                    && u.openssh.authorizedKeys.keys == [ ]
+                    && u.openssh.authorizedKeys.keyFiles == [ ]
+                    && !(cfg.logins ? ${u.name})
+                    # (/var/lib/<name>/.ssh has its label)
+                    && !lib.any (dir: covers dir u.home) (
+                      [
+                        "/home"
+                        "/var/lib"
+                      ]
+                      ++ lib.attrNames (bindAliases // aliases)
+                    )
+                  ) (lib.attrValues config.users.users)
+                )
+            ++
+              lib.optional (config.nix.enable && !nixDomain && !otherDaemon)
                 "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."
             ++ map (
               hook:
@@ -3463,6 +3508,16 @@ in
                     && !utils.fsNeededForBoot fs
                   ) (lib.attrValues config.fileSystems)
                 )
+            # (where no file system keeps labels, an image with a tmpfs root,
+            # everything is new on every boot anyway)
+            ++
+              lib.optional
+                (
+                  keptLabels
+                  &&
+                    (deepestCovering "mountPoint" (lib.attrValues config.fileSystems) stateDir).fsType or "" == "tmpfs"
+                )
+                "security.selinux: ${stateDir} is on a tmpfs, so every boot labels every file again, for minutes. Persist /var/lib/selinux (impermanence: environment.persistence.<path>.directories)."
             ++
               lib.optional (storeFileSystem != null && storeFileSystem.fsType == "squashfs")
                 "security.selinux: the Nix store is a squashfs image, which cannot carry labels from its build (mksquashfs has no file contexts) and is not labelled when the system runs: its programs enter no domains, and enforcing mode denies them. Build the store image as erofs (security.selinux.store.imageFileContexts)."
@@ -3863,15 +3918,6 @@ in
                 # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
                 state=/sysroot${stateDir}
                 mkdir -p "$state" || true # (a full disk: relabel all the same)
-                # Where no file system keeps labels across a reboot (an image with a
-                # tmpfs root), everything is new on every boot: nothing to warn of.
-                ${lib.optionalString keptLabels ''
-                  if [ "$(stat -f -c %T "$state")" = tmpfs ]; then
-                    # A tmpfs root, and the directory is not persisted: the record that
-                    # the one-off relabel is done is lost with every reboot.
-                    echo "SELinux: ${stateDir} is on a tmpfs and lost at shutdown, so every boot relabels everything: persist /var/lib/selinux (impermanence: environment.persistence.<path>.directories)" >&2
-                  fi
-                ''}
 
                 # A boot without SELinux since the last one with it leaves files
                 # without labels. A generation with this module marks that itself
