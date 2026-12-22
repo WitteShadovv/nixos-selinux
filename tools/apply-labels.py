@@ -180,8 +180,9 @@ def write_state(path, text):
         setcon(path, ctx)
 
 
-def read_manifest(path):
-    """ctx \\t path per line -> dict path -> ctx"""
+def read_manifest(path, store):
+    """ctx \\t path per line -> dict path -> ctx. Only of the store: whatever a
+    file name in a package does to the list, no other file is labelled by it."""
     m = {}
     with open(path, encoding="utf-8", errors="surrogateescape") as f:
         for line in f:
@@ -189,7 +190,8 @@ def read_manifest(path):
             if not line or line.startswith("#"):
                 continue
             ctx, p = line.split("\t", 1)
-            m[p] = ctx
+            if p.startswith(store + "/") and os.path.normpath(p) == p:
+                m[p] = ctx
     return m
 
 
@@ -361,7 +363,7 @@ def main():
 
     t0 = time.time()
     default = args.default_context
-    manifest = read_manifest(args.manifest)
+    manifest = read_manifest(args.manifest, args.store)
     for a in args.alias:
         path, like = a.split("=", 1)
         if like in manifest:

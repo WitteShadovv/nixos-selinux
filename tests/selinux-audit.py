@@ -199,6 +199,16 @@ with tempfile.TemporaryDirectory() as root:
         " nixos-selinux 0123456789ab, 1 services running, files labelled"
     ), out
     assert "    " + hint in lines and "other" not in out, out
+    # configured to enforce, and does not; a boolean set at run time
+    assert run(root)[0] == 1
+    put("run/current-system/selinux/policy/booleans", "a_bool=0\nb_bool=1\n")
+    put("sys/fs/selinux/booleans/a_bool", "1 1")
+    put("sys/fs/selinux/booleans/b_bool", "1 1")
+    _, out = run(root)
+    assert "BOOLEAN a_bool: on, configured off" in out and "b_bool" not in out, out
+    put("sys/fs/selinux/enforce", "1")
+    assert run(root)[0] == 0
+    put("sys/fs/selinux/enforce", "0")
     put("var/lib/selinux/relabel-gave-up")
     assert "relabel gave up (journalctl -u selinux-relabel)" in run(root)[1]
     os.unlink(os.path.join(root, "var/lib/selinux/relabel-gave-up"))

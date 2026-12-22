@@ -301,13 +301,30 @@
           collisions =
             let
               fake = pkgs.writeShellScriptBin "passwd" "echo not the real passwd";
+              # a directory with a line break in its name, which would be a
+              # manifest line of its own, for a file outside the store
+              evil = pkgs.runCommand "line-break" { } ''
+                d=$out/lib/systemd/system/$'x\nsystem_u:object_r:shadow_t:s0\t/etc'
+                mkdir -p "$d"
+                echo x > "$d/group"
+              '';
               labels =
                 ((minimal system).extendModules {
-                  modules = [ { environment.systemPackages = [ fake ]; } ];
+                  modules = [
+                    {
+                      environment.systemPackages = [ fake ];
+                      environment.etc.line-break.source = evil;
+                    }
+                  ];
                 }).config.security.selinux.labels;
             in
             pkgs.runCommand "selinux-collisions" { } ''
               cat ${labels}/collisions.tsv
+              grep -qxF ${evil} ${labels}/trusted-paths
+              if grep -vP '^[^\t]+\t/nix/store/' ${labels}/manifest.tsv; then
+                echo "the manifest labels something outside the store"
+                exit 1
+              fi
               grep -P '^passwd_exec_t\tpasswd\tCOLLISION\t${fake}/bin/passwd$' ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tshadow\tCOLLISION\t/nix/store/[^\t]*/bin/passwd$' ${labels}/collisions.tsv
               touch $out

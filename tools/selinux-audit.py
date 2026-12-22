@@ -29,6 +29,10 @@ with the mode, the version and whether files are labelled, then:
       was started before the policy was loaded and never left it, and nothing
       confines it. The kernel's own threads run no program and are left out.
       Exit status 1 (Debian's check-selinux-installation looks for these too).
+  BOOLEAN <name>: on, configured off
+      changed at run time (setsebool), until the next boot.
+
+Exit status 1 also when the system is configured to enforce and does not.
 
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
@@ -71,6 +75,17 @@ def hints(path):
     except OSError:
         pass
     return found
+
+
+def as_declared(root):
+    """Whether the mode is the one the running system declares"""
+    try:
+        with open(os.path.join(root, "sys/fs/selinux/enforce")) as f:
+            enforcing = f.read().strip() == "1"
+        with open(os.path.join(root, "run/current-system/selinux/mode")) as f:
+            return enforcing or f.read().strip() != "enforcing"
+    except OSError:
+        return True
 
 
 def status(root):
@@ -220,6 +235,21 @@ def kernel_programs(proc):
     return found
 
 
+def booleans(root):
+    """Findings for the booleans that are not as the system declares them"""
+    found = []
+    try:
+        with open(os.path.join(root, "run/current-system/selinux/policy/booleans")) as f:
+            declared = dict(x.strip().split("=", 1) for x in f if "=" in x)
+        for name, want in sorted(declared.items()):
+            with open(os.path.join(root, "sys/fs/selinux/booleans", name)) as f:
+                if f.read()[:1] != want:
+                    found.append({"kind": "BOOLEAN", "name": name, "configured": want})
+    except OSError:
+        pass  # no SELinux, or a policy without this module's list
+    return found
+
+
 def line(f):
     if f["kind"] == "MISMATCH":
         return (
@@ -229,6 +259,9 @@ def line(f):
         return f"INITRC {f['unit']}: {f['exe']} in initrc_t"
     if f["kind"] == "KERNEL":
         return f"KERNEL {f['pid']}: {f['exe']} in kernel_t"
+    if f["kind"] == "BOOLEAN":
+        now, then = ("on", "off") if f["configured"] == "0" else ("off", "on")
+        return f"BOOLEAN {f['name']}: {now}, configured {then}"
     return f"UNCONFINED {f['unit']} (as without SELinux)"
 
 
@@ -242,7 +275,7 @@ def main():
     args = ap.parse_args()
 
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
-    findings = audit(args.root, report)
+    findings = audit(args.root, report) + booleans(args.root)
     if args.json:
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")
@@ -250,11 +283,13 @@ def main():
         print(status(args.root))
         why = hints(os.path.join(os.path.dirname(report), "report.txt"))
         for f in findings:
-            print(line(f))
+            print("".join(c if c.isprintable() else ascii(c)[1:-1] for c in line(f)))
             if f["kind"] == "UNCONFINED":
                 for hint in why.get(f["unit"], []):
                     print(f"    {hint}")
-    return 1 if any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
+    # (and when the system does not run in the mode it declares: for monitoring)
+    wrong = ("MISMATCH", "KERNEL")
+    return 1 if any(f["kind"] in wrong for f in findings) or not as_declared(args.root) else 0
 
 
 if __name__ == "__main__":

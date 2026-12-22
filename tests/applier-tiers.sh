@@ -330,6 +330,15 @@ want "$S"/g1-hook xdm_exec_t # neither raised nor repaired to the default
 want "$S"/g1-pg/bin/postgres postgresql_exec_t
 want "$S"/g2-pg/bin/postgres postgresql_exec_t
 
+echo "== a manifest line for a path outside the store is not obeyed"
+echo x > "$work"/beyond
+printf '%s\t%s\n' "$PG" "$work"/beyond "$PG" "$S"/../beyond > manifest
+two --deep --add-only > /dev/null
+if [ -n "$(lab "$work"/beyond)" ] && [ "$(lab "$work"/beyond)" = postgresql_exec_t ]; then
+  echo "FAIL: a file outside the store was labelled"
+  exit 1
+fi
+
 echo "== g2's activation (or boot) resets what g1 alone wanted"
 printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres > manifest
 echo "$S"/g2-pg > trusted
@@ -502,7 +511,7 @@ setfattr -h -n security.selinux -v "$U" "$S"/bbb-user/bin/planted
 E=system_u:object_r:etc_t:s0
 {
   cat state
-  printf '%s\t%s\n' "$E" "$PWD"/outside/f "$E" "$S"/../outside/f \
+  printf '%s\t%s\n' "$E" "$PWD"/outside/f "$E" "$S"/../beyond/f \
     "$E" "$S"/aaa-sys/lead-out/f "$E" "$S"/.. "$U" "$S"/bbb-user/bin/planted
 } > state.new
 mv state.new state

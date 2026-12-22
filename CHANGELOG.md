@@ -19,6 +19,8 @@ the git history.
   alone keeps confined logins from the Nix daemon, so not in permissive mode.
 - The build and a switch name confined services that may not write to their own
   directories (`STATE`), with the `pathAliases` entry that fixes it.
+- `selinux-audit` exits with status 1 when the system is configured to enforce and does
+  not, and names booleans changed since the boot.
 - A switch says which services lose their confinement, and which are confined from now
   on (an update of the policy can do that): the first suspect if such a service fails.
 - The audit log is rotated (5 files of 8 MB, as on Fedora). It used to grow without end.

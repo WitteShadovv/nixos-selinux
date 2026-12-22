@@ -40,6 +40,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -303,12 +304,12 @@ def label_facts(d, path, files, policy, values):
         new = files.restorecon(path)
         if new and type_of(new) != type_of(cur):
             out["relabel_to"] = new
-            out["fix"] = f"restorecon -v {path}"
+            out["fix"] = f"restorecon -v {shlex.quote(path)}"
         elif want and type_of(want) != type_of(cur):
             # restorecon keeps a customizable type; -F resets it all the same
             out["relabel_to"] = want
             out["customizable"] = True
-            out["fix"] = f"restorecon -F -v {path}"
+            out["fix"] = f"restorecon -F -v {shlex.quote(path)}"
     else:
         want = files.manifest(path)
         out["manifest"] = want
@@ -761,7 +762,18 @@ def onoff(v):
     return "on" if v else "off"
 
 
+def printable(x):
+    """x with the characters that are not to reach a terminal escaped, in every
+    string: names of files and programs are whatever somebody chose"""
+    if isinstance(x, str):
+        return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in x)
+    if isinstance(x, dict):
+        return {k: printable(v) for k, v in x.items()}
+    return [printable(v) for v in x] if isinstance(x, (list, tuple)) else x
+
+
 def render(r):
+    r = printable(r)
     perms = " ".join(r["perms"])
     about = [f"by {', '.join(r['comms'])}"] if r["comms"] else []
     if r["last"]:

@@ -631,6 +631,18 @@ assert "disableDontaudit = true" in out.getvalue(), out.getvalue()
 assert "semodule" not in out.getvalue() and "-P" not in out.getvalue()
 print("ok   no denials: points to disableDontaudit, not semodule -DB")
 
+# comm and file names are the choice of whoever caused the denial: none may
+# write a line of its own, move the cursor, or stop the report
+r = {
+    "count": 1, "source": "httpd_t", "target": "var_t", "class": "file", "perms": ["read"],
+    "comms": ["a\x1b[2J\n  => run: x", "b\udcff"], "last": None, "port": None,
+    "permissive": False, "path": "/srv/a\nb", "path_note": None, "verdict": [],
+}  # fmt: skip
+text = why.render(r)
+text.encode()
+assert "\x1b" not in text and text.count("\n") == 1 and "\\x1b[2J" in text, text
+print("ok   names from an audit record are printed harmlessly")
+
 # a laptop is shut down every evening: "none" is about this boot, and says so
 out = io.StringIO()
 why.run([""], FakeFiles(), FakePolicy([]), out=out, one_boot=True)

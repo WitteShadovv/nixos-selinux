@@ -563,7 +563,11 @@ def main():
     if args.manifest_tsv:
         with open(args.manifest_tsv, "w", encoding="utf-8", errors="surrogateescape") as f:
             for path, _mode, ctx in sorted(special):
-                f.write(f"{ctx}\t{path}\n")
+                # a line break in a name would begin a line of the package's own
+                if any(ord(c) < 32 or ord(c) == 127 for c in path):
+                    print(f"left with the default label: {path!r}", file=sys.stderr)
+                else:
+                    f.write(f"{ctx}\t{path}\n")
 
 
 if __name__ == "__main__":
