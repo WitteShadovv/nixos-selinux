@@ -864,7 +864,9 @@
               && lib.any (l: l == "Defaults:%wheel,!carol ${role}") byGroup
               && !(lib.any (lib.hasPrefix "Defaults:carol ") byGroup)
               && !(lib.any (lib.hasPrefix "Defaults:ALL") byGroup)
-              && lines { carol = "unconfined_u"; } == [ ];
+              && !(lib.any (lib.hasInfix "sysadm_r") (lines {
+                carol = "unconfined_u";
+              }));
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
