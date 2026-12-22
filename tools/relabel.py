@@ -1619,18 +1619,41 @@ def recorded_binds(applied):
     return {tuple(x.split("=", 1)) for x in text.split("\n") if "=" in x}
 
 
+FS_IOC_GETFSUUID = 0x80111500  # linux/fs.h, since 6.9: its length, then 16 bytes
+
+
+def fs_uuid(path):
+    """The UUID of the file system of path, or None"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    buf = bytearray(17)
+    try:
+        fcntl.ioctl(fd, FS_IOC_GETFSUUID, buf)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return buf[1 : 1 + buf[0]].hex() or None
+
+
 def tree_key(m):
     """Which file system a mount shows, and where: statvfs' fsid (made from
-    the file system's UUID on most; on btrfs, of each subvolume; on XFS and
-    f2fs the device number) and the path, whose labels the file contexts give.
+    the file system's UUID on most; on btrfs, of each subvolume) and the path,
+    whose labels the file contexts give. On XFS and f2fs the fsid is the device
+    number, another one at the next boot where there are several disks (each
+    would be walked again, for minutes): the UUID, where the kernel tells it.
     And whether its top has no label: one made anew on the same device, or
     rolled back to before SELinux, is not the one that was walked. (Below
     /mnt/x the file contexts give none, and a walk leaves it so.)"""
+    path = m.source or m.path
+    fsid = fs_uuid(path) if m.fstype in ("xfs", "f2fs") else None
     try:
-        fsid = os.statvfs(m.source or m.path).f_fsid
+        fsid = fsid or os.statvfs(path).f_fsid
     except OSError:
-        fsid = None
-    return f"{fsid} {m.path}" + (" (no label)" if unlabelled(m.source or m.path) else "")
+        pass
+    return f"{fsid} {m.path}" + (" (no label)" if unlabelled(path) else "")
 
 
 def trees(mounts, binds):

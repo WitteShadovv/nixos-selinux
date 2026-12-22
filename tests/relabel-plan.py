@@ -964,4 +964,34 @@ got = relabel.said(["sh", "-c", "head -c 300000 /dev/zero; echo x >&2; exit 3"])
 os.devnull = kept
 assert got == (3, "x\n"), got
 print("ok   setfiles runs where there is no /dev/null")
+# which file system: on XFS and f2fs statvfs has the device number, which changes
+# with the order the disks are found in, so their UUID is asked for (Linux 6.9)
+boot = types.SimpleNamespace(device=1, uuid=b"\x10" + bytes(range(16)))
+
+
+def ioctl(fd, request, buf):
+    assert request == relabel.FS_IOC_GETFSUUID and len(buf) == 17
+    if boot.uuid is None:
+        raise OSError(errno.ENOTTY, "injected")
+    buf[:] = boot.uuid
+
+
+real_statvfs, real_fcntl = os.statvfs, relabel.fcntl
+try:
+    relabel.os.statvfs = lambda p: types.SimpleNamespace(f_fsid=boot.device)
+    relabel.fcntl = types.SimpleNamespace(ioctl=ioctl)
+    with tempfile.TemporaryDirectory() as top:
+        keys = {}
+        for boot.device in (0x811, 0x821):
+            for fs in ("xfs", "f2fs", "ext4"):
+                keys.setdefault(fs, set()).add(relabel.tree_key(relabel.Mount("8:1", "/", top, fs)))
+        assert {fs: len(k) for fs, k in keys.items()} == {"xfs": 1, "f2fs": 1, "ext4": 2}, keys
+        assert min(keys["xfs"]).startswith(bytes(range(16)).hex() + f" {top}"), keys
+        # none (a kernel before that, a file system without one): as before
+        for boot.uuid in (None, bytes(17)):
+            key = relabel.tree_key(relabel.Mount("8:1", "/", top, "xfs"))
+            assert key.startswith(f"{0x821} {top}"), key
+finally:
+    relabel.os.statvfs, relabel.fcntl = real_statvfs, real_fcntl
+print("ok   an XFS disk is the same one under another device number")
 print("OK")
