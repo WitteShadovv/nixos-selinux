@@ -95,10 +95,11 @@
 
   outputs =
     {
+      self,
       nixpkgs,
       fedora-selinux-policy,
       container-selinux,
-      ... # self, the per-package policy modules
+      ... # the per-package policy modules
     }@inputs:
     let
       inherit (nixpkgs) lib;
@@ -137,8 +138,14 @@
     {
       # imports = [ nixos-selinux.nixosModules.default ];
       # security.selinux.enable = true;
-      nixosModules.default = module;
-      nixosModules.selinux = module;
+      # The revision (for selinux-audit) only here: in the systems of the
+      # tests it would make every commit run all of them again.
+      nixosModules.default = {
+        key = "nixos-selinux";
+        imports = [ module ];
+        security.selinux.revision = self.rev or self.dirtyRev or "unknown";
+      };
+      nixosModules.selinux = self.nixosModules.default;
 
       packages = forAllSystems (pkgs: rec {
         policy = (minimal pkgs.stdenv.hostPlatform.system).config.security.selinux.policy.package;

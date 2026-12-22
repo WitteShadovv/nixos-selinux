@@ -97,6 +97,7 @@ def status(root):
     return (
         f"SELinux: {mode} (configured: {read('run/current-system/selinux/mode') or 'unknown'}),"
         f" NixOS {read('run/current-system/nixos-version') or 'unknown'},"
+        f" nixos-selinux {(read('run/current-system/selinux/revision') or 'unknown')[:12]},"
         f" {running} services running, {labels}"
     )
 

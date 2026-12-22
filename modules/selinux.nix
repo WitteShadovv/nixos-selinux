@@ -1677,6 +1677,12 @@ in
   };
 
   options.security.selinux = {
+    revision = mkOption {
+      type = types.str;
+      default = "unknown";
+      internal = true;
+      description = "nixos-selinux' revision, for selinux-audit; set by the flake.";
+    };
     enable = mkEnableOption ''
       SELinux with Fedora's targeted policy, enforcing unless
       {option}`security.selinux.mode` says otherwise. It takes a reboot, whose
@@ -3099,6 +3105,7 @@ in
             # the mode this generation declares: a switch compares it with the
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
+            echo ${lib.escapeShellArg cfg.revision} > $out/selinux/revision
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains
@@ -3445,14 +3452,17 @@ in
                   # A package update can move a daemon's program to where its label
                   # does not follow, and the check of one system cannot always tell.
                   _selinux_was=/run/current-system/selinux/domains/report.txt
-                  _selinux_now=$systemConfig/selinux/domains/unconfined
+                  _selinux_now=$systemConfig/selinux/domains/report.txt
                   if [ -e "$_selinux_was" ] && [ -e "$_selinux_now" ]; then
                     ${pkgs.gawk}/bin/awk -F '\t' '
-                      NR == FNR {
-                        if (NF == 4 && $2 !~ /^(unconfined_service_t|unconfined_t|initrc_t|init_t|kernel_t|unresolved)$/) was[$1] = $2
-                        next
-                      }
-                      $1 in was { print "warning: SELinux: " $1 " was confined (" was[$1] "), and now runs unconfined: " $4 }
+                      function free(d) { return d ~ /^(unconfined_service_t|initrc_t)$/ }
+                      function confined(d) { return !free(d) && d !~ /^(unconfined_t|init_t|kernel_t|unresolved)$/ }
+                      NF != 4 { next }
+                      NR == FNR { was[$1] = $2; next }
+                      !($1 in was) { next }
+                      confined(was[$1]) && free($2) { print "warning: SELinux: " $1 " was confined (" was[$1] "), and now runs unconfined: " $4 }
+                      # by an update of the policy, say: the first suspect if it fails
+                      free(was[$1]) && confined($2) { print "SELinux: " $1 " is confined from now on (" $2 "); if it fails: sudo selinux-why" }
                     ' "$_selinux_was" "$_selinux_now" >&2
                   fi
                   ${otherRoot}

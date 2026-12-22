@@ -66,7 +66,9 @@ What has not:
 hardware (Raspberry Pi, Apple silicon with Asahi, ARM servers), ZFS and btrfs root
 setups, and anyone who keeps it on for weeks. Please report what you see with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-template, also when it just works.
+template, or say that
+[it works](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=works.yml):
+nothing else tells this project so.
 
 ### How this was made
 
@@ -168,6 +170,7 @@ nixpkgs revision your machine compiles these itself: systemd takes 10-30 minutes
 aarch64 kernel about an hour. `nixos-rebuild dry-build` shows it beforehand: look for
 `systemd-` and `linux-` under "will be built". For a first try on unstable you can take
 the revision CI builds: `inputs.nixpkgs.follows = "nixos-selinux/nixpkgs";`.
+That is for a first try: it moves once a month, and so do your security updates.
 
 ### 3. Reboot
 

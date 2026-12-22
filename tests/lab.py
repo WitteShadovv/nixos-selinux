@@ -2095,6 +2095,8 @@ def checks_switches():
         out = machine.succeed(f"{rebuild} {stc} 2>&1")
         lost = "loses-domain.service was confined (chronyd_t), and now runs unconfined: "
         assert out.count("now runs unconfined") == 1 and lost in out, out
+        gained = "gains-domain.service is confined from now on (chronyd_t)"
+        assert out.count("is confined from now on") == 1 and gained in out, out
         # the switch: activation loads gen2's policy, then labels
         assert "selinux_lab_new_exec_t" in loaded_types()
         assert label(probe) == new_type, label(probe)

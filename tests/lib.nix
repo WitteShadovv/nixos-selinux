@@ -778,6 +778,10 @@ rec {
               Type = "oneshot";
               ExecStart = lib.mkDefault "${pkgs.chrony}/bin/chronyd --version";
             };
+            gains-domain.serviceConfig = {
+              Type = "oneshot";
+              ExecStart = lib.mkDefault "${pkgs.hello}/bin/hello";
+            };
             # nix run by a unit's script (tests/lab.py: the confined-build
             # subtest)
             selinux-lab-nix-client = {
@@ -814,6 +818,7 @@ rec {
               {
                 services.postgresql.enable = true;
                 systemd.services.loses-domain.serviceConfig.ExecStart = "${pkgs.hello}/bin/hello";
+                systemd.services.gains-domain.serviceConfig.ExecStart = "${pkgs.chrony}/bin/chronyd --version";
                 environment.systemPackages = [ pkgs.hello ];
                 security.selinux = {
                   booleans.httpd_can_network_connect = true;
