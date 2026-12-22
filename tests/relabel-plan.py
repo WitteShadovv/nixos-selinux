@@ -465,10 +465,6 @@ assert r == ["/mnt/sysimage/srv/a", "/srv/a"], r
 # nested roots: the outer one
 r, _ = roots({"file_contexts": ""}, {"file_contexts": "/srv/a(/.*)?\tx_t\n/srv/a/b(/.*)?\ty_t\n"})
 assert r == ["/srv/a"], r
-# too many directories: a full pass is asked for instead
-many = "".join(f"/srv/d{i}(/.*)?\tx_t\n" for i in range(relabel.MAX_ROOTS + 1))
-r, broad = roots({"file_contexts": ""}, {"file_contexts": many})
-assert r == [] and broad and "directories" in broad[0], (r, broad)
 print("ok   a change of the file contexts: what it touches")
 
 # where each changed directory is walked: within the walk that holds it

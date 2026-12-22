@@ -139,8 +139,8 @@ def report(old_pkg, new_pkg, limit=50):
     out.append("")
     if roots:
         out.append(
-            "The next switch or boot relabels these directories (what the changed specs"
-            " can match, tools/relabel.py --since):"
+            "The next switch or boot relabels those of these directories that a machine has"
+            f" (tools/relabel.py --since; more than {relabel.MAX_ROOTS} are left to a full pass):"
         )
         out.append("")
         out += bullets([code(r) for r in roots], limit)

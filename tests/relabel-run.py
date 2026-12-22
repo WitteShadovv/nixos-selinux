@@ -237,6 +237,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and "file contexts unchanged" in out, (code, out)
     print("ok   --since: a failed setfiles exits 1 and is tried again")
 
+    # a new Fedora release changes some hundred specs, most of them of
+    # programs that are not here: only what exists counts as too much to walk
+    def specs(names):
+        with open(fc, "a") as f:
+            f.writelines(f"{tree}/{n}(/.*)?\tsystem_u:object_r:tmp_t:s0\n" for n in names)
+
+    os.makedirs(os.path.join(tree, "there"))
+    specs(["there"] + [f"missing{i}" for i in range(60)])
+    code, out = since("ok")
+    assert code == 0 and not has(state, "relabel-pending"), (code, out)
+    assert f"relabelling {tree}/there\n" in out, out
+    # as many that do exist: left to a full pass, and said so
+    many = [f"many{i}" for i in range(60)]
+    for n in many:
+        os.makedirs(os.path.join(tree, n))
+    specs(many)
+    code, out = since("ok")
+    assert code == 0 and "(60 directories)" in read(state, "relabel-pending"), (code, out)
+    os.unlink(os.path.join(state, "relabel-pending"))
+    for n in ["there", *many]:
+        os.rmdir(os.path.join(tree, n))
+    print("ok   --since: only directories that exist count as too many")
+
     # --late: a setfiles that logs what it walks; /home is a file system the
     # initrd does not mount
     home = os.path.join(tmp, "home")
