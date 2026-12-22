@@ -1967,6 +1967,24 @@ def render_service(r):
     return "\n".join(lines)
 
 
+def no_sudo(proc="/proc"):
+    """What somebody who may not read the log can know, and do"""
+    mine = selinux_lib.domain_of(proc, "self")
+    text = (
+        "No sudo? Tell the administrator what failed, and when: sudo selinux-why --all has what was"
+        " refused, with the time."
+    )
+    if mine == "unconfined_t":
+        text += (
+            "\nSELinux does not confine the programs you start (unconfined_t): it is hardly why one"
+            " of them fails. It may refuse what a service of the system does for you: printing, a"
+            " shared folder, a web page."
+        )
+    elif mine:
+        text += f"\nThis login is confined ({shown(mine)}): what you start may be refused too."
+    return text
+
+
 def read_input(args):
     if not args.files:
         if not auditd_runs():
@@ -1992,7 +2010,9 @@ def read_input(args):
         if r.returncode == 1 and err in ("", "<no matches>"):
             return r.stdout.split("\n")
         if r.returncode != 0 and "Permission denied" in err:
-            sys.exit(f"selinux-why: cannot read the audit log: run it with sudo ({err})")
+            sys.exit(
+                f"selinux-why: cannot read the audit log: run it with sudo ({err})\n{no_sudo()}"
+            )
         if r.returncode != 0:
             sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
         return r.stdout.split("\n")

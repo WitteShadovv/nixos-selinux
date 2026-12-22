@@ -864,8 +864,16 @@ with tempfile.TemporaryDirectory() as tmp:
         ausearch("Error opening /var/log/audit/audit.log (Permission denied)")
     except SystemExit as e:
         assert "Permission denied" in str(e) and "sudo" in str(e), e
+        assert "No sudo? Tell the administrator" in str(e), e
     else:
         raise AssertionError("an audit log that cannot be read passes for no denials")
+    # whether SELinux can be the reason, for somebody who may not look
+    os.makedirs(os.path.join(tmp, "self/attr"))
+    assert "confine" not in why.no_sudo(tmp), why.no_sudo(tmp)
+    for mine, want in (("unconfined_t", "does not confine"), ("user_t", "confined (user_t)")):
+        with open(os.path.join(tmp, "self/attr/current"), "w") as f:
+            f.write(f"x_u:x_r:{mine}:s0-s0:c0.c1023\0")
+        assert want in why.no_sudo(tmp), (mine, why.no_sudo(tmp))
     # nor is a file that is something else, or not there
     for name, text in (("notes.txt", "hello\n"), ("gone", None)):
         path = os.path.join(tmp, name)
