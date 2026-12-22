@@ -120,6 +120,62 @@ let
   namePattern =
     names: lib.concatMapStringsSep " | " (n: "*${lib.escapeShellArg " ${n} "}*") (lib.unique names);
 
+  # The notices at the start of an interactive shell (environment.
+  # interactiveShellInit), to stderr; the cheap tests first. The relabel
+  # notices and the permissive reminder go to root and to administrators
+  # (adminRules), who use sudo and seldom open a root shell. The trigger they
+  # name is the one a tmpfs root keeps (/.autorelabel is lost at shutdown).
+  # checks.login-notice (flake.nix) runs it on a fake tree (the 3 paths below).
+  noticeHook = ''
+    if [ -t 2 ] && [ -z "$__SELINUX_NOTICE_DONE" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
+  '';
+  loginNotice = pkgs.writeScript "selinux-login-notice" ''
+    #!${pkgs.runtimeShell}
+    sys=/sys/fs/selinux
+    state=/var/lib/selinux
+    booted=/run/booted-system
+    enforce=
+    [ -r $sys/enforce ] && read -r enforce < $sys/enforce
+    if [ -e $state/relabel-pending ] || [ -e $state/relabel-gave-up ] \
+      || [ -e $state/relabel-failures ] \
+      || { [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; }; then
+      admin=
+      case " $(id -un 2>/dev/null) " in
+        ${namePattern ([ "root" ] ++ adminNames "users")}) admin=1 ;;
+      esac
+      case " $(id -Gn 2>/dev/null) " in
+        ${namePattern ([ "wheel" ] ++ adminNames "groups")}) admin=1 ;;
+      esac
+      if [ -n "$admin" ]; then
+        if [ -e $state/relabel-pending ]; then
+          echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
+        fi
+        if [ -e $state/relabel-gave-up ]; then
+          echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+        fi
+        if [ -e $state/relabel-failures ]; then
+          echo "Note: the SELinux relabel could not label some files (listed in /var/lib/selinux/relabel-failures); they show up as denials. Once they are fixed, a full relabel clears the list: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+        fi
+        # permissive as configured
+        if [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; then
+          echo "Note: SELinux is permissive, as configured: it logs what it would deny and enforces nothing. To see what it would deny: sudo selinux-why" >&2
+        fi
+      fi
+    fi
+    if [ -z "$enforce" ]; then
+      # as selinux-inactive: after the first switch to SELinux, expected
+      if [ ! -e $booted/selinux/apply-labels ]; then
+        echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
+      else
+        echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
+      fi
+    elif [ "$enforce" != ${modeBit} ]; then
+      if [ "$enforce" = 1 ]; then now=enforcing; else now=permissive; fi
+      echo "Note: SELinux runs $now, the configuration says ${cfg.mode}" >&2
+    fi
+    exit 0
+  '';
+
   # A tool of tools/, with the helpers it shares (tools/selinux_lib.py) next to
   # it, and nothing else of tools/: an edit to one tool rebuilds only what runs it.
   tool =
@@ -3822,57 +3878,15 @@ in
               '';
             };
           };
-          # Notices at login. Only where someone reads them, a terminal: not
-          # for `ssh host command`, scripts or a desktop session. The cheap
-          # tests come first, so that a shell without a notice forks nothing.
-          # The relabel notices and the permissive reminder go to root and to
-          # administrators (adminRules), who use sudo and seldom open a root
-          # login shell. The trigger they name is the one a tmpfs root keeps
-          # (/.autorelabel is lost at shutdown).
-          environment.extraInit = ''
-            if [ -t 2 ]; then
-              _selinux_enforce=
-              [ -r /sys/fs/selinux/enforce ] && read -r _selinux_enforce < /sys/fs/selinux/enforce
-              if [ -e /var/lib/selinux/relabel-pending ] || [ -e /var/lib/selinux/relabel-gave-up ] \
-                || [ -e /var/lib/selinux/relabel-failures ] \
-                || { [ ${modeBit} = 0 ] && [ "$_selinux_enforce" = 0 ]; }; then
-                _selinux_admin=
-                case " $(id -un 2>/dev/null) " in
-                  ${namePattern ([ "root" ] ++ adminNames "users")}) _selinux_admin=1 ;;
-                esac
-                case " $(id -Gn 2>/dev/null) " in
-                  ${namePattern ([ "wheel" ] ++ adminNames "groups")}) _selinux_admin=1 ;;
-                esac
-                if [ -n "$_selinux_admin" ]; then
-                  if [ -e /var/lib/selinux/relabel-pending ]; then
-                    echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
-                  fi
-                  if [ -e /var/lib/selinux/relabel-gave-up ]; then
-                    echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
-                  fi
-                  if [ -e /var/lib/selinux/relabel-failures ]; then
-                    echo "Note: the SELinux relabel could not label some files (listed in /var/lib/selinux/relabel-failures); they show up as denials. Once they are fixed, a full relabel clears the list: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
-                  fi
-                  # permissive as configured
-                  if [ ${modeBit} = 0 ] && [ "$_selinux_enforce" = 0 ]; then
-                    echo "Note: SELinux is permissive, as configured: it logs what it would deny and enforces nothing. To see what it would deny: sudo selinux-why" >&2
-                  fi
-                fi
-                unset _selinux_admin
-              fi
-              if [ -z "$_selinux_enforce" ]; then
-                # as selinux-inactive: after the first switch to SELinux, expected
-                if [ ! -e /run/booted-system/selinux/apply-labels ]; then
-                  echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
-                else
-                  echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
-                fi
-              elif [ "$_selinux_enforce" != ${modeBit} ]; then
-                echo "Note: SELinux runs $( [ "$_selinux_enforce" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode}" >&2
-              fi
-              unset _selinux_enforce
-            fi
-          '';
+          # Notices on a terminal, once per session: at login (/etc/profile,
+          # also for `su - user -c cmd` on one), and else in the first
+          # interactive shell, such as a desktop session's terminal (the
+          # session ran /etc/profile without one). Not for `ssh host command`
+          # or scripts. The logic is a script, so that every shell (fish
+          # through babelfish too) runs the same code; the hook is one line
+          # each shell reads alike. checks.login-notice tests it.
+          environment.extraInit = noticeHook;
+          environment.interactiveShellInit = noticeHook;
         }
       ]
     ))
