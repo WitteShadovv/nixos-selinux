@@ -429,6 +429,43 @@ with tempfile.TemporaryDirectory() as root:
     got = answer(json.dumps([*gone, denial()]))
     assert got.startswith("To look at: 1 kind(s) of denials (httpd_t), "), got
     assert answer(json.dumps(gone)) == "", answer(json.dumps(gone))
+
+    # with the date somebody last looked: only what was refused after it, and
+    # that is a failure (a timer's unit fails until somebody looks)
+    def refused(found, *extra):
+        put("why", f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(found)}\nEOF\n")
+        os.chmod(why, 0o755)
+        return run(root, "--why", why, *extra)
+
+    put("run/current-system/selinux/mode", "enforcing\n")
+    put("var/lib/selinux/.relabelled")
+    seen = os.path.join(root, "var/lib/selinux/denials-seen")
+    logged = denial(permissive=True, source="logged_t")
+    assert refused([denial(), logged])[0] == 0
+    put("var/lib/selinux/denials-seen")
+    os.utime(seen, (1765529999,) * 2)
+    old = denial(source="old_t", last=1765529998)
+    status, out = refused([*gone, old, logged, denial()])
+    assert status == 1 and "To look at: 1 kind(s) of denials (httpd_t), " in out, out
+    assert "(refused since 2025-12-1" in out and "sudo touch /var/lib/selinux/denials-seen" in out
+    status, out = refused([denial()], "--json")
+    assert status == 1 and json.loads(out) and "To look at" not in out, out
+    status, out = refused([*gone, old, logged])
+    assert status == 0 and "To look at" not in out, out
+    os.utime(seen, (1765530001,) * 2)
+    assert refused([denial()])[0] == 0
+    # what cannot be known is not "nothing"
+    os.unlink(why)
+    assert run(root, "--why", why)[0] == 1
+    refused([])
+    os.unlink(os.path.join(root, "run/audit/auditd.pid"))
+    assert run(root, "--why", why)[0] == 1
+    # a system that is permissive as configured refused nothing
+    put("run/current-system/selinux/mode", "permissive\n")
+    put("sys/fs/selinux/enforce", "0")
+    put("run/audit/auditd.pid")
+    os.utime(seen, (1765529999,) * 2)
+    assert refused([denial()])[0] == 0
 print("ok   what speaks against enforcing, and no promise when nothing does")
 
 check(

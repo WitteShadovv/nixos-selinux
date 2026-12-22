@@ -60,7 +60,10 @@ denials of all boots on record (selinux-why --all --json) that are neither a
 permissive domain's, nor fixed since, nor known to be harmless. With none of
 them it says so, and never that enforcing is safe: what has not run was not
 denied, and dontaudit rules hide some denials. While it enforces, it names
-those denials alone. This changes neither the exit status nor --json.
+those denials alone. This changes neither the exit status nor --json, unless
+there is a /var/lib/selinux/denials-seen: then, while it enforces, only what was
+refused since that file's date counts, and is a reason to exit with 1. For a
+timer: the unit fails until somebody has looked, and touches the file.
 
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
@@ -85,6 +88,7 @@ from selinux_lib import UNCONFINED, domain_of, read_below, shown, units  # noqa:
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
 LABELLED = "files labelled"
+SEEN = "var/lib/selinux/denials-seen"  # touched by who has looked at them
 FREE = (
     "Not confined, as without SELinux; normal where Fedora has no policy, or one that allows"
     " everything"
@@ -150,15 +154,16 @@ def label_state(root):
     return "relabel not done"
 
 
-def denied(root, why):
-    """What to look at of the denials on record, or why that is not known"""
+def denied(root, why, since=None):
+    """What to look at of the denials on record (since: only of what was refused
+    after that time), or why that is not known"""
     # (an old log on disk knows nothing of now)
     auditd = os.path.exists(os.path.join(root, "run/audit/auditd.pid"))
     off = ["auditd does not run: sudo journalctl -k -b | sudo selinux-why -"]
-    return ([] if auditd else off) + on_record(why)
+    return ([] if auditd else off) + on_record(why, since)
 
 
-def on_record(why):
+def on_record(why, since=None):
     """The denials in the audit log, in one line; none if none matters"""
     # (selinux-why looks for the files that are gone on the whole disk)
     print("selinux-audit: reading the denials on record, which can take minutes", file=sys.stderr)
@@ -173,13 +178,18 @@ def on_record(why):
         for d in found
         if not (d.get("permissive_domain") or d.get("known"))
         and d["verdict"] not in (["allowed-now"], ["fixed"])
+        and (since is None or not d.get("permissive") and (d.get("last") or 0) > since)
     ]
     if not found:
         return []
     last = max(d.get("last") or 0 for d in found)
     at = time.strftime(", the last at %Y-%m-%d %H:%M", time.localtime(last)) if last else ""
     domains = ", ".join(sorted({d["source"] or "?" for d in found}))
-    return [f"{len(found)} kind(s) of denials ({shown(domains)}){at}: sudo selinux-why --all"]
+    text = f"{len(found)} kind(s) of denials ({shown(domains)}){at}: sudo selinux-why --all"
+    if since is not None:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(since))
+        text += f"\n  (refused since {when}. Once you have looked: sudo touch /{SEEN})"
+    return [text]
 
 
 def before_enforcing(root, kinds, why):
@@ -379,7 +389,9 @@ examples:
 exit status:
   0  confined as the build predicted
   1  a MISMATCH or KERNEL line, or this could not be checked (run it with sudo);
-     files are not labelled yet, or the mode is not the configured one
+     files are not labelled yet, or the mode is not the configured one;
+     something was refused since the date of /var/lib/selinux/denials-seen, if
+     there is such a file (touch it once you have looked)
   2  a wrong option
 """
 
@@ -456,13 +468,20 @@ def main():
     if not args.json and not unreadable and enforce == "0":
         kinds = [f["kind"] for f in findings] + [x.split()[0] for x in built.get("", [])]
         print(before_enforcing(args.root, kinds, args.why), end="")
-    elif not args.json and not unreadable and enforce == "1":
+    try:
+        since = os.stat(os.path.join(args.root, SEEN)).st_mtime
+    except OSError:
+        since = None  # nobody asked to be told
+    new = []
+    if not unreadable and enforce == "1" and not (args.json and since is None):
         # (silence would pass for "nothing was refused")
-        for x in denied(args.root, args.why):
-            print(f"To look at: {x}")
+        new = denied(args.root, args.why, since)
+        for x in new:
+            print(f"To look at: {x}", file=sys.stderr if args.json else sys.stdout)
     # (and when the system does not run in the mode it declares: for monitoring)
     wrong = unreadable or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)
-    return 1 if wrong or not labelled or not as_declared(args.root) else 0
+    wrong = wrong or not labelled or not as_declared(args.root)
+    return 1 if wrong or (new and since is not None) else 0
 
 
 if __name__ == "__main__":

@@ -313,35 +313,29 @@ you, and sshd running does not mean that a login works.
 the mode is not the configured one, but nobody opens one there.
 
 **Fix:** run `selinux-audit` every night. It exits with 1 when SELinux is off or permissive
-against the configuration, when files lack labels, and when a service runs outside its
-domain. That is a failed unit like any other:
+against the configuration, when files lack labels, when a service runs outside its domain, and
+when something was refused since the date of the file in the last line. That is a failed unit
+like any other:
 
 ```nix
 systemd.services.selinux-audit = {
   startAt = "daily";
+  after = [ "multi-user.target" ];   # not while services still start
   serviceConfig.ExecStart = "/run/current-system/sw/bin/selinux-audit";
   # onFailure = [ "tell-me.service" ];   # a unit of yours
 };
+systemd.timers.selinux-audit.timerConfig.Persistent = true;   # also if it is off at midnight
+systemd.tmpfiles.rules = [ "f /var/lib/selinux/denials-seen" ];
 ```
 
-- `systemctl --failed` lists it, and `journalctl -u selinux-audit` has the reason. Denials
-  are listed there too, but alone they do not make it fail. This one fails when something was
-  refused in the last 24 hours that is not known to be harmless, and says what:
-
-  ```nix
-  systemd.services.selinux-denials = {
-    startAt = "daily";
-    path = [ pkgs.jq ];
-    script = ''
-      set -o pipefail
-      new=$(/run/current-system/sw/bin/selinux-why --all --json | jq -r '.[]
-        | select(.last > now - 86400 and (.permissive or .known | not))
-        | "\(.source) to \(.target): \(.class) { \(.perms | join(" ")) }, \(.count) times"')
-      [ -z "$new" ] || { echo "refused, see sudo selinux-why --all:"; echo "$new"; exit 1; }
-    '';
-  };
-  ```
-
+- `systemctl --failed` lists it, and `journalctl -u selinux-audit` has the reason.
+- **After a denial** it fails every night until you say that you have looked
+  (`sudo selinux-why --all`): `sudo touch /var/lib/selinux/denials-seen`. What is known to be
+  harmless, allowed by now, or only logged does not count.
+- **A denial that does no harm** but comes back every day: have it no longer logged. That
+  allows nothing. `sudo audit2allow -a -D -r` prints a `dontaudit` line for each denial on
+  record; put the one you mean, with its `require`, into `security.selinux.policy.extraRules`,
+  and please report it.
 - **Logs in one place** (Loki, Elasticsearch): denials are in the journal too. Look for
   `avc:  denied` (two spaces) with `permissive=0`.
 - **Prometheus:** `services.prometheus.exporters.node.enabledCollectors = [ "systemd" ];`,

@@ -260,8 +260,8 @@ before you switch, and going back with the policy alone: [An update](docs/recipe
 
 **Several machines:** put `enable`, booleans, ports and aliases into the module they share,
 and only `mode = "permissive"` into each host. Remove that line where `selinux-audit` has
-nothing left to look at. To be told when one of them stops enforcing or lacks labels:
-[A machine nobody watches](docs/recipes.md#a-machine-nobody-watches).
+nothing left to look at. To be told when one of them refuses something, stops enforcing or
+lacks labels: [A machine nobody watches](docs/recipes.md#a-machine-nobody-watches).
 
 If something is denied, see [When something is denied](#when-something-is-denied), and
 please report it. It is a missing label in this module, or a known gap.

@@ -50,6 +50,8 @@ the git history.
 - `selinux-audit` exits with status 1 when the system is configured to enforce and does
   not, and when not all files have their labels (the relabel gave up, or is still to be
   done): monitoring that runs it will tell you.
+- With a file `/var/lib/selinux/denials-seen`, `selinux-audit` also exits with 1 when something
+  was refused since the file's date (recipe "A machine nobody watches").
 - Each new terminal of root and `wheel` says so while the configuration is permissive.
 - With Lix, the Nix daemon runs in `nix_daemon_t`. Until now it ran unconfined, and nothing
   said so: builds could choose the labels of their output.
