@@ -48,7 +48,7 @@ import sys
 # which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from selinux_lib import UNCONFINED, ctx_type, shown  # noqa: E402
+from selinux_lib import UNCONFINED, domain_of, shown, units  # noqa: E402
 
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
@@ -63,41 +63,6 @@ def read_report(path):
         print(f"selinux-audit: no prediction at {path}", file=sys.stderr)
         return {}
     return {unit: r.get("domain") for unit, r in report.items() if isinstance(r, dict)}
-
-
-def units(cgroot):
-    """{unit: [pid, ...]} for every service below cgroot, nested slices
-    included. A unit's processes are those of its cgroup and of every cgroup
-    below it (a unit may delegate sub-cgroups)."""
-    found = {}
-    for dirpath, dirnames, _ in os.walk(cgroot):
-        dirnames.sort()
-        name = os.path.basename(dirpath)
-        if not name.endswith(".service"):
-            continue
-        pids = []
-        for sub, subdirs, _ in os.walk(dirpath):
-            subdirs.sort()
-            try:
-                with open(os.path.join(sub, "cgroup.procs")) as f:
-                    pids += [int(p) for p in f.read().split()]
-            except OSError:
-                pass  # the cgroup went away meanwhile
-        # walk no further below a service: its sub-cgroups are its own
-        dirnames.clear()
-        if pids:
-            found[name] = sorted(pids)
-    return found
-
-
-def domain_of(proc, pid):
-    """The type of a process's context, or None if it is gone."""
-    try:
-        with open(os.path.join(proc, str(pid), "attr", "current")) as f:
-            ctx = f.read().strip("\0\n ")
-    except OSError:
-        return None
-    return ctx_type(ctx) or ctx
 
 
 def exe_of(proc, pid):
@@ -201,12 +166,33 @@ def line(f):
     return f"UNCONFINED {f['unit']}"
 
 
+EPILOG = """\
+lines:
+  MISMATCH <unit>     runs in another domain than the build predicted
+  INITRC <unit>       a daemon left in the init script's domain
+  UNCONFINED <unit>   runs in unconfined_service_t (no policy for it upstream)
+  KERNEL <pid>        a program in the kernel's domain: nothing confines it
+
+examples:
+  sudo selinux-audit          check every running service
+  sudo selinux-audit --json   the same as a JSON list
+
+exit status:
+  0  no MISMATCH and no KERNEL line
+  1  a MISMATCH or KERNEL line, or the KERNEL check could not be made (run it with sudo)
+  2  a wrong option
+"""
+
+
 def main():
     ap = argparse.ArgumentParser(
-        description="Compare the domains services run in with the build-time prediction."
+        prog="selinux-audit",
+        description="Compare the domains services run in with the build-time prediction.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--json", action="store_true", help="print a JSON list of the findings")
-    ap.add_argument("--root", default="/", help="read /proc, /sys and the report below this")
+    ap.add_argument("--root", default="/", help=argparse.SUPPRESS)
     ap.add_argument("--report", default=None, help=f"the prediction (default: {REPORT})")
     args = ap.parse_args()
 

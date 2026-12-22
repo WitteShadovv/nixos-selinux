@@ -30,9 +30,11 @@ like a line break and the fields of another entry. Therefore:
 
 import collections
 import ctypes
+import fcntl
 import os
 import re
 import stat
+import struct
 
 STORE = "/nix/store"
 
@@ -366,14 +368,60 @@ def parse_mountinfo(text):
     return out
 
 
+# --- services and their processes ---------------------------------------------
+
+
+def units(cgroot):
+    """{unit: [pid, ...]} for every service below cgroot, nested slices
+    included. A unit's processes are those of its cgroup and of every cgroup
+    below it (a unit may delegate sub-cgroups)."""
+    found = {}
+    for dirpath, dirnames, _ in os.walk(cgroot):
+        dirnames.sort()
+        name = os.path.basename(dirpath)
+        if not name.endswith(".service"):
+            continue
+        pids = []
+        for sub, subdirs, _ in os.walk(dirpath):
+            subdirs.sort()
+            try:
+                with open(os.path.join(sub, "cgroup.procs")) as f:
+                    pids += [int(p) for p in f.read().split()]
+            except OSError:
+                pass  # the cgroup went away meanwhile
+        # walk no further below a service: its sub-cgroups are its own
+        dirnames.clear()
+        if pids:
+            found[name] = sorted(pids)
+    return found
+
+
+def domain_of(proc, pid):
+    """The type of a process's context, or None if it is gone."""
+    try:
+        with open(os.path.join(proc, str(pid), "attr", "current")) as f:
+            ctx = f.read().strip("\0\n ")
+    except OSError:
+        return None
+    return ctx_type(ctx) or ctx
+
+
 # --- state files -----------------------------------------------------------------
 
 
 def write_state(path, text, sync=False):
     """Replace a state file atomically (a .tmp next to it, renamed); with
-    sync, on disk before this returns."""
+    sync, on disk before this returns. Readable by root only (relabel-failures
+    names files in private homes); a link at the .tmp is not followed."""
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)  # (a .tmp left by a run before)
+    except BaseException:
+        os.close(fd)
+        raise
+    with open(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text)
         if sync:
             f.flush()
@@ -385,6 +433,143 @@ def write_state(path, text, sync=False):
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+# --- paths others may control ---------------------------------------------------
+#
+# Root working on a path where a user can put a symbolic link (a persisted
+# directory of theirs, their home) must not follow it: each name is opened
+# on its own, below the one before. A link is followed only if root owns it
+# and every directory walked to it is root_only (no user could have put it
+# there, nor moved a directory of root's with it below a path of theirs):
+# impermanence setups have /persist -> /nix/persist or /home -> /persist/home.
+
+ELOOP, EINVAL = 40, 22
+MAX_LINKS = 40  # as the kernel
+
+
+def root_only(directory):
+    """Whether only root can change what is in directory (stat): root's, and
+    no one else can write it, or only add to it (sticky: /tmp, a tmpfs /)"""
+    mode = directory.st_mode
+    return directory.st_uid == 0 and (not mode & 0o022 or bool(mode & stat.S_ISVTX))
+
+
+def open_nofollow(path, parent=False):
+    """An O_PATH descriptor of path (with parent, of the directory it is in,
+    and its last name, not followed: (fd, name)), opened a name at a time
+    from /, through no symbolic link but root's in root_only directories:
+    OSError ELOOP if one is another's, or there are more than MAX_LINKS
+    (as any other error)."""
+    names = [n for n in path.split("/") if n not in ("", ".")]
+    if ".." in names or (parent and not names):
+        raise OSError(EINVAL, f"{path}: not a plain path")
+    last = names.pop() if parent else None
+    root = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
+    fd, links = os.open("/", root), 0
+    try:
+        walked, safe = [], root_only(os.fstat(fd))
+        while names:
+            name = names.pop(0)
+            below = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            # (O_PATH | O_NOFOLLOW opens a link itself)
+            try:
+                st = os.fstat(below)
+                link = stat.S_ISLNK(st.st_mode)
+                trusted = link and safe and st.st_uid == 0
+                # read from the link that was looked at
+                target = os.readlink("", dir_fd=below) if trusted else None
+            except BaseException:
+                os.close(below)
+                raise
+            if not link:
+                fd, below = below, fd
+                os.close(below)
+                walked.append(name)
+                safe = safe and root_only(st)
+                continue
+            os.close(below)
+            links += 1
+            if not trusted:
+                raise OSError(ELOOP, f"{path}: reached through a symbolic link not root's")
+            if links > MAX_LINKS:
+                raise OSError(ELOOP, f"{path}: too many symbolic links")
+            # The rest from / again, with '..' taken away by name (what was
+            # walked holds no link). Not as the kernel would for a link whose
+            # target holds a link and then '..': root's links have none such.
+            full = os.path.normpath(os.path.join("/", *walked, target))
+            names = [n for n in full.split("/") if n] + names
+            fd, below = os.open("/", root), fd
+            os.close(below)
+            walked, safe = [], root_only(os.fstat(fd))
+        return (fd, last) if parent else fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def open_flags(path):
+    """A descriptor of path, a regular file or directory, that its inode
+    flags (chattr) can be read and set through, or None if it is something
+    else (a fifo, a device, a link); OSError ELOOP if it is reached through
+    a link."""
+    parent, name = open_nofollow(path, parent=True)
+    try:
+        st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            return None
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY | os.O_CLOEXEC
+        fd = os.open(name, flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+    got = os.fstat(fd)
+    if (got.st_dev, got.st_ino) != (st.st_dev, st.st_ino):
+        os.close(fd)  # swapped in between
+        return None
+    return fd
+
+
+# linux/fs.h (the size in their numbers is a long's: 64-bit only), as chattr
+FS_IOC_GETFLAGS, FS_IOC_SETFLAGS = 0x80086601, 0x40086602
+FS_IMMUTABLE_FL = 0x10
+
+
+def get_flags_fd(fd):
+    buf = bytearray(8)
+    fcntl.ioctl(fd, FS_IOC_GETFLAGS, buf)
+    return struct.unpack_from("i", buf)[0]
+
+
+def set_flags_fd(fd, flags):
+    buf = bytearray(8)
+    struct.pack_into("i", buf, 0, flags)
+    fcntl.ioctl(fd, FS_IOC_SETFLAGS, buf)
+
+
+# open_tree(2) and move_mount(2): the same numbers on every architecture
+OPEN_TREE, MOVE_MOUNT = 428, 429
+OPEN_TREE_CLONE, AT_EMPTY_PATH = 1, 0x1000
+MOVE_MOUNT_F_EMPTY_PATH, MOVE_MOUNT_T_EMPTY_PATH = 0x4, 0x40
+
+
+def bind_fd(source, target, syscall):
+    """Bind mount the tree of descriptor source onto descriptor target (both
+    from open_nofollow): what was opened, with nothing to swap in between,
+    and without /proc (the initrd's chroot has none). syscall: libc's,
+    looked up before a fork."""
+
+    def call(r):
+        if r < 0:
+            e = ctypes.get_errno()
+            raise OSError(e, os.strerror(e))
+        return r
+
+    tree = call(syscall(OPEN_TREE, source, b"", OPEN_TREE_CLONE | AT_EMPTY_PATH))
+    try:
+        flags = MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH
+        call(syscall(MOVE_MOUNT, tree, b"", target, b"", flags))
+    finally:
+        os.close(tree)
 
 
 # --- audit records -----------------------------------------------------------------

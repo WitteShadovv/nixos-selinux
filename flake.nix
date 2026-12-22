@@ -210,6 +210,53 @@
                 exit 1
               fi
             '';
+          # Evaluation only: the minimal system with each option away from its
+          # default, one at a time, and with the Reference Policy. A nixpkgs
+          # change that makes an assertion (the fall-open checks above all)
+          # fire on a valid configuration fails here, not on a user's machine.
+          # drvPath evaluates the whole system and builds nothing. (Part of
+          # checks.assertions.)
+          optionMatrix =
+            let
+              everything.security.selinux.store.trust = "everything";
+              variants = {
+                mode-permissive = [ { security.selinux.mode = "permissive"; } ];
+                no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
+                nnp-init = [ { security.selinux.policy.nnpTransitions = "init"; } ];
+                nnp-all = [ { security.selinux.policy.nnpTransitions = "all"; } ];
+                disable-dontaudit = [ { security.selinux.policy.disableDontaudit = true; } ];
+                no-nix-daemon-domain = [ { security.selinux.nixDaemonDomain = false; } ];
+                no-nix-build-domain = [ { security.selinux.nixBuildDomain = false; } ];
+                no-relabel-after-setup = [ { security.selinux.relabelAfterSetup = false; } ];
+                nix-for-confined-logins = [ { security.selinux.nixForConfinedLogins = true; } ];
+                trust-everything = [ everything ];
+                labeling-faithful = [
+                  everything
+                  { security.selinux.store.labeling = "faithful"; }
+                ];
+                no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
+                no-suid-mount = [ { security.selinux.store.allowSuidMount = false; } ];
+                read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
+                domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
+                domains-off = [ { security.selinux.checks.domains = "off"; } ];
+                # as the prototype's lab: refpolicy maps everyone to user_u
+                refpolicy = [
+                  everything
+                  {
+                    security.selinux.policy.flavor = "refpolicy";
+                    security.selinux.logins = {
+                      __default__ = "unconfined_u";
+                      root = "unconfined_u";
+                    };
+                  }
+                ];
+              };
+              drvPath =
+                modules:
+                builtins.unsafeDiscardStringContext
+                  ((minimal system).extendModules { inherit modules; }).config.system.build.toplevel.drvPath;
+            in
+            lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") variants);
         in
         {
           # evaluates and builds a whole system with SELinux (no VM)
@@ -399,6 +446,37 @@
                 done
                 touch $out
               '';
+          # On a boot with SELinux off, relabelBeforeStart does nothing and
+          # succeeds (setfiles would fail on a file system without xattrs).
+          # The build sandbox has no selinuxfs, so SELinux is off there.
+          relabel-paths-disabled =
+            let
+              inherit
+                ((minimal system).extendModules {
+                  modules = [
+                    {
+                      systemd.services.probe.script = "true";
+                      security.selinux.relabelBeforeStart.probe = [ "/var/lib/probe/missing" ];
+                    }
+                  ];
+                })
+                config
+                ;
+              unit = config.systemd.units."probe.service".unit;
+            in
+            pkgs.runCommand "selinux-relabel-paths-disabled" { } ''
+              set -eu
+              if ${lib.getBin pkgs.libselinux}/bin/selinuxenabled; then
+                echo "SELinux is on in the build sandbox: nothing to check"
+                touch $out
+                exit 0
+              fi
+              script=$(grep -o '/nix/store/[^ ]*-selinux-relabel-paths' ${unit}/probe.service | head -1)
+              out_=$($script /var/lib/probe/missing)
+              echo "$out_"
+              [ "$out_" = "selinux-relabel-paths: SELinux is disabled, not relabelling /var/lib/probe/missing" ]
+              touch $out
+            '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t
           # by its name; the labels' collisions.tsv must name it next to shadow.
           collisions =
@@ -599,6 +677,7 @@
             '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
+          # And none fires on a valid configuration (optionMatrix).
           assertions =
             let
               fails =
@@ -699,6 +778,23 @@
                 security.selinux.mode = "permissive";
               });
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            # fatal while a login is a confined administrator (staff_u): their
+            # sudo would stay staff_t and could not run nixos-rebuild
+            assert
+              let
+                staff = {
+                  users.users.bob = {
+                    isNormalUser = true;
+                    uid = 1001;
+                  };
+                  security.selinux.logins.bob = "staff_u";
+                  security.sudo.package = pkgs.sudo;
+                };
+                sudoFatal = trips "security.sudo.package is built without SELinux";
+              in
+              sudoFatal staff
+              && !(sudoFatal { security.sudo.package = pkgs.sudo; })
+              && !(sudoFatal (removeAttrs staff [ "security" ] // { security.selinux.logins.bob = "staff_u"; }));
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
@@ -792,7 +888,10 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
-            pkgs.runCommand "selinux-assertions" { } "touch $out";
+            pkgs.runCommand "selinux-assertions" { inherit optionMatrix; } ''
+              echo "$optionMatrix"
+              touch $out
+            '';
           # nixpkgs' perlless profile, the usual base of an image-based system:
           # an /etc overlay, userborn, and a system build that fails if a
           # store path of the closure is named after perl. What SELinux adds

@@ -60,6 +60,7 @@ test-applier:
     python3 -I tests/relabel-plan.py tools/relabel.py
     python3 -I tests/relabel-split-props.py tools/relabel.py
     python3 -I tests/relabel-run.py tools/relabel.py
+    python3 -I tests/relabel-boot.py tools/relabel.py
     python3 -I tests/selinux-audit.py tools/selinux-audit.py
     python3 -I tests/policy-diff.py tools/policy-diff.py
     python3 -I tests/selinux-why.py tools/selinux-why.py

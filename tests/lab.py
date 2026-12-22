@@ -132,6 +132,13 @@ def boot():
     # root first. An initrd that reaches emergency mode still fails after the
     # 300 s; one that hangs before either line fails after BOOT_TIMEOUT.
     machine.wait_for_console_text(r"Switching root\.|emergency mode", timeout=BOOT_TIMEOUT)
+    # The driver then gives the root shell 300 s to answer. Under TCG the
+    # first boot of the full lab starts dozens of services before it (once
+    # 300 s were not enough): wait for the shell's own first line instead.
+    if SLOW:
+        machine.wait_for_console_text(
+            r"connecting to host\.\.\.|emergency mode", timeout=BOOT_TIMEOUT
+        )
     machine.wait_for_unit("multi-user.target", timeout=BOOT_TIMEOUT)
 
 
@@ -1291,6 +1298,36 @@ def checks_core():
             machine.succeed(
                 f"rm -f {state}/relabel-pending {state}/relabel-gave-up {state}/relabel-failures"
             )
+
+    with subtest("relabelling before a service starts follows no symlink the service owns"):
+        units = "/etc/systemd/system/*.service"
+        setup = machine.succeed(
+            f"grep -oh '/nix/store/[^ ]*-selinux-relabel-setup' {units} | head -1"
+        ).strip()
+        paths = machine.succeed(f"grep -o '/nix/store/[^ ]*-selinux-relabel-paths' {setup}").strip()
+        machine.succeed(
+            "mkdir -p /var/lib/pt-probe/own /var/lib/pt-probe/x /srv/pt-target/cache",
+            "chown nobody /var/lib/pt-probe/own",
+            "ln -s /srv/pt-target /var/lib/pt-probe/own/data",
+            "chown -h nobody /var/lib/pt-probe/own/data",
+            "ln -s pt-probe /var/lib/pt-alias",
+            "ln -s /srv/pt-target /var/lib/pt-probe/own/moved",
+            "chcon -t user_home_t /srv/pt-target/cache /var/lib/pt-probe/x",
+        )
+        try:
+            # a link of the service's own: refused, the target keeps its hand-set label
+            machine.fail(f"{paths} /var/lib/pt-probe/own/data/cache")
+            out = machine.succeed(f"{setup} /var/lib/pt-probe/own/data/cache 2>&1")
+            assert "could not relabel" in out, out
+            assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
+            # nor one of root's that the service could have moved there
+            machine.fail(f"{paths} /var/lib/pt-probe/own/moved/cache")
+            assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
+            # one that root owns in a directory of root's (as /var/run) is followed
+            machine.succeed(f"{paths} /var/lib/pt-alias/x")
+            assert ":user_home_t:" not in label("/var/lib/pt-probe/x"), label("/var/lib/pt-probe/x")
+        finally:
+            machine.succeed("rm -rf /var/lib/pt-probe /var/lib/pt-alias /srv/pt-target")
 
     with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
         out = machine.succeed("ls -Z /etc/passwd")

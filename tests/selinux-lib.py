@@ -102,6 +102,62 @@ with tempfile.TemporaryDirectory() as top:
         open(p).read() == "two\n" and os.listdir(top) == ["state"],
         repr(os.listdir(top)),
     )
+    # only root reads them (relabel-failures names files in private homes),
+    # and a link put where the temporary file goes is not followed
+    check("write_state: mode 0600", os.stat(p).st_mode & 0o777 == 0o600, oct(os.stat(p).st_mode))
+    os.symlink(os.path.join(top, "elsewhere"), p + ".tmp")
+    try:
+        lib.write_state(p, "three\n")
+        followed = True
+    except OSError:
+        followed = False
+    check(
+        "write_state: no link followed",
+        not followed and not os.path.exists(os.path.join(top, "elsewhere")),
+        repr(os.listdir(top)),
+    )
+    os.unlink(p + ".tmp")
+
+    # open_nofollow: a path with no link in it opens; one with a link
+    # anywhere in it does not (ELOOP), whatever it leads to
+    os.makedirs(os.path.join(top, "d", "e"))
+    os.symlink(os.path.join(top, "d"), os.path.join(top, "l"))
+    fd = lib.open_nofollow(os.path.join(top, "d", "e"))
+    check("open_nofollow: a plain path", os.path.samestat(os.fstat(fd), os.stat(top + "/d/e")))
+    os.close(fd)
+    for bad in ("l", "l/e", "d/../l"):
+        try:
+            os.close(lib.open_nofollow(os.path.join(top, bad)))
+            got = None
+        except OSError as e:
+            got = e.errno
+        check(f"open_nofollow: refuses {bad}", got in (40, 22), repr(got))
+
+    # root_only: a directory only root can change what is in (the walk
+    # through root's links: tests/relabel-boot.py, in a user namespace)
+    for uid, mode, ok in [
+        (0, 0o755, True),
+        (1000, 0o755, False),  # the user's
+        (0, 0o775, False),  # its group can write it
+        (0, 0o777, False),
+        (0, 0o1777, True),  # /tmp: others can only add to it
+    ]:
+        st = os.stat_result((stat.S_IFDIR | mode, 0, 0, 0, uid, 0, 0, 0, 0, 0))
+        got = lib.root_only(st)
+        check(f"root_only: {uid}:{mode:o}", got == ok, repr(got))
+    # open_flags: a regular file or directory, opened for its flags; not a
+    # link, a fifo, or anything reached through a link
+    open(os.path.join(top, "d", "f"), "w").close()
+    os.mkfifo(os.path.join(top, "d", "fifo"))
+    fd = lib.open_flags(os.path.join(top, "d", "f"))
+    check("open_flags: a file", fd is not None)
+    os.close(fd)
+    for bad in ("d/fifo", "l/f"):
+        try:
+            got = lib.open_flags(os.path.join(top, bad))
+        except OSError as e:
+            got = e.errno
+        check(f"open_flags: not {bad}", got in (None, 40), repr(got))
 
 # -- audit records ---------------------------------------------------------------
 

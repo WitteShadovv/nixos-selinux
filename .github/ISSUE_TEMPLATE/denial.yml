@@ -9,8 +9,9 @@ body:
         and leave the denials empty if there are none.
 
         Every denial is either a label this module gets wrong or a known gap; the
-        output of `sudo selinux-why` is usually all it takes to tell which. Please
-        leave out user names, host names and paths you would rather not share.
+        output of `sudo selinux-why --report` is usually all it takes to tell which.
+        It leaves out paths outside /nix/store, file names, and host and account
+        names (`--include-paths` keeps the paths). Check it before you post.
   - type: textarea
     id: what
     attributes:
@@ -22,8 +23,7 @@ body:
     id: denials
     attributes:
       label: Denials
-      description: "Output of `sudo selinux-why` (this boot's denials, what fixes them, and the mode). Empty if there are none."
-      render: text
+      description: "Paste the output of `sudo selinux-why --report`: versions, mode, relabel state, this boot's denials and what fixes them. It is Markdown already."
   - type: textarea
     id: domains
     attributes:

@@ -82,8 +82,11 @@ class FakePolicy(why.PolicyQuery):
     a source or target may be an attribute of attrs: {attribute: {type}}.
     ports: the types with the attribute port_type."""
 
-    def __init__(self, allow, booleans=None, types=None, permissive=(), attrs=None, ports=()):
+    def __init__(
+        self, allow, booleans=None, types=None, permissive=(), attrs=None, ports=(), portcons=()
+    ):
         self.allow = allow
+        self.pcons = list(portcons)
         self.values = booleans or {}
         self.types = types
         self.perm = set(permissive)
@@ -108,21 +111,29 @@ class FakePolicy(why.PolicyQuery):
     def booleans(self):
         return dict(self.values)
 
+    @staticmethod
+    def _rule(s, cond):
+        if cond is None:
+            return why.Rule(source=s)
+        names, fn = cond
+        return why.Rule(names, lambda v: fn(*[v[n] for n in names]), source=s)
+
     def rules(self, source, target, tclass, perm):
-        out = []
-        for s, t, c, p, cond in self.allow:
-            if (c, p) != (tclass, perm) or not (self._is(source, s) and self._is(target, t)):
-                continue
-            if cond is None:
-                out.append(why.Rule(source=s))
-            else:
-                names, fn = cond
-                out.append(
-                    why.Rule(
-                        names, lambda v, fn=fn, names=names: fn(*[v[n] for n in names]), source=s
-                    )
-                )
-        return out
+        return [
+            self._rule(s, cond)
+            for s, t, c, p, cond in self.allow
+            if (c, p) == (tclass, perm) and self._is(source, s) and self._is(target, t)
+        ]
+
+    def rules_from(self, source):
+        return [
+            (t, c, frozenset([p]), self._rule(s, cond))
+            for s, t, c, p, cond in self.allow
+            if self._is(source, s)
+        ]
+
+    def portcons(self):
+        return list(self.pcons)
 
 
 def avc(serial, perms, s, t, tclass, rest="", sctx=None):
@@ -877,6 +888,11 @@ with tempfile.TemporaryDirectory() as tmp:
             "rabbitmq_t rabbitmq_t process execmem comm=beam.smp : the JIT probes\n"
             "* * process rlimitinh,siginh : checked at every transition\n"
             "not a line\n"
+            # a field never stands in for a type, a class or permissions
+            "staff_t * process signull comm=.ibus-daemon-wr : comm alone\n"
+            "* x_t file read name=y : a name alone\n"
+            "a_t b_t * read : any class\n"
+            "a_t b_t file * : any permission\n"
         )
     err = io.StringIO()
     import contextlib
@@ -884,11 +900,23 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stderr(err):
         known = why.read_known(kf)
     assert len(known) == 2 and ":4: not a known denial" in err.getvalue(), (known, err.getvalue())
+    assert all(f":{n}: a known denial names its class" in err.getvalue() for n in (5, 6, 7, 8)), (
+        err.getvalue()
+    )
     assert why.read_known(os.path.join(tmp, "none")) == []
     # the shipped list reads without a warning
     with contextlib.redirect_stderr(err := io.StringIO()):
         shipped = why.read_known(why.KNOWN)
     assert len(shipped) > 30 and err.getvalue() == "", err.getvalue()
+    # no shipped line lets a field (comm= above all) do the work of a type
+    assert all(e["source"] and e["target"] for e in shipped if e["fields"]), shipped
+    assert all(e["class"] and e["perms"] for e in shipped), shipped
+    # dhcpc_hook_t: the denials seen, not every denial of the domain
+    hook = [e for e in shipped if e["source"] == "dhcpc_hook_t"]
+    assert hook and all(e["target"] for e in hook), hook
+    probe = avc(2100, "write", "dhcpc_hook_t", "shadow_t", "file", "", ctx("dhcpc_hook_t"))
+    res = why.run([probe], FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+    assert "known" not in res[0], res
 
 beam = 'comm="beam.smp"'
 lines = [
@@ -972,6 +1000,14 @@ with tempfile.TemporaryDirectory() as root:
     ), head
     assert any(x.startswith("relabel: pending") for x in head), head
     assert any(x.startswith("relabel: failed") for x in head), head
+    assert not any("relabel-failures" in x for x in head), head
+    put("var/lib/selinux/relabel-failures", "/srv/x\n")
+    head = why.status(root)
+    assert (
+        "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
+        " they show up as denials. Once they are fixed, a full relabel clears the list:"
+        " sudo touch /var/lib/selinux/autorelabel and reboot" in head
+    ), head
 print("ok   status header: mode, relabel, booleans that differ, with the Nix line")
 
 # --- the real Files: restorecon's rule, the search's limit -----------------------
@@ -1021,6 +1057,222 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         why.SEARCH_LIMIT = limit
 print("ok   the search for gone files reads at most SEARCH_LIMIT entries a run")
+
+# --- --service: a unit's domain, what it may bind and write, what widens it ------
+
+
+def fake_root(root, procs=(), prediction=None):
+    """procs: [(unit, pid, domain)] running below system.slice; prediction:
+    {unit: domain} of the build's domain report"""
+    for unit, pid, dom in procs:
+        d = os.path.join(root, "sys/fs/cgroup/system.slice", unit)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "cgroup.procs"), "a") as f:
+            f.write(f"{pid}\n")
+        os.makedirs(os.path.join(root, "proc", str(pid), "attr"))
+        with open(os.path.join(root, "proc", str(pid), "attr", "current"), "w") as f:
+            f.write(ctx(dom, "system_u", "system_r") + "\0")
+    rep = os.path.join(root, "run/current-system/selinux/domains")
+    os.makedirs(rep, exist_ok=True)
+    with open(os.path.join(rep, "report.json"), "w") as f:
+        json.dump({u: {"domain": d} for u, d in (prediction or {}).items()}, f)
+
+
+web = FakePolicy(
+    [
+        ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
+        ("httpd_t", "unreserved_port_t", "udp_socket", "name_bind", None),
+        ("httpd_t", "httpd_var_lib_t", "file", "write", None),
+        ("httpd_t", "var_t", "file", "write", None),
+        ("httpd_t", "httpd_log_t", "file", "write", None),
+        ("httpd_t", "tmp_t", "file", "write", None),
+        ("httpd_t", "user_home_t", "file", "read", (["httpd_read_user_content"], lambda b: b)),
+        (
+            "httpd_t",
+            "port_type",
+            "tcp_socket",
+            "name_connect",
+            (["httpd_can_network_connect"], lambda b: b),
+        ),
+        (
+            "nsswitch_domain",
+            "ldap_port_t",
+            "tcp_socket",
+            "name_connect",
+            (["nis_enabled"], lambda b: b),
+        ),
+        # already on: nothing to widen
+        ("httpd_t", "httpd_sys_rw_content_t", "file", "write", (["httpd_unified"], lambda b: b)),
+    ],
+    booleans={
+        "httpd_read_user_content": False,
+        "httpd_can_network_connect": False,
+        "nis_enabled": False,
+        "httpd_unified": True,
+    },
+    attrs={
+        "nsswitch_domain": {"httpd_t", "sshd_t", "init_t"},
+        "port_type": {"http_port_t", "unreserved_port_t", "ldap_port_t"},
+        "unconfined_domain_type": {"unconfined_service_t", "unconfined_t"},
+    },
+    ports=("http_port_t", "unreserved_port_t", "ldap_port_t"),
+    portcons=[
+        ("http_port_t", "tcp", 80, 80),
+        ("http_port_t", "tcp", 443, 443),
+        ("http_port_t", "tcp", 8008, 8009),
+        ("unreserved_port_t", "udp", 1024, 32767),
+        ("ldap_port_t", "tcp", 389, 389),
+    ],
+)
+web_files = FakeFiles(
+    contexts=[
+        ("/var/lib/httpd(/.*)?", None, "httpd_var_lib_t"),
+        ("/var/www/lib/httpd(/.*)?", None, "httpd_var_lib_t"),
+        ("/var/log/httpd(/.*)?", None, "httpd_log_t"),
+        ("/var(/.*)?", None, "var_t"),
+        ("/var/www/html(/.*)?", None, "httpd_sys_rw_content_t"),
+    ]
+)
+with tempfile.TemporaryDirectory() as root:
+    fake_root(
+        root,
+        [("nginx.service", 41, "httpd_t"), ("nginx.service", 42, "httpd_t")],
+        {
+            "nginx.service": "httpd_t",
+            "stopped.service": "httpd_t",
+            "free.service": "unconfined_service_t",
+        },
+    )
+    r = why.service("nginx", web, web_files, root)
+    text = why.render_service(r)
+    want = [
+        "nginx.service: runs as httpd_t (pid 41)",
+        "http_port_t: tcp 80, tcp 443, tcp 8008-8009",
+        "unreserved_port_t: udp 1024-32767 (ports no service has)",
+        "=> another port for it: security.selinux.ports ="
+        ' [ { port = <port>; type = "http_port_t"; } ];',
+        "httpd_var_lib_t: /var/lib/httpd",
+        "httpd_log_t: /var/log/httpd",
+        "httpd_sys_rw_content_t: /var/www/html",
+        'security.selinux.pathAliases."<dir>" = "/var/www/html";',
+        "security.selinux.booleans.httpd_can_network_connect = true;",
+        "security.selinux.booleans.httpd_read_user_content = true;",
+        "security.selinux.booleans.nis_enabled = true;"
+        " (broad: the rule is for nsswitch_domain, 3 domains)",
+    ]
+    missing = [w for w in want if w not in text]
+    assert not missing, f"{text}\nmissing {missing}"
+    # generic types (var_t) and types with no directory (tmp_t) are not listed;
+    # a boolean already on widens nothing; the domain's own booleans first
+    assert "var_t:" not in text.replace("lib_t:", "") and "tmp_t" not in text, text
+    assert "httpd_unified" not in text, text
+    assert text.index("httpd_read_user_content") < text.index("nis_enabled"), text
+    assert [p["type"] for p in r["ports"]] == ["http_port_t", "unreserved_port_t"], r["ports"]
+    assert "ldap_port_t" not in [p["type"] for p in r["ports"]], r
+
+    r = why.service("stopped.service", web, web_files, root)
+    assert r["domain"] == "httpd_t" and r["how"] == "not running; the build predicts httpd_t", r
+    r = why.service("gone", web, web_files, root)
+    assert r["domain"] is None and "ports" not in r, r
+    assert "does not list it" in why.render_service(r), r
+    r = why.service("free", web, web_files, root)
+    assert "not confined" in r["note"] and "ports" not in r, r
+    r = why.service("x\x1b[2J", web, web_files, root)
+    assert "\x1b" not in why.render_service(r) and "x\\x1b[2J" in why.render_service(r), r
+print("ok   --service: domain from the process or the prediction, ports, files, booleans")
+
+# --- --report: a block for the issue, without private paths and names -----------
+
+with tempfile.TemporaryDirectory() as root:
+
+    def put(path, text):
+        p = os.path.join(root, path)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+    put("run/current-system/nixos-version", "26.11.20261220.1fbe61b\n")
+    put("run/current-system/selinux/flavor", "fedora\n")
+    put("etc/selinux/config", "SELINUX=enforcing\nSELINUXTYPE=targeted\n")
+    head = why.facts(root)
+    assert head == [
+        "nixos-selinux: (the revision of the nixos-selinux input in your flake.lock)",
+        "NixOS: 26.11.20261220.1fbe61b",
+        "policy: fedora (SELINUXTYPE=targeted)",
+    ], head
+    assert why.facts(os.path.join(root, "none"))[1] == "NixOS: unknown"
+
+SECRET = "/home/bob/secret```plans"
+leak = [
+    avc(
+        1700,
+        "read",
+        "httpd_t",
+        "user_home_t",
+        "file",
+        'name="secret```plans" dev="vda" ino=9',
+        sctx=ctx("httpd_t", "system_u", "system_r"),
+    ),
+    f'type=PATH msg=audit(1765530000.100:1700): item=0 name="{SECRET}" inode=9 dev=fd:00'
+    " mode=0100644 nametype=NORMAL",
+    "node=bobs-laptop type=USER_SELINUX_ERR msg=audit(1765530000.100:1701): pid=7 uid=0"
+    " auid=1000 ses=2 msg='op=security_compute_sid invalid_context=staff_u:sysadm_r:sysadm_t:s0"
+    ' exe="/run/wrappers/bin/sudo" hostname=bobs-laptop addr=10.0.0.5 terminal=/dev/pts/1'
+    ' acct="bob" res=failed\'',
+]
+leak_files = FakeFiles({SECRET: (9, "user_home_t", "httpd_sys_content_t")})
+leak_policy = FakePolicy([("httpd_t", "httpd_sys_content_t", "file", "read", None)])
+results = why.analyse(leak, leak_files, leak_policy)
+head = ["nixos-selinux: abc1234", "SELinux: enforcing"]
+text = why.report(results, head)
+for bad in ("bob", "/home", "secret", "10.0.0.5", "/dev/pts", "/run/wrappers"):
+    assert bad not in text, f"{bad} in\n{text}"
+lines = text.splitlines()
+fence = lines[2][: -len("text")]
+assert lines[0] == "### selinux-why --report" and set(fence) == {"`"} and len(fence) >= 3, text
+# nothing inside closes the fence: the content has no run of backticks that long
+inner = "\n".join(lines[3 : lines.index(fence, 3)])
+assert fence not in inner, text
+for w in (
+    "nixos-selinux: abc1234",
+    "relabel: nothing pending",
+    "file: <path>",
+    "run restorecon -v <path>",
+    "invalid_context=staff_u:sysadm_r:sysadm_t:s0",
+    "hostname=<left out>",
+    "acct=<left out>",
+    "1 kind of denial: 1 fixable by relabel; 1 SELinux error",
+    "--include-paths keeps the paths",
+):
+    assert w in text, f"{w} not in\n{text}"
+text = why.report(results, head, include_paths=True)
+assert SECRET in text and "check them before you post" in text, text
+assert lines[2].endswith("text") and text.splitlines()[-3] == text.splitlines()[2][:-4], text
+assert why.report([], ["SELinux: permissive"]).count("no denials") == 1
+# a line with backticks (a hostile file name with --include-paths) cannot close the fence
+long = why.report([], ["x ```` y"]).splitlines()
+assert long[2] == "`````text" and long[-3] == "`````", long
+# a store path stays: it is the same on every machine
+store = why.redact({"verdict": ["relabel"], "path": "/nix/store/abc-x/bin/y", "name": "y"})
+assert store["path"] == "/nix/store/abc-x/bin/y" and store["name"] == "<name>", store
+print("ok   --report: versions, status, denials in a fence nothing closes, no private paths")
+
+# --- --help: names without .py, examples, exit status ----------------------------
+
+for tool, name in (
+    (sys.argv[1], "selinux-why"),
+    (os.path.join(os.path.dirname(sys.argv[1]), "selinux-audit.py"), "selinux-audit"),
+):
+    h = subprocess.run([sys.executable, "-I", tool, "--help"], capture_output=True, text=True)
+    assert h.returncode == 0 and h.stdout.startswith(f"usage: {name} "), h.stdout
+    assert ".py" not in h.stdout and "examples:" in h.stdout and "exit status:" in h.stdout, (
+        h.stdout
+    )
+bad = subprocess.run(
+    [sys.executable, "-I", sys.argv[1], "--include-paths"], capture_output=True, text=True
+)
+assert bad.returncode == 2 and "--include-paths is for --report" in bad.stderr, bad.stderr
+print("ok   --help of selinux-why and selinux-audit: their names, examples, exit status")
 
 LIBSELINUX = os.environ.get("LIBSELINUX")
 if LIBSELINUX:
