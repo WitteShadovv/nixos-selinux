@@ -848,7 +848,12 @@ INIT_NEW_STC = expect("init_t", "nix_store_t", "file", "execute", comm="(switch-
 # a builder that executes nix, whose domain would be the unconfined
 # nix_hook_t, under no_new_privs
 BUILD_HOOK_NNP = expect("nix_daemon_t", "nix_hook_t", "process2", "nnp_transition")
-BUILD_HOOK_BOUNDED = expect("nix_daemon_t", "nix_hook_t", "?", "selinux_err")
+# and the kernel's record of the same refusal: with nnp_transition refused it
+# falls back to a bounded transition (nix_hook_t is no child of
+# nix_daemon_t), which fails and logs a SELINUX_ERR every time
+BUILD_HOOK_BOUNDED = expect(
+    "nix_daemon_t", "nix_hook_t", "?", "selinux_err", op="security_bounded_transition"
+)
 BUILD_HOOK_NO_TRANS = expect(
     "nix_daemon_t", "nix_daemon_exec_t", "file", "execute_no_trans", comm="nix-daemon"
 )
