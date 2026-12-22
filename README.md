@@ -47,7 +47,9 @@ What has been tested:
 
 - NixOS VM tests in CI, on x86_64, for nixos-unstable and nixos-26.11: a server system,
   two store-trust settings, GNOME, KDE Plasma and Xfce desktops (with printing and
-  Bluetooth), containers, impermanence, the `/etc` overlay, image-based systems.
+  Bluetooth), docker and podman (rootless podman once, by hand), Flatpak's system helper,
+  the activation steps of Home Manager as a NixOS module, impermanence, the `/etc` overlay,
+  image-based systems.
 - Fresh installs on cloud machines (x86_64 and aarch64) with ext4, XFS, btrfs,
   ZFS, a separate `/nix` and a tmpfs root. Deploys with deploy-rs and colmena.
 - aarch64 in CI: the enforcing VM test, under emulation (GitHub's arm runners have no
@@ -63,7 +65,7 @@ What has not:
 
 - Bare metal beyond that one machine. Large stores. Use by many people over weeks.
 - aarch64 outside cloud machines: no boards, laptops or servers of our own.
-- Desktops other than GNOME, Plasma, Xfce and Niri.
+- Desktops other than GNOME, Plasma, Xfce and Niri; NVIDIA drivers; Steam; flatnix.
 
 **Testers wanted.** Especially: laptops and desktops on bare metal (any vendor), aarch64
 hardware (Raspberry Pi, Apple silicon with Asahi, ARM servers), ZFS and btrfs root
@@ -220,6 +222,9 @@ please report it. It is a missing label in this module, or a known gap.
 
 ### The machine does not boot, or nobody can log in
 
+If a text console (`Ctrl+Alt+F3`) or ssh still lets you in: `sudo setenforce 0`, and go on
+with step 3.
+
 1. Choose the previous generation in the boot menu. After [Try it](#try-it), that is the
    permissive one.
 2. Or edit the entry (`e` in systemd-boot and GRUB) and add `enforcing=0 autorelabel` to
@@ -340,9 +345,8 @@ Denials hidden by the policy's `dontaudit` rules are not logged at all.
 to such a policy and check that it logs only denials reviewed as harmless (log §48).
 
 **Your own scripts** (a unit's `script`): a program in them that Fedora confines as a
-service runs in that service's domain. The usual case is a backup with `rsync`, which may
-not read home directories as `rsync_t`; `security.selinux.booleans.rsync_full_access =
-true` lets it.
+service runs in that service's domain: a backup's `rsync` may not read home directories
+([recipe](docs/recipes.md#backups-with-rsync)).
 
 **A lasting workaround:** make the refused domain permissive
 (`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
@@ -378,11 +382,8 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
   `httpd_can_network_relay` is enough, and does not open databases or mail. An application
   that runs unconfined behind a unix socket is refused with every boolean; use a port
   (PHP-FPM runs in nginx's domain and is not affected).
-- **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
-  `./project:/data:Z`. It relabels all that is in it: not your whole home, `/var/lib` or
-  another one the host's services use. Where those use it too, or a tmpfiles rule makes it
-  (which resets the label at a switch): no `:Z`, but
-  `pathAliases."/tank/media" = "/srv/containers";`, which opens it to all containers.
+- **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several), or
+  an alias if the host's services use it too: [recipe](docs/recipes.md#container-volumes).
 - **Containers that need the host:** one that talks to `docker.sock`, `podman.sock` or the
   host's Nix daemon, or runs programs from the host's store, needs
   `--security-opt label=disable` (compose: `security_opt: [ "label=disable" ]`). So does a
@@ -391,9 +392,7 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
 - **Secrets below `/run`** (`/run/keys`, sops-nix, agenix): many confined daemons may not read
   them yet, nginx (`basicAuthFile`) among them. **ACME certificates:** nginx, Caddy, Apache
   and Dovecot may read them, HAProxy and others not yet. Look for both in `selinux-why`
-  before you enforce. sops-nix's own key, which opens all of
-  a machine's secrets, is safest as the ssh host key (`sops.age.sshKeyPaths`) or below
-  `/root`: below `/var/lib` the policy lets CUPS, Dovecot, Apache and others read it.
+  before you enforce ([recipe](docs/recipes.md#secrets)).
 - **SFTP:** NixOS' default works. `internal-sftp` in a `ChrootDirectory` may not transfer
   files: Fedora's policy gives sshd's own process no access to them. Stay permissive, or
   add the rules that `sudo audit2allow -a -r` prints to `policy.extraRules`. Without a chroot
@@ -425,8 +424,8 @@ What to know:
 A service that Fedora's policy does not know runs unconfined, as on Fedora. systemd's
 hardening options (`ProtectSystem=`, `NoNewPrivileges=` ...) work as ever. Its program has
 to come from the configuration: systemd may not start one from `/home`, `/srv` or
-`/var/lib`. For what you have just built, a shell in between helps:
-`sudo systemd-run -d env ./result/bin/myapp`.
+`/var/lib`, nor one you have just built
+([recipe](docs/recipes.md#a-program-you-built-run-from-a-unit)).
 
 To confine it, copy [`examples/myapp`](examples/myapp) (two short files), put your
 program's name for `myapp`, and add:
@@ -522,9 +521,8 @@ Not available here:
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
   lays out its files differently, and mapping that would need upkeep. `selinux-audit`
   names it.
-- **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on one
-  machine); Plasma with a
-  `staff_u` login; systemd-sysusers in place of userborn.
+- **Untested:** Plasma with a `staff_u` login; systemd-sysusers in place of userborn; and
+  what [Status and limits](#status-and-limits) lists.
 - **The protection against the store optimiser is a stopgap.** `nix-store --optimise`
   hard-links identical files, and a hard link has one label. Any user could add a copy
   of a daemon's program to the store and strip its confinement that way. The labeller

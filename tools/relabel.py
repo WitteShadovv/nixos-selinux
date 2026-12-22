@@ -994,7 +994,6 @@ def main():
         help="a bind mount the system makes after the initrd",
     )
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
-    ap.add_argument("--plan", action="store_true", help="print the plan and stop")
     ap.add_argument(
         "--since",
         action="store_true",
@@ -1008,12 +1007,11 @@ def main():
     args = ap.parse_args()
 
     t0 = time.time()
-    full = not (args.plan or args.late or args.since)
+    full = not (args.late or args.since)
     attempts_file = os.path.join(args.state, ".relabel-attempts")
     gave_up = os.path.join(args.state, "relabel-gave-up")
     attempts = 0
-    if not args.plan:
-        keep(os.makedirs, args.state, exist_ok=True)
+    keep(os.makedirs, args.state, exist_ok=True)
     if full:
         # Counted before anything else, the walk included: a boot that dies
         # or crashes on the way counts too, or it would be tried again and
@@ -1028,8 +1026,7 @@ def main():
 
     binds = [tuple(b.split("=", 1)) for b in args.bind]
     mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
-    if not args.plan:
-        restore_immutable(args)
+    restore_immutable(args)
     if full and attempts >= ATTEMPTS:
         return give_up(args, mounts, binds, attempts, attempts_file, gave_up)
     overlays = [m for m in mounts if m.storage]
@@ -1042,15 +1039,6 @@ def main():
     subvols = subvolumes(mounts, problems)
     skipped = []
     walks = plan(mounts, binds=binds, subvols=subvols, skipped=skipped)
-    if args.plan:
-        for path, excludes, detach, source in walks:
-            print(
-                path,
-                *([f"(from {source})"] if source else []),
-                *(f"-e {e}" for e in excludes),
-                *(f"-d {d}" for d in detach),
-            )
-        return 0
 
     # (setfiles' own count reads /sys, which the chroot lacks)
     cpus = len(os.sched_getaffinity(0))

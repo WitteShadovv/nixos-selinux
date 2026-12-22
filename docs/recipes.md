@@ -11,10 +11,9 @@ Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Data in another place](#data-in-another-place) · [Secrets](#secrets) ·
 [Container volumes](#container-volumes) · [Backups with rsync](#backups-with-rsync) ·
 [SSH keys in another place](#ssh-keys-in-another-place) ·
-[A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
-[pathAliases creates directories](#pathaliases-creates-directories) ·
-[Nobody can log in](#nobody-can-log-in) ·
-[Does it work with my setup?](#does-it-work-with-my-setup)
+[A program you built, run from a unit](#a-program-you-built-run-from-a-unit).
+Nobody can log in: the README's
+[Recovery](../README.md#the-machine-does-not-boot-or-nobody-can-log-in).
 
 ## Web server and reverse proxy
 
@@ -85,7 +84,8 @@ paths, not these moves.
 Bind mounts need nothing: the source of every bind mount is an alias of its mount point
 already (this covers impermanence).
 
-The switch also labels the files that are already there.
+The switch also labels the files that are already there. It creates the directory if there
+is none: on the root disk, if the disk it belongs on is not mounted then.
 
 **Check:** `matchpathcon /data/pg` shows what the policy says, and `ls -dZ /data/pg`
 shows the service's type (`postgresql_db_t`).
@@ -96,9 +96,10 @@ shows the service's type (`postgresql_db_t`).
 agenix or `/var/lib/secrets`: `could not open file ...: Permission denied`.
 
 **Why:** `/run/secrets` and `/run/agenix` are `var_run_t`, and the files on their
-ramfs are `tmpfs_t`. `/var/lib/secrets` is `var_lib_t`. Most confined daemons
-(PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. They may
-read `cert_t` and `etc_t`.
+ramfs are `tmpfs_t`. `/var/lib/secrets` and ACME's certificates are `var_lib_t`. Most
+confined daemons (PostgreSQL, MariaDB, Redis, HAProxy, sshd, postfix and others) may read
+none of these; nginx, Caddy, Apache and Dovecot may read the last. All may read `cert_t`
+and `etc_t`.
 
 **What works today:**
 
@@ -106,10 +107,11 @@ read `cert_t` and `etc_t`.
   itself is not confined.
 - `permissiveDomains = [ "<the daemon's domain>" ];` keeps it working, with denials
   logged.
-- Other routes (systemd's `LoadCredential=`, an alias to a `cert_t` path) are not tested
-  yet.
+- `LoadCredential=` does not help: a confined daemon may not read its credentials either.
 
-A label for secret directories that the module sets by itself is not decided yet.
+sops-nix's own key, which opens all of a machine's secrets, is safest as the ssh host key
+(`sops.age.sshKeyPaths`) or below `/root`: below `/var/lib` the policy lets CUPS, Dovecot,
+Apache and others read it.
 
 **Check:** `ps -eZ | grep <daemon>` shows its domain; `sudo selinux-why` lists what it
 was refused.
@@ -154,13 +156,13 @@ program it starts. rsync runs in `rsync_t`, which may not read homes or most of 
 system. The same holds for other tools with a domain of their own, such as `mount`,
 `lvm`, `iptables` and `ssh-keygen`.
 
-**Fix**, one of:
+**Fix**, by where the copy goes (below `security.selinux.booleans`; from the policy's rules,
+not tested):
 
-- `security.selinux.booleans.rsync_export_all_ro = true;` lets rsync read everything.
-- `security.selinux.booleans.rsync_full_access = true;` lets it read and write
-  everything.
-- Use restic or borg. They have no domain of their own here and run unconfined, as the
-  unit does.
+- to another disk: `rsync_full_access = true;` (read and write all but password files);
+- to another machine over ssh: `rsync_export_all_ro = true;` (read everything) and
+  `rsync_client = true;` (start ssh);
+- or use restic or borg: they run unconfined, as the unit does.
 
 **Check:** run the unit (`systemctl start <unit>`), then `sudo selinux-why` shows no new
 `rsync_t` denials.
@@ -210,58 +212,8 @@ other store programs itself. The same program works from a unit's `script =`.
 
 - Put the program in the system configuration (a package in `environment.systemPackages`,
   or `ExecStart = "${pkgs.mything}/bin/server"`), and switch.
-- Start it through an installed program: `systemd-run env /home/alice/app/result/bin/server`.
+- Start it through an installed program: `sudo systemd-run -d env ./result/bin/server`.
 - `security.selinux.store.trust = "everything";` makes every store path installed
   software (see the README, "What differs from Fedora").
 
 **Check:** `systemctl status <unit>` is running.
-
-## pathAliases creates directories
-
-Every left-hand path in `pathAliases` is created as a directory at boot and on each
-switch (a tmpfiles `d` line), labelled. That is meant for state directories.
-
-- An alias below a disk that is not mounted creates the directory on the root disk. The
-  disk then hides it when it is mounted, and a service may write to the root disk until
-  then.
-- For a single file, use `fileAliases`: it creates nothing.
-
-## Nobody can log in
-
-**What you see:** the machine boots, but the login screen loops, or a confined
-(`staff_u`) login fails.
-
-1. Switch to a text console: `Ctrl+Alt+F3`.
-2. Log in as root or a `wheel` user.
-3. `sudo setenforce 0`: permissive until the next boot.
-4. `sudo selinux-why` shows what was refused. Fix the configuration and switch.
-
-If no login works at all, make one boot permissive: the README's
-[Recovery](../README.md#the-machine-does-not-boot-or-nobody-can-log-in) says how, also where
-the boot menu's entries are signed (lanzaboote).
-
-## Does it work with my setup?
-
-With the default login (`unconfined_u`), everything you run runs in `unconfined_t`,
-which the policy does not restrict. So your own applications behave as without SELinux.
-The table is about the rest: daemons, file labels and the boot.
-
-| Setup | Status |
-|---|---|
-| Docker, podman (rootful) | tested in CI (VM test `containers`); host volumes need `:z`/`:Z`, see [above](#container-volumes) |
-| Rootless podman | tested by hand once (`notes/00-research-log.md` §25) |
-| Flatpak | its system helper is tested in CI (VM test `package-modules`); apps run as your login |
-| flatnix and bubblewrap sandboxes | bubblewrap's `--disable-userns` is tested in CI; flatnix itself is untested |
-| Home Manager as a NixOS module | its activation steps are tested in CI, also for a `staff_u` login |
-| Home Manager standalone | untested; with an unconfined login it runs as you |
-| ZFS | tested on fresh cloud installs; datasets mounted late are labelled at boot |
-| impermanence | tested in CI (VM test `impermanence`) and on one bare-metal desktop |
-| GNOME, KDE Plasma, Xfce | tested in CI |
-| Niri | tested on one bare-metal desktop |
-| Hyprland, Sway, other compositors | untested |
-| NVIDIA drivers | untested |
-| Steam | untested |
-
-Please report what you find, also when it just works, with the
-[denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-template.

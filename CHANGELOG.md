@@ -12,7 +12,8 @@ the git history.
   and what replaces it.
 - Wrong settings stop the build instead of being ignored: unknown booleans and port
   types, `checks.ignoreUnits` without `.service`, `nixForConfinedLogins` without
-  `nixDaemonDomain`, a systemd, sudo, PAM or D-Bus package without SELinux support,
+  `nixDaemonDomain`, a systemd, PAM or D-Bus package without SELinux support (sudo's too
+  with a `staff_u` login),
   `selinux=0` or a last `lsm=` without `selinux` in `boot.kernelParams`, `nix.daemonUser`, and Nix's
   `build-dir` in `/tmp` or `/var/tmp`. `nix.extraOptions` is read as well.
 - `selinux-audit` ends with what to look at before you enforce, and

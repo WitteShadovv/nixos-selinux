@@ -292,11 +292,6 @@ def main():
         help="two tiers: one more trusted top-level store path",
     )
     ap.add_argument(
-        "--untrusted-type",
-        default="nix_store_t",
-        help="the untrusted tier's type, also known with one tier (where it is raised)",
-    )
-    ap.add_argument(
         "--tiers-state",
         default="/nix/var/nix/selinux/tiers",
         help="record of the tier mode of the last run ('one' or 'two')",
@@ -384,7 +379,8 @@ def main():
 
     two_tier = args.untrusted_context is not None
     untrusted = args.untrusted_context
-    untrusted_type = type_of(untrusted) if two_tier else args.untrusted_type
+    # (with one tier: the type an earlier run with two gave, to be raised)
+    untrusted_type = type_of(untrusted) if two_tier else "nix_store_t"
     default_type = type_of(default)
     # Entering two tiers: what one tier labelled as installed software is
     # lowered once, unless the closure being activated contains it.
