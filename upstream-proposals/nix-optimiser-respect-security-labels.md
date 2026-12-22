@@ -1,10 +1,14 @@
 # Proposal for Nix: do not hard-link files whose security labels differ
 
-**Status: a sketch. Not compiled, not tested.** It is written against the code of
-Nix 2.35.6 (`src/libstore/optimise-store.cc`) as read during this research. The
-behaviour it describes of the *current* code is verified by reading that source and by
-two experiments (`notes/00-research-log.md` §12(d) and §18,
-`experiments/results/12-optimiser-planted-twin-strips-label.txt`); the patch itself is not.
+**Status: a tested patch, not sent to Nix yet**
+([`nix-optimiser-respect-security-labels.patch`](nix-optimiser-respect-security-labels.patch),
+against Nix 2.35.6; it applies to 2.36.0 too). It compiles, Nix's own tests pass, and it
+brings a VM test: files that differ only in `security.selinux` keep their labels through
+`nix-store --optimise`, files that do not differ are still linked, and `--verify
+--check-contents` stays content. The same test fails on Nix 2.35.6 without the patch
+(2026-12-22). The behaviour of the current code is also shown by two experiments
+(`notes/00-research-log.md` §12(d) and §18,
+`experiments/results/12-optimiser-planted-twin-strips-label.txt`).
 
 ## Why it matters: an unprivileged user can remove a daemon's confinement
 
@@ -59,44 +63,9 @@ labels are different objects.
 ## The change
 
 In `optimisePath_`, after the existing "already linked" check and before creating the
-temporary link, compare the attributes Nix has been told to preserve:
-
-```cpp
-#if NIX_SUPPORT_ACL
-/* Value of an extended attribute, or nullopt if the file has none
-   (or the filesystem does not support them). */
-static std::optional<std::string> readXattr(const std::filesystem::path & path, const std::string & name)
-{
-    ssize_t size = lgetxattr(path.c_str(), name.c_str(), nullptr, 0);
-    if (size < 0)
-        return std::nullopt;
-    std::string value(size, '\0');
-    size = lgetxattr(path.c_str(), name.c_str(), value.data(), value.size());
-    if (size < 0)
-        return std::nullopt;
-    value.resize(size);
-    return value;
-}
-#endif
-
-    ...
-    if (st.st_ino == stLink->st_ino) {
-        debug("%1% is already linked to %2%", PathFmt(path), PathFmt(linkPath));
-        return;
-    }
-
-#if NIX_SUPPORT_ACL
-    /* A hard link is one inode and therefore one set of extended attributes.
-       The attributes in `ignored-acls` are the ones we promise to leave alone
-       (in practice: SELinux labels). Linking two files that differ in one of
-       them would silently give this file the other one's label. */
-    for (auto & name : config->getLocalSettings().ignoredAcls)
-        if (readXattr(path, name) != readXattr(linkPath, name)) {
-            debug("not linking %1% to %2%: they differ in '%3%'", PathFmt(path), PathFmt(linkPath), name);
-            return;
-        }
-#endif
-```
+temporary link, compare the attributes Nix has been told to preserve (`ignored-acls`,
+`security.selinux` by default), and do not link two files that differ in one. About 50
+lines with the helper that reads an attribute; see the patch.
 
 Properties:
 
@@ -121,4 +90,4 @@ It is the only thing in the whole design that cannot be done from NixOS. With it
 rule "a label once applied stays until the labeller changes it" holds unconditionally, and
 the workarounds listed above become unnecessary. The same change is needed in Lix and
 Determinate Nix, whose optimiser code is the same in this respect (reported by the
-prior-art survey; I checked only Nix 2.35.6).
+prior-art survey; checked for Nix 2.35.6 and 2.36.0 and for Lix 2.95.4).

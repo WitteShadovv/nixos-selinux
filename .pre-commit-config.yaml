@@ -9,9 +9,9 @@ repos:
     hooks:
       # Results are verbatim captures of logs and terminals: never rewritten.
       - id: trailing-whitespace
-        exclude: ^experiments/results/
+        exclude: ^experiments/results/|\.patch$
       - id: end-of-file-fixer
-        exclude: ^experiments/results/
+        exclude: ^experiments/results/|\.patch$
       - id: check-yaml
       - id: check-json
       - id: check-toml

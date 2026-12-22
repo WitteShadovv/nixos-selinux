@@ -3892,3 +3892,13 @@ The policy built is the same, bit for bit, without them.
 Known, left as it is: `dhcpc_hook_t`, the scripts dhcpcd runs, is permissive in Fedora's
 policy, and under NoNewPrivileges only our general rule lets dhcpcd enter it. Without it
 the scripts would run in `dhcpc_t`, which may lack what they need.
+
+## 69. A tested patch for Nix's optimiser (2026-12-22)
+
+`upstream-proposals/nix-optimiser-respect-security-labels.patch`, against Nix 2.35.6:
+`optimisePath_` compares the attributes in `ignored-acls` before it links a file to its
+entry in `.links`, and leaves the file alone if one differs. Its VM test
+(`tests/nixos/optimise-store-xattrs.nix`) passes with the patch. Without it, the label
+of a file is another file's after `nix-store --optimise`. The test is a VM test because
+Nix's build sandbox refuses extended attributes. Nix 2.36.0 and Lix 2.95.4 have the same
+code.

@@ -774,7 +774,7 @@ compared in `notes/01-prior-art.md`.
 | `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents (their claims carry their own verified/unverified marks; the ones the design rests on were re-checked) |
 | `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
 | `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
-| `upstream-proposals/` | The one change this design would ask of Nix (a sketch, untested) |
+| `upstream-proposals/` | The one change this design would ask of Nix: a patch with a test, not sent yet |
 
 ### Reproducing the research
 

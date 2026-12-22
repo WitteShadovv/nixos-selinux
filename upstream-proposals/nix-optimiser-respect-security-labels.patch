@@ -1,0 +1,154 @@
+diff --git a/src/libstore/optimise-store.cc b/src/libstore/optimise-store.cc
+index fa19b08..d487b56 100644
+--- a/src/libstore/optimise-store.cc
++++ b/src/libstore/optimise-store.cc
+@@ -7,6 +7,7 @@
+ 
+ #include <cstdlib>
+ #include <cstring>
++#include <optional>
+ #ifdef __APPLE__
+ #  include <regex>
+ #endif
+@@ -15,6 +16,9 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #include <errno.h>
++#if NIX_SUPPORT_ACL
++#  include <sys/xattr.h>
++#endif
+ 
+ #include "store-config-private.hh"
+ 
+@@ -26,6 +30,34 @@ static void makeWritable(const std::filesystem::path & path)
+     chmod(path, st.st_mode | S_IWUSR);
+ }
+ 
++#if NIX_SUPPORT_ACL
++/**
++ * The value of an extended attribute, or `std::nullopt` if the file
++ * doesn't have it (or the file system doesn't support it, or the file
++ * is gone).
++ */
++static std::optional<std::string> readXattr(const std::filesystem::path & path, const std::string & name)
++{
++    while (true) {
++        ssize_t size = lgetxattr(path.c_str(), name.c_str(), nullptr, 0);
++        if (size >= 0) {
++            std::string value(size, '\0');
++            size = lgetxattr(path.c_str(), name.c_str(), value.data(), value.size());
++            if (size >= 0) {
++                value.resize(size);
++                return value;
++            }
++            /* The value grew between the two calls. */
++            if (errno == ERANGE)
++                continue;
++        }
++        if (errno == ENODATA || errno == ENOTSUP || errno == ENOENT)
++            return std::nullopt;
++        throw SysError("querying extended attribute '%s' of %s", name, PathFmt(path));
++    }
++}
++#endif
++
+ struct MakeReadOnly
+ {
+     std::filesystem::path path;
+@@ -223,6 +255,17 @@ void LocalStore::optimisePath_(
+         return;
+     }
+ 
++#if NIX_SUPPORT_ACL
++    /* Hard links share one inode, and so one set of extended
++       attributes. Those in `ignored-acls` (e.g. SELinux labels) are not
++       ours to change, so don't replace a file by one where they differ. */
++    for (auto & name : config->getLocalSettings().ignoredAcls.get())
++        if (readXattr(path, name) != readXattr(linkPath, name)) {
++            debug("not linking %1% to %2%: they differ in '%3%'", PathFmt(path), PathFmt(linkPath), name);
++            return;
++        }
++#endif
++
+     printMsg(lvlTalkative, "linking %1% to %2%", PathFmt(path), PathFmt(linkPath));
+ 
+     /* Make the containing directory writable, but only if it's not
+diff --git a/tests/nixos/default.nix b/tests/nixos/default.nix
+index ae46e0c..b136aba 100644
+--- a/tests/nixos/default.nix
++++ b/tests/nixos/default.nix
+@@ -198,6 +198,8 @@ in
+ 
+   fsync = runNixOSTest ./fsync.nix;
+ 
++  optimise-store-xattrs = runNixOSTest ./optimise-store-xattrs.nix;
++
+   cgroups = runNixOSTest ./cgroups;
+ 
+   fetchurl = runNixOSTest ./fetchurl.nix;
+diff --git a/tests/nixos/optimise-store-xattrs.nix b/tests/nixos/optimise-store-xattrs.nix
+new file mode 100644
+index 0000000..8a9bad0
+--- /dev/null
++++ b/tests/nixos/optimise-store-xattrs.nix
+@@ -0,0 +1,60 @@
++# The optimiser must not hard-link files that differ in an extended attribute
++# listed in `ignored-acls` (SELinux labels): one of them would lose its own.
++# A VM test, because the build sandbox doesn't allow extended attributes.
++{ ... }:
++
++{
++  name = "optimise-store-xattrs";
++
++  nodes.machine =
++    { pkgs, ... }:
++    {
++      virtualisation.writableStore = true;
++      virtualisation.writableStoreUseTmpfs = false;
++      environment.systemPackages = [ pkgs.attr ];
++    };
++
++  testScript = ''
++    # fmt: off
++    # A store of its own: no SELinux needed, only its attribute.
++    store = "--store /root/store"
++
++    def add(name, label=None, content="hello"):
++        machine.succeed(f"mkdir -p /tmp/{name} && echo {content} > /tmp/{name}/file")
++        path = "/root/store" + machine.succeed(f"nix-store {store} --add /tmp/{name}").strip() + "/file"
++        if label:
++            machine.succeed(f"setfattr -h -n security.selinux -v {label} {path}")
++        return path
++
++    def label(path):
++        return machine.succeed(f"getfattr -h --only-values -n security.selinux {path}").strip("\0\n")
++
++    def inode(path):
++        return machine.succeed(f"stat -c %i {path}").strip()
++
++    machine.wait_for_unit("multi-user.target")
++
++    a1, a2 = add("a1", "label_a"), add("a2", "label_a")
++    b1, b2 = add("b1", "label_b"), add("b2", "label_b")
++    none = add("none")
++    plain1, plain2 = add("plain1", content="plain"), add("plain2", content="plain")
++
++    # Twice: the second run starts from the links of the first.
++    for _ in range(2):
++        machine.succeed(f"nix-store {store} --optimise")
++
++        # Every file keeps its own attribute, or its lack of one.
++        assert [label(p) for p in (a1, a2, b1, b2)] == ["label_a"] * 2 + ["label_b"] * 2
++        machine.fail(f"getfattr -h --only-values -n security.selinux {none}")
++        assert len({inode(a1), inode(b1), inode(none)}) == 3
++
++        # Files that don't differ are still linked.
++        assert inode(plain1) == inode(plain2)
++
++    # Of the files that differ, those like the first one met are linked.
++    assert (inode(a1) == inode(a2)) or (inode(b1) == inode(b2)) or \
++        int(machine.succeed(f"stat -c %h {none}")) == 2
++
++    machine.succeed(f"nix-store {store} --verify --check-contents")
++  '';
++}
