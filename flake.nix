@@ -294,6 +294,20 @@
                   echo "$f"
                   shellcheck -s bash -S warning -e SC2043,SC2194,SC1007 "$f"
                 done
+                # a boot without SELinux is noticed once, not at every boot for as long
+                # as the journal on disk ends with it (Storage=volatile)
+                sed -n '/^ran_without_selinux() {/,/^}/p' ${pkgs.writeText "relabel" (builtins.unsafeDiscardStringContext scripts.initrd-selinux-relabel)} > f
+                grep -q . f && . ./f
+                state=$PWD/state
+                mkdir state
+                echo aa > state/boots
+                touch state/.relabelled
+                ran() { printf ' -1 aa Mon\n  0 %s Tue\n' "$1" | ran_without_selinux; }
+                ran aa && { echo "a boot with SELinux passes for one without"; exit 1; }
+                ran bb || { echo "a boot without SELinux is not noticed"; exit 1; }
+                [ ! -e state/.relabelled ]
+                ran bb && { echo "the same boot is noticed twice"; exit 1; }
+                ran cc || { echo "a later boot without SELinux is not noticed"; exit 1; }
                 touch $out
               ''
             );

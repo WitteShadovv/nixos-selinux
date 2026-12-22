@@ -3424,6 +3424,28 @@ in
                   fi
                 ''}
 
+                # A boot without SELinux since the last one with it leaves files
+                # without labels. A generation with this module marks that itself
+                # (selinux-autorelabel-mark); one from before SELinux was turned on
+                # does not, so compare the last boot of the journal (stdin) with the
+                # boots that had SELinux (selinux-record-boot), and with the one that
+                # a relabel was done for: it stays the last where the journal is no
+                # longer kept on disk. (tests: generated-shell)
+                ran_without_selinux() {
+                  local prev= id
+                  while read -r _ id _; do
+                    case "$id" in [0-9a-f]*) prev=$id ;; esac
+                  done
+                  [ -n "$prev" ] || return 1
+                  while read -r id; do
+                    [ "$id" != "$prev" ] || return 1
+                  done < <(cat "$state/boots" "$state/boot-without" 2>/dev/null)
+                  echo "the last boot ($prev) ran without SELinux"
+                  # first: from here on it is a relabel not done yet, whatever happens
+                  rm -f "$state/.relabelled"
+                  echo "$prev" > "$state/boot-without"
+                }
+
                 full=0
                 # `autorelabel` on the kernel command line asks for it for one
                 # boot, as on Fedora (selinux-autorelabel-generator)
@@ -3445,27 +3467,10 @@ in
                   -n security.selinux ${stateDir}/.relabelled 2>/dev/null | tr -d '\0')" ]; then
                   echo "this system was copied or restored without labels"
                   full=1
-                elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ]; then
-                  # A boot without SELinux since the last one with it leaves files
-                  # without labels. A generation with this module marks that
-                  # itself (selinux-autorelabel-mark); one from before SELinux was
-                  # turned on does not, so compare the journal's last boot with the
-                  # boots that had SELinux (selinux-record-boot).
-                  prev=
-                  while read -r _ id _; do
-                    case "$id" in [0-9a-f]*) prev=$id ;; esac
-                  done < <(${config.boot.initrd.systemd.package}/bin/journalctl \
-                    -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null)
-                  if [ -n "$prev" ]; then
-                    seen=0
-                    while read -r id; do
-                      [ "$id" = "$prev" ] && seen=1
-                    done < $state/boots
-                    if [ "$seen" = 0 ]; then
-                      echo "the last boot ($prev) ran without SELinux"
-                      full=1
-                    fi
-                  fi
+                elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ] \
+                  && ${config.boot.initrd.systemd.package}/bin/journalctl -D /sysroot/var/log/journal \
+                    --list-boots --no-pager -q 2>/dev/null | ran_without_selinux; then
+                  full=1
                 fi
                 if [ "$full" = 1 ]; then
                   # First boot with SELinux, or explicitly requested: everything, like
