@@ -284,6 +284,16 @@ with step 3.
    takes minutes. If the next normal boot works, labels were missing, and you are done.
    A board with U-Boot (Raspberry Pi) has no editor: put its card into another Linux computer
    and add them to the first `APPEND` line of its `/boot/extlinux/extlinux.conf`.
+   **A server without a console:** from the provider's rescue system (any Linux), mount what
+   the server has at `/boot` on `/mnt` (where that is no partition of its own, the root:
+   `/mnt/boot/...` below), and add them there. This holds for every boot until the next
+   `nixos-rebuild boot` or `switch`, which writes the entries anew:
+
+   ```sh
+   sed -i '/^options /s/$/ enforcing=0 autorelabel/' /mnt/loader/entries/nixos-*.conf  # systemd-boot
+   sed -i '/^ *linux /s/$/ enforcing=0 autorelabel/' /mnt/grub/grub.cfg                # GRUB
+   ```
+
    Where the editor is turned off or the command line is signed: boot a rescue system,
    `nixos-enter`, set `security.selinux.mode = "permissive";`, `nixos-rebuild boot`.
 3. `sudo selinux-why --all` explains what was denied, in the boot that failed too. If that

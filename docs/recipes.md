@@ -309,6 +309,9 @@ systemd.services.sshd = {
 After three boots without sshd the one before is started. Nothing resets the machine for
 you, and sshd running does not mean that a login works.
 
+**Locked out:** a rescue system is enough, see
+[Recovery](../README.md#the-machine-does-not-boot-or-nobody-can-log-in), step 2.
+
 ## A machine nobody watches
 
 **What you see:** nothing. New terminals of root and `wheel` say when files lack labels or
