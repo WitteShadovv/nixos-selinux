@@ -203,6 +203,9 @@ What servers usually need:
 - **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
   anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
   Look for them in `selinux-why` before you enforce.
+- **OpenVPN** reads its configuration and keys from `/etc/openvpn`, not from `/root`.
+- **extra-container, microvm.nix** and other tools that have systemd start what is not
+  part of the system configuration: `security.selinux.store.trust = "everything";`.
 
 ### 5. Enforce
 
