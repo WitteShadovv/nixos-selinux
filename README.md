@@ -651,8 +651,17 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 
 - the file's label against the one the file contexts (in the store: the label manifest)
   give it, with the `restorecon` that would fix it;
-- the booleans that would allow exactly that access, with their values now;
-- otherwise, that no label or boolean allows it.
+- for a file the file contexts give a generic type (`default_t`, `var_t`, ...), as data
+  moved to `/data/pg` or `/srv/site` has: up to 3 `pathAliases` lines that label its
+  directory like a path whose type the domain may use, e.g.
+  `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`;
+- for a service on a port no service has (nginx on 8888): a ready `ports` line with a
+  port type the domain may bind, e.g. `{ port = 8888; type = "http_port_t"; }`;
+- the booleans that would allow exactly that access, with their values now. A boolean
+  whose rule is for a group of domains (`nis_enabled` lets every name-lookup daemon bind
+  any unreserved port) is marked broad;
+- otherwise, that no label or boolean allows it;
+- last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
 
 It also prints the SELinux errors that are not denials (`SELINUX_ERR`,
 `USER_SELINUX_ERR`), as they were logged. The policy refused a context or a transition:
