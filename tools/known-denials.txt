@@ -1,0 +1,60 @@
+# Denials reviewed as harmless: selinux-why marks a denial that matches a line
+# "known and harmless". Copied from the reviewed lists of the VM tests
+# (tests/lab.py: KNOWN and HIDDEN), without the denials those tests provoke on
+# purpose. A line: source type, target type, class, permissions (comma
+# separated; the denial's must all be among them), then optional comm=, name=
+# or path= that must match exactly, then ": " and why it is harmless.
+# "*" matches every type (class, permission).
+#
+# Upstream behaviour, logged with the default policy:
+dhcpc_hook_t * * * : dhcpc_hook_t is a permissive domain of Fedora's policy, never refused
+rabbitmq_t rabbitmq_t process execmem comm=beam.smp : Erlang's JIT probes for writable and executable memory once, then maps its code another way; Fedora logs it too
+mysqld_t io_uring_t anon_inode create comm=mariadbd : nixpkgs' MariaDB asks for an io_uring at start and runs without native AIO
+mysqld_t io_uring_t anon_inode create comm=mysqld : nixpkgs' MariaDB asks for an io_uring at start and runs without native AIO
+staff_t dma_device_t chr_file read,write name=udmabuf : GNOME programs open /dev/udmabuf and work without it; Fedora logs it too
+user_t dma_device_t chr_file read,write name=udmabuf : GNOME programs open /dev/udmabuf and work without it; Fedora logs it too
+init_t init_t process setcurrent comm=systemd : after a soft reboot systemd sets the context it already has, and goes on without
+svirt_t virtd_t fifo_file write comm=swtpm : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
+svirt_tcg_t virtd_t fifo_file write comm=swtpm : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
+svirt_t init_var_run_t sock_file write comm=swtpm name=notify : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
+svirt_tcg_t init_var_run_t sock_file write comm=swtpm name=notify : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
+staff_t * process signull comm=.ibus-daemon-wr : ibus probes (signal 0, nothing delivered) the old process ID of its daemon, then starts its own
+staff_t mount_t process signull comm=systemd : the user manager checks (signal 0) whether a FUSE helper is still there
+staff_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets the mode of its placeholder device node
+user_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets the mode of its placeholder device node
+#
+# Logged only with security.selinux.policy.disableDontaudit = true:
+* * process rlimitinh,siginh : checked at every change of domain; refused, the new program starts with fresh limits and signals
+sshd_t unconfined_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
+sshd_t user_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
+sshd_t staff_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
+sshd_t chkpwd_t process noatsecure : unix_chkpwd runs with AT_SECURE
+staff_t chkpwd_t process noatsecure : unix_chkpwd runs with AT_SECURE
+getty_t local_login_t process noatsecure : login(1) runs with AT_SECURE and clears the environment anyway
+local_login_t unconfined_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
+local_login_t chkpwd_t process noatsecure : unix_chkpwd runs with AT_SECURE
+user_t crontab_t process noatsecure : crontab is setuid, so AT_SECURE regardless
+staff_t crontab_t process noatsecure : crontab is setuid, so AT_SECURE regardless
+staff_t staff_sudo_t process noatsecure : sudo is setuid, so AT_SECURE regardless
+staff_sudo_t sysadm_t process noatsecure : sudo resets the environment of its command anyway
+staff_sudo_t staff_t process noatsecure : sudo resets the environment of its command anyway
+dhcpc_t dhcpc_hook_t process noatsecure : dhcpcd passes its hook what it needs in variables glibc keeps
+init_t shadow_t file read name=shadow : pam_unix tries /etc/shadow, then asks its helper unix_chkpwd
+sshd_t shadow_t file read name=shadow : pam_unix tries /etc/shadow, then asks its helper unix_chkpwd
+local_login_t shadow_t file read name=shadow : pam_unix tries /etc/shadow, then asks its helper unix_chkpwd
+chkpwd_t tty_device_t chr_file read,write comm=unix_chkpwd : unix_chkpwd inherits the terminal and does not use it
+getty_t getty_t capability2 checkpoint_restore comm=agetty : agetty asks for a capability it does without
+syslogd_t cgroup_t file write name=memory.pressure : journald does without memory pressure notifications
+systemd_importd_t cgroup_t file write name=memory.pressure : importd does without memory pressure notifications
+systemd_tmpfiles_t systemd_tmpfiles_t capability net_admin : systemd tries a forced socket buffer size, then the ordinary one
+systemd_user_runtimedir_t systemd_user_runtimedir_t capability net_admin : systemd tries a forced socket buffer size, then the ordinary one
+staff_t systemd_machined_exec_t file getattr comm=systemd : the user manager looks at programs of units it may not run
+staff_t systemd_importd_exec_t file getattr comm=systemd : the user manager looks at programs of units it may not run
+user_t systemd_machined_exec_t file getattr comm=systemd : the user manager looks at programs of units it may not run
+user_t systemd_importd_exec_t file getattr comm=systemd : the user manager looks at programs of units it may not run
+user_t unconfined_service_t dir search comm=systemd : the user manager looks into /proc of a process of another domain
+user_t fixed_disk_device_t chr_file getattr comm=systemd path=/dev/mtd0 : the user manager looks at a device node it needs nothing from
+staff_t fixed_disk_device_t chr_file getattr comm=systemd path=/dev/mtd0 : the user manager looks at a device node it needs nothing from
+user_t kvm_device_t chr_file read,write comm=nix-store name=kvm : Nix checks whether it may use /dev/kvm and builds through the daemon anyway
+user_t kvm_device_t chr_file read,write comm=nix-build name=kvm : Nix checks whether it may use /dev/kvm and builds through the daemon anyway
+nscd_t tty_device_t chr_file read,write comm=nscd : nscd --invalidate gets the console as stdin and stdout, which it does not use

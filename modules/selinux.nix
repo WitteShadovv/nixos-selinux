@@ -347,7 +347,7 @@ let
       # and staff_t do this (user_home_type); on NixOS what a login installs is
       # in the store. The same boolean, for the store's types.
       gen_require(`
-      	type user_t, staff_t, bin_t, lib_t;
+      	type user_t, staff_t, bin_t;
       	bool selinuxuser_execmod;
       ')
       tunable_policy(`selinuxuser_execmod',`
@@ -355,7 +355,6 @@ let
          lib.concatStringsSep " " (
            lib.unique [
              "bin_t"
-             "lib_t"
              "nix_store_t"
              storeType
            ]
@@ -431,22 +430,15 @@ let
       # login starts it and hands it its environment), so a secure exec
       # protects the login from nothing. Unconfined logins have this already
       # (unconfined_domain_type).
-      ${lib.concatMapStrings
-        (role: ''
-          optional_policy(`
-          	gen_require(`
-          		type ${role}_t, ${role}_dbusd_t;
-          	')
-          	allow ${role}_dbusd_t ${role}_t:process noatsecure;
-          ')
-        '')
-        [
-          "user"
-          "staff"
-          "sysadm"
-          "xguest"
-        ]
-      }
+      # Fedora's interface names every login domain, but a session bus
+      # enters only its own role's login domain (<role>_dbusd_t to <role>_t),
+      # so this allows what the rule per role did.
+      optional_policy(`
+      	gen_require(`
+      		attribute session_bus_type;
+      	')
+      	userdom_noatsecure_login_userdomain(session_bus_type)
+      ')
       # NixOS puts ~/.nix-profile/share in XDG_DATA_DIRS, where a session bus
       # looks for services. The link is user_home_t: a session bus may follow
       # the links of the XDG directories (gnome_home_type: ~/.local, ~/.config)
@@ -456,9 +448,8 @@ let
       optional_policy(`
       	gen_require(`
       		attribute session_bus_type;
-      		type user_home_t;
       	')
-      	allow session_bus_type user_home_t:lnk_file read_lnk_file_perms;
+      	userdom_read_user_home_content_symlinks(session_bus_type)
       ')
     ''
     + lib.optionalString nixDomain ''
@@ -544,10 +535,25 @@ let
       allow nix_build_t nix_daemon_t:process sigchld;
 
       # Its own processes: anything but choosing labels or another domain.
-      allow nix_build_t self:process ~{ transition dyntransition setcurrent setexec setfscreate setkeycreate setsockcreate };
-      allow nix_build_t self:{ fifo_file sem shm msgq msg } *;
-      allow nix_build_t self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket icmp_socket netlink_route_socket } *;
-      allow nix_build_t self:{ cap_userns cap2_userns user_namespace key } *;
+      # Every permission is named, so that one a later kernel or policy adds
+      # to these classes is not granted without review.
+      allow nix_build_t self:process { execheap execmem execstack fork getattr getcap getpgid getrlimit getsched getsession noatsecure ptrace rlimitinh setcap setpgid setrlimit setsched share sigchld siginh sigkill signal signull sigstop };
+      allow nix_build_t self:fifo_file { append audit_access create execmod execute getattr ioctl link lock map mounton open quotaon read relabelfrom relabelto rename setattr swapon unlink watch watch_mount watch_mountns watch_reads watch_sb watch_with_perm write };
+      allow nix_build_t self:{ sem shm msgq } { associate create destroy getattr read setattr unix_read unix_write write };
+      allow nix_build_t self:shm lock;
+      allow nix_build_t self:msgq enqueue;
+      allow nix_build_t self:msg { receive send };
+      allow nix_build_t self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket icmp_socket netlink_route_socket } { accept append bind connect create getattr getopt ioctl listen lock map name_bind read recv_msg recvfrom relabelfrom relabelto send_msg sendto setattr setopt shutdown write };
+      allow nix_build_t self:{ unix_stream_socket tcp_socket } { acceptfrom connectto newconn };
+      allow nix_build_t self:tcp_socket name_connect;
+      allow nix_build_t self:{ tcp_socket udp_socket icmp_socket } node_bind;
+      allow nix_build_t self:netlink_route_socket { nlmsg nlmsg_read nlmsg_write };
+      # Capabilities in its own user namespaces only (the sandbox); none in
+      # the host's.
+      allow nix_build_t self:cap_userns { audit_control audit_write chown dac_override dac_read_search fowner fsetid ipc_lock ipc_owner kill lease linux_immutable mknod net_admin net_bind_service net_broadcast net_raw setfcap setgid setpcap setuid sys_admin sys_boot sys_chroot sys_module sys_nice sys_pacct sys_ptrace sys_rawio sys_resource sys_time sys_tty_config };
+      allow nix_build_t self:cap2_userns { audit_read block_suspend bpf checkpoint_restore mac_admin mac_override perfmon syslog wake_alarm };
+      allow nix_build_t self:user_namespace create;
+      allow nix_build_t self:key { create link read search setattr view write };
 
       # Read and run the store (its labels: 3.2 of the design); write in what
       # is born in the store (its output, the sandbox's chroot) and in its
@@ -591,8 +597,17 @@ let
       corenet_tcp_connect_all_ports(nix_build_t)
       corenet_tcp_bind_generic_node(nix_build_t)
       corenet_udp_bind_generic_node(nix_build_t)
-      corenet_tcp_bind_all_ports(nix_build_t)
-      corenet_udp_bind_all_ports(nix_build_t)
+      # Any port, as an unconfined user may (the build is one's request): not
+      # through corenet_*_bind_all_ports, which also grant the host's
+      # net_bind_service. For a confined login that may use Nix
+      # (nixForConfinedLogins) this is more than Fedora's user booleans give
+      # it (selinuxuser_tcp_server): a fixed-output build runs in the host's
+      # network namespace, so it can listen on a service's port while that
+      # service is down, and connect to any local port.
+      gen_require(`
+      	attribute port_type;
+      ')
+      allow nix_build_t port_type:{ tcp_socket udp_socket } name_bind;
       sysnet_dns_name_resolve(nix_build_t)
       auth_read_passwd(nix_build_t)
 
@@ -600,7 +615,8 @@ let
       # own as bubblewrap makes them (a tmpfs, /proc, bind mounts on the
       # build's own directories). Binding a port below 1024 needs a network
       # namespace of the build's own: in the host's (fixed-output builds,
-      # builds without the sandbox) the build has no capability for it.
+      # builds without the sandbox) the build has no capability for it, not
+      # even as root (cap_userns only, above).
       kernel_io_uring_use(nix_build_t)
       kernel_io_uring_use_inherited(nix_build_t)
       kernel_userfaultfd_use(nix_build_t)
@@ -952,18 +968,6 @@ let
   ) loginUserUnits;
   loginUnitPam = "selinux-login-unit";
 
-  # the bus that runs, and whether a package has SELinux support (evaluation only)
-  busOption =
-    if config.services.dbus.implementation == "broker" then "brokerPackage" else "dbusPackage";
-  withLibselinux =
-    pkg:
-    # (a wrapped package has no build inputs: nothing is known of it)
-    (pkg.buildInputs or [ ]) == [ ]
-    || lib.any (p: lib.isDerivation p && lib.getName p == "libselinux") pkg.buildInputs;
-  lsmParams = map (lib.removePrefix "lsm=") (
-    lib.filter (lib.hasPrefix "lsm=") config.boot.kernelParams
-  );
-
   # "NixOS already knows the FHS name" equivalences, as a list of
   # { path = <store path or path below one>; fhs = <what it is on an FHS system>; }
   equivalences =
@@ -1159,7 +1163,7 @@ let
           if [ "$n" != 0 ]; then
             cat $out/problems >&2
             echo "selinux: $n problem(s): services that would not run as Fedora's policy intends." >&2
-            echo "Take the suggestion, if there is one. Add them to security.selinux.checks.ignoreUnits to accept that (DENIED: while SELinux enforces, it does not start), or set checks.domains = \"warn\"." >&2
+            echo "Take the suggestion, if there is one. To accept them as they are (at run time the unit then runs unconfined or, if DENIED, is refused), add them to security.selinux.checks.ignoreUnits, or set checks.domains = \"warn\"." >&2
             exit 1
           fi
         ''}
@@ -1220,6 +1224,28 @@ let
     # Re-applies the label manifest of a system generation (default: the
     # running one) to the Nix store. Run by activation and after the store
     # optimiser; by hand after `nix-store --optimise` or `--repair-path`.
+    case "''${1:-}" in
+      -h | --help)
+        cat <<'EOF'
+    Usage: selinux-relabel-store [TOPLEVEL [APPLY-LABELS OPTIONS]]
+
+    Apply the store labels of a system generation (default: the running one,
+    /run/current-system) to the Nix store. Activation and the store optimiser
+    run it; run it by hand as root after `nix-store --optimise` or
+    `nix-store --repair-path`. Options after TOPLEVEL go to its
+    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them;
+    with two tiers, --deep checks every file of the trusted paths instead of
+    only the paths that are new).
+
+    Examples:
+      sudo selinux-relabel-store
+      sudo selinux-relabel-store /run/current-system --deep
+
+    Exit status: 0 when the labels were applied, non-zero when that failed.
+    EOF
+        exit 0
+        ;;
+    esac
     toplevel=''${1:-/run/current-system}
     [ $# -eq 0 ] || shift
     exec ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
@@ -1332,9 +1358,10 @@ let
     };
 
   # The domains services really run in, against domainReport's prediction
-  # (tools/selinux-audit.py); a command for people, no service.
+  # (tools/selinux-audit.py); a command for people, no service. Through
+  # manifestTool so that --help names it selinux-audit.py, not a store hash.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
-    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-audit.py} \
+    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-audit.py"} \
       --why ${whyTool}/bin/selinux-why "$@"
   '';
 
@@ -1347,6 +1374,7 @@ let
       --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
       --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
       --restorecon ${pkgs.policycoreutils}/bin/restorecon \
+      --known ${../tools/known-denials.txt} \
       "$@"
   '';
 
@@ -1631,6 +1659,88 @@ let
       deepest.what + lib.removePrefix deepest.where "/var/lib/selinux";
 
   pamPackage = config.security.pam.package;
+
+  # Settings that build but leave the system with less SELinux than it
+  # declares, in one list. A fatal one stops the evaluation (logins that fail
+  # at pam_selinux, a policy never loaded, a bus that asks no policy, a kernel
+  # that runs without SELinux); the others are warnings. The programs are
+  # checked at evaluation, without building them: one built with SELinux
+  # links libselinux (nixpkgs' withSelinux, or this module's dbus and sudo).
+  withLibselinux =
+    pkg:
+    let
+      inputs = (pkg.buildInputs or [ ]) ++ (pkg.propagatedBuildInputs or [ ]);
+    in
+    # (a wrapped package has no build inputs: nothing is known of it)
+    inputs == [ ] || lib.any (p: lib.isDerivation p && lib.getName p == "libselinux") inputs;
+  builtWithout =
+    option: fix:
+    "${option} is built without SELinux: ${fix}, or leave ${option} unset (security.selinux sets one built with SELinux).";
+  params = config.boot.kernelParams;
+  # (the kernel takes the last lsm= it is given)
+  lsmParam = lib.last ([ "lsm=selinux" ] ++ lib.filter (lib.hasPrefix "lsm=") params);
+  bus =
+    if config.services.dbus.implementation == "broker" then
+      {
+        option = "services.dbus.brokerPackage";
+        pkg = config.services.dbus.brokerPackage;
+        flag = "-Dselinux=true";
+      }
+    else
+      {
+        option = "services.dbus.dbusPackage";
+        pkg = config.services.dbus.dbusPackage;
+        flag = "-Dselinux=enabled";
+      };
+  fallOpen = [
+    {
+      fatal = true;
+      ok = !config.security.apparmor.enable;
+      # Both evaluate, but the kernel runs one major LSM: with SELinux
+      # first, AppArmor is silently inactive.
+      message = "security.selinux and security.apparmor cannot both be enabled: the kernel runs only one of them, and AppArmor would silently be inactive.";
+    }
+    {
+      fatal = true;
+      ok = withLibselinux pamPackage;
+      message = builtWithout "security.pam.package" "every login's PAM stack requires pam_selinux.so, which it lacks, so no one could log in (console, ssh, user sessions). Use pkgs.linux-pam.override { withSelinux = true; }";
+    }
+    {
+      fatal = true;
+      ok = withLibselinux config.systemd.package;
+      message = builtWithout "systemd.package" "systemd would load no policy at boot, and the system would run without SELinux. Use pkgs.systemd.override { withSelinux = true; }";
+    }
+    {
+      fatal = true;
+      ok = !config.services.dbus.enable || withLibselinux bus.pkg;
+      message = builtWithout bus.option "the bus would not ask the policy who may own a name or send a message (Fedora's policy controls both). Build it with libselinux and ${bus.flag}";
+    }
+    {
+      fatal = true;
+      ok = !lib.elem "selinux=0" params;
+      message = "security.selinux: selinux=0 in boot.kernelParams turns SELinux off at every boot. Remove it (security.selinux.mode = \"permissive\" logs without enforcing).";
+    }
+    {
+      fatal = true;
+      ok = lib.elem "selinux" (lib.splitString "," (lib.removePrefix "lsm=" lsmParam));
+      message = "security.selinux: an lsm= without selinux in boot.kernelParams (${lsmParam}) starts the kernel without SELinux. Remove it and list the LSMs in security.lsm, which security.selinux adds selinux to.";
+    }
+    {
+      fatal = false;
+      ok = !(cfg.mode == "enforcing" && lib.elem "enforcing=0" params);
+      message = "security.selinux.mode is \"enforcing\", but enforcing=0 in boot.kernelParams boots every generation permissive. Remove it, or set security.selinux.mode = \"permissive\" if that is what you want.";
+    }
+    {
+      fatal = false;
+      ok = !config.security.sudo.enable || withLibselinux config.security.sudo.package;
+      message = builtWithout "security.sudo.package" "sudo cannot change roles (sudo -r, role= in sudoers), so a confined administrator's sudo stays in their own domain. Build it with libselinux and --with-selinux";
+    }
+    {
+      fatal = false;
+      ok = !config.services.openssh.enable || withLibselinux config.services.openssh.package;
+      message = builtWithout "services.openssh.package" "sshd does not set the SELinux context of a login itself and relies on pam_selinux alone (Fedora builds it with SELinux). Use pkgs.openssh.override { withSelinux = true; }";
+    }
+  ];
 
   # The system being booted, for the initrd's units: initrd-find-nixos-closure
   # links it as /nixos-closure. nixos-init has no such unit; with it, this
@@ -2077,7 +2187,8 @@ in
     };
 
     logins = mkOption {
-      type = types.attrsOf types.str;
+      # SELinux user names end in _u: "staff" fails here, not after a link
+      type = types.attrsOf (types.strMatching "[A-Za-z0-9_]+_u");
       default = { };
       example = {
         alice = "staff_u";
@@ -2277,10 +2388,12 @@ in
           domain for a program they start (UNCONFINED), whose program is
           installed where nothing labels it (MISPLACED), or that would be
           refused (DENIED). "error" fails the build on those (accept single
-          units with {option}`security.selinux.checks.ignoreUnits`); "warn"
-          lists them when the system is activated. A service that would be
-          refused its own directories (STATE), or whose program systemd may
-          not start where it is (OUTSIDE), is only listed. The report is kept in
+          units with {option}`security.selinux.checks.ignoreUnits`; such a unit
+          then runs unconfined or is refused at run time); "warn" lists them
+          when the system is activated. A service that would be refused its own
+          directories (STATE), or whose program systemd may not start where it
+          is (OUTSIDE), is only listed. UNRESOLVED (the program a unit names
+          was not found) is only in `report.txt`. The report is kept in
           `$toplevel/selinux/domains` either way.
         '';
       };
@@ -2288,7 +2401,11 @@ in
         type = types.listOf (types.strMatching ".+\\.service");
         default = [ ];
         example = [ "firewall.service" ];
-        description = "Units (`<name>.service`) whose warnings are known and accepted.";
+        description = ''
+          Units (`<name>.service`) whose finding is known and accepted: the
+          check no longer fails or warns for them, and they still run
+          unconfined (or are refused) at run time.
+        '';
       };
     };
 
@@ -2381,12 +2498,6 @@ in
               message = "security.selinux needs nix.settings.filter-syscalls (the default), in nix.settings and nix.extraOptions: it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
             }
             {
-              # Both evaluate, but the kernel runs one major LSM: with SELinux
-              # first, AppArmor is silently inactive.
-              assertion = !config.security.apparmor.enable;
-              message = "security.selinux and security.apparmor cannot both be enabled: the kernel runs only one of them, and AppArmor would silently be inactive.";
-            }
-            {
               # A confined administrator relies on sudo changing the role.
               assertion = staffLogins != [ ] -> !(config.security.sudo-rs.enable or false);
               message = "security.selinux.logins needs sudo, not sudo-rs: sudo-rs cannot change SELinux roles, so a confined user's sudo stays in that user's domain.";
@@ -2396,23 +2507,6 @@ in
                 staffLogins != [ ] && config.security.sudo.enable
                 -> lib.elem "--with-selinux" (config.security.sudo.package.configureFlags or [ "--with-selinux" ]);
               message = "security.sudo.package is built without SELinux: the sudo of ${toString staffLogins} (staff_u) would stay in staff_t. Add to your package: .overrideAttrs (old: { buildInputs = old.buildInputs ++ [ pkgs.libselinux ]; configureFlags = old.configureFlags ++ [ \"--with-selinux\" ]; })";
-            }
-            {
-              assertion = !(lib.elem "-Dselinux=disabled" (config.systemd.package.mesonFlags or [ ]));
-              message = "systemd.package is built without SELinux and would load no policy. Add to your package: .override { withSelinux = true; }";
-            }
-            {
-              assertion = !(lib.elem "-Dselinux=disabled" (config.security.pam.package.mesonFlags or [ ]));
-              message = "security.pam.package is built without SELinux: it has no pam_selinux.so, and nobody could log in, in permissive mode either. Add to your package: .override { withSelinux = true; }";
-            }
-            {
-              assertion = !config.services.dbus.enable || withLibselinux config.services.dbus.${busOption};
-              message = "services.dbus.${busOption} is built without SELinux: the bus would not ask the policy who may own a name or send a message. Leave the option unset, or build the package with libselinux.";
-            }
-            {
-              # (the kernel takes the last lsm= it is given)
-              assertion = lsmParams == [ ] || lib.elem "selinux" (lib.splitString "," (lib.last lsmParams));
-              message = "The last lsm= in boot.kernelParams leaves selinux out: the kernel would run without SELinux. Remove it, and list the LSMs in security.lsm.";
             }
             {
               assertion = cfg.nixForConfinedLogins -> cfg.nixDaemonDomain;
@@ -2460,6 +2554,10 @@ in
               message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false, in nix.settings and nix.extraOptions: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
           ]
+          ++ map (c: {
+            assertion = c.ok;
+            inherit (c) message;
+          }) (lib.filter (c: c.fatal) fallOpen)
           ++ lib.mapAttrsToList (name: _: {
             assertion = (config.users.users ? ${name}) && config.users.users.${name}.uid != null;
             message =
@@ -2471,11 +2569,7 @@ in
                 "security.selinux.logins.${name}: set users.users.${name}.uid to the uid ${name} has now (id -u ${name}): the user's file contexts name /run/user/<uid>.";
           }) userLogins;
 
-          warnings =
-            lib.optional (lib.elem "selinux=0" config.boot.kernelParams) "selinux=0 in boot.kernelParams turns SELinux off at every boot of this generation, where the kernel honours it. To log without enforcing: security.selinux.mode = \"permissive\"."
-            ++
-              lib.optional (cfg.mode == "enforcing" && lib.elem "enforcing=0" config.boot.kernelParams)
-                "security.selinux.mode is \"enforcing\", but enforcing=0 in boot.kernelParams boots this generation permissive. Remove it, or set security.selinux.mode = \"permissive\".";
+          warnings = map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen);
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
@@ -2989,11 +3083,13 @@ in
               ''
                 # NixOS has NetworkManager drive openresolv (Fedora: NetworkManager
                 # writes resolv.conf itself), which takes a lock *directory* below
-                # /run/resolvconf.
+                # /run/resolvconf: it creates and removes directories there, and
+                # nothing more (no rename, reparent or setattr).
                 gen_require(`
                 	type NetworkManager_t, net_conf_t;
                 ')
-                allow NetworkManager_t net_conf_t:dir manage_dir_perms;
+                create_dirs_pattern(NetworkManager_t, net_conf_t, net_conf_t)
+                delete_dirs_pattern(NetworkManager_t, net_conf_t, net_conf_t)
               ''
               + lib.optionalString config.services.avahi.enable ''
                 # openresolv's avahi hook reads avahi's pid file
@@ -3906,9 +4002,10 @@ in
         }
         {
           # Configured, but not active: a kernel without SELinux (one built
-          # without it, as arm64's defconfig, or a custom one) or selinux=0. The
+          # without it, as arm64's defconfig, or a custom one), selinux=0 given
+          # at the boot prompt (fallOpen refuses it in the configuration). The
           # system then runs entirely without SELinux and nothing else says so.
-          # Fail a unit (the system shows as degraded) and tell every login.
+          # Fail a unit (the system shows as degraded) and tell every login shell.
           systemd.services.selinux-inactive = {
             description = "Report that SELinux is configured but not active";
             wantedBy = [ "multi-user.target" ];
@@ -3920,14 +4017,17 @@ in
             serviceConfig = {
               Type = "oneshot";
               ExecStart = pkgs.writeShellScript "selinux-inactive" ''
-                echo "<2>SELinux is enabled in the configuration, but the kernel runs without it (built without SELinux, or booted with an lsm= without selinux, or selinux=0)"
+                echo "<2>SELinux is enabled in the configuration, but no policy is loaded (a kernel built without SELinux, an lsm= without selinux, selinux=0, or a systemd built without SELinux)"
                 exit 1
               '';
             };
           };
-          # (-t: for a person, not for `ssh host command` or a backup job)
-          environment.extraInit = ''
-            if [ -t 2 ]; then
+          # In every new terminal, not in the shells started in it (a login's
+          # environment is set up once: in extraInit the terminals of a desktop
+          # said nothing). -t: for a person.
+          environment.interactiveShellInit = ''
+            if [ -t 2 ] && [ -z "''${__SELINUX_NOTED:-}" ]; then
+            export __SELINUX_NOTED=1
             # those who can do something about it: root, and who may use sudo
             case "$(id -u) $(id -Gn 2>/dev/null) " in
               "0 "* | *" wheel "*)
@@ -3943,6 +4043,11 @@ in
                     echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo touch /var/lib/selinux/autorelabel and reboot" >&2
                   fi
                 fi
+                ${lib.optionalString (cfg.mode == "permissive") ''
+                  if [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 0 ]; then
+                    echo "Note: SELinux is permissive: it refuses nothing, it only logs. What to look at before it enforces: sudo selinux-audit" >&2
+                  fi
+                ''}
                 ;;
             esac
             if [ ! -e /run/booted-system/selinux/apply-labels ]; then

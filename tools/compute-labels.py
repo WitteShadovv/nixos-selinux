@@ -277,7 +277,9 @@ def pname(top):
 
 def main():
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="compute-labels",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--libselinux", required=True, help="path to libselinux.so.1")
     ap.add_argument(

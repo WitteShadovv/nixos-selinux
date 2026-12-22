@@ -22,7 +22,7 @@ Demonstrated in a VM (enforcing, Fedora's targeted policy):
 3. the binary now carries the copy's label (`bin_t` instead of `httpd_exec_t`);
 4. on its next start nginx runs in `unconfined_service_t`. Nothing is logged.
 
-The prototype now defends against this without a change in Nix: its labeller enters every
+The NixOS module now defends against this without a change in Nix: its labeller enters every
 specially labelled file into `.links` itself, so that the copy becomes a link to the
 program instead (§18 of the log; verified by an automated test that mounts this attack).
 That works, but it depends on the layout of `.links`, which is an internal of Nix. The
@@ -51,7 +51,7 @@ Every project that labels the real store has to work around this:
   every specially labelled file;
 - the Nix installers on Fedora exclude `.links` from `restorecon` and still get reports of
   reset labels;
-- this prototype restricts special labels to types where "same bytes, same label" is
+- the NixOS module restricts special labels to types where "same bytes, same label" is
   harmless, never labels empty files specially, re-verifies on boot, on switch and after
   `nix-optimise.service`, and makes every special file the canonical `.links` entry of its
   contents.
@@ -71,9 +71,15 @@ Properties:
 
 - On a system without SELinux (or any of the ignored attributes) both reads return
   "absent" for every file, so deduplication is exactly as today.
-- On a labelled store, files with the default label still deduplicate against each other;
-  only a file whose label differs from the one in `.links` is left alone. In the
-  experiment that is on the order of a few hundred files out of tens of thousands.
+- On a labelled store, files with the same label still deduplicate against each other;
+  only a file whose label differs from the one in `.links` is left alone. With one label
+  for the whole store and a few special ones (the first experiment) that was on the
+  order of a few hundred files out of tens of thousands. With two tiers of store trust
+  (installed software versus everything else, the default of the NixOS module that
+  motivated this) the cost is larger: every file of the activated systems carries one
+  type and every other store path another, so a byte-identical file in a user's build
+  and in the system no longer shares an inode. How much that is depends on how much of
+  a store sits outside the system closures; it has not been measured.
 - No change to the `.links` naming scheme, so `nix-store --verify --check-contents`
   (which requires each entry's name to equal its content hash) is unaffected.
 - It does not make the *first* file for a given content special: whichever file is in

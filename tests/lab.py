@@ -1315,15 +1315,20 @@ def checks_core():
         out = machine.succeed("systemctl show -p LoadState -p ConditionResult selinux-inactive")
         assert out.split() == ["LoadState=loaded", "ConditionResult=no"], out
 
-    with subtest("the relabel notices reach the logins of root and wheel, no one else's"):
+    with subtest("the relabel notices reach the terminals of root and wheel, no one else's"):
         state = "/var/lib/selinux"
         machine.succeed(f"touch {state}/relabel-pending {state}/relabel-gave-up")
+        machine.succeed("echo \"bash -ic 'bash -ic true'\" > /tmp/two-shells")
         try:
             # alice is in wheel, bob is not
             for user, shown in (("root", True), ("alice", True), ("bob", False)):
-                # (on a terminal: nothing for `ssh host command`)
-                out = machine.succeed(f"script -qec 'su - {user} -c true' /dev/null")
+                # (on a terminal: nothing for `ssh host command`; once: not in
+                # a shell started in another)
+                out = machine.succeed(
+                    f"script -qec 'su - {user} -c \"sh /tmp/two-shells\"' /dev/null"
+                )
                 print(user, out)
+                assert out.count("relabel-gave-up") <= 1, (user, out)
                 pending = "To apply them: sudo touch /var/lib/selinux/autorelabel and reboot"
                 assert (pending in out) == shown, (user, out)
                 assert ("relabel-gave-up" in out) == shown, (user, out)
@@ -2401,6 +2406,9 @@ def checks_switches():
         launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
         machine.succeed(f"{rebuild} {launcher}{perm}/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Permissive"
+        # a new terminal reminds of it, a shell started in it does not again
+        out = machine.succeed("script -qec 'bash -ic \"bash -ic true\"' /dev/null")
+        assert out.count("SELinux is permissive: it refuses nothing") == 1, out
         al = machine.succeed("readlink -f /run/booted-system/selinux/apply-labels").strip()
         state = "/var/lib/selinux"
         for why, undo in (
@@ -2934,13 +2942,9 @@ def checks_boots():
         finally:
             del os.environ["QEMU_KERNEL_PARAMS"]
         machine.fail("selinuxenabled")
-        # it says so: a failed unit, and a line at every login
+        # it says so: a failed unit, and a line in every new terminal
         machine.wait_until_succeeds("systemctl is-failed selinux-inactive", timeout=600)
-        # (on a terminal, and not in the driver's shell, which has the
-        # variable that says the environment is set up)
-        out = machine.succeed(
-            "script -qec 'env -u __NIXOS_SET_ENVIRONMENT_DONE bash -lc true' /dev/null"
-        )
+        out = machine.succeed("script -qec 'bash -ic true' /dev/null")
         assert "SELinux is configured but not active" in out, out
         # and the marker unit does ask for a relabel: under another name, as
         # it is masked (undone: this boot is to be noticed without it)
@@ -2955,7 +2959,8 @@ def checks_boots():
         machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
         # What a real home holds, unlabelled: names with a newline and with
         # bytes that are not UTF-8, a FIFO, a socket, a file hard linked from
-        # another directory, immutable files (one with an odd name too), and
+        # another directory, immutable files (one with a name not UTF-8 too; one
+        # with a newline is listed in relabel-failures: tests/relabel-run.py), and
         # the link nix-env makes.
         odd = "/home/alice/odd-tree"
         had_profile = machine.execute("test -L /home/alice/.nix-profile")[0] == 0
@@ -2966,10 +2971,10 @@ def checks_boots():
             f"{vm_python()}/bin/python3 -I -c 'import socket;"
             f' socket.socket(socket.AF_UNIX).bind("{odd}/socket")\'',
             f"echo x > {odd}/a/linked && ln {odd}/a/linked {odd}/b/linked",
-            f"echo x > {odd}/immutable && echo x > {odd}/$'immutable\\n\\xff'",
+            f"echo x > {odd}/immutable && echo x > {odd}/$'immutable-\\xff'",
             "ln -sfn /nix/var/nix/profiles/per-user/alice/profile /home/alice/.nix-profile",
             f"chown -R alice:users {odd} && chown -h alice:users /home/alice/.nix-profile",
-            f"chattr +i {odd}/immutable {odd}/$'immutable\\n\\xff'",
+            f"chattr +i {odd}/immutable {odd}/$'immutable-\\xff'",
             f"test -S {odd}/socket && test -p {odd}/fifo",
         )
         machine.succeed("test ! -e /.autorelabel")
@@ -3003,12 +3008,11 @@ def checks_boots():
         ).split()
         assert len(flags) == 2 and all("i" in x for x in flags), flags
         odd_label = machine.succeed(
-            f"getfattr -h --only-values -n security.selinux {odd}/$'immutable\\n\\xff'"
-            " | tr -d '\\0'"
+            f"getfattr -h --only-values -n security.selinux {odd}/$'immutable-\\xff' | tr -d '\\0'"
         ).strip()
         assert odd_label == wanted, (odd_label, wanted)
         machine.succeed(
-            f"chattr -i {odd}/immutable {odd}/$'immutable\\n\\xff' && rm -rf {odd}",
+            f"chattr -i {odd}/immutable {odd}/$'immutable-\\xff' && rm -rf {odd}",
             *([] if had_profile else ["rm /home/alice/.nix-profile"]),
         )
         wait_running()

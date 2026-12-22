@@ -36,7 +36,8 @@ Contents: [Status and limits](#status-and-limits) ·
 [Try it](#try-it) · [Recovery](#recovery) · [Known gaps](#known-gaps) ·
 [How it works](#how-it-works) · [Configuration](#configuration) ·
 [When something is denied](#when-something-is-denied) ·
-[The research behind it](#the-research-behind-it)
+[The research behind it](#the-research-behind-it) ·
+[Recipes for common problems](docs/recipes.md)
 
 ## Status and limits
 
@@ -180,6 +181,7 @@ sudo selinux-audit
 
 At the end it lists what to look at before you enforce, and the command that explains it.
 Go on when nothing on that list concerns something you use. It knows only what has run so far.
+Until you enforce, each new terminal of root and `wheel` reminds you of it.
 
 See [What servers usually need](#what-servers-usually-need) or
 [What laptops and desktops need](#what-laptops-and-desktops-need) first.
@@ -227,6 +229,7 @@ please report it. It is a missing label in this module, or a known gap.
    `nixos-enter`, set `security.selinux.mode = "permissive";`, `nixos-rebuild boot`.
 3. `sudo selinux-why --all` explains what was denied, in the boot that failed too. If that
    one died early: `sudo journalctl -k -b -1 | sudo selinux-why -`.
+   Common causes and their fixes: [docs/recipes.md](docs/recipes.md).
 4. Fix the configuration, and `nixos-rebuild switch`. If you cannot find the cause, set
    `security.selinux.mode = "permissive";`, rebuild, and
    [report it](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml).
@@ -251,8 +254,9 @@ fails: repair, and switch again.
 ### The relabel gave up
 
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
-After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and new shells
-of root and `wheel` members warn. Then:
+After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, new terminals of
+root and `wheel` members warn, `selinux-audit` exits with 1, and `selinux-relabel-mounts`
+fails at every boot. Then:
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
   subvolumes it could not find;
@@ -282,6 +286,13 @@ runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SEL
 on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
 it). Nothing is enforced or labelled until that is fixed.
 
+The evaluation refuses what it can see in the configuration: `selinux=0` or an `lsm=`
+without selinux in `boot.kernelParams`, and a systemd, PAM or D-Bus package built without
+SELinux (a PAM without `pam_selinux.so` would stop every login). It warns about
+`enforcing=0` in `boot.kernelParams` while `security.selinux.mode = "enforcing"` (set the
+mode instead), and about sudo or OpenSSH built without SELinux. Each message names the
+option to fix.
+
 ### Turning it off
 
 Remove the module and its options (for a while only: set `security.selinux.enable = false`),
@@ -308,11 +319,15 @@ sudo setenforce 0        # is it SELinux at all? permissive until reboot (see Re
 ```
 
 A service that logs "Permission denied" although owner and mode are right was probably
-refused by SELinux; its own log does not say so.
+refused by SELinux; its own log does not say so. [docs/recipes.md](docs/recipes.md) has
+the fixes for the common cases: reverse proxies, moved data, secrets, container volumes,
+backups, SSH keys.
 
 `selinux-why` checks the file's label, `pathAliases`, `ports` and the booleans, and prints
-the line that would allow the access, that none does, or that the denial is known to be
-harmless. Its last resort is to stop confining that one service (`permissiveDomains`).
+the line that would allow the access, that none does, or that the denial is known and
+harmless (`tools/known-denials.txt`). Its last resort is to stop confining that one
+service (`permissiveDomains`). Reading this boot's log, it first shows the mode, a pending
+or failed relabel, and booleans set at run time. The last line counts the denials by fix.
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
 stdin; a name that is a service's is the service, `./name` the file); `--json` prints the
 same as JSON. It makes no guesses: what it cannot check, it says it could not check.
@@ -681,9 +696,11 @@ A file whose name has a control character (a line break, a tab), a Unicode line
 separator or a byte that is not UTF-8 never gets a type of its own: it keeps the store
 default. Such a name could not be written as one line of the label manifest. Every tool
 that reads the manifest takes a line only if it is one context and one path below the
-store. Any other line is refused: the build or the labelling run stops and labels
-nothing, and `selinux-why` ignores the line. The labeller drops such a line from its own
-record of earlier runs and leaves that path alone.
+store. At build time any other line stops the build. On a machine (the labeller at boot,
+activation and before a switch, and `selinux-why`) such a line is dropped with a warning
+and its path keeps the store default; the rest is applied. So a switch back to a
+generation built before names were checked still works. The labeller also drops such a
+line from its own record of earlier runs and leaves that path alone.
 The format is in `tools/label_manifest.py`.
 
 ### Fedora's per-package policy modules
@@ -796,7 +813,10 @@ What changes for her:
   first can then not wait for a `sudo`.
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
-  So does access to a running one (the group `docker`).
+  So does access to a running one (the group `docker`). If she needs no containers, close
+  the first way: `security.selinux.policy.extraModules = [ ./no-containers.cil ];`, with
+  `(deny staff_t container_runtime_t (process (transition)))` in that file. It does not
+  close everything that Fedora leaves open to `staff_t`.
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
   `notes/02-design.md` §8).
 - Tested enforcing with GNOME (VM test `desktop-staff`), and with `staff_t` permissive on

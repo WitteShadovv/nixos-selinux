@@ -56,12 +56,16 @@ grants nothing it should not. Look at:
 
 - The Cachix account and its token (`CACHIX_AUTH_TOKEN`). If the account is lost, every
   user has to change a key in their configuration: a second person should have access.
-- That token's use. Who has it can give every user a changed sudo or systemd. The workflow
-  asks for the environment `cache` on `main` and `cache-ci` elsewhere. In the repository's
-  settings, create both: `cache` for the branch `main` only, with the token and
-  `CACHIX_NAME`; `cache-ci` with those of a second Cachix cache that no user trusts. Then
-  delete the repository's own secret and variable. Until that is done, every branch's run
-  has the token.
+- That token's use. Who has it can give every user a changed sudo or systemd, and as long
+  as it is the repository's own secret, every branch's run has it. To give it to `main`
+  alone, in this order:
+  1. In the repository's settings, create two environments: `cache` for the branch `main`
+     only, with the token and `CACHIX_NAME`; `cache-ci` with those of a second Cachix cache
+     that no user trusts.
+  2. Merge the workflow that asks for them (`environment:` in `ci.yml`), and see a run of
+     `main` push to the cache.
+  3. Only then delete the repository's own secret and variable, and revoke the old token.
+     Before step 2 this would stop the cache for everyone.
 - If the token leaks: revoke it, disable the workflows, and publish an advisory that tells
   users to remove the cache and its key. Start a new cache with a new key; what was pushed
   since the leak cannot be trusted.

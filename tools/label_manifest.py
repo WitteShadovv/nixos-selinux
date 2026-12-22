@@ -13,8 +13,9 @@ like a line break and the fields of another entry. Therefore:
   byte that is not UTF-8 is never written: the file keeps the store default.
 - A reader takes a line only if it has exactly two fields, the context is a
   plain SELinux context (CONTEXT) and the path is an absolute, normalised path
-  below the store with none of those characters. Every other line is rejected,
-  and the caller says so and fails (or, for a record, drops the line).
+  below the store with none of those characters. Every other line is rejected:
+  a build-time caller says so and fails; apply-labels.py and selinux-why.py,
+  which run on a machine, warn and drop the line.
 """
 
 import ctypes

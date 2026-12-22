@@ -19,7 +19,10 @@ def ctx(t):
 
 def fake(root, procs, prediction, others=()):
     """procs: {cgroup path below system.slice: [(pid, domain, exe), ...]};
-    others: [(pid, domain, exe), ...] outside system.slice"""
+    others: [(pid, domain, exe), ...] outside system.slice. All files have
+    their labels."""
+    os.makedirs(os.path.join(root, "var/lib/selinux"))
+    open(os.path.join(root, "var/lib/selinux/.relabelled"), "w").close()
     os.makedirs(os.path.join(root, "proc"))
     for cg, members in procs.items():
         d = os.path.join(root, "sys/fs/cgroup/system.slice", cg)
@@ -65,24 +68,28 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
         assert first.startswith("SELinux: "), out
         jstatus, jout = run(root, "--json")
         kinds = [f["kind"] for f in json.loads(jout)]
-    want_kinds = [w.split()[0] for w in want_lines]
+    want_kinds = [w.split()[0] for w in want_lines if w != FINE]
     if got != want_lines or status != want_status or jstatus != want_status or kinds != want_kinds:
-        print(f"FAIL {name}:\n  got  {status} {got} {kinds}\n  want {want_status} {want_lines}")
+        print(
+            f"FAIL {name}:\n  got  {status} {jstatus} {got} {kinds}"
+            f"\n  want {want_status} {want_lines}"
+        )
         sys.exit(1)
     print(f"ok   {name}")
 
 
+FINE = "selinux-audit: all fine: every service runs where predicted, no program in kernel_t"
 NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
 
 check(
-    "everything where predicted: only the first line",
+    "everything where predicted: one line that all is fine",
     {
         "nginx.service": [(10, "httpd_t", NGINX), (11, "httpd_t", NGINX)],
         "sshd.service": [(20, "sshd_t", SSHD)],
     },
     {"nginx.service": "httpd_t", "sshd.service": "sshd_t"},
-    [],
+    [FINE],
     0,
 )
 
@@ -109,7 +116,7 @@ check(
     "one process in the predicted domain is enough (helpers transition elsewhere)",
     {"postfix.service": [(30, "postfix_master_t", "/m"), (31, "postfix_pickup_t", "/p")]},
     {"postfix.service": "postfix_master_t"},
-    [],
+    [FINE],
     0,
 )
 
@@ -298,8 +305,11 @@ with tempfile.TemporaryDirectory() as root:
         put("why", f"#!/bin/sh\n[ \"$*\" = '--all --json' ] && cat <<'EOF'\n{found}\nEOF\n")
         os.chmod(why, 0o755)
         status, out = run(root, "--why", why)
-        # in permissive mode as configured, whatever it says
-        assert status == 0, (status, out)
+        # in permissive mode as configured, whatever it says, but for files
+        # without their labels
+        labelled = "files labelled" in out.splitlines()[0]
+        assert status == (0 if labelled else 1), (status, out)
+        assert labelled or "all fine" not in out, out
         assert " safe" not in out, out
         json.loads(run(root, "--why", why, "--json")[1])
         return out.partition("(as without SELinux)\n")[2]
@@ -317,7 +327,7 @@ with tempfile.TemporaryDirectory() as root:
     assert answer().startswith(clear), answer()
     # nor is what would not be refused: a permissive domain, or allowed since
     gone = [denial(permissive_domain=True), denial(verdict=["fixed"])]
-    gone += [denial(verdict=["allowed-now"]), denial(verdict=["harmless"])]
+    gone += [denial(verdict=["allowed-now"]), denial(known="reviewed")]
     assert answer(json.dumps(gone)).startswith(clear), answer(json.dumps(gone))
     # what is refused is, also what is no denial (a bad context: no "last")
     error = {"source": None, "verdict": ["selinux-error"]}
@@ -361,7 +371,7 @@ with tempfile.TemporaryDirectory() as root:
     # but one that enforces does not pass over what it refused
     put("sys/fs/selinux/enforce", "1")
     got = answer(json.dumps([*gone, denial()]))
-    assert got.startswith("On record: 1 kind(s) of denials (httpd_t), "), got
+    assert got.startswith("To look at: 1 kind(s) of denials (httpd_t), "), got
     assert answer(json.dumps(gone)) == "", answer(json.dumps(gone))
 print("ok   what speaks against enforcing, and no promise when nothing does")
 
@@ -378,30 +388,51 @@ check(
 spec = importlib.util.spec_from_file_location("audit", TOOL)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-with tempfile.TemporaryDirectory() as root:
-    fake(root, {}, {}, others=[(2, "kernel_t", None), (300, "kernel_t", "/early")])
-    os.makedirs(os.path.join(root, "sys/fs/selinux"))
-    with open(os.path.join(root, "sys/fs/selinux/enforce"), "w") as f:
-        f.write("0")
-    readlink = os.readlink
+
+
+def main_as(euid, root, unreadable_exe):
+    """mod.main() on root as user euid; /proc/<pid>/exe refused (EACCES)
+    when unreadable_exe. (status, stdout, stderr)"""
+    readlink, geteuid = os.readlink, os.geteuid
 
     def denied(path, *a, **k):
         if os.path.basename(path) == "exe":
             raise PermissionError(13, "Permission denied", path)
         return readlink(path, *a, **k)
 
-    os.readlink = denied
+    if unreadable_exe:
+        os.readlink = denied
+    os.geteuid = lambda: euid
     out, err = io.StringIO(), io.StringIO()
     sys.argv = ["selinux-audit", "--root", root]
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             status = mod.main()
     finally:
-        os.readlink = readlink
-    assert status == 1, (status, out.getvalue(), err.getvalue())
-    assert "KERNEL check" in err.getvalue() and "sudo" in err.getvalue(), err.getvalue()
+        os.readlink, os.geteuid = readlink, geteuid
+    return status, out.getvalue(), err.getvalue()
+
+
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {}, others=[(2, "kernel_t", None), (300, "kernel_t", "/early")])
+    os.makedirs(os.path.join(root, "sys/fs/selinux"))
+    with open(os.path.join(root, "sys/fs/selinux/enforce"), "w") as f:
+        f.write("0")
+    status, out, err = main_as(1000, root, True)
+    assert status == 1, (status, out, err)
+    assert "KERNEL check" in err and "sudo" in err, err
     # nor does it answer from half of what it needs
-    assert "against enforcing were left out" in err.getvalue() and "nforc" not in out.getvalue(), (
-        out.getvalue()
-    )
-print("ok   not root: says the KERNEL check was not made, exits 1")
+    assert "against enforcing were left out" in err and "nforc" not in out, out
+    print("ok   not root: says the KERNEL check was not made, exits 1")
+    # root, and the policy refuses the read all the same: sudo would not help
+    status, out, err = main_as(0, root, True)
+    assert status == 1, (status, out, err)
+    assert "KERNEL check" in err and "sudo" not in err and "policy denies" in err, err
+    print("ok   root refused by the policy: says so, not 'run it with sudo'")
+
+# root, only kernel threads in kernel_t (their exe: ENOENT): nothing to report
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {}, others=[(2, "kernel_t", None), (3, "kernel_t", None)])
+    status, out, err = main_as(0, root, False)
+    assert (status, out.splitlines()[1:], err) == (0, [FINE], ""), (status, out, err)
+print("ok   root, only kernel threads in kernel_t: all fine, exits 0")

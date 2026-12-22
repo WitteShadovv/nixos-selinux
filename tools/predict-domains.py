@@ -582,7 +582,7 @@ def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=(), forced=Non
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(prog="predict-domains")
     ap.add_argument("--policy", required=True)
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--default-type", required=True)

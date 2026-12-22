@@ -91,7 +91,7 @@ def label(lines, labeler):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    p = argparse.ArgumentParser(prog="label-etc-image", description=__doc__.split("\n", 1)[0])
     p.add_argument("--libselinux", required=True)
     p.add_argument("--file-contexts", required=True)
     args = p.parse_args()

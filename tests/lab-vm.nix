@@ -13,6 +13,11 @@
     # Complete denial logs: audit=1 makes the kernel hold early records until
     # auditd is up instead of pushing them through rate-limited printk.
     audit.enable = true;
+    # Room for the bursts of a boot or a relabel: no record lost (the tests
+    # check `auditctl -s`). The option sets both the kernel parameter and the
+    # limit the audit rules set later; a kernel parameter alone was overridden
+    # by the rules' default of 1024, and records were lost.
+    audit.backlogLimit = 65536;
     auditd.enable = true;
   };
 

@@ -1,7 +1,7 @@
 # SELinux on NixOS: proposed design
 
-This is the design the research converged on. It is backed by a working prototype
-(the root flake; until 2026-12-22 `prototype/`), automated VM tests, and experiments whose raw logs are in
+This is the design the research converged on. It is backed by the module in this
+repository (`modules/`, `pkgs/`, `tools/`), automated VM tests (section 7), and experiments whose raw logs are in
 `experiments/results/`. Section 7 says exactly what was verified and section 8 what was
 not. The chronological record, including dead ends and my own bugs, is
 `00-research-log.md` (sections are cited as "log §n").
@@ -33,17 +33,18 @@ not. The chronological record, including dead ends and my own bugs, is
 - Switching generations, rolling back live or by booting an older generation,
   `nix build` (also by unprivileged users), `nix-store --verify`, `--optimise` keep
   working.
-- The NixOS-specific policy for the base system is 12 rule statements (counting each
-  macro call once; they expand to more), 13 lines for the Nix daemon, 67 confining
-  its builds (`nix_build_t`) and 16 file-context lines (3.7). Apart from Nix, only one
-  rule names a package (auditd); the build policy names two of Fedora's types (3.7).
+- The NixOS-specific policy is small: a few dozen rule statements for the base system
+  (counting each macro call once; they expand to more), 13 lines for the Nix daemon, 67
+  confining its builds (`nix_build_t`), about 15 file-context lines, and a few rules
+  for single services (auditd, NetworkManager, colord), each only when that service
+  is enabled (3.7).
 - A service whose NixOS module does things differently from upstream is adapted with a
   line or two in that module (3.8). Of the 26 services and base components in that table,
   15 needed nothing, 3 only a generic mechanism, 6 a line or two, one (postfix, which
   relocates everything) about ten, and one (fail2ban) has its policy in a package of
   its own, built in as Fedora's package would install it.
-- By default (`store.trust = "system"`), only what an activated system generation
-  contains counts as installed software; what users build is a type of its own that
+- By default (`store.trust = "system"`, two tiers), only what an activated system
+  generation contains counts as installed software; what users build is a type of its own that
   confined daemons cannot execute (3.3, 6).
 
 ## 2. The idea in seven sentences
@@ -73,13 +74,14 @@ not. The chronological record, including dead ends and my own bugs, is
 
 ## 3. How it works
 
-### 3.1 Policy: upstream source, built in two derivations
+### 3.1 Policy: upstream source, built in three derivations
 
 `pkgs/selinux-policy/default.nix`
 
 | Stage | What | Cost here (2 cores) | Depends on |
 |---|---|---|---|
-| `modules` | compile every upstream module to `.pp`, exactly as Fedora's spec does (`bare`, `conf`, their `modules.conf`/`booleans.conf`/`users`, `base.pp`, `modules`) plus one NixOS module dropped into the tree | ~1 min | upstream source, the NixOS add-on |
+| `modules` | compile every upstream module to `.pp`, exactly as Fedora's spec does (`bare`, `conf`, their `modules.conf`/`booleans.conf`/`users`, `base.pp`, `modules`) | ~1 min | upstream source only |
+| `extraModulesPp` | compile the NixOS add-on module against the policy's installed headers, as Fedora's per-package modules are (below) | seconds | `modules`, the NixOS options |
 | `linked` | `semodule -n -p $out` links them into `policy.NN`, `file_contexts`, `seusers`, `file_contexts.homedirs`; applies declared booleans, login mappings, path aliases; records every boolean's value | ~25 s | `modules`, a few NixOS options |
 
 Output layout is what a distribution installs: `$out/etc/selinux/targeted/...` and the
@@ -111,7 +113,10 @@ Pitfalls found by building it (all handled in the derivation):
   replaces it, as installing the package does on Fedora. The development Makefile
   fixes its tool paths (`CHECKMODULE :=`), so they are given on its command line,
   with `-M` as for `mcs`. A derivation of their own, on a copy of the headers: leaving
-  one out recompiles only them, not the policy's ~400 modules;
+  one out recompiles only them, not the policy's ~400 modules. The NixOS add-on module
+  is built the same way, so a configuration change does not compile them either: the
+  `modules` derivation depends only on the upstream source, and a binary cache serves it
+  to every configuration;
 - Fedora's `modules.conf` has no trailing newline (appending a line silently drops its
   last module);
 - libsemanage must be told where `setfiles`, `sefcontext_compile`, `load_policy` and the
@@ -211,8 +216,7 @@ new store paths were not born correct (see 5). It was removed on 2026-12-22.
 
 ### 3.3 Applying labels
 
-`tools/apply-labels.py` (Python in the prototype; a few hundred lines of C or
-Rust in a real implementation). It needs neither a loaded policy nor libselinux, only
+`tools/apply-labels.py` (Python; section 9 says why it stays Python). It needs neither a loaded policy nor libselinux, only
 `lgetxattr`/`lsetxattr`. Without root and without a VM, `tests/applier-tiers.sh` runs it on a scratch store and checks the labels.
 
 1. **Bulk.** Every top-level store entry with no label is labelled recursively with the
@@ -280,9 +284,14 @@ Stock tools and the unmodified contexts:
   of `/persistent` would otherwise label `default_t`), and the directories other mounts
   of the same file system come from, which are labelled at the path where they are
   used. A file that refuses its label because it is immutable gets the flag lifted for
-  the moment. Files that still cannot be labelled are listed in
+  the moment (not one whose name holds a control character, which setfiles' messages
+  cannot name for sure, nor one reached through a symbolic link; the file is noted
+  first, and the next run sets the flag again if this one died). Files and directories
+  that still cannot be labelled are listed in
   `/var/lib/selinux/relabel-failures` and do not make the pass count as failed; a
-  failure of setfiles itself is retried on the next boots, three times at most. Bind
+  failure of setfiles itself, or a directory to walk that it cannot open, is retried on
+  the next boots, three times at most. Then it gives up, and
+  `selinux-relabel-mounts.service` fails at every boot until a full pass goes through. Bind
   mounts the system makes only after the initrd (impermanence's persisted directories)
   are taken from `fileSystems` and `systemd.mounts` and made for their own run, in its mount namespace, so
   that their files too are labelled where they are used; the record of the pass
@@ -506,7 +515,7 @@ security.selinux.pathAliases."/var/lib/cups" = "/etc/cups";
 systemd.services.cups.serviceConfig.ExecStartPre = lib.mkAfter [ "+${pkgs.policycoreutils}/bin/restorecon -R /var/lib/cups" ];
 # 4. rules for behaviour that really is different       (policy)
 security.selinux.policy.extraRules = ''
-  allow NetworkManager_t net_conf_t:dir manage_dir_perms;
+  create_dirs_pattern(NetworkManager_t, net_conf_t, net_conf_t)
 '';
 ```
 
@@ -554,7 +563,18 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   what the targeted policy controls on Fedora does not happen; and sudo with
   `--with-selinux` (`security.sudo.package`), so that a confined administrator's sudo
   changes role (`Defaults:<user> role=sysadm_r, type=sysadm_t`, as Fedora documents);
-- still missing: `shadow` and
+- these are `mkDefault`, so another module or the configuration can replace them. The
+  module's `fallOpen` list checks the result at evaluation, without building: a package
+  counts as built with SELinux when libselinux is among its build inputs. Fatal (an
+  assertion): PAM (no `pam_selinux.so`, every login fails), systemd (no policy is
+  loaded), the bus that runs (the `dbus` class is never checked), and `selinux=0` or an
+  `lsm=` without selinux in `boot.kernelParams` (the kernel runs without SELinux). A
+  warning: sudo and OpenSSH without SELinux (a confined administrator's sudo stays in their own role;
+  logins depend on pam_selinux alone), and `enforcing=0` with mode `"enforcing"`, which
+  may be deliberate for a while but should be `mode = "permissive"`;
+- coreutils with SELinux in the system path (`ls -Z`, `id -Z`; `selinuxCoreutils`, on
+  by default, VM test `enforcing`);
+- still missing: procps with SELinux (`ps -Z`), `shadow` and
   `util-linux` flags (login contexts come from pam_selinux either way), and a cron that
   sets a job's context (vixie cron cannot: a user's crontab runs as system_cronjob_t,
   unconfined). A confined login cannot make one: its `crontab` runs as `crontab_t`, which
@@ -576,7 +596,12 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 ### 3.11 Build-time check: which domain each service will run in
 
 `tools/predict-domains.py`, option `security.selinux.checks.domains`
-(`"error"`, the default, fails the build; `"warn"` lists them), report in `$toplevel/selinux/domains`.
+(`"error"` by default: fails the build; `"warn"` lists the findings on activation),
+report in `$toplevel/selinux/domains`. `UNCONFINED`, `MISPLACED` and `DENIED` fail the
+build; `STATE` (a service would be refused its own directories) and `OUTSIDE` (systemd may
+not start the program where it is) are only listed; `UNRESOLVED` (a program the check
+cannot find) is only in `report.txt`. The module itself puts `libvirt-guests.service` into
+`checks.ignoreUnits` when libvirtd is enabled (Fedora runs that script unconfined too).
 
 From the unit files, the label manifest and the linked policy, it follows each service's
 exec chain the way the kernel will (file label, `type_transition`, script interpreter,
@@ -761,8 +786,8 @@ added at run time carries the store default.
 This is about users, not about the closure itself. The FHS mapping gives *every*
 package's `bin/<name>` the name `/usr/bin/<name>`, so if some dependency in the closure
 ships its own `bin/passwd` or `bin/su`, that file gets the privileged entrypoint type
-too. The manifest computation lists every such collision (`collisions.tsv` next to the
-manifest).
+too. The manifest computation lists every such collision in `collisions.tsv` next to
+the manifest (flake check `collisions`); it does not refuse them.
 
 **The store optimiser (demonstrated, then worked around).** Preconditions: root runs the
 optimiser (by hand, `nix.optimise.automatic`, or `auto-optimise-store`), and the outcome
@@ -886,7 +911,7 @@ tmpfiles creates and labels a `build-dir` of one's own); use the devices of the
 sandbox (`null`, `zero`, `full`, `random`, `urandom`, `tty`, `kvm`, a `tmpfs` on
 `/dev/shm`, a `devpts` of its own), `/proc`, `/sys`, sysctls, cgroups (read); connect to
 any port and bind any (below 1024 only in a network namespace of its own: in the host's
-the build user has no capability for it), look names up; anything to its own processes,
+the policy grants no capability for it, so not even a build running as root may), look names up; anything to its own processes,
 sockets, IPC and keys (a session keyring of its own; the one the daemon inherits from
 PID 1, `init_t`, is refused), io_uring and userfaultfd (Fedora's `kernel_io_uring_use`,
 `kernel_userfaultfd_use`); capabilities inside a user namespace of its own, and in one
@@ -945,7 +970,13 @@ constraints.
 The consequence for confined users stays: a `user_u` or `staff_u` user who may talk to
 the daemon has code of their choosing run in `nix_build_t`, which may read the whole
 store and use the network, more than `user_t` may do, and feeds Nix's builtin builders
-in the unconfined daemon.
+in the unconfined daemon. Fedora's booleans for those users' network
+(`selinuxuser_tcp_server` and the like) do not apply to that path. A fixed-output build
+runs in the host's network namespace, so it may listen on any port of 1024 or above,
+whatever its label: it can take a service's port (a database's, a web cache's) while that
+service is down or not yet started, and receive what its clients send, credentials
+included. It may also connect to any local port, such as a database without a password
+on localhost.
 So **giving a confined user Nix access still undoes part of that user's confinement**,
 and the default does not (`nixForConfinedLogins = false`, since log §41). `true` exists
 because confined users otherwise cannot use Nix at all; it should not be read as
@@ -1276,8 +1307,8 @@ Not tested at all:
   (log §51).
 - **MLS**.
 - The Nix optimiser patch is compiled and tested (log §69), not sent.
-- **aarch64 in CI**: CI is set up to boot only the `enforcing` test, under TCG
-  (GitHub's arm runners have no `/dev/kvm`); it passes since 2026-12-18, and is not a merge
+- **aarch64 in CI**: CI boots only the `enforcing` test, under TCG (GitHub's arm runners
+  have no `/dev/kvm`), weekly and before a release; it passes, but it is not a merge
   gate (not in `ci-result`); the desktop, container, image and other layout tests run on
   x86_64 only (log §55). aarch64 was also booted on an arm64 cloud machine by hand
   (log §29).
@@ -1296,9 +1327,12 @@ something (log §15, §17, §20).
 3. The labeller as a small compiled tool with two front ends: build-time manifest
    computation and the run-time applier. Take the `.links` hash from libstore.
 4. The module: options as in `modules/selinux.nix`. Put the initrd units into
-   `stage-2`/`initrd.nix` proper (label before the store is bind-mounted read-only).
+   `stage-2`/`initrd.nix` proper (label before the store is bind-mounted read-only) and
+   label the wrapper directory before the wrappers are created (`restorecon`, as the
+   module does; `rootcontext=` on the mount breaks a kernel without SELinux).
 5. `nixos-rebuild`: start `switch-to-configuration` through `env` (one list element in
-   `SWITCH_TO_CONFIGURATION_CMD_PREFIX` handling), so that two tiers can be the default.
+   `SWITCH_TO_CONFIGURATION_CMD_PREFIX` handling); the module's drop-in that labels the
+   new closure first (two tiers, the default) is then no longer needed.
 6. VM tests (the prototype's `tests/lab.py` is the starting point). The existing
    `nixosTests.selinux` stays as the smoke test. Run the denial check across a reboot.
 7. Per-service hooks (3.8) added to service modules as they are tested, starting with the
@@ -1314,11 +1348,12 @@ An unconditional, tiny unit should also exist in *every* NixOS system that has e
 SELinux enabled: when booted without SELinux, take back the record that the relabel is
 done (Fedora's `selinux-autorelabel-mark.service` touches `/.autorelabel`, which a full disk
 or a read-only `/` refuses). Otherwise files created while booted into a
-non-SELinux generation stay unlabelled when the user boots back.
+non-SELinux generation stay unlabelled when the user boots back. This module has one
+(`selinux-autorelabel-mark`).
 
 ## 10. Ideas recorded but not pursued
 
-- **Image-based NixOS**: feed the same manifest to the image writer. Done for an erofs
+- **Image-based NixOS** (since done): feed the same manifest to the image writer. Done for an erofs
   store (`mkfs.erofs --file-contexts`, 3.13) and for the `/etc` overlay's image (xattrs in
   its composefs dump, 3.12): labels then cost nothing at boot, and hard links are
   irrelevant.

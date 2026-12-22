@@ -33,7 +33,7 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
       If it is there after a reboot too, please report it.
       Not root, it cannot read /proc/<pid>/exe of other users' processes
       (kernel threads included), so it says that it could not make this
-      check, and exits 1.
+      check, and exits 1 (as root, the same when the policy refuses it).
   CONTAINER <name>: in spc_t
       a container that nothing confines: --privileged, label=disable, or made
       before SELinux was on, which stays so until it is made anew.
@@ -42,7 +42,11 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
 
   STATE, OUTSIDE <unit>: what the build said about it
 
-Exit status 1 also when the system is configured to enforce and does not.
+With no finding at all, and all files labelled, it says that all is fine.
+
+Exit status 1 also when not all files have their labels (the first line says
+why: the relabel gave up, or is still to be done), and when the system is
+configured to enforce and does not.
 
 While the system is permissive, it ends with what to look at before it
 enforces: the labels, the findings above but INITRC, UNCONFINED and CONTAINER, and the
@@ -129,8 +133,16 @@ def label_state(root):
     return "relabel not done"
 
 
-def denied(why):
+def denied(root, why):
     """What to look at of the denials on record, or why that is not known"""
+    # (an old log on disk knows nothing of now)
+    auditd = os.path.exists(os.path.join(root, "run/audit/auditd.pid"))
+    off = ["auditd does not run: sudo journalctl -k -b | sudo selinux-why -"]
+    return ([] if auditd else off) + on_record(why)
+
+
+def on_record(why):
+    """The denials in the audit log, in one line; none if none matters"""
     # (selinux-why looks for the files that are gone on the whole disk)
     print("selinux-audit: reading the denials on record, which can take minutes", file=sys.stderr)
     try:
@@ -142,8 +154,8 @@ def denied(why):
     found = [
         d
         for d in found
-        if not d.get("permissive_domain")
-        and d["verdict"] not in (["allowed-now"], ["fixed"], ["harmless"])
+        if not (d.get("permissive_domain") or d.get("known"))
+        and d["verdict"] not in (["allowed-now"], ["fixed"])
     ]
     if not found:
         return []
@@ -159,9 +171,7 @@ def before_enforcing(root, kinds, why):
     kinds = sorted(set(kinds) - {"INITRC", "UNCONFINED", "CONTAINER"})
     if kinds:
         todo.append(f"{', '.join(kinds)} above")
-    if not os.path.exists(os.path.join(root, "run/audit/auditd.pid")):
-        todo.append("auditd does not run: sudo journalctl -k -b | sudo selinux-why -")
-    todo += denied(why)
+    todo += denied(root, why)
     if todo:
         return "Before you enforce, look at:\n" + "".join(f"  - {x}\n" for x in todo)
     return (
@@ -388,6 +398,7 @@ def main():
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
     findings, unreadable = audit(args.root, report)
     findings += booleans(args.root)
+    labelled = label_state(args.root) == LABELLED
     if args.json:
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")
@@ -408,12 +419,20 @@ def main():
                 file=sys.stderr,
             )
     if unreadable:
+        # as root, only the policy (or a security module) refuses the read
+        why = (
+            "the policy denies root reading /proc/<pid>/exe (selinux-why shows the denial)"
+            if os.geteuid() == 0
+            else "run it with sudo"
+        )
         print(
             f"selinux-audit: cannot read the program of {unreadable} processes in kernel_t:"
             " the KERNEL check and the look at what speaks against enforcing were left out;"
-            " run it with sudo",
+            f" {why}",
             file=sys.stderr,
         )
+    elif not args.json and labelled and not findings and not built.get(""):
+        print("selinux-audit: all fine: every service runs where predicted, no program in kernel_t")
     enforce = read(args.root, "sys/fs/selinux/enforce")
     sys.stdout.flush()
     if not args.json and not unreadable and enforce == "0":
@@ -421,11 +440,11 @@ def main():
         print(before_enforcing(args.root, kinds, args.why), end="")
     elif not args.json and not unreadable and enforce == "1":
         # (silence would pass for "nothing was refused")
-        for x in denied(args.why):
-            print(f"On record: {x}")
+        for x in denied(args.root, args.why):
+            print(f"To look at: {x}")
     # (and when the system does not run in the mode it declares: for monitoring)
     wrong = unreadable or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)
-    return 1 if wrong or not as_declared(args.root) else 0
+    return 1 if wrong or not labelled or not as_declared(args.root) else 0
 
 
 if __name__ == "__main__":

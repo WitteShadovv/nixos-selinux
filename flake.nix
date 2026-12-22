@@ -246,6 +246,9 @@
         {
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
+          # upstream-proposals/nixpkgs: each draft applies to the pinned nixpkgs
+          # and evaluates (apply and evaluate only, no package build)
+          upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
           # The build probes' system call numbers (tests/lab.py), against the
           # kernel headers of both architectures the VM tests run on (log §61).
           syscall-numbers =
@@ -268,7 +271,7 @@
                 }) (lib.filterAttrs (n: s: lib.hasInfix "selinux" n && s.script != "") services);
               scripts = {
                 activation = "systemConfig=/x\n" + c.system.activationScripts.selinux.text;
-                login = c.environment.extraInit;
+                login = c.environment.interactiveShellInit;
               }
               // units "initrd" c.boot.initrd.systemd.services
               // units "unit" c.systemd.services;
@@ -494,14 +497,12 @@
                     }
                   ];
                 }).config.system.build.toplevel;
-              # a boolean the policy does not have (misspelled), and a domain
-              # where a port type belongs
+              # a domain where a port type belongs
               typo =
                 pkgs.testers.testBuildFailure
                   ((minimal system).extendModules {
                     modules = [
                       {
-                        security.selinux.booleans.httpd_can_network_conect = true;
                         security.selinux.ports = [
                           {
                             port = 8123;
@@ -533,7 +534,6 @@
               fi
               cat err
               grep -q "init_exec_t.*renamed" err
-              grep -q 'booleans.httpd_can_network_conect: the policy has no such boolean' ${typo}/testBuildFailure.log
               grep -q 'ports: httpd_t is not a port type' ${typo}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
@@ -683,6 +683,8 @@
                               ) (lib.range 1 99)
                             )
                           )
+                          # the README's line that keeps staff_u from running containers
+                          (builtins.toFile "no-containers.cil" "(deny staff_t container_runtime_t (process (transition)))")
                         ];
                         # virtqemud_t: Fedora's policy makes it permissive already
                         permissiveDomains = [
@@ -697,6 +699,35 @@
                     { security.selinux.policy.packageModules.cockpit = null; }
                   ];
                 }).config.security.selinux.policy.package;
+              # A misspelled boolean, permissive domain, port type or SELinux
+              # user fails the build right after the first link, one line per
+              # name naming the option, with the closest name the policy has.
+              # A login's SELinux user without _u fails evaluation.
+              typos = (minimal system).extendModules {
+                modules = [
+                  {
+                    users.users.alice = {
+                      isNormalUser = true;
+                      uid = 1000;
+                    };
+                    security.selinux = {
+                      booleans.httpd_can_network_conect = true;
+                      permissiveDomains = [ "httpd" ];
+                      ports = [
+                        {
+                          port = 2222;
+                          type = "ssh_port";
+                        }
+                      ];
+                      logins.alice = "staf_u";
+                    };
+                  }
+                ];
+              };
+              failed = pkgs.testers.testBuildFailure typos.config.security.selinux.policy.package;
+              staff = (minimal system).extendModules {
+                modules = [ { security.selinux.logins.alice = "staff"; } ];
+              };
               python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
               portType = pkgs.writeText "port-type.py" ''
                 import sys
@@ -710,6 +741,7 @@
                         break
               '';
             in
+            assert !(builtins.tryEval (builtins.deepSeq staff.config.security.selinux.logins true)).success;
             pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ]; } ''
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
               seinfo "$p" --portcon 2222 | tee ports
@@ -730,8 +762,17 @@
               grep -qx '   mysqld_t' types
               grep -qx '   fail2ban_t' types
               if grep -qx '   cockpit_ws_t' types; then exit 1; fi
+              # (no-containers.cil: taken from staff_t alone)
+              [ -z "$(sesearch -A -s staff_t -t container_runtime_t -c process -p transition "$p")" ]
+              sesearch -A -s sysadm_t -t container_runtime_t -c process -p transition "$p" | grep -q .
               # the build-dir set above, labelled as new store paths are (two tiers)
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              log=${failed}/testBuildFailure.log
+              grep -F 'security.selinux.' $log
+              grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
+              grep -qF 'security.selinux.permissiveDomains: the policy has no type httpd (did you mean httpd_t' $log
+              grep -qF 'security.selinux.ports (port 2222): the policy has no type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.logins.alice: the policy has no user staf_u (did you mean staff_u' $log
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
@@ -832,7 +873,64 @@
               seccomp = trips "needs nix.settings.filter-syscalls";
               buildDir = trips "build-dir must be a directory of its own";
               sudoRs = trips "needs sudo, not sudo-rs";
+              # a warning whose text has `infix`
+              warns =
+                infix: extra:
+                lib.any (lib.hasInfix infix)
+                  ((minimal system).extendModules { modules = [ extra ]; }).config.warnings;
+              # Fall-open settings: they build, but the system runs with less
+              # SELinux than it declares. Fatal ones stop the evaluation, the
+              # others are named; the defaults trip neither.
+              fallOpen = {
+                pam = trips "security.pam.package is built without SELinux";
+                systemd = trips "systemd.package is built without SELinux";
+                dbus = trips "services.dbus.dbusPackage is built without SELinux";
+                broker = trips "services.dbus.brokerPackage is built without SELinux";
+                selinuxOff = trips "selinux=0 in boot.kernelParams";
+                lsm = trips "an lsm= without selinux in boot.kernelParams";
+                permissive = warns "enforcing=0 in boot.kernelParams";
+                sudo = warns "security.sudo.package is built without SELinux";
+                openssh = warns "services.openssh.package is built without SELinux";
+              };
+              sshd = {
+                services.openssh.enable = true;
+              };
             in
+            assert lib.all (check: !(check { })) (lib.attrValues fallOpen);
+            assert !(fallOpen.openssh sshd);
+            assert fallOpen.pam { security.pam.package = pkgs.linux-pam; };
+            assert fallOpen.systemd { systemd.package = pkgs.systemd; };
+            assert fallOpen.broker { services.dbus.brokerPackage = pkgs.dbus-broker; };
+            # (nothing is known of a wrapped package)
+            assert
+              !(fallOpen.broker {
+                services.dbus.brokerPackage = pkgs.symlinkJoin {
+                  name = "wrapped";
+                  paths = [ pkgs.dbus-broker ];
+                };
+              });
+            # only the bus that runs (broker by default)
+            assert !(fallOpen.dbus { services.dbus.dbusPackage = pkgs.dbus; });
+            assert fallOpen.dbus {
+              services.dbus.implementation = "dbus";
+              services.dbus.dbusPackage = pkgs.dbus;
+            };
+            assert !(fallOpen.dbus { services.dbus.implementation = "dbus"; });
+            assert fallOpen.selinuxOff { boot.kernelParams = [ "selinux=0" ]; };
+            # the last lsm= is the one that counts
+            assert fallOpen.lsm { boot.kernelParams = lib.mkAfter [ "lsm=landlock,yama" ]; };
+            assert !(fallOpen.lsm { boot.kernelParams = lib.mkBefore [ "lsm=landlock,yama" ]; });
+            assert fallOpen.lsm { security.lsm = lib.mkForce [ "landlock" ]; };
+            assert !(fallOpen.lsm { boot.kernelParams = lib.mkAfter [ "lsm=landlock,selinux" ]; });
+            assert fallOpen.permissive { boot.kernelParams = [ "enforcing=0" ]; };
+            assert
+              !(fallOpen.permissive {
+                boot.kernelParams = [ "enforcing=0" ];
+                security.selinux.mode = "permissive";
+              });
+            assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
+            assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
             # Builds keep no_new_privs and the seccomp filter, set through
             # nix.settings or nix.extraOptions (its lines come later and win).
@@ -1051,50 +1149,6 @@
             # a group (the policy build cannot link one), a name declared nowhere
             assert fails { security.selinux.logins."%wheel" = "staff_u"; };
             assert fails { security.selinux.logins.nobody-here = "staff_u"; };
-            # packages set without their SELinux support
-            assert trips "systemd.package is built without SELinux" { systemd.package = pkgs.systemd; };
-            assert trips "security.pam.package is built without SELinux" {
-              security.pam.package = pkgs.linux-pam;
-            };
-            # only the bus that runs
-            assert
-              let
-                broker = trips "services.dbus.brokerPackage is built without SELinux";
-                dbus = trips "services.dbus.dbusPackage is built without SELinux";
-                old.services.dbus.implementation = "dbus";
-              in
-              !(broker { })
-              && !(dbus old)
-              && broker { services.dbus.brokerPackage = pkgs.dbus-broker; }
-              && !(broker {
-                services.dbus.brokerPackage = pkgs.symlinkJoin {
-                  name = "wrapped";
-                  paths = [ pkgs.dbus-broker ];
-                };
-              })
-              && !(dbus { services.dbus.dbusPackage = pkgs.dbus; })
-              && dbus (lib.recursiveUpdate old { services.dbus.dbusPackage = pkgs.dbus; });
-            # kernel parameters: the last lsm= is the one that counts
-            assert
-              let
-                lsm = trips "The last lsm= in boot.kernelParams leaves selinux out";
-                warns =
-                  infix: extra:
-                  lib.any (lib.hasInfix infix)
-                    ((minimal system).extendModules { modules = [ extra ]; }).config.warnings;
-                off = warns "selinux=0 in boot.kernelParams";
-                permissive = warns "enforcing=0 in boot.kernelParams";
-                enforcing0.boot.kernelParams = [ "enforcing=0" ];
-              in
-              !(lsm { })
-              && lsm { boot.kernelParams = lib.mkAfter [ "lsm=landlock,yama" ]; }
-              && !(lsm { boot.kernelParams = lib.mkBefore [ "lsm=landlock,yama" ]; })
-              && lsm { security.lsm = lib.mkForce [ "landlock" ]; }
-              && !(off { })
-              && off { boot.kernelParams = [ "selinux=0" ]; }
-              && !(permissive { })
-              && permissive enforcing0
-              && !(permissive (lib.recursiveUpdate enforcing0 { security.selinux.mode = "permissive"; }));
             # a port range as the option's type allows it
             assert
               !(fails {

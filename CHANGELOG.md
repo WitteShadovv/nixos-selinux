@@ -12,8 +12,8 @@ the git history.
   and what replaces it.
 - Wrong settings stop the build instead of being ignored: unknown booleans and port
   types, `checks.ignoreUnits` without `.service`, `nixForConfinedLogins` without
-  `nixDaemonDomain`, a systemd, sudo, PAM or D-Bus package without SELinux support, a
-  last `lsm=` in `boot.kernelParams` without `selinux`, `nix.daemonUser`, and Nix's
+  `nixDaemonDomain`, a systemd, sudo, PAM or D-Bus package without SELinux support,
+  `selinux=0` or a last `lsm=` without `selinux` in `boot.kernelParams`, `nix.daemonUser`, and Nix's
   `build-dir` in `/tmp` or `/var/tmp`. `nix.extraOptions` is read as well.
 - `selinux-audit` ends with what to look at before you enforce, and
   `selinux-why <service>` shows what concerns one service.
@@ -27,7 +27,9 @@ the git history.
 - `nixForConfinedLogins = false` no longer edits `nix.settings.allowed-users`: the policy
   alone keeps confined logins from the Nix daemon, so not in permissive mode.
 - `selinux-audit` exits with status 1 when the system is configured to enforce and does
-  not: monitoring that runs it will tell you.
+  not, and when not all files have their labels (the relabel gave up, or is still to be
+  done): monitoring that runs it will tell you.
+- Each new terminal of root and `wheel` says so while the configuration is permissive.
 
 ## Upgrading from a version before 2026-12-16
 
