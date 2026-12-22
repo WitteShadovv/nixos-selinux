@@ -1268,50 +1268,58 @@ def immutable(real, top):
 def lifted(args, fd, real, p, excludes, detach, bind, force):
     """Lift the immutable flag of real (open as fd), label it (p, in the
     run's mounts), set the flag again; whether it is labelled. Noted first
-    in IMMUTABLE: a run that dies in between leaves it, and the next sets
-    the flag again."""
+    in IMMUTABLE: a run that dies in between, or a flag that cannot be set
+    again (an I/O error), leaves the note, and the next run sets it."""
     note = os.path.join(args.state, IMMUTABLE)
     st = os.fstat(fd)
     write(note, f"{st.st_dev} {st.st_ino} {real}\n", sync=True)
     try:
         flags = selinux_lib.get_flags_fd(fd)
-        try:
-            selinux_lib.set_flags_fd(fd, flags & ~selinux_lib.FS_IMMUTABLE_FL)
-        except OSError:
-            return False
-        try:
-            code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
-        finally:
-            selinux_lib.set_flags_fd(fd, flags)
-        return code == 0
-    finally:
+        selinux_lib.set_flags_fd(fd, flags & ~selinux_lib.FS_IMMUTABLE_FL)
+    except OSError:
         os.unlink(note)
+        return False
+    try:
+        code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
+    finally:
+        try:
+            selinux_lib.set_flags_fd(fd, flags)
+            os.unlink(note)
+        except OSError as e:
+            print(shown(f"SELinux: {real}: cannot make it immutable again: {e}"), file=sys.stderr)
+    return code == 0
 
 
 def restore_immutable(args):
     """A run that died with an immutable flag lifted: set it again, on the
-    same file (not on another a user has put at its path)."""
+    same file (not on another a user has put at its path). The note stays
+    while that fails."""
     note = os.path.join(args.state, IMMUTABLE)
     try:
         with open(note, encoding="utf-8", errors="surrogateescape") as f:
             dev, ino, real = f.read().rstrip("\n").split(" ", 2)
-    except (FileNotFoundError, ValueError):
+        dev, ino = int(dev), int(ino)
+    except FileNotFoundError:
+        return
+    except ValueError:
+        os.unlink(note)
         return
     try:
         fd = open_flags(real)
-        if fd is not None:
-            try:
-                st = os.fstat(fd)
-                if (st.st_dev, st.st_ino) == (int(dev), int(ino)):
-                    print(
-                        shown(f"  {real}: immutable again (a run before died with the flag lifted)")
-                    )
-                    flags = selinux_lib.get_flags_fd(fd)
-                    selinux_lib.set_flags_fd(fd, flags | selinux_lib.FS_IMMUTABLE_FL)
-            finally:
-                os.close(fd)
-    except (OSError, ValueError):
-        pass
+    except OSError:
+        fd = None
+    if fd is not None:
+        try:
+            st = os.fstat(fd)
+            if (st.st_dev, st.st_ino) == (dev, ino):
+                print(shown(f"  {real}: immutable again (a run before died with the flag lifted)"))
+                flags = selinux_lib.get_flags_fd(fd)
+                selinux_lib.set_flags_fd(fd, flags | selinux_lib.FS_IMMUTABLE_FL)
+        except OSError as e:
+            print(shown(f"SELinux: {real}: cannot make it immutable again: {e}"), file=sys.stderr)
+            return
+        finally:
+            os.close(fd)
     os.unlink(note)
 
 
