@@ -198,8 +198,17 @@ What servers usually need:
   "http_port_t"; } ];` for its admin port.
 - **Redis with a name** (`services.redis.servers.<name>`, as Nextcloud, Immich and
   Paperless make one): the build prints the two `pathAliases` it needs (`STATE`).
-- **Data outside the usual directories** (`/srv/photos`, `/persist/...`): `pathAliases`
-  gives a directory the labels of the one the service knows.
+- **Data outside the usual directories:** `security.selinux.pathAliases` gives a
+  directory the labels of the one the service knows. Often needed:
+
+  | For | Alias |
+  |---|---|
+  | a PHP application that writes to its `/var/lib/<name>` | `"/var/lib/<name>" = "/var/lib/nextcloud"` |
+  | virtual mailboxes | `"/var/vmail" = "/var/spool/mail"` |
+  | what PostgreSQL's `archive_command` writes | `"/var/backup/wal" = "/var/lib/pgsql/backups"` |
+  | homes elsewhere (else sshd may not read their `authorized_keys`) | `"/data/home" = "/home"` |
+- **Samba and rsync shares:** `security.selinux.booleans.samba_export_all_rw = true;` or
+  `rsync_export_all_ro`, as on Fedora.
 - **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
   `/srv/app:/data:Z`. Not `/home`, `/var/lib` or another one the host's services use. A
   container that talks to `docker.sock`, `podman.sock` or the host's Nix daemon, or runs
