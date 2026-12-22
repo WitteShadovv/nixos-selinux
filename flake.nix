@@ -1113,6 +1113,10 @@
           first-switch = tests.firstSwitch;
           # nixos-enter into another installation leaves the host's SELinux alone
           nixos-enter = tests.nixosEnter;
+          # a nixpkgs package built from source in nix_build_t, and a soft reboot
+          build-and-soft-reboot = import ./tests/build-and-soft-reboot.nix {
+            inherit pkgs module tests;
+          };
           # an image built by image.repart, the store an erofs partition
           # labelled while it is built; and the same as a dm-verity /usr
           image-store = tests.mkImage "image-store";
