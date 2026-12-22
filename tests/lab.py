@@ -132,6 +132,13 @@ def boot():
     # root first. An initrd that reaches emergency mode still fails after the
     # 300 s; one that hangs before either line fails after BOOT_TIMEOUT.
     machine.wait_for_console_text(r"Switching root\.|emergency mode", timeout=BOOT_TIMEOUT)
+    # The driver then gives the root shell 300 s to answer. Under TCG the
+    # first boot of the full lab starts dozens of services before it (once
+    # 300 s were not enough): wait for the shell's own first line instead.
+    if SLOW:
+        machine.wait_for_console_text(
+            r"connecting to host\.\.\.|emergency mode", timeout=BOOT_TIMEOUT
+        )
     machine.wait_for_unit("multi-user.target", timeout=BOOT_TIMEOUT)
 
 
