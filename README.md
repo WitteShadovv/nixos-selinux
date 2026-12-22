@@ -290,8 +290,8 @@ and others that do not use `nixos-rebuild` or `nh` (or with `NIXOS_REBUILD_NO_SY
 or `NH_NO_SYSTEMD_RUN` set): do not switch live to a generation without this module; it
 stays enforcing, and nobody may be able to log in.
 
-What stays does no harm: the labels, `/var/lib/selinux`, `/nix/var/nix/selinux`,
-`/var/log/audit` (up to 40 MB) and `/.autorelabel`.
+What stays does no harm: the labels, `/var/lib/selinux`, `/nix/var/nix/selinux` and
+`/var/log/audit` (up to 40 MB).
 
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything

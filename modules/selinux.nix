@@ -3582,7 +3582,7 @@ in
                 case " $cmdline " in
                   *" autorelabel "* | *" autorelabel="*)
                     echo "autorelabel on the kernel command line"
-                    rm -f $state/.relabel-attempts
+                    rm -f $state/.relabel-attempts || true
                     full=1
                     ;;
                 esac
@@ -3609,7 +3609,8 @@ in
                 fi
                 if [ "$full" = 1 ]; then
                   # not done from here on: the next boot does it again if this is cut off
-                  rm -f "$state/.relabelled"
+                  # (a full btrfs may refuse even that: relabel all the same)
+                  rm -f "$state/.relabelled" || true
                   # First boot with SELinux, or explicitly requested: everything, like
                   # other distributions' autorelabel.
                   ${lib.optionalString config.boot.plymouth.enable ''

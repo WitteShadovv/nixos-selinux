@@ -346,6 +346,16 @@
                   [ "$full" = 1 ] || { echo "no relabel: $why"; exit 1; }
                   [ ! -e state/.relabelled ] || { echo "counts as done before it is: '$why'"; exit 1; }
                 done
+                # (a disk that refuses the change is relabelled all the same)
+                set +e
+                (
+                  set -e
+                  rm() { return 1; }
+                  decide autorelabel a_label
+                  touch went-on
+                )
+                set -e
+                [ -e went-on ] || { echo "a failed rm keeps the relabel from running"; exit 1; }
                 # only this machine's journal: a container's can be in there too
                 mkdir -p root/var/log/journal/{aaaa,bbbb} root/etc
                 decide "" a_label

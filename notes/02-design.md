@@ -1311,8 +1311,9 @@ something (log §15, §17, §20).
     nix-selinux does), procps, util-linux, shadow, dbus-broker.
 
 An unconditional, tiny unit should also exist in *every* NixOS system that has ever had
-SELinux enabled: when booted without SELinux, touch `/.autorelabel` (Fedora's
-`selinux-autorelabel-mark.service`). Otherwise files created while booted into a
+SELinux enabled: when booted without SELinux, take back the record that the relabel is
+done (Fedora's `selinux-autorelabel-mark.service` touches `/.autorelabel`, which a full disk
+or a read-only `/` refuses). Otherwise files created while booted into a
 non-SELinux generation stay unlabelled when the user boots back.
 
 ## 10. Ideas recorded but not pursued
