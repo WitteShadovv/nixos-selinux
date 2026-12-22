@@ -1585,14 +1585,18 @@ def record(args, binds):
 
 def recorded_binds(applied):
     """The bind mounts record() kept: a JSON list of [source, target]; or,
-    as versions before kept them, lines of SOURCE=TARGET."""
+    as versions before kept them, lines of SOURCE=TARGET. Of one cut off (a
+    power failure) none: all are new then, and walked."""
     try:
         with open(os.path.join(applied, "binds"), errors="surrogateescape") as f:
             text = f.read()
     except FileNotFoundError:
         return set()
     if text.startswith("["):
-        return {tuple(b) for b in json.loads(text)}
+        try:
+            return {tuple(b) for b in json.loads(text)}
+        except ValueError:
+            return set()
     return {tuple(x.split("=", 1)) for x in text.split("\n") if "=" in x}
 
 

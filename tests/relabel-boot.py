@@ -231,6 +231,10 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(os.path.join(applied, "binds"), "w") as f:
         f.write("/p/a=/a\n/p/b=/b\n")
     assert relabel.recorded_binds(applied) == {("/p/a", "/a"), ("/p/b", "/b")}
+    # cut off by a power failure: all count as new, --since goes on
+    with open(os.path.join(applied, "binds"), "w") as f:
+        f.write('[["/p/a", "/a"], ["/p/')
+    assert relabel.recorded_binds(applied) == set()
     print("ok   bind mounts with '=' and newlines in their paths")
 
     # the mount points of bind mounts made later: made (a directory or a
