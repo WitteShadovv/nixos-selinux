@@ -165,12 +165,10 @@ results = check(
     FakeFiles({PROBE: (77, "etc_t", "etc_t", None)}),
     FakePolicy([("user_t", "etc_t", "file", "read", None)]),
     [
-        "denied 2x: user_t -> etc_t file { append } (by bash; last at ",
-        f"file: {PROBE}",
-        "label: system_u:object_r:etc_t:s0, what the file contexts give it",
-        "booleans: none would allow this",
+        f"refused 2x: bash (user_t) may not change the file {PROBE}\n  last at ",
+        "; denied: user_t -> etc_t file { append }\n",
         "=> no label or boolean allows this; the policy denies it on purpose",
-        'stopgap: security.selinux.permissiveDomains = [ "user_t" ];',
+        '  security.selinux.permissiveDomains = [ "user_t" ];',
     ],
     [["policy"]],
 )
@@ -196,10 +194,11 @@ check(
     ),
     FakePolicy([("httpd_t", "httpd_sys_content_t", "file", "read", None)]),
     [
-        "file: /srv/www/index.html",
-        "=> relabel would change it to system_u:object_r:httpd_sys_content_t:s0:"
-        " run restorecon -v /srv/www/index.html",
-        "with that label the policy allows this access",
+        "may not read the file /srv/www/index.html",
+        "=> wrong label: user_home_t, should be httpd_sys_content_t",
+        "     sudo restorecon -v /srv/www/index.html\n",
+        # the right label is enough: nothing that gives the domain more
+        "!permissiveDomains",
     ],
     [["relabel"]],
 )
@@ -210,7 +209,7 @@ results = check(
     [line for line in probe if "type=AVC" in line],
     files,
     FakePolicy([]),
-    [f"file: {PROBE}", "(found by its inode on dev=vda)", "=> no label or boolean"],
+    [f"the file {PROBE}\n", "!inode", "=> no label or boolean"],
     [["policy"]],
 )
 assert results[0]["count"] == 2, results
@@ -225,7 +224,7 @@ check(
     ],
     FakeFiles({"/etc": (3, "etc_t", "etc_t", None)}),
     FakePolicy([]),
-    ["file: /etc\n", "label: system_u:object_r:etc_t:s0, what the file contexts give it"],
+    ["may not change the directory /etc\n", "(the directory new was to be added to)"],
     [["policy"]],
 )
 
@@ -234,7 +233,8 @@ check(
     [avc(211, "add_name", "user_t", "etc_t", "dir", 'name="new" dev="vda"')],
     FakeFiles({"/etc": (3, "etc_t", "etc_t", None)}),
     FakePolicy([]),
-    ["the record names only the entry new", "the file's label was not checked"],
+    ["change the directory of new\n", "the record names only the entry new"]
+    + ["the file's label was not checked"],
     [["no-boolean"]],
 )
 
@@ -243,7 +243,7 @@ check(
     [avc(212, "remove_name", "user_t", "etc_t", "dir", 'name="old" dev="vda" ino=31')],
     FakeFiles({"/etc": (3, "etc_t", "etc_t", None), "/etc/old": (31, "etc_t", "etc_t", None)}),
     FakePolicy([]),
-    ["file: /etc\n", "(the directory of /etc/old; found by its inode on dev=vda)"],
+    ["the directory /etc\n", "(the directory of /etc/old; found by its inode on dev=vda)"],
     [["policy"]],
 )
 
@@ -255,7 +255,7 @@ check(
         fs={"tmpfs": [[("/run/x/lock", 9)], [("/dev/shm/y", 9)], []]},
     ),
     FakePolicy([]),
-    ["file: /run/x/lock"],
+    ["the file /run/x/lock"],
     [["policy"]],
 )
 
@@ -286,7 +286,7 @@ results = check(
     ],
     FakeFiles({}),
     FakePolicy([]),
-    ["denied 200x: ", "200 files, such as tmp.500, tmp.501, tmp.502"],
+    ["refused 200x: ", "200 files, such as tmp.500, tmp.501, tmp.502"],
     [["path"]],
 )
 
@@ -295,7 +295,7 @@ check(
     [avc(221, "write", "user_t", "tmp_t", "file", 'path="/var/x;y" dev="vda" ino=9')],
     FakeFiles({"/var/x;y": (9, "tmp_t", "var_t", "var_t")}),
     FakePolicy([]),
-    ["run restorecon -v '/var/x;y'"],
+    ["     sudo restorecon -v '/var/x;y'\n"],
     [["relabel"]],
 )
 
@@ -305,9 +305,9 @@ check(
     FakeFiles({"/var/x": (9, "tmp_t", "var_t", "var_t")}),
     FakePolicy([]),
     [
-        "run restorecon -v /var/x",
-        "the policy denies this access to var_t too",
-        "booleans: none would allow this",
+        "     sudo restorecon -v /var/x\n",
+        "but var_t is refused too",
+        "permissiveDomains",
     ],
     [["relabel"]],
 )
@@ -317,7 +317,7 @@ check(
     [avc(230, "read", "user_t", "httpd_user_content_t", "file", 'path="/home/bob/x" ino=4')],
     FakeFiles({"/home/bob/x": (4, "httpd_user_content_t", "user_home_t", None)}),
     FakePolicy([("user_t", "user_home_t", "file", "read", None)]),
-    ["customizable type, which plain restorecon keeps", "run restorecon -F -v /home/bob/x"],
+    ["     sudo restorecon -F -v /home/bob/x\n"],
     [["relabel"]],
 )
 
@@ -364,10 +364,12 @@ check(
         {"httpd_can_network_connect_db": False, "httpd_can_network_connect": False, "x": False},
     ),
     [
-        "=> setsebool httpd_can_network_connect on would allow this"
-        " (now httpd_can_network_connect is off)",
-        "=> setsebool httpd_can_network_connect_db on would allow this",
-        "security.selinux.booleans.httpd_can_network_connect_db = true",
+        "=> a boolean",
+        "     sudo setsebool httpd_can_network_connect on\n",
+        "  or a boolean",
+        "     sudo setsebool httpd_can_network_connect_db on\n",
+        # (a line of the configuration ends in ;)
+        "     security.selinux.booleans.httpd_can_network_connect_db = true;\n",
     ],
     [["boolean"]],
 )
@@ -385,8 +387,9 @@ check(
         {"a": False, "b": True, "c": False},
     ),
     [
-        "=> setsebool a on b off would allow this (now a is off, b is on)",
-        "=> setsebool a on c on would allow this",
+        "     sudo setsebool a on b off\n",
+        "     security.selinux.booleans.a = true;\n     security.selinux.booleans.b = false;\n",
+        "     sudo setsebool a on c on\n",
     ],
     [["boolean"]],
 )
@@ -404,7 +407,8 @@ check(
     ],
     FakeFiles(),
     FakePolicy([]),
-    ["denied 1x: user_t -> systemd_importd_t dbus { send_msg }", "=> no label or boolean"],
+    ["may not send a D-Bus message to systemd_importd_t\n", "=> no label or boolean"]
+    + ["denied: user_t -> systemd_importd_t dbus { send_msg }"],
     [["policy"]],
 )
 
@@ -414,7 +418,7 @@ check(
     FakeFiles(),
     FakePolicy([]),
     [
-        "file: cannot resolve the path; no file with inode 1234 named gone on dev=vda:"
+        "which one is not known: no file with inode 1234 named gone on dev=vda:"
         " it is gone, or was renamed",
         "=> no boolean allows this; the file's label was not checked",
     ],
@@ -435,7 +439,7 @@ check(
     [avc(520, "read", "user_t", "etc_t", "file", "path=2F6574632F6120622063 ino=12")],
     FakeFiles({"/etc/a b c": (12, "etc_t", "etc_t", None)}),
     FakePolicy([]),
-    ["file: /etc/a b c"],
+    ["the file /etc/a b c\n"],
     [["policy"]],
 )
 
@@ -458,9 +462,8 @@ check(
     ),
     FakePolicy([("init_t", "httpd_exec_t", "file", "execute", None)]),
     [
-        "the label manifest gives system_u:object_r:httpd_exec_t:s0",
-        "run selinux-relabel-store",
-        "with that label the policy allows this access",
+        "=> wrong label: nix_store_t, should be httpd_exec_t",
+        "     sudo selinux-relabel-store\n",
     ],
     [["relabel"]],
 )
@@ -512,13 +515,15 @@ check(
             ("httpd_t", "dns_port_t", "tcp_socket", "name_connect", None),
             ("httpd_t", "unreserved_port_t", "tcp_socket", "name_connect")
             + ((["httpd_can_network_connect"], lambda b: b),),
-            ("httpd_t", "unreserved_port_t", "tcp_socket", "name_connect")
+            ("nsswitch", "unreserved_port_t", "tcp_socket", "name_connect")
             + ((["nis_enabled"], lambda b: b),),
         ],
         {"httpd_can_network_connect": False, "nis_enabled": False},
+        attrs={"nsswitch": {"httpd_t", "sshd_t"}},
         ports=["dns_port_t", "unreserved_port_t"],
     ),
-    ["httpd_can_network_connect", "!security.selinux.ports", "nis_enabled is for NIS"],
+    # (nor the boolean that opens it to every domain)
+    ["httpd_can_network_connect = true;", "!security.selinux.ports", "!nis_enabled"],
     [["boolean"]],
 )
 
@@ -560,7 +565,7 @@ check(
     ],
     FakeFiles({"/etc": (3, "etc_t", "etc_t", None)}),
     FakePolicy([], permissive={"dhcpc_hook_t"}),
-    ["logged, not refused (permissive=1)", "dhcpc_hook_t is a permissive domain"],
+    ["logged, not refused, 1x: bash (dhcpc_hook_t) may not", "is a permissive domain"],
     [["policy"]],
 )
 
@@ -581,12 +586,12 @@ check(
         ports=["xserver_port_t", "ssh_port_t", "http_port_t", "unreserved_port_t"],
     ),
     [
-        "{ name_bind } port 2222",
-        "{ name_bind } port 2223",
-        "tcp port 2222 is unreserved_port_t: label it with a type sshd_t may name_bind:",
+        "bash (sshd_t) may not listen on tcp port 2222\n",
+        "bash (sshd_t) may not listen on tcp port 2223\n",
+        "does not know tcp port 2222. Have it labelled ssh_port_t, which sshd_t may use:",
+        "!setsebool",
         "(or xserver_port_t)",
-        'security.selinux.ports = [ { port = 2222; type = "ssh_port_t"; } ]',
-        "(by bash; last at ",
+        '     security.selinux.ports = [ { port = 2222; type = "ssh_port_t"; } ];\n',
     ],
     [["port", "boolean"], ["port", "boolean"]],
 )
@@ -608,7 +613,7 @@ check(
         ports=["dns_port_t", "http_port_t", "postgresql_port_t"],
     ),
     [
-        "setsebool db on would allow this",
+        "sudo setsebool db on\n",
         "port 5432 is postgresql_port_t, another service's",
         "!security.selinux.ports = ",
     ],
@@ -647,7 +652,7 @@ check(
     ],
     FakeFiles(),
     FakePolicy([]),
-    ["denied 1x: httpd_t -> shadow_t file { read }", "by nginx; last at "],
+    ["refused 1x: nginx (httpd_t) may not read the file x\n  last at "],
     [["no-boolean"]],
 )
 
@@ -674,7 +679,7 @@ for t in ("var_lib_t", "user_home_t"):
         ),
         FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
         [
-            "the host directory of a volume needs `:Z`",
+            "if its volume asks for that: with `:Z`",
             f'pathAliases."{"/data" if t == "var_lib_t" else "<directory>"}" = "/srv/containers";',
         ],
         [["volume"]],
@@ -804,6 +809,10 @@ assert (
 )
 assert "disableDontaudit = true" in out.getvalue(), out.getvalue()
 assert "semodule" not in out.getvalue() and "-P" not in out.getvalue()
+# on a system that is only being tried out, `setenforce 1` would be the harm
+out = io.StringIO()
+why.run([""], FakeFiles(), FakePolicy([]), out=out, enforcing=False)
+assert "refuses nothing" in out.getvalue() and "setenforce" not in out.getvalue(), out.getvalue()
 print("ok   no denials: points to disableDontaudit, not semodule -DB")
 
 # comm and file names are the choice of whoever caused the denial: none may
@@ -816,6 +825,7 @@ r = {
 text = why.render(r)
 text.encode()
 assert "\x1b" not in text and text.count("\n") == 1 and "\\x1b[2J" in text, text
+assert "/srv/a\\x0ab" in text, text
 print("ok   names from an audit record are printed harmlessly")
 
 # a laptop is shut down every evening: "none" is about this boot, and says so
@@ -887,9 +897,9 @@ for raw in (
     why.run(lines, files, FakePolicy([]), out=out)
     text = out.getvalue()
     assert all(line.isprintable() for line in text.split("\n")), text
-    cmd = [line for line in text.split("\n") if "=> relabel" in line]
+    cmd = [line for line in text.split("\n") if "restorecon" in line]
     assert len(cmd) == 1, text
-    word = cmd[0].split(": run restorecon -v ", 1)[1]
+    word = cmd[0].split("     sudo restorecon -v ", 1)[1]
     jout = io.StringIO()
     why.run(lines, files, FakePolicy([]), as_json=True, out=jout)
     assert json.loads(jout.getvalue())[0]["label"]["fix"] == f"restorecon -v {word}", jout
@@ -932,7 +942,7 @@ results = check(
     [
         'security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";',
         '!"/var/log/postgresql"',
-        'stopgap: security.selinux.permissiveDomains = [ "postgresql_t" ];',
+        '\n  security.selinux.permissiveDomains = [ "postgresql_t" ];\n',
     ],
     [["alias"], ["policy"]],
 )
@@ -1064,7 +1074,7 @@ PORT_ALLOW = [
     ),
 ]
 results = check(
-    "an odd port: a ports entry with a type it may bind; the boolean after it, marked broad",
+    "an odd port: a ports entry with a type it may bind, not the boolean that opens much more",
     [
         avc(1100, "name_bind", "", "unreserved_port_t", "tcp_socket", "src=8888", http),
         avc(1101, "name_connect", "", "unreserved_port_t", "udp_socket", "dest=5353", http),
@@ -1074,15 +1084,13 @@ results = check(
     [
         'security.selinux.ports = [ { port = 8888; type = "http_port_t"; } ];',
         "(or http_cache_port_t)",
-        "=> setsebool nis_enabled on would allow this",
-        "broad: the rule is for nsswitch_domain (4 domains), not only httpd_t",
+        "!nis_enabled",
         'security.selinux.ports = [ { port = 5353; protocol = "udp"; type = "dns_port_t"; } ];',
     ],
     [["port", "boolean"], ["port"]],
 )
 text = why.render(results[0])
-assert text.index("security.selinux.ports") < text.index("setsebool nis_enabled"), text
-assert "ssh_port_t" not in text and "nis_enabled = true" in text, text
+assert "ssh_port_t" not in text, text
 assert results[0]["ports"][0] == {
     "port": "8888",
     "protocol": "tcp",
@@ -1120,9 +1128,9 @@ results = check(
         attrs={"daemon": {"httpd_t", "unconfined_service_t", "sshd_t"}},
     ),
     [
-        "=> setsebool daemons_enable_cluster_mode on would allow this",
-        "broad: the rule is for daemon (3 domains), not only httpd_t",
-        'stopgap: security.selinux.permissiveDomains = [ "httpd_t" ];',
+        "sudo setsebool daemons_enable_cluster_mode on\n",
+        "careful: this allows it to 3 domains (daemon), not only to httpd_t",
+        '\n  security.selinux.permissiveDomains = [ "httpd_t" ];\n',
     ],
     [["boolean"]],
 )
@@ -1138,11 +1146,11 @@ results = check(
         {"b": False},
         ports=["postgresql_port_t", "http_port_t"],
     ),
-    ["=> setsebool b on would allow this"],
+    ["sudo setsebool b on\n"],
     [["boolean"]],
 )
 # a port the policy gives a service's type is that service's: not relabelled
-assert "broad" not in why.render(results[0]) and results[0]["ports"] == [], results
+assert "careful" not in why.render(results[0]) and results[0]["ports"] == [], results
 assert results[0]["booleans"][0]["b"]["broad"] == [], results
 
 results = check(
@@ -1152,13 +1160,37 @@ results = check(
     FakePolicy([]),
     [
         "=> no label or boolean allows this",
-        'stopgap: security.selinux.permissiveDomains = [ "httpd_t" ];',
+        '\n  security.selinux.permissiveDomains = [ "httpd_t" ];\n\n1 kind',
+        '!mode = "permissive"',
     ],
     [["policy"]],
 )
-text = why.render(results[0])
-assert text.rstrip().split("\n")[-2].lstrip().startswith("=> stopgap"), text
-assert 'mode = "permissive"' not in text, text
+check(
+    "the stopgap for two domains is one line: a second definition would be an error",
+    [
+        avc(1401 + n, "read", d, "shadow_t", "file", 'path="/etc/shadow" ino=50')
+        for n, d in enumerate(("sshd_t", "httpd_t", "sshd_t"))
+    ],
+    FakeFiles({"/etc/shadow": (50, "shadow_t", "shadow_t", None)}, contexts=PG_FC),
+    FakePolicy([]),
+    [
+        "refuses httpd_t and sshd_t nothing",
+        '\n  security.selinux.permissiveDomains = [ "httpd_t" "sshd_t" ];\n',
+        '!permissiveDomains = [ "sshd_t"',
+    ],
+    [["policy"], ["policy"]],
+)
+check(
+    "a secret below /run: what works, not an alias for one generation's directory",
+    [avc(1410, "read", "", "var_run_t", "file", 'path="/run/secrets.d/7/key" ino=51', http)],
+    FakeFiles(
+        {"/run/secrets.d/7/key": (51, "var_run_t", "var_run_t", None)},
+        contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
+    ),
+    FakePolicy([("httpd_t", "httpd_var_run_t", "file", "read", None)]),
+    ["EnvironmentFile", "!pathAliases", "!report that"],
+    [["secret"]],
+)
 
 # no stopgap where there is nothing to work around
 for verdict_test in ("allowed", "permissive"):
@@ -1312,7 +1344,7 @@ files = FakeFiles({"/etc/x": (3, "etc_t", "etc_t", None)})
 out = io.StringIO()
 why.run(lines, files, FakePolicy([]), out=out)
 text = out.getvalue()
-assert "denied 1x: user_t -> etc_t file { read }" in text, text
+assert "refused 1x: bash (user_t) may not read the file /etc/x\n" in text, text
 assert "no denials" not in text, text
 assert all(line.isprintable() for line in text.split("\n")), text
 assert "SELinux error 2x" in text and 'invalid_context="bob_u:staff_r:staff_t:s0"' in text, text

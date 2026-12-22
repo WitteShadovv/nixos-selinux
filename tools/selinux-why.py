@@ -33,19 +33,24 @@ count, and prints for each only what it checked:
             with the booleans as they are now; the type whose name shares
             most with the domain's first, up to 2 more named. Not for a
             connection that a boolean allows: the port is another program's.
+  secret    for a file below /run/secrets, /run/agenix, /run/keys or
+            /run/credentials: what works today, not an alias.
   booleans  which booleans, set the other way, would make the loaded policy's
             allow rules grant exactly this access (every permission of the
             denial), and their values now. A boolean is marked broad when a
             rule it turns on is for an attribute (daemon, nsswitch_domain),
-            not the domain alone: it allows every domain of that attribute.
+            not the domain alone: it allows every domain of that attribute,
+            and is named only where neither a port nor a narrower one helps.
+  A relabel that is enough is the only advice. --json has everything.
   verdict   when neither a label, an alias, a port nor a boolean changes
             anything: the policy denies this on purpose, or has a gap.
   known     a denial that matches a line of known-denials.txt (next to
             this file; --known): reviewed as harmless, with the reason. The
             checks above still run (--json has them all), only the advice is
             left out.
-  stopgap   last, unless the access is allowed now or the domain is already
-            permissive: security.selinux.permissiveDomains for this domain
+  stopgap   last, once for all denials, unless the access is allowed now or
+            would be with the right label, or the domain is already
+            permissive: security.selinux.permissiveDomains for these domains
             alone, in place of the whole system permissive. Not for PID 1;
             for an administrator's login, a build and a container what lets
             one command or that kind of build or container go on instead.
@@ -135,6 +140,9 @@ VERDICT_POLICY = (
 UNKNOWN = {"default_t", "mnt_t", "var_t", "var_lib_t", "unlabeled_t"}
 # A container reaches the host's files only through volumes.
 CONTAINERS = {"container_t", "container_init_t", "container_userns_t"}
+# where sops-nix, agenix, NixOS and systemd put secrets: an alias is no answer
+# (it would name one generation's directory, /run/secrets.d/7)
+SECRETS = ("/run/secrets", "/run/agenix", "/run/keys/", "/run/credentials/")
 HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
 # Domains with a better way out than being permissive, which would be no
 # confinement at all for every such login, build or container
@@ -1217,6 +1225,8 @@ def explain(g, files, policy, values):
             pass
         elif c == "sock_file" and t == "var_run_t" and not fixes:
             r["verdict"].append("socket")
+        elif (g["resolved"] or "").startswith(SECRETS):
+            r["verdict"].append("secret")
         else:
             r["path_aliases"] = alias_fixes(g, s, t, label, files, policy, values)
             if r["path_aliases"]:
@@ -1251,6 +1261,41 @@ def onoff(v):
     return "on" if v else "off"
 
 
+# what a person calls the object classes, and the permissions on them
+KINDS = {"file": "file", "dir": "directory", "lnk_file": "link", "sock_file": "socket"} | {
+    "fifo_file": "pipe",
+    "chr_file": "device",
+    "blk_file": "disk",
+}
+READ = {"read", "open", "getattr", "search", "map", "lock", "ioctl", "watch", "watch_reads"}
+CHANGE = {"write", "append", "create", "unlink", "rename", "link", "setattr", "rmdir", "reparent"}
+RUN = {"execute", "execute_no_trans", "entrypoint"}
+WORDS = {
+    "execmem": "have memory that is writable and executable (a JIT compiler asks for it)",
+    "connectto": "connect to a socket of {target}",
+    "send_msg": "send a D-Bus message to {target}",
+}
+
+
+def attempt(r):
+    """What was tried, in words."""
+    perms, name = set(r["perms"]), r["path"] or r["name"]
+    entry = r["class"] == "dir" and perms & ENTRY_PERMS
+    if r["class"] in KINDS and name and perms <= READ | CHANGE | RUN | ENTRY_PERMS:
+        verb = "run" if perms & RUN else "read" if perms <= READ else "change"
+        if r["class"] not in ("file", "dir", "lnk_file"):
+            verb = "use"
+        # (unresolved, the record names only the entry)
+        of = "of " if entry and not r["path"] else ""
+        return f"{verb} the {KINDS[r['class']]} {of}{name}"
+    if r["port"] and r["class"] in PROTOCOLS:
+        verb = "listen on" if "name_bind" in perms else "connect to"
+        return f"{verb} {PROTOCOLS[r['class']]} port {r['port']}"
+    if len(perms) == 1 and perms <= WORDS.keys():
+        return WORDS[r["perms"][0]].format(target=r["target"])
+    return f"{' '.join(r['perms'])} ({r['class']} of {r['target']})"
+
+
 def render(r):
     r = safe(r)
     if r["verdict"] == ["selinux-error"]:
@@ -1259,17 +1304,16 @@ def render(r):
             " a context or a transition. As logged, not checked here:\n"
             f"  {r['record']}"
         )
-    perms = " ".join(r["perms"])
-    about = [f"by {', '.join(r['comms'])}"] if r["comms"] else []
-    if r["last"]:
-        about.append(time.strftime("last at %Y-%m-%d %H:%M", time.localtime(r["last"])))
+    # ("(nginx)": systemd's child that is to become nginx)
+    comms = ["systemd" if c[0] == "(" and r["source"] == "init_t" else c for c in r["comms"]]
+    who = f"{', '.join(dict.fromkeys(comms))} ({r['source']})" if comms else r["source"]
+    how = "logged, not refused," if r["permissive"] else "refused"
+    last = time.strftime("last at %Y-%m-%d %H:%M; ", time.localtime(r["last"])) if r["last"] else ""
     lines = [
-        f"denied {r['count']}x: {r['source']} -> {r['target']} {r['class']} {{ {perms} }}"
-        + (f" port {r['port']}" if r["port"] else "")
-        + (" (" + "; ".join(about) + ")" if about else "")
+        f"{how} {r['count']}x: {who} may not {attempt(r)}",
+        # (for a search, and a report)
+        f"  {last}denied: {r['source']} -> {r['target']} {r['class']} {{ {' '.join(r['perms'])} }}",
     ]
-    if r["permissive"]:
-        lines.append("  logged, not refused (permissive=1)")
     if r.get("permissive_domain"):
         lines.append(f"  {r['source']} is a permissive domain of the policy: never refused")
     if r.get("known"):
@@ -1277,41 +1321,34 @@ def render(r):
         lines.append("  => nothing to do (reviewed: known-denials.txt)")
         return "\n".join(lines)
     if r["class"] in FILE_CLASSES:
-        if r["path"]:
-            lines.append(f"  file: {r['path']}")
-        else:
-            lines.append(f"  file: cannot resolve the path; {r.get('path_note', '')}")
-    if r.get("path_note") and r["path"]:
-        lines.append(f"    ({r['path_note']})")
+        if not r["path"]:
+            lines.append(f"  which one is not known: {r.get('path_note', '')}")
+        elif r.get("path_note") and not r["path_note"].startswith("found by its inode"):
+            lines.append(f"  ({r['path_note']})")
     lab = r.get("label")
     if lab:
         cur = lab["current"] or "no label"
-        ref = "the label manifest gives" if "manifest" in lab else "the file contexts give"
         want = lab.get("manifest", lab.get("expected"))
         if lab.get("changed_since"):
             lines.append(f"  label: {cur} now; it was {lab['changed_since']} at the denial")
         if lab.get("relabel_to"):
-            how = ""
-            if lab.get("customizable"):
-                how = f" ({type_of(cur)} is a customizable type, which plain restorecon keeps)"
-            lines.append(
-                f"  label: {cur}; {ref} {lab['relabel_to']}{how}"
-                f"\n  => relabel would change it to {lab['relabel_to']}: run {lab['fix']}"
-            )
+            lines += [
+                f"  => wrong label: {type_of(lab['current']) or 'none'}, should be"
+                f" {type_of(lab['relabel_to'])} (a file that is moved keeps its old one)."
+                " To correct it:",
+                f"     sudo {lab['fix']}",
+            ]
+            if lab.get("allowed_after"):
+                # that is all: what follows would give the domain more
+                return "\n".join(lines)
             if "allowed_after" in lab:
-                lines.append(
-                    "     with that label the policy allows this access"
-                    if lab["allowed_after"]
-                    else f"     the policy denies this access to {type_of(lab['relabel_to'])} too"
-                )
-        elif want:
-            lines.append(f"  label: {cur}, what {ref} it")
-        elif "manifest" in lab:
+                lines.append(f"     but {type_of(lab['relabel_to'])} is refused too:")
+        elif not want and "manifest" in lab:
             lines.append(
                 f"  label: {cur}; a store path the label manifest does not list (it carries"
                 " the store's default label; not checked here)"
             )
-        else:
+        elif not want:
             lines.append(f"  label: {cur}; the file contexts give it no label")
     if r.get("missing_types"):
         lines.append(
@@ -1341,8 +1378,8 @@ def render(r):
     if "nix-daemon" in r["verdict"]:
         lines.append(
             "  => the Nix daemon is closed to confined logins (what it builds and fetches for them"
-            " is not confined as they are). For dev shells, nix build and Home Manager:"
-            " security.selinux.nixForConfinedLogins = true; opens it to all of them"
+            " is not confined as they are). To open it to all of them, for dev shells, nix build"
+            " and Home Manager:\n     security.selinux.nixForConfinedLogins = true;"
         )
         return "\n".join(lines)
     if "port-owned" in r["verdict"]:
@@ -1352,18 +1389,17 @@ def render(r):
         )
     if "volume" in r["verdict"]:
         lines.append(
-            "  => the host directory of a volume needs `:Z` (this container alone) or `:z`"
-            " (several): ./project:/data:Z. It relabels the directory: not for the whole home,"
-            " /var/lib or another one that the host's services use too"
+            "  => a container may use a directory of the host if its volume asks for that: with"
+            " `:Z` (this container alone) or `:z` (several), as in ./project:/data:Z"
         )
         where = directory(dict(r, resolved=r["path"], tclass=r["class"])) or "<directory>"
         where = nix_string("<directory>" if where in SHARED or r["target"] in HOMES else where)
         where = where or '"<directory>"'
         lines.append(
-            "     Media that Samba and the like share with containers, or a directory of a tmpfiles"
-            " rule (which resets `:Z`): without either,"
+            "     That relabels all that is in it: never do it to a whole home or /var/lib. A"
+            " directory that services of the host use too (media), or that a tmpfiles rule makes:"
+            " no `:Z`, but open it to all containers:"
             f'\n     security.selinux.pathAliases.{where} = "/srv/containers";'
-            "\n     Docker's data-root and podman's storage: see docs/recipes.md"
         )
     if "socket" in r["verdict"]:
         lines.append(
@@ -1375,6 +1411,12 @@ def render(r):
                 else f"{r['target']}: a service the policy does not know. No"
             )
             + f" label or boolean lets {r['source']} connect to it: have it listen on a port"
+        )
+    if "secret" in r["verdict"]:
+        lines.append(
+            "  => a secret (sops-nix, agenix, a credential): most confined services may not read"
+            " one below /run yet. If the service can take it from its environment, systemd reads"
+            " it, which works: serviceConfig.EnvironmentFile"
         )
     if "path" in r["verdict"]:
         where = directory(dict(r, resolved=r["path"], tclass=r["class"])) or "<directory>"
@@ -1391,46 +1433,46 @@ def render(r):
             where = "<that directory>"
         lines.append(
             f'     security.selinux.pathAliases.{nix_string(where)} = "<such as /var/www>";'
+            "\n     (docs/recipes.md of nixos-selinux has a table of the usual ones)"
         )
     aliases = r.get("path_aliases")
     if aliases:
+        a = aliases[0]
         lines.append(
-            "  => the file contexts have no entry of its own for this path."
-            f" If {aliases[0]['path']} holds the service's data, label it like a path whose type"
-            f" {r['source']} may {' '.join(r['perms'])} (pick the one that fits), then switch:"
+            f"  => the policy does not know this place. If {a['path']} holds the service's data,"
+            f" have it labelled like {a['like']} ({a['type']}):"
         )
-        lines += [f"     {a['nix']}  ({a['type']})" for a in aliases]
+        lines.append(f"     {a['nix']}")
     ports = r.get("ports")
     if ports:
         p = ports[0]
         lines.append(
-            f"  => {p['protocol']} port {p['port']} is {r['target']}: label it with a type"
-            f" {r['source']} may {' '.join(r['perms'])}:"
+            f"  => the policy does not know {p['protocol']} port {p['port']}. Have it labelled"
+            f" {p['type']}, which {r['source']} may use:"
         )
         lines.append(f"     {p['nix']}")
         if len(ports) > 1:
             lines.append(f"     (or {', '.join(x['type'] for x in ports[1:])})")
-    for fix in r.get("booleans", []):
+    fixes = r.get("booleans", [])
+    # one that opens it to every domain only where nothing narrower does it
+    narrow = [f for f in fixes if not any(v.get("broad") for v in f.values())]
+    for n, fix in enumerate([] if ports else narrow or fixes):
         names = " ".join(f"{b} {onoff(v['set'])}" for b, v in fix.items())
-        now = ", ".join(f"{b} is {onoff(v['now'])}" for b, v in fix.items())
-        keep = "; ".join(
-            f"security.selinux.booleans.{b} = {str(v['set']).lower()}" for b, v in fix.items()
+        lines.append(
+            f"  {'or' if n else '=>'} a boolean, a switch of the policy, allows it."
+            " To try it, until a reboot at most:"
         )
-        lines.append(f"  => setsebool {names} would allow this (now {now})")
-        for v in fix.values():
+        lines.append(f"     sudo setsebool {names}")
+        lines.append("     to keep it, in the configuration:")
+        for b, v in fix.items():
+            lines.append(f"     security.selinux.booleans.{b} = {str(v['set']).lower()};")
             for a in v.get("broad", []):
                 lines.append(
-                    f"     broad: the rule is for {a['source']} ({a['domains']} domains),"
-                    f" not only {r['source']}"
+                    f"     careful: this allows it to {a['domains']} domains ({a['source']}),"
+                    f" not only to {r['source']}"
                 )
-        lines.append(
-            "     until the next boot, or a switch that changes its value or default;"
-            f" to keep it: {keep}"
-        )
         if "nis_enabled" in fix:
             lines.append("     nis_enabled is for NIS: it opens most ports to most services")
-    if "booleans" in r and not r["booleans"]:
-        lines.append("  booleans: none would allow this")
     if "store" in r["verdict"]:
         lines.append(
             "  => the program belongs to no system that was activated (nix build, nix profile,"
@@ -1441,8 +1483,8 @@ def render(r):
         program = shlex.quote(r["path"] or "<program>")
         lines.append(
             "  => systemd does not start programs from here. Put it into the configuration"
-            " (ExecStart= with its package), or have the unit's script start it:"
-            f' script = "exec {program}"; (it runs unconfined then)'
+            " (ExecStart= with its package), or have the unit's script start it, unconfined:"
+            f'\n     script = "exec {program}";'
         )
     if "policy" in r["verdict"]:
         lines.append(f"  => {VERDICT_POLICY}")
@@ -1455,13 +1497,25 @@ def render(r):
         lines.append(
             "  => logged, not refused: nothing breaks now; report it if the service needs this"
         )
-    if r.get("stopgap"):
-        lines.append(f"  => stopgap: {r['stopgap']}")
-        lines.append(
-            f"     only {r['source']} is then refused nothing (what it does is still logged);"
-            " the rest stays enforcing"
-        )
     return "\n".join(lines)
+
+
+def stopgap(results):
+    """The last resort, once for all: one line of the configuration, as a
+    second definition of the same option would be an error."""
+    domains = {
+        shown(r["source"])
+        for r in results
+        if r.get("stopgap") and not r.get("label", {}).get("allowed_after")
+    }
+    if not domains:
+        return ""
+    names = " ".join(f'"{d}"' for d in sorted(domains))
+    return (
+        "Until that is done, or if none of it helps: with this line SELinux refuses"
+        f" {' and '.join(sorted(domains))} nothing, and only logs it. The rest stays as it is.\n"
+        f"  security.selinux.permissiveDomains = [ {names} ];\n\n"
+    )
 
 
 # what fixes a denial (its verdicts), in the order a summary counts it by
@@ -1473,7 +1527,7 @@ FIXES = (
     ({"boolean"}, "by boolean"),
     ({"allowed-now", "fixed"}, "allowed now"),
     (
-        {"volume", "start", "store", "nix-daemon", "port-owned", "categories", "socket"},
+        {"volume", "start", "store", "secret", "nix-daemon", "port-owned", "categories", "socket"},
         "with its own advice",
     ),
 )
@@ -1555,6 +1609,15 @@ def status(root="/", all_boots=False):
     return [shown(x) for x in out]
 
 
+def enforcing():
+    """whether a denial now is a refusal"""
+    try:
+        with open(SELINUXFS + "/enforce") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
 def auditd_runs():
     try:
         os.stat(AUDITD_PID)
@@ -1626,6 +1689,7 @@ def run(
     unit=None,
     known=(),
     logging=True,
+    enforcing=True,
 ):
     values = policy.booleans()
     found, errors = denials(lines), selinux_errors(lines)
@@ -1672,16 +1736,22 @@ def run(
                 else "no denials and no SELinux errors.\n"
             )
             + (
-                "Is it SELinux at all? sudo setenforce 0, try again, sudo setenforce 1. If that"
-                " helped, a dontaudit rule hides the denial:"
-                " security.selinux.policy.disableDontaudit = true shows it. If not, look at owner,"
-                " mode and the unit's own hardening (ProtectHome=, ProtectSystem=).\n"
-                if confined
-                else ""
+                ""
+                if not confined
+                # (never: setenforce 1, on a system that is only being tried out)
+                else "SELinux is permissive and refuses nothing: what fails now fails for"
+                " another reason (owner, mode, the unit's hardening: ProtectHome=,"
+                " ProtectSystem=).\n"
+                if not enforcing
+                else "Is it SELinux at all? sudo setenforce 0, try again, sudo setenforce 1. If"
+                " that helped, a dontaudit rule hides the denial, and this shows it:\n"
+                "  security.selinux.policy.disableDontaudit = true;\n"
+                "If not, look at owner, mode and the unit's own hardening (ProtectHome=,"
+                " ProtectSystem=).\n"
             )
         )
     else:
-        out.write("\n\n".join(render(r) for r in results) + "\n\n")
+        out.write("\n\n".join(render(r) for r in results) + "\n\n" + stopgap(results))
         out.write(shown(summary(results)) + "\n")
     return results
 
@@ -1737,6 +1807,7 @@ def main():
         unit=unit,
         known=known,
         logging=logging,
+        enforcing=bool(args.files) or enforcing(),
     )
     return 0 if found or logging else 1
 
