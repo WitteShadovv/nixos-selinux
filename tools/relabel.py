@@ -157,14 +157,17 @@ RUNS_PER_CPU = 2
 THREADS = 2
 MAX_RUNS = 1024
 MAX_SUBDIRS = 200
-# setfiles' messages about one file (or harmless); anything else means it
-# did not go through. They start with the program's path.
+# setfiles' messages about one file (or harmless). They start with the
+# program's path. Whether a run went through is not read from them (file
+# names in them can hold newlines and look like any message), but from
+# setfiles -C's exit status and the first message (through()).
 PREFIX = r"^(?:\S*setfiles: )?"
 PER_FILE = re.compile(
-    PREFIX + r"(Could not set context for |Could not read directory |Could not stat |lstat\("
-    r"|open\(|Could not set digest on |Path name too long|conflicting specifications for "
+    PREFIX + r"(Could not set context for |Could not read |Could not open |Could not stat "
+    r"|lstat\(|open\(|Could not set digest on |Path name too long|conflicting specifications for "
     r"|treating conflicting specifications|\s+from: |Can't stat exclude path )"
 )
+EXCLUDE_WARNING = re.compile(PREFIX + "Can't stat exclude path ")
 # setfiles' messages that name a file and end with why (strerror: %m), each
 # as (kind, regex). re.S: a file name can hold a newline (see messages()).
 NAMED = [
@@ -173,6 +176,8 @@ NAMED = [
         ("set", r"Could not set context for ", r"(.*):  ([^:\n]*)$"),
         ("read", r"Could not read directory ", r"(.*): ([^:\n]*)\.$"),
         ("stat", r"Could not stat ", r"(.*): ([^:\n]*)\.$"),
+        # (a directory it cannot open, or a file; libselinux 3.11)
+        ("reach", r"Could not open ", r"(.*): ([^:\n]*)\.$"),
         ("lstat", r"lstat\(", r"(.*)\) failed: ([^:\n]*)$"),
         # (only ever the directory a run walks)
         ("open", r"open\(", r"(.*)\) failed: ([^:\n]*)$"),
@@ -180,7 +185,8 @@ NAMED = [
 ]
 NAMED_START = re.compile(
     PREFIX
-    + r"(Could not set context for |Could not read directory |Could not stat |lstat\(|open\()"
+    + r"(Could not set context for |Could not read directory |Could not stat |Could not open "
+    r"|lstat\(|open\()"
 )
 TOO_LONG = re.compile(PREFIX + "Path name too long")
 REASONS = {os.strerror(e) for e in range(1, 256)}
@@ -218,6 +224,23 @@ def messages(text):
             out.append(line)
     # never ended: lines that are not understood (the pass did not go through)
     return out + [x for x in pending if x.strip()]
+
+
+def through(code, text, d):
+    """Whether a setfiles -C run that walked d went through: it exits 255 on
+    a fatal error (d cannot be opened, a directory cycle, no file contexts),
+    1 when it could not label some files (listed). Only its first message
+    is read, which comes before any file below d is named: d gone (open
+    fails with ENOENT: nothing to label), or d not readable (labelled
+    itself, nothing below it). The messages after it can hold file names,
+    which can hold newlines and look like any message: they decide nothing."""
+    first = next((x for x in text.split("\n") if x.strip() and not EXCLUDE_WARNING.match(x)), "")
+    first = re.sub(PREFIX, "", first)
+    if code == 255:
+        return first == f"open({d}) failed: {ENOENT}"
+    if code not in (0, 1):
+        return False
+    return not (first.startswith(f"Could not read {d}: ") and code == 1)
 
 
 def plain(name):
@@ -702,7 +725,9 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         # -A: no table of every file labelled (only good for warnings about
         # hard links with conflicting labels), which takes memory by the file.
         # Without -F (force): customizable types stay, like fixfiles -C.
-        c = [args.setfiles, *(["-F"] if force else []), "-q", "-A", "-T", str(threads)]
+        # -C: exit status 1 for files it could not label, 255 for a fatal
+        # error (see through()).
+        c = [args.setfiles, *(["-F"] if force else []), "-C", "-q", "-A", "-T", str(threads)]
         for e in excludes:
             c += ["-e", e]
         return c + [fc, path]
@@ -720,7 +745,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
             if bind:
                 # without its mount, the walk would label something else
                 print(shown(f"  cannot bind {bind[0]} to {bind[1]}: {e}"), file=sys.stderr)
-                return 1, [f"cannot bind {bind[0]} to {bind[1]}"]
+                return 255, [f"cannot bind {bind[0]} to {bind[1]}"]
             # the exclusions alone, then
             print(shown(f"  cannot detach {' '.join(detach)}: {e}"), file=sys.stderr)
             r = subprocess.run(cmd(excludes), **run)
@@ -728,7 +753,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         # setfiles did not start (missing, or an argument list too long): a
         # walk that failed, not a pass that dies
         print(shown(f"  cannot run setfiles on {path}: {e}"), file=sys.stderr)
-        return 1, [f"cannot run setfiles on {path}: {e}"]
+        return 255, [f"cannot run setfiles on {path}: {e}"]
     lines = messages(r.stderr)
     for line in lines:
         print(shown(line), file=sys.stderr)
@@ -1013,7 +1038,7 @@ def labelled(args, paths):
     if not paths:
         return
     try:
-        subprocess.run([args.setfiles, "-F", "-q", args.file_contexts, *paths])
+        subprocess.run([args.setfiles, "-F", "-C", "-q", args.file_contexts, *paths])
     except OSError as e:
         print(f"SELinux: cannot run setfiles: {e}", file=sys.stderr)
 
@@ -1194,7 +1219,7 @@ def execute(args, runs, cpus, full=True, problems=()):
     ):
         a, b = spent.get(path, (t, t1))
         spent[path] = (min(a, t), max(b, t1))
-        if code != 0 and (not lines or not all(PER_FILE.match(x) for x in lines)):
+        if not through(code, "\n".join(lines), d):
             went_through = False
         bind = (source, path) if source else None
 
@@ -1205,17 +1230,19 @@ def execute(args, runs, cpus, full=True, problems=()):
         for line in lines:
             m = named(line)
             if not m:
-                if TOO_LONG.match(line):
+                # in a run that could not label some files, a line not
+                # understood (part of a file name, or a message this does
+                # not know): listed as it is
+                if code == 1 and not EXCLUDE_WARNING.match(line):
                     failed.append(line.replace("\n", "\\n"))
                 continue
             kind, p, why = m
             if kind == "open" and why == ENOENT:
                 continue  # gone: nothing to label
-            if kind == "open" or (kind == "read" and p.rstrip("/") == d.rstrip("/")):
-                # the directory the run was to walk: it did not happen (a
-                # symbolic link on the way, which setfiles does not follow)
-                went_through = False
-            fd = immutable(seen(p), seen(d)) if kind == "set" and why == os.strerror(1) else None
+            # (a file in this run's walk only: a message made with a file
+            # name can name any)
+            lift = kind == "set" and why == os.strerror(1) and under(p, d)
+            fd = immutable(seen(p), seen(d)) if lift else None
             if fd is not None:
                 try:
                     done = lifted(args, fd, seen(p), p, excludes, detach, bind, force)
