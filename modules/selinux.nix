@@ -1298,7 +1298,8 @@ let
   # The domains services really run in, against domainReport's prediction
   # (tools/selinux-audit.py); a command for people, no service.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
-    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-audit.py} "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-audit.py} \
+      --why ${whyTool}/bin/selinux-why "$@"
   '';
 
   # What a label, a boolean or the policy has to do with a denial
@@ -1693,7 +1694,7 @@ let
           echo "selinux: NixOS builds its /etc image ($nixosImage) other than this module, which repeats its steps to add the labels (modules/selinux.nix: etcMetadataImage): nixpkgs' nixos/modules/system/etc/etc.nix has changed, and the module has to follow." >&2
           exit 1
         fi
-        python3 -I ${../tools/label-etc-image.py} \
+        python3 -I ${manifestTool "label-etc-image.py"} \
           --libselinux ${pkgs.buildPackages.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           < dump > labelled

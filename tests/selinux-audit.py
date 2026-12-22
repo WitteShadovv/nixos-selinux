@@ -238,6 +238,84 @@ with tempfile.TemporaryDirectory() as root:
     assert run(root)[0] == 1
 print("ok   the first line: mode, version, relabel; the build's hint for an unconfined service")
 
+# "May this system enforce?": answered while it is permissive, from the labels,
+# the findings and the denials on record; never by saying that it is safe
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
+    why = os.path.join(root, "why")
+
+    def put(path, text=""):
+        path = os.path.join(root, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def answer(found="[]"):
+        """the lines after the findings; found: what selinux-why --json prints"""
+        put("why", f"#!/bin/sh\n[ \"$*\" = '--all --json' ] && cat <<'EOF'\n{found}\nEOF\n")
+        os.chmod(why, 0o755)
+        status, out = run(root, "--why", why)
+        # in permissive mode as configured, whatever it says
+        assert status == 0, (status, out)
+        assert " safe" not in out, out
+        json.loads(run(root, "--why", why, "--json")[1])
+        return out.partition("(as without SELinux)\n")[2]
+
+    def denial(**more):
+        return dict({"source": "httpd_t", "verdict": ["boolean"], "last": 1765530000}, **more)
+
+    clear = "Nothing on record speaks against enforcing. What has not run yet"
+    put("sys/fs/selinux/enforce", "0")
+    put("run/current-system/selinux/mode", "permissive\n")
+    put("var/lib/selinux/.relabelled")
+    put("run/audit/auditd.pid")
+    # an unconfined service is no obstacle
+    assert answer().startswith(clear), answer()
+    # nor is what would not be refused: a permissive domain, or allowed since
+    gone = [denial(permissive_domain=True), denial(verdict=["fixed"])]
+    gone += [denial(verdict=["allowed-now"]), denial(verdict=["harmless"])]
+    assert answer(json.dumps(gone)).startswith(clear), answer(json.dumps(gone))
+    # what is refused is, also what is no denial (a bad context: no "last")
+    error = {"source": None, "verdict": ["selinux-error"]}
+    got = answer(json.dumps([*gone, denial(), denial(verdict=["policy"]), error]))
+    assert got.startswith(
+        "Before you enforce, look at:\n  - 3 kind(s) of denials (?, httpd_t), "
+    ), got
+    assert clear not in got and "selinux-why --all" in got, got
+    # denials that cannot be read are not none
+    assert "could not be read" in answer("no JSON"), answer("no JSON")
+    os.unlink(why)
+    assert "could not be read" in run(root, "--why", why)[1]
+    os.unlink(os.path.join(root, "run/audit/auditd.pid"))
+    assert "auditd does not run" in answer(), answer()
+    put("run/audit/auditd.pid")
+    # the build's own finding; a boolean that the next boot sets back
+    put("run/current-system/selinux/domains/report.txt", "STATE r.service: r_t may not\n")
+    put("run/current-system/selinux/policy/booleans", "a_bool=0\n")
+    put("sys/fs/selinux/booleans/a_bool", "1 1")
+    assert "  - BOOLEAN, STATE above\n" in answer(), answer()
+    os.unlink(os.path.join(root, "run/current-system/selinux/domains/report.txt"))
+    put("sys/fs/selinux/booleans/a_bool", "0 0")
+    # files that lack their labels, or will: in the first line too
+    for name, text in (
+        ("var/lib/selinux/relabel-pending", "labels out of date"),
+        (".autorelabel", "relabel at the next boot"),
+        ("var/lib/selinux/autorelabel", "relabel at the next boot"),
+        ("var/lib/selinux/relabel-gave-up", "relabel gave up"),
+    ):
+        put(name)
+        assert f"look at:\n  - {text}" in answer(), (name, answer())
+        assert text in run(root)[1].splitlines()[0], run(root)[1]
+        os.unlink(os.path.join(root, name))
+    os.unlink(os.path.join(root, "var/lib/selinux/.relabelled"))
+    assert "  - relabel not done\n" in answer(), answer()
+    # a system that enforces, or runs without SELinux, does not ask
+    for mode in ("1", None):
+        put("sys/fs/selinux/enforce", mode or "")
+        out = run(root, "--why", why)[1]
+        assert "enforcing. What" not in out and "Before you enforce" not in out, out
+print("ok   what speaks against enforcing, and no promise when nothing does")
+
 check(
     "a program name with control characters and bytes that are not UTF-8",
     {"x.service": [(10, "init_t", b"/tmp/a\n\x1b[2J\xff".decode("utf-8", "surrogateescape"))]},
@@ -253,6 +331,9 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 with tempfile.TemporaryDirectory() as root:
     fake(root, {}, {}, others=[(2, "kernel_t", None), (300, "kernel_t", "/early")])
+    os.makedirs(os.path.join(root, "sys/fs/selinux"))
+    with open(os.path.join(root, "sys/fs/selinux/enforce"), "w") as f:
+        f.write("0")
     readlink = os.readlink
 
     def denied(path, *a, **k):
@@ -270,4 +351,8 @@ with tempfile.TemporaryDirectory() as root:
         os.readlink = readlink
     assert status == 1, (status, out.getvalue(), err.getvalue())
     assert "KERNEL check" in err.getvalue() and "sudo" in err.getvalue(), err.getvalue()
+    # nor does it answer from half of what it needs
+    assert "against enforcing were left out" in err.getvalue() and "nforc" not in out.getvalue(), (
+        out.getvalue()
+    )
 print("ok   not root: says the KERNEL check was not made, exits 1")

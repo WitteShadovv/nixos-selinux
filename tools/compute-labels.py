@@ -25,7 +25,6 @@ not be written as one line of the manifest.
 
 import argparse
 import collections
-import ctypes
 import json
 import os
 import re
@@ -39,55 +38,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import label_manifest  # noqa: E402
 
-SELABEL_CTX_FILE = 0
-SELABEL_OPT_PATH = 3
-
 STORE = "/nix/store"
-
-
-class SelinuxOpt(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_int), ("value", ctypes.c_char_p)]
-
-
-class Labeler:
-    """Thin ctypes wrapper around selabel_open()/selabel_lookup_raw()."""
-
-    def __init__(self, libselinux, file_contexts):
-        self.lib = ctypes.CDLL(libselinux, use_errno=True)
-        self.lib.selabel_open.restype = ctypes.c_void_p
-        self.lib.selabel_open.argtypes = [ctypes.c_uint, ctypes.POINTER(SelinuxOpt), ctypes.c_uint]
-        self.lib.selabel_lookup_raw.restype = ctypes.c_int
-        self.lib.selabel_lookup_raw.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.c_char_p,
-            ctypes.c_int,
-        ]
-        self.lib.freecon.argtypes = [ctypes.c_void_p]
-        self.lib.freecon.restype = None
-        opts = (SelinuxOpt * 1)(SelinuxOpt(SELABEL_OPT_PATH, file_contexts.encode()))
-        self.hnd = self.lib.selabel_open(SELABEL_CTX_FILE, opts, 1)
-        if not self.hnd:
-            raise OSError(ctypes.get_errno(), f"selabel_open({file_contexts}) failed")
-        self.cache = {}
-
-    def lookup(self, path, mode):
-        """Context for `path` with file type bits `mode`, or None (no match / <<none>>)."""
-        key = (path, stat.S_IFMT(mode))
-        hit = self.cache.get(key, 0)
-        if hit != 0:
-            return hit
-        con = ctypes.c_void_p()
-        rc = self.lib.selabel_lookup_raw(
-            self.hnd, ctypes.byref(con), path.encode("utf-8", "surrogateescape"), key[1]
-        )
-        if rc != 0 or not con.value:
-            res = None
-        else:
-            res = ctypes.string_at(con.value).decode()
-            self.lib.freecon(con)
-        self.cache[key] = res
-        return res
 
 
 def ctx_type(ctx):
@@ -392,7 +343,7 @@ def main():
 
         sys.stdout = Tee(sys.__stdout__, open(args.stats, "w", errors="surrogateescape"))
 
-    lab = Labeler(args.libselinux, args.file_contexts)
+    lab = label_manifest.Labeler(args.libselinux, args.file_contexts)
     pairs = json.load(open(args.equiv)) if args.equiv else []
     pairs = list(pairs.items()) if isinstance(pairs, dict) else list(pairs)
     started = set()

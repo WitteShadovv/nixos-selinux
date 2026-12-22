@@ -171,18 +171,17 @@ splash screen may hide the progress, and a server does not answer SSH until it i
 Use the machine as usual for a few days. Then:
 
 ```sh
-sudo selinux-audit        # the mode, and services not in the domain the build predicted
-sudo selinux-why --all    # what enforcing mode would have refused, and why
+sudo selinux-audit
 ```
 
-You can enforce when the first shows no `MISMATCH`, `KERNEL`, `STATE` or `OUTSIDE` line for
-a service you use, and the second nothing that you need.
+At the end it lists what to look at before you enforce, and the command that explains it.
+Go on when nothing on that list concerns something you use. It knows only what has run so far.
 
 On a server, see [What servers usually need](#what-servers-usually-need) first.
 
 ### 5. Enforce
 
-If nothing you use is denied, try it before you declare it. A reboot undoes both steps:
+Try it before you declare it. A reboot undoes both steps:
 
 1. `sudo setenforce 1`, and use the machine: a new login, `sudo`, your services.
 2. Reboot, and add `enforcing=1` to the kernel command line in the boot menu. That boot
@@ -205,9 +204,9 @@ shell open meanwhile, and the permissive generation in the boot menu.
 [CHANGELOG.md](CHANGELOG.md) says what a later update needs from you.
 
 **Several machines:** put `enable`, booleans, ports and aliases into the module they share,
-and only `mode = "permissive"` into each host. Remove that line where `selinux-audit`
-exits with 0 and `selinux-why --all` shows nothing you need. For monitoring, Prometheus'
-node_exporter has `node_selinux_current_mode` and `node_selinux_config_mode`.
+and only `mode = "permissive"` into each host. Remove that line where `selinux-audit` has
+nothing left to look at. For monitoring, Prometheus' node_exporter has
+`node_selinux_current_mode` and `node_selinux_config_mode`.
 
 If something is denied, see [When something is denied](#when-something-is-denied), and
 please report it. It is a missing label in this module, or a known gap.

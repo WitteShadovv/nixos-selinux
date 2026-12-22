@@ -207,7 +207,7 @@ with tempfile.TemporaryDirectory() as top:
         f.write("systemd_unit_file_t\n")
     manifest = os.path.join(top, "manifest.tsv")
     cl.STORE = S
-    cl.Labeler = FakeLabeler
+    cl.label_manifest.Labeler = FakeLabeler
     sys.argv = [
         "compute-labels",
         "--libselinux=fake",

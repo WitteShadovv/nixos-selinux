@@ -22,52 +22,15 @@ usage: label-etc-image.py --libselinux LIB --file-contexts FC < dump > labelled
 """
 
 import argparse
-import ctypes
+import os
 import re
 import sys
 
-SELABEL_CTX_FILE = 0
-SELABEL_OPT_PATH = 3
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from label_manifest import Labeler  # noqa: E402
+
 XATTR = "security.selinux"
-
-
-class SelinuxOpt(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_int), ("value", ctypes.c_char_p)]
-
-
-class Labeler:
-    """selabel_open()/selabel_lookup_raw() through ctypes (as
-    compute-labels.py does)."""
-
-    def __init__(self, libselinux, file_contexts):
-        self.lib = ctypes.CDLL(libselinux, use_errno=True)
-        self.lib.selabel_open.restype = ctypes.c_void_p
-        self.lib.selabel_open.argtypes = [ctypes.c_uint, ctypes.POINTER(SelinuxOpt), ctypes.c_uint]
-        self.lib.selabel_lookup_raw.restype = ctypes.c_int
-        self.lib.selabel_lookup_raw.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.c_char_p,
-            ctypes.c_int,
-        ]
-        self.lib.freecon.argtypes = [ctypes.c_void_p]
-        self.lib.freecon.restype = None
-        opts = (SelinuxOpt * 1)(SelinuxOpt(SELABEL_OPT_PATH, file_contexts.encode()))
-        self.hnd = self.lib.selabel_open(SELABEL_CTX_FILE, opts, 1)
-        if not self.hnd:
-            raise OSError(ctypes.get_errno(), f"selabel_open({file_contexts}) failed")
-
-    def lookup(self, path, mode):
-        """The context for path (bytes) with file type mode, or None (no match)."""
-        con = ctypes.c_void_p()
-        if self.lib.selabel_lookup_raw(self.hnd, ctypes.byref(con), path, mode) != 0:
-            return None
-        if not con.value:
-            return None
-        try:
-            return ctypes.string_at(con.value)
-        finally:
-            self.lib.freecon(con)
 
 
 # composefs-dump(5): "\\", "\n", "\r", "\t" and "\xHH"
@@ -123,7 +86,7 @@ def label(lines, labeler):
         ctx = labeler.lookup(path, int(fields[2], 8))
         if ctx is None:
             raise ValueError(f"line {n}: no file context for {path!r}")
-        out.append(line + b" " + XATTR.encode() + b"=" + escape(ctx + b"\0"))
+        out.append(line + b" " + XATTR.encode() + b"=" + escape(ctx.encode() + b"\0"))
     return out
 
 

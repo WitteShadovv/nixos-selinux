@@ -543,32 +543,11 @@ class NameLookup:
     file_contexts, through the real libselinux (as compute-labels does)."""
 
     def __init__(self, libselinux, file_contexts):
-        import ctypes
-
-        class Opt(ctypes.Structure):
-            _fields_ = [("type", ctypes.c_int), ("value", ctypes.c_char_p)]
-
-        self.ct = ctypes
-        self.lib = ctypes.CDLL(libselinux)
-        self.lib.selabel_open.restype = ctypes.c_void_p
-        self.lib.selabel_open.argtypes = [ctypes.c_uint, ctypes.POINTER(Opt), ctypes.c_uint]
-        self.lib.selabel_lookup_raw.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.c_char_p,
-            ctypes.c_int,
-        ]
-        opts = (Opt * 1)(Opt(3, file_contexts.encode()))
-        self.hnd = self.lib.selabel_open(0, opts, 1)
+        self.labeler = label_manifest.Labeler(libselinux, file_contexts)
 
     def type_of(self, path, mode=0o100000):
-        con = self.ct.c_void_p()
-        if (
-            self.lib.selabel_lookup_raw(self.hnd, self.ct.byref(con), path.encode(), mode) != 0
-            or not con.value
-        ):
-            return None
-        return self.ct.string_at(con.value).decode().split(":")[2]
+        ctx = self.labeler.lookup(path, mode)
+        return ctx and ctx.split(":")[2]
 
     @staticmethod
     def candidates(prog):

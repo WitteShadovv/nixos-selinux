@@ -2,6 +2,7 @@
 and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-applier)"""
 
 import argparse
+import contextlib
 import importlib.util
 import io
 import json
@@ -780,6 +781,13 @@ with tempfile.TemporaryDirectory() as tmp:
     for every, boot in ((False, True), (True, False)):
         args = argparse.Namespace(all=every, files=[], ausearch=fake)
         assert ("-ts boot" in why.read_input(args)[0]) == boot
+        if every:
+            # older boots' denials are no answer for this one, without auditd
+            pid, why.AUDITD_PID, err = why.AUDITD_PID, os.path.join(tmp, "none"), io.StringIO()
+            with contextlib.redirect_stderr(err):
+                why.read_input(args)
+            why.AUDITD_PID = pid
+            assert "auditd does not run" in err.getvalue()
         # or it reads our standard input where that is a pipe (`... | while
         # read host`), and finds nothing there
         assert "--input-logs" in why.read_input(args)[0]

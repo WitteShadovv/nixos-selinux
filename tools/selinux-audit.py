@@ -40,6 +40,14 @@ with the mode, the version and whether files are labelled, then:
 
 Exit status 1 also when the system is configured to enforce and does not.
 
+While the system is permissive, it ends with what to look at before it
+enforces: the labels, the findings above but INITRC and UNCONFINED, and the
+denials of all boots on record (selinux-why --all --json) that are neither a
+permissive domain's, nor fixed since, nor known to be harmless. With none of
+them it says so, and never that enforcing is safe: what has not run was not
+denied, and dontaudit rules hide some denials. This changes neither the exit
+status nor --json.
+
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
 objects. --root takes /proc, /sys and the report from below another
@@ -49,10 +57,13 @@ directory (tests/selinux-audit.py).
 import argparse
 import json
 import os
+import subprocess
 import sys
+import time
 
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
+LABELLED = "files labelled"
 # Domains that mean "not confined"; the same set as tools/predict-domains.py.
 UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
 
@@ -99,19 +110,62 @@ def as_declared(root):
     return declared != "enforcing" or read(root, "sys/fs/selinux/enforce") == "1"
 
 
+def label_state(root):
+    """What tools/relabel.py has left to do, by its files"""
+    for name, text in (
+        ("var/lib/selinux/relabel-gave-up", "relabel gave up (journalctl -u selinux-relabel)"),
+        ("var/lib/selinux/autorelabel", "relabel at the next boot"),
+        (".autorelabel", "relabel at the next boot"),
+        ("var/lib/selinux/relabel-pending", "labels out of date (relabel-pending)"),
+        ("var/lib/selinux/.relabelled", LABELLED),
+    ):
+        if os.path.exists(os.path.join(root, name)):
+            return text
+    return "relabel not done"
+
+
+def denied(why):
+    """What to look at of the denials on record, or why that is not known"""
+    try:
+        r = subprocess.run([why, "--all", "--json"], capture_output=True, text=True)
+        found = json.loads(r.stdout)
+    except (OSError, ValueError):
+        return ["the denials: sudo selinux-why --all (they could not be read here)"]
+    # what enforcing mode refuses as well, nothing has allowed since, and matters
+    found = [
+        d
+        for d in found
+        if not d.get("permissive_domain")
+        and d["verdict"] not in (["allowed-now"], ["fixed"], ["harmless"])
+    ]
+    if not found:
+        return []
+    last = max(d.get("last") or 0 for d in found)
+    at = time.strftime(", the last at %Y-%m-%d %H:%M", time.localtime(last)) if last else ""
+    domains = ", ".join(sorted({d["source"] or "?" for d in found}))
+    return [f"{len(found)} kind(s) of denials ({shown(domains)}){at}: sudo selinux-why --all"]
+
+
+def before_enforcing(root, kinds, why):
+    """The answer to "may this system enforce?", as far as there is one"""
+    todo = [] if label_state(root) == LABELLED else [label_state(root)]
+    kinds = sorted(set(kinds) - {"INITRC", "UNCONFINED"})
+    if kinds:
+        todo.append(f"{', '.join(kinds)} above")
+    if not os.path.exists(os.path.join(root, "run/audit/auditd.pid")):
+        todo.append("auditd does not run: sudo journalctl -k -b | sudo selinux-why -")
+    todo += denied(why)
+    if todo:
+        return "Before you enforce, look at:\n" + "".join(f"  - {x}\n" for x in todo)
+    return (
+        "Nothing on record speaks against enforcing. What has not run yet, and what the"
+        " policy refuses without logging it, is not on record: try it first (setenforce 1).\n"
+    )
+
+
 def status(root):
     """The line that goes first: what a report of a problem has to say"""
-
-    def there(name):
-        return os.path.exists(os.path.join(root, "var/lib/selinux", name))
-
     mode = {"1": "enforcing", "0": "permissive"}.get(read(root, "sys/fs/selinux/enforce"), "off")
-    if there("relabel-gave-up"):
-        labels = "relabel gave up (journalctl -u selinux-relabel)"
-    elif there(".relabelled"):
-        labels = "files labelled"
-    else:
-        labels = "relabel not done"
     revision, _, dirty = (read(root, "run/current-system/selinux/revision") or "unknown").partition(
         "-"
     )
@@ -121,7 +175,7 @@ def status(root):
         f"SELinux: {mode} (configured: {configured}),"
         f" NixOS {read(root, 'run/current-system/nixos-version') or 'unknown'},"
         f" nixos-selinux {revision[:12]}{dirty and '-' + dirty},"
-        f" {running} services running, {labels}"
+        f" {running} services running, {label_state(root)}"
     )
 
 
@@ -298,6 +352,7 @@ def main():
     )
     ap.add_argument("--json", action="store_true", help="print a JSON list of the findings")
     ap.add_argument("--root", default="/", help="read /proc, /sys and the report below this")
+    ap.add_argument("--why", default="selinux-why", help="the program selinux-why")
     ap.add_argument("--report", default=None, help=f"the prediction (default: {REPORT})")
     args = ap.parse_args()
 
@@ -309,13 +364,13 @@ def main():
         sys.stdout.write("\n")
     else:
         print(status(args.root))
-        why = hints(os.path.join(os.path.dirname(report), "report.txt"))
+        built = hints(os.path.join(os.path.dirname(report), "report.txt"))
         for f in findings:
             print(shown(line(f)))
             if f["kind"] == "UNCONFINED":
-                for hint in why.get(f["unit"], []):
+                for hint in built.get(f["unit"], []):
                     print(f"    {hint}")
-        for text in why.get("", []):
+        for text in built.get("", []):
             print(text)
         if any(f["kind"] == "MISMATCH" for f in findings):
             print(
@@ -326,9 +381,13 @@ def main():
     if unreadable:
         print(
             f"selinux-audit: cannot read the program of {unreadable} processes in kernel_t:"
-            " the KERNEL check was not made; run it with sudo",
+            " the KERNEL check and the look at what speaks against enforcing were left out;"
+            " run it with sudo",
             file=sys.stderr,
         )
+    if not args.json and not unreadable and read(args.root, "sys/fs/selinux/enforce") == "0":
+        kinds = [f["kind"] for f in findings] + [x.split()[0] for x in built.get("", [])]
+        print(before_enforcing(args.root, kinds, args.why), end="")
     # (and when the system does not run in the mode it declares: for monitoring)
     wrong = unreadable or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)
     return 1 if wrong or not as_declared(args.root) else 0

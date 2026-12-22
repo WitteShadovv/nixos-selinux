@@ -1344,6 +1344,11 @@ def read_input(args):
                     "selinux-why: auditd does not run, this boot's denials are only in the"
                     " kernel log: sudo journalctl -k -b | sudo selinux-why -"
                 )
+            print(
+                "selinux-why: auditd does not run: what was denied since it stopped is not here,"
+                " but in the kernel log: sudo journalctl -k | sudo selinux-why -",
+                file=sys.stderr,
+            )
         except OSError:
             pass  # not root
         # (--input-logs: not our standard input, where that is a pipe)
