@@ -407,9 +407,49 @@
                 extra:
                 lib.any (a: !a.assertion && lib.hasInfix "use the Nix daemon after all" a.message)
                   (confined extra).assertions;
+              # the assertion whose message has `infix` fails
+              trips =
+                infix: extra:
+                lib.any (a: !a.assertion && lib.hasInfix infix a.message)
+                  ((minimal system).extendModules { modules = [ extra ]; }).config.assertions;
+              noNewPrivs = trips "needs nix.settings.allow-new-privileges = false";
+              seccomp = trips "needs nix.settings.filter-syscalls";
+              sudoRs = trips "needs sudo, not sudo-rs";
             in
             assert fails { security.apparmor.enable = true; };
             assert fails { security.selinux.type = "mls"; };
+            # Builds keep no_new_privs and the seccomp filter, set through
+            # nix.settings or nix.extraOptions (its lines come later and win).
+            assert !(noNewPrivs { }) && !(seccomp { });
+            assert noNewPrivs { nix.settings.allow-new-privileges = true; };
+            assert noNewPrivs { nix.extraOptions = "allow-new-privileges = true"; };
+            assert
+              !(noNewPrivs {
+                nix.settings.allow-new-privileges = true;
+                nix.extraOptions = "allow-new-privileges = false # builds";
+              });
+            assert
+              !(noNewPrivs {
+                nix.settings.allow-new-privileges = true;
+                security.selinux.nixBuildDomain = false;
+              });
+            assert seccomp { nix.settings.filter-syscalls = false; };
+            assert seccomp { nix.extraOptions = "max-jobs = 2\nfilter-syscalls = false\n"; };
+            assert !(seccomp { nix.extraOptions = "# filter-syscalls = false"; });
+            # confined logins need sudo, which changes the role
+            assert
+              let
+                bob = {
+                  users.users.bob = {
+                    isNormalUser = true;
+                    uid = 1001;
+                  };
+                  security.selinux.logins.bob = "staff_u";
+                };
+              in
+              !(sudoRs bob)
+              && sudoRs (lib.recursiveUpdate bob { security.sudo-rs.enable = true; })
+              && !(sudoRs { security.sudo-rs.enable = true; });
             assert lib.elem "alice" allowed && lib.elem "root" allowed;
             assert !(lib.elem "bob" allowed) && !(lib.elem "dave" allowed);
             assert !(lets { });

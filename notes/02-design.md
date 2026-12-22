@@ -919,7 +919,8 @@ the daemon may run the program there (`execute_no_trans`); only the constraint o
 makes the exec fail, without it the builder's `nix` would run in `nix_daemon_t`.
 Hooks given as store paths are labelled as the daemon's program (an equivalence) and
 run in `nix_hook_t` too. The assertion refuses `allow-new-privileges = true`, under
-which a builder could enter `nix_hook_t`. It checks `nix.settings` only: a trusted user
+which a builder could enter `nix_hook_t`, in `nix.settings` and in `nix.extraOptions`
+(the same holds for `filter-syscalls = false`). It cannot see the command line: a trusted user
 can pass `--option allow-new-privileges true` (or hooks of their own) for their own
 builds, which are then not confined. Trusted users are root-equivalent anyway.
 
