@@ -262,7 +262,7 @@ def label_audit(paths):
         "/run/systemd/io.systemd.ManagedOOM",
         # PHP's: right as httpd_t creates it (httpd_var_run_t), but Fedora's file
         # contexts know only /run/php-fpm
-        "/run/phpfpm/lab.sock",
+        "/run/phpfpm/lab.sock from system_u:object_r:httpd_var_run_t:s0 to ",
     )
     differing = [
         line
@@ -590,6 +590,18 @@ class Window:
         """Nothing but the known denials (KNOWN) in this window."""
         unexpected = denials(**KNOWN, since=self.start)
         assert not unexpected, explain(unexpected)
+
+
+def audit_restart(since):
+    """Where the log of the boot after offset `since` begins"""
+    # (the byte offsets of all auditd's start records: tail | grep -m1
+    # would end tail with SIGPIPE, which pipefail makes a failure)
+    starts = machine.succeed(
+        "grep -ab 'type=DAEMON_START' /var/log/audit/audit.log | cut -d: -f1"
+    ).split()
+    restart = next((int(s) for s in starts if int(s) >= since), None)
+    assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
+    return restart
 
 
 def audit_window():
@@ -2818,9 +2830,12 @@ def checks_switches():
             assert machine.succeed("getenforce").strip() == "Permissive"
             confined = context_of("1").split(":")[2] == "init_t"
             assert confined != ("PID 1 is not in its domain" in out), out
-            SKIP.append((start, audit_offset()))
+            # (up to where auditd starts again: what is denied while this
+            # permissive system goes down belongs to this stretch too)
+            end = audit_offset()
             machine.shutdown()
             boot()
+            SKIP.append((start, audit_restart(end)))
             assert machine.succeed("getenforce").strip() == "Enforcing"
             log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
             assert "relabelling all file systems" in log, log
@@ -3310,14 +3325,7 @@ def impermanence_checks():
         start = audit_offset()
         machine.shutdown()
         boot()
-        # (the byte offsets of all auditd's start records: tail | grep -m1
-        # would end tail with SIGPIPE, which pipefail makes a failure)
-        starts = machine.succeed(
-            "grep -ab 'type=DAEMON_START' /var/log/audit/audit.log | cut -d: -f1"
-        ).split()
-        restart = next((int(s) for s in starts if int(s) >= start), None)
-        assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
-        ACKNOWLEDGED.append((start, restart, (OLD_HOOK_ANSWER,)))
+        ACKNOWLEDGED.append((start, audit_restart(start), (OLD_HOOK_ANSWER,)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
@@ -3481,6 +3489,8 @@ def relabel_mounts_checks():
         assert alice_login()[0] == 0
         assert "/srv/machines-snap: a snapshot, left out" in log, log
         assert ":tmp_t:" in label("/srv/machines-snap/file")
+        # or every boot from here on would take these minutes
+        machine.succeed("test ! -e /.autorelabel")
 
     with subtest("nothing outside the store is without a label; no denials"):
         machine.succeed("btrfs subvolume delete /srv/snap /srv/machines-snap")

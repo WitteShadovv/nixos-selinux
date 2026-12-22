@@ -779,6 +779,9 @@ case(
         "ef.service": start(
             REDIS, "DynamicUser=yes", "RuntimeDirectory=redis", "RuntimeDirectoryPreserve=yes"
         ),
+        "eg.service": start(
+            REDIS, "DynamicUser=yes", "RuntimeDirectory=redis", "RuntimeDirectoryPreserve=restart"
+        ),
         "f.service": start(REDIS, "DynamicUser=yes", "DynamicUser=no", "StateDirectory=redis"),
         # reset; one of its own that it may only read; no daemon of the policy
         "g.service": start(
@@ -799,6 +802,7 @@ case(
         "cc.service": "httpd_t",
         "ee.service": "redis_t",
         "ef.service": "redis_t",
+        "eg.service": "redis_t",
         "hh.service": "redis_t",
         "i.service": UNCONFINED,
         "j@lab.service": "redis_t",
@@ -816,7 +820,10 @@ case(
         'pathAliases."/var/cache/redis-lab" = "/var/cache/redis"',
         'pathAliases."/var/log/redis-lab" = "/var/log/redis"',
         *['pathAliases."/var/lib/private/redis" = "/var/lib/redis"'] * 4,
-        'pathAliases."/run/private/redis" = "/run/redis"',
+        "STATE ef.service: redis_t may not write to /run/private/redis (var_run_t); suggested:"
+        ' security.selinux.pathAliases."/run/private/redis" = "/run/redis";',
+        "STATE eg.service: redis_t may not write to /run/private/redis (var_run_t); suggested:"
+        ' security.selinux.pathAliases."/run/private/redis" = "/run/redis";',
         "STATE j@lab.service: redis_t may not write to /var/lib/redis-lab (var_lib_t); ",
         "STATE redis-x.service: redis_t may not write to /tank/db (default_t); suggested:"
         ' security.selinux.pathAliases."/tank/db" = "/var/lib/redis";',

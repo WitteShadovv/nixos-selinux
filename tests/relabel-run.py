@@ -469,7 +469,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # a root or /home wiped before every boot (impermanence on btrfs or ZFS) has no
     # label, whatever the record says: walked; not one that has a label or cannot
-    # have any, nor a tmpfs, whose labels would not last
+    # have any, nor a tmpfs, whose labels would not last; nor one further down,
+    # which may have none by the file contexts (/mnt/disks/a): it would be at every boot
     fine, none, no_labels = "u:r:root_t:s0", errno.ENODATA, errno.EOPNOTSUPP
     state = os.path.join(tmp, "anew")
     assert run(state, "ok", since=True).returncode == 0
@@ -485,8 +486,12 @@ with tempfile.TemporaryDirectory() as tmp:
             + ["--file-contexts", fc, "--setfiles", true, "--lsattr", true, "--chattr", true]
             + ["--state", state, "--since"],
             input=f"2 1 8:1 / /sysroot rw,relatime - {fstype} /dev/x rw\n"
-            "3 2 8:2 / /sysroot/home rw,relatime - xfs /dev/y rw\n",
-            env={"PATH": os.environ["PATH"], "LABELS": f"/={root} /home={home}"},
+            "3 2 8:2 / /sysroot/home rw,relatime - xfs /dev/y rw\n"
+            "4 2 8:3 / /sysroot/mnt/disks/a rw,relatime - xfs /dev/z rw\n",
+            env={
+                "PATH": os.environ["PATH"],
+                "LABELS": f"/={root} /home={home} /mnt/disks/a={none}",
+            },
             capture_output=True,
             text=True,
         )

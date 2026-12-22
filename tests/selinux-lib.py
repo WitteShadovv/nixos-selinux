@@ -144,6 +144,29 @@ for date in ("12/22/2026", "22.12.2026", "2026-12-22", "2026年12月22日"):
 
 # -- file contexts: the real lookup ----------------------------------------------
 
+# -- audit records -------------------------------------------------------------
+
+record = (
+    'pid=2F61 comm=612062 exe="/x/a b" cwd=2F7372762F612062 name="2F61" path=2F61FF key=2F61'
+    " tcontext=u:r:t:s0"
+)
+f = lib.fields(record)
+check(
+    "audit fields: a name with a space is in hex, one in quotes is as it is, no other field is",
+    f
+    == {
+        "pid": "2F61",
+        "comm": "a b",
+        "exe": "/x/a b",
+        "cwd": "/srv/a b",
+        "name": "2F61",
+        "path": "/a\udcff",
+        "key": "2F61",
+        "tcontext": "u:r:t:s0",
+    },
+    repr(f),
+)
+
 LIBSELINUX = os.environ.get("LIBSELINUX")
 if not LIBSELINUX:
     print("skip the file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")

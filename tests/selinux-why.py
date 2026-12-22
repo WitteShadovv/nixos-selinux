@@ -190,7 +190,8 @@ check(
             "httpd_t",
             "user_home_t",
             "file",
-            'name="index.html" dev="vda" ino=5',
+            # (no dev=: it cannot be found by its inode)
+            'name="index.html" ino=5',
             sctx=ctx("httpd_t", "system_u", "system_r"),
         ),
         'type=CWD msg=audit(1765530000.100:200): cwd="/srv/www"',
@@ -202,6 +203,7 @@ check(
         "=> wrong label: user_home_t, should be httpd_sys_content_t",
         "     sudo restorecon -v /srv/www/index.html\n",
         # the right label is enough: nothing that gives the domain more
+        "!is refused too",
         "!permissiveDomains",
     ],
     [["relabel"]],
@@ -1138,6 +1140,8 @@ PORT_ALLOW = [
 results = check(
     "an odd port: a ports entry with a type it may bind, not the boolean that opens much more",
     [
+        # (a denial without a port comes first)
+        avc(1099, "read", "", "etc_t", "file", 'name="x" ino=1', http),
         avc(1100, "name_bind", "", "unreserved_port_t", "tcp_socket", "src=8888", http),
         avc(1101, "name_connect", "", "unreserved_port_t", "udp_socket", "dest=5353", http),
     ],
@@ -1149,8 +1153,9 @@ results = check(
         "!nis_enabled",
         'in the same list: { port = 5353; protocol = "udp"; type = "dns_port_t"; }\n',
     ],
-    [["port", "boolean"], ["port"]],
+    [["no-boolean"], ["port", "boolean"], ["port"]],
 )
+results = results[1:]
 text = why.render(results[0])
 assert "ssh_port_t" not in text, text
 assert results[0]["ports"][0] == {
@@ -1242,17 +1247,19 @@ check(
     ],
     [["policy"], ["policy"]],
 )
-check(
-    "a secret below /run: what works, not an alias for one generation's directory",
-    [avc(1410, "read", "", "var_run_t", "file", 'path="/run/secrets.d/7/key" ino=51', http)],
-    FakeFiles(
-        {"/run/secrets.d/7/key": (51, "var_run_t", "var_run_t", None)},
-        contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
-    ),
-    FakePolicy([("httpd_t", "httpd_var_run_t", "file", "read", None)]),
-    ["EnvironmentFile", "!pathAliases", "!report that"],
-    [["secret"]],
-)
+for secret in ("secrets.d/7/key", "agenix.d/7/key", "keys/key", "credentials/x.service/key"):
+    secret = "/run/" + secret
+    check(
+        f"a secret, {secret}: what works, not an alias for one generation's directory",
+        [avc(1410, "read", "", "var_run_t", "file", f'path="{secret}" ino=51', http)],
+        FakeFiles(
+            {secret: (51, "var_run_t", "var_run_t", None)},
+            contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
+        ),
+        FakePolicy([("httpd_t", "httpd_var_run_t", "file", "read", None)]),
+        ["EnvironmentFile", "!pathAliases", "!report that"],
+        [["secret"]],
+    )
 
 # no stopgap where there is nothing to work around
 for verdict_test in ("allowed", "permissive"):
@@ -1340,8 +1347,25 @@ with tempfile.TemporaryDirectory() as tmp:
         assert seen == [want], (argv, seen)
     # the status header (not before JSON, nor about a file), and the exit
     # status: 1 where nothing was found because nothing is logged
-    kept = why.status, why.read_input, why.AUDITD_PID
+    kept = why.status, why.read_input, why.AUDITD_PID, why.SELINUXFS
     why.status, why.read_input = lambda **_: ["HEADER"], lambda args: [""]
+    # whether what is denied now is refused: the kernel's word, and yes for a file
+    for enforce, argv, want in (
+        ("1", [], True),
+        ("0", [], False),
+        (None, [], False),
+        ("0", [log], True),
+    ):
+        why.SELINUXFS = os.path.join(tmp, f"selinuxfs-{enforce}")
+        os.makedirs(why.SELINUXFS, exist_ok=True)
+        if enforce:
+            with open(os.path.join(why.SELINUXFS, "enforce"), "w") as f:
+                f.write(enforce)
+        sys.argv, seen = ["selinux-why", *argv], []
+        why.run = lambda *_, enforcing=None, seen=seen, **__: seen.append(enforcing)
+        with contextlib.redirect_stdout(io.StringIO()):
+            why.main()
+        assert seen == [want], (enforce, argv, seen)
     for argv, auditd, found, want in (
         ([], True, [], (0, True)),
         ([], False, [], (1, True)),
@@ -1354,7 +1378,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with contextlib.redirect_stdout(io.StringIO()) as out:
             status = why.main()
         assert (status, "HEADER" in out.getvalue()) == want, (argv, auditd, found, status)
-    why.status, why.read_input, why.AUDITD_PID = kept
+    why.status, why.read_input, why.AUDITD_PID, why.SELINUXFS = kept
     why.run, why.SetoolsPolicy = real
 print("ok   a service: its domain, PID 1 starting it, what the build's check found")
 
@@ -1377,6 +1401,26 @@ with tempfile.TemporaryDirectory() as tmp:
     want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff"), "/mnt/c\u00a0d\re"]
     assert got == want, (got, want)
     print("ok   mount points: \\ooo unescaped, non-ASCII and non-UTF-8 names kept")
+
+    # a disk: by its number, or its name (btrfs has numbers of its own); where
+    # its root is mounted, if it is, and not a directory of it bound elsewhere
+    with open(mountinfo, "w") as f:
+        f.write(
+            "22 1 254:0 / / rw - ext4 /dev/vda rw\n"
+            "40 22 254:16 /www /srv/www rw - ext4 /dev/disk/by-label/data rw\n"
+            "41 22 254:16 / /data rw - ext4 /dev/disk/by-label/data rw\n"
+            "42 22 254:16 /a /srv/a rw - ext4 /dev/disk/by-label/data rw\n"
+            "43 22 0:40 /@home /home rw - btrfs /dev/vdc rw\n"
+        )
+    numbers = {"vda": "254:0", "vdb": "254:16", "vdc": "254:32"}
+    numbers = {f"/sys/class/block/{dev}/dev": n + "\n" for dev, n in numbers.items()}
+    why.open = lambda p, *a, **k: io.StringIO(numbers[p]) if p in numbers else open(p, *a, **k)
+    try:
+        got = [files.mounts(dev) for dev in ("vda", "vdb", "vdc", "vdd")]
+    finally:
+        del why.open
+    assert got == [["/"], ["/data"], ["/home"], None], got
+    print("ok   mount points of a disk")
 
     # the policy's file_contexts, which the fakes above stand in for
     fc = os.path.join(tmp, "file_contexts")

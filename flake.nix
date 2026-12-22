@@ -1003,6 +1003,8 @@
               builtins.readFile "${nixpkgs}/pkgs/by-name/ni/nixos-rebuild-ng/src/nixos_rebuild/nix.py"
             );
             let
+              # it stops for any reason: for what an option's type refuses
+              # (an assertion: trips, which names it)
               fails =
                 extra:
                 !(builtins.tryEval
@@ -1174,7 +1176,7 @@
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
-            assert fails { security.apparmor.enable = true; };
+            assert trips "security.apparmor cannot both be enabled" { security.apparmor.enable = true; };
             # Settings that leave something open or do not work say so, and
             # nothing else warns.
             assert !(warns "security.selinux" { });
@@ -1419,8 +1421,8 @@
                   "Defaults:bob"
                 ];
             # a group (the policy build cannot link one), a name declared nowhere
-            assert fails { security.selinux.logins."%wheel" = "staff_u"; };
-            assert fails { security.selinux.logins.nobody-here = "staff_u"; };
+            assert trips "groups cannot be mapped" { security.selinux.logins."%wheel" = "staff_u"; };
+            assert trips "users.users has no nobody-here" { security.selinux.logins.nobody-here = "staff_u"; };
             # a port range as the option's type allows it
             assert
               !(fails {
@@ -1446,7 +1448,7 @@
                   };
                 };
               in
-              fails (staff {
+              trips "security.sudo.package is built without SELinux" (staff {
                 package = pkgs.sudo;
               })
               && !(fails (staff { }));
@@ -1510,9 +1512,11 @@
                   }).config;
               in
               lib.elem "/srv/root /" (lib.splitString "\n" c.security.selinux.policy.package.extraSubs);
-            assert fails { security.selinux.pathAliases."/srv/my data" = "/var/www"; };
+            assert trips "the paths must be absolute" {
+              security.selinux.pathAliases."/srv/my data" = "/var/www";
+            };
+            assert trips "the paths must be absolute" { security.selinux.pathAliases."/" = "/var/www"; };
             assert fails { security.selinux.pathAliases."/srv/www" = "var/www"; };
-            assert fails { security.selinux.pathAliases."/" = "/var/www"; };
             assert fails { security.selinux.checks.ignoreUnits = [ "firewall" ]; };
             assert
               let
@@ -1553,7 +1557,7 @@
                 ]
                 ++ [ (other 2222 // { protocol = "udp"; }) ]
               ));
-            assert fails {
+            assert trips "nixForConfinedLogins needs nixDaemonDomain" {
               security.selinux = {
                 nixDaemonDomain = false;
                 nixForConfinedLogins = true;

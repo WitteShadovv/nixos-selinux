@@ -134,6 +134,9 @@ runs = relabel.since_runs(walks, ["/data/root", "/data/root/upper/etc"], skipped
 assert [(d, ex) for _, d, ex in runs] == [
     ("/data/root", ["/data/root/upper", "/data/root/upper/var/x", "/data/root/work"])
 ], runs
+# (also of a file system that lies wholly below the changed directory)
+runs = relabel.since_runs(walks, ["/"], skipped)
+assert {d: ex for _, d, ex in runs} == {p: ex for p, ex, *_ in walks}, runs
 print("ok   the directories behind an overlay are left out where they lie")
 # only those on a mount that is walked are told (--late), at every boot
 skipped = []
@@ -713,6 +716,13 @@ r, _ = roots(
     {"file_contexts": NEW, "file_contexts.subs": subs},
 )
 assert "/persist/srv/web" in r and "/srv/web" in r, r
+# ... also where that lies below the changed one
+subs = "/persist/data /srv/web/data\n"
+r, _ = roots(
+    {"file_contexts": OLD, "file_contexts.subs": subs},
+    {"file_contexts": NEW, "file_contexts.subs": subs},
+)
+assert "/persist/data" in r and "/srv/web" in r, r
 # a new alias: the files below it, not the directory it stands for (whose
 # labels do not change: Fedora's /var/named/chroot/var = /var is no reason to
 # relabel /var); a removed one the same
