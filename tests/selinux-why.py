@@ -207,6 +207,21 @@ check(
     [["relabel"]],
 )
 
+KEYS = "/home/alice/.ssh/authorized_keys"
+check(
+    "a file without a label (a rescue system, a second one, a snapshot): it is not the only one",
+    [avc(201, "read", "sshd_t", "unlabeled_t", "file", f'path="{KEYS}" ino=6')],
+    FakeFiles({KEYS: (6, "unlabeled_t", "ssh_home_t")}),
+    FakePolicy([("sshd_t", "ssh_home_t", "file", "read", None)]),
+    [
+        "=> no label, should be ssh_home_t (written by a system without SELinux",
+        "/var/lib/selinux/autorelabel, and reboot",
+        f"     sudo restorecon -v {KEYS}\n",
+        "!is moved",
+    ],
+    [["relabel"]],
+)
+
 files = FakeFiles({PROBE: (77, "etc_t", "etc_t")})
 results = check(
     "no PATH record (auditd without syscall rules): found by inode and name on dev=",

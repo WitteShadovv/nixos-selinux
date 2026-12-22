@@ -376,6 +376,10 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
         if not why:
             mounts.append(m)
         elif skipped is not None and (keep is None or keep(m.parent)):
+            # (not labelled either: a first boot would pull every old snapshot
+            # apart from what it shares, and could fill the disk)
+            if why == SNAPSHOT and unlabelled(m.source or m.path):
+                why = f"a snapshot without labels, left out: sudo restorecon -R {m.path}"
             skipped.append((m.path, why))
 
     walks, walked = [], set()
@@ -457,6 +461,7 @@ ROOT_SUBVOL_RDONLY = 1
 # btrfs_root_item: flags, and parent_uuid (that of the subvolume a snapshot
 # was taken of; zeros for one made empty)
 ROOT_FLAGS, PARENT_UUID = 208, 263
+SNAPSHOT = "a snapshot, left out (it keeps the labels of what it was taken of)"
 U64 = 2**64 - 1
 
 
@@ -520,7 +525,7 @@ def btrfs_subvolumes(path, problems=None):
                     why[obj] = "a read-only subvolume, left out (it cannot take labels)"
                     continue
             if any(item[PARENT_UUID : PARENT_UUID + 16]):
-                why[obj] = "a snapshot, left out (it keeps the labels of what it was taken of)"
+                why[obj] = SNAPSHOT
         paths = {FS_TREE: b""}
 
         def where(i):
@@ -778,13 +783,8 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
     return r.returncode, lines
 
 
-def anew(path):
-    """Whether what is mounted at path was made since the last boot, whatever
-    the record says: impermanence on btrfs or ZFS wipes / (or /home) before
-    every boot. It has no label then, which the file contexts give to every
-    mount point directly below /. (Deeper ones may have none for good.)"""
-    if path.count("/") != 1:
-        return False
+def unlabelled(path):
+    """Whether path has no label (nor can be asked for one: no)"""
     try:
         label = os.getxattr(path, "security.selinux", follow_symlinks=False)
     except OSError as e:
@@ -1286,14 +1286,15 @@ def record(args, binds):
 def tree_key(m):
     """Which file system a mount shows, and where: statvfs' fsid (made from
     the file system's UUID on most; on btrfs, of each subvolume; on XFS and
-    f2fs the device number, so that one made anew on the same device counts
-    as walked: notes/02-design.md section 8) and the path, whose labels the
-    file contexts give."""
+    f2fs the device number) and the path, whose labels the file contexts give.
+    And whether its top has no label: one made anew on the same device, or
+    rolled back to before SELinux, is not the one that was walked. (Below
+    /mnt/x the file contexts give none, and a walk leaves it so.)"""
     try:
         fsid = os.statvfs(m.source or m.path).f_fsid
     except OSError:
         fsid = None
-    return f"{fsid} {m.path}"
+    return f"{fsid} {m.path}" + (" (no label)" if unlabelled(m.source or m.path) else "")
 
 
 def trees(mounts, binds):
@@ -1341,7 +1342,7 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
 
     def new(m):
         if m not in later:
-            later[m] = m.path != "/" and (tree_key(m) not in done or anew(m.path))
+            later[m] = m.path != "/" and tree_key(m) not in done
         return later[m]
 
     skipped = []
@@ -1444,9 +1445,12 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
     except FileNotFoundError:
         old_binds = set()
     new_sources = {a for a, b in binds if (a, b) not in old_binds}
-    # (on a tmpfs no label would last: systemd labels that once the policy is loaded)
-    lasting = {m.path for m in mounts if m.fstype in LABELLED}
-    wiped = {w[0] for w in walks if initrd and w[0] in lasting and not w[3] and anew(w[0])}
+    # A root, /home or the like that has no label, whatever the record says:
+    # impermanence on btrfs or ZFS wipes it before every boot. (Directly below /
+    # the file contexts give every mount point one. On a tmpfs none would last:
+    # systemd labels that once the policy is loaded.)
+    lasting = {m.path for m in mounts if m.fstype in LABELLED and m.path.count("/") == 1}
+    wiped = {w[0] for w in walks if initrd and w[0] in lasting and not w[3] and unlabelled(w[0])}
     if not roots and not broad and not new_sources and not wiped:
         return 0
 

@@ -33,6 +33,8 @@ the git history.
 - Each new terminal of root and `wheel` says so while the configuration is permissive.
 - With Lix, the Nix daemon runs in `nix_daemon_t`. Until now it ran unconfined, and nothing
   said so: builds could choose the labels of their output.
+- A file system that was made anew, or rolled back to before SELinux, is labelled at the next
+  boot wherever it is mounted, not only directly below `/`.
 - New warnings: ssh host keys that sshd may not read (it would not start), `audit=0` on the
   kernel command line (it hides every denial), homes on NFS, CIFS or sshfs (sshd needs a
   boolean to read the keys there), ly, lemurs and xrdp with confined logins, Determinate

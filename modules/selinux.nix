@@ -3868,7 +3868,7 @@ in
                   while read -r id; do
                     [ "$id" != "$prev" ] || return 1
                   done < <(cat "$state/boots" "$state/boot-without" 2>/dev/null)
-                  echo "the last boot ($prev) ran without SELinux"
+                  echo "the last boot ($prev) ran without SELinux, or / was rolled back since"
                   # first: from here on it is a relabel not done yet, whatever happens
                   rm -f "$state/.relabelled"
                   echo "$prev" > "$state/boot-without" || true # (a full disk: once more, then)

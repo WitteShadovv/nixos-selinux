@@ -25,7 +25,8 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   pass goes on
 - --late (the running system): the file systems the initrd did not mount,
   once after each full pass, and a change of the file contexts in them that
-  the initrd's --since could not reach; one that fails is not tried again,
+  the initrd's --since could not reach, and one made anew at the same place;
+  one that fails is not tried again,
   and root's logins say so (relabel-gave-up); while a pass has given up it
   exits 1 (the unit fails); btrfs subvolumes it cannot place are listed"""
 
@@ -58,6 +59,12 @@ del sys.argv[0]
 def utime(*a, **k):
     raise OSError(errno.EROFS, os.strerror(errno.EROFS))
 os.utime = utime
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+RUN = """
+import runpy, sys
+del sys.argv[0]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
@@ -598,6 +605,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert late() == []
     assert go("--since") == []
     assert late() == [f"-F {home}"]
+    # the same device and path, but no label: made anew (XFS), or rolled back to
+    # before SELinux (ZFS): walked, whatever the record says. Once: where the file
+    # contexts give none, it has none after the walk either
+    anew = ["-c", MOUNT_LABELS + RUN, relabel_py, "--file-contexts", fc, "--setfiles", logger]
+    anew += ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"]
+    for want in ([f"-F {home}"], []):
+        if os.path.exists(walked):
+            os.unlink(walked)
+        env = {"PATH": os.environ["PATH"], "LABELS": f"{home}={errno.ENODATA}"}
+        subprocess.run([sys.executable, "-I", *anew], input=system, text=True, env=env, check=True)
+        got = []
+        if os.path.exists(walked):
+            with open(walked) as f:
+                got = [x for x in f.read().split("\n")[:-1] if x.endswith(home)]
+        assert got == want, (got, want)
+    assert late() == []
     # a change of the file contexts below /home: the initrd walks only the
     # mount point; --late walks it in /home, without -F
     with open(fc, "a") as f:

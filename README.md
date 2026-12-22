@@ -266,7 +266,8 @@ with step 3.
    `security.selinux.mode = "permissive";`, rebuild, and
    [report it](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml).
 5. Files you write from a rescue system may lack labels. `nixos-enter` has the next boot
-   relabel everything. Without it, run `touch /mnt/.autorelabel`.
+   relabel everything. Without it, run `touch /mnt/.autorelabel` (a root that is wiped at
+   boot loses that: add `autorelabel` to the kernel command line).
 
 ### A switch fails
 
@@ -287,14 +288,20 @@ it could not label. To try again: `sudo touch /var/lib/selinux/autorelabel`, and
 
 ### Moving to another disk, or labelling everything again
 
-- **After any restore, copy or repair, when in doubt:** `sudo touch /var/lib/selinux/autorelabel`,
-  and reboot. Everything is labelled again; labels set by hand are lost.
+- **After any restore, rollback to a snapshot, copy or repair, when in doubt:**
+  `sudo touch /var/lib/selinux/autorelabel`, and reboot. Everything is labelled again;
+  labels set by hand are lost.
   Fedora's `/.autorelabel` works too, but not on a root that is wiped at boot.
   `autorelabel` on the kernel command line does it for that boot.
 - For files restored into a running system, `sudo restorecon -R <path>` is enough. A copy of
   the whole system without labels is noticed at boot, and labelled without your doing.
+- **A disk or `/home` that a system without SELinux writes to as well** (dual boot): its files
+  have no label, and nothing here notices. What you start yourself may use them; sshd,
+  services and a confined login may not. After it: `sudo restorecon -R /home`. Fedora gives
+  its files the labels this system expects.
 - To keep the labels in a copy, as root: `rsync -aX`, `cp -a`, or `tar --xattrs
-  --xattrs-include='*'` to pack and to unpack (NixOS' tar ignores `--selinux`).
+  --xattrs-include='*'` to pack and to unpack (NixOS' tar ignores `--selinux`). restic and
+  borg keep them too, rclone does not.
 - An overlay's `upperdir`, `workdir` and `lowerdir` in a place the policy does not know
   (`/data/home` for an overlay on `/home`) are left out, and the log names them. With
   `security.selinux.pathAliases."/data/home" = "/home";` that directory is labelled too.
@@ -631,14 +638,15 @@ The first boot with SELinux does the same pass.
   are not mount points. It leaves out, each with a line in the log: read-only
   subvolumes (such as a snapper snapshot), which cannot take labels; and snapshots,
   whose files keep the labels of what they were taken of (as on Fedora, whose setfiles
-  stops at every subvolume).
+  stops at every subvolume). One from before SELinux has none, and the log says so:
+  `sudo restorecon -R <path>` if you use it.
 - File systems mounted only after the initrd (a `/home` that is not `neededForBoot`,
   ZFS datasets that `zfs-mount.service` mounts) are labelled by
   `selinux-relabel-mounts.service` in the same boot, after `local-fs.target` and before
-  `sysinit.target`: each one once after every full pass, and one directly below `/` again
-  when it was made anew. If that fails, it is not retried, and logins are told until a full
-  pass goes through. A file system first mounted later is labelled at the next boot that has
-  it mounted by then.
+  `sysinit.target`: each one once after every full pass, and again when it was made anew or
+  rolled back to before SELinux (its top has no label then). If that fails, it is not
+  retried, and logins are told until a full pass goes through. A file system first mounted
+  later is labelled at the next boot that has it mounted by then.
 
 ### Impermanence
 

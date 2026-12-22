@@ -1226,11 +1226,11 @@ Not tested at all:
   the first boot that has it mounted by then; until then its files keep the labels they
   have. One with `x-systemd.automount` is never walked (at that point only its autofs
   mount point is there): `restorecon -R <mount point>` by hand. A file system whose fsid
-  changes is walked again, once, and so is one directly below `/` whose root has no label.
-  Any other made anew on the same device at the same path is not,
-  where the fsid is the device number (XFS, f2fs; ext4's comes from the UUID,
-  btrfs' from the subvolume): restored from a backup without labels, it keeps
-  `unlabeled_t` until `touch /.autorelabel` or `restorecon -R`. Non-legacy ZFS datasets
+  changes is walked again, once, and so is one whose top has no label although it had one:
+  made anew on the same device where the fsid is the device number (XFS, f2fs), or rolled
+  back to before SELinux where the fsid stays (ZFS, LVM). One rolled back to before a change of
+  the file contexts keeps the labels it had then: `selinux-why` names them, a full pass
+  corrects them. Non-legacy ZFS datasets
   are covered by reasoning only, not by a test: `zfs-mount.service` is ordered before
   `local-fs.target`. A change of the file contexts that the boot's `--since` finds below
   such a file system is applied there by the same unit, not in a snapshot or read-only

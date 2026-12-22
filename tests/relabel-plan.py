@@ -323,6 +323,32 @@ assert got == [
     ("/var/lib/machines/c1", "/var/lib/machines/c1/etc", ()),
 ], got
 print("ok   ... nothing detached, those left out listed, --since roots in them (not in those)")
+# ... for the labels it has: of one without any (from before SELinux, or received
+# from another system) the log says how to label it
+real = os.getxattr
+
+
+def getxattr(path, name, follow_symlinks=True):
+    if path == "/home/old":
+        raise OSError(errno.ENODATA, "injected")
+    return b"system_u:object_r:home_root_t:s0\0"
+
+
+try:
+    relabel.os.getxattr = getxattr
+    skipped = []
+    walks = relabel.plan(
+        relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)),
+        subvols={"0:40": [(f"/@home/{n}", relabel.SNAPSHOT) for n in ("old", "new")]},
+        skipped=skipped,
+    )
+finally:
+    relabel.os.getxattr = real
+assert skipped == [
+    ("/home/old", "a snapshot without labels, left out: sudo restorecon -R /home/old"),
+    ("/home/new", relabel.SNAPSHOT),
+], skipped
+print("ok   ... a snapshot without labels is named as one")
 # a user's thousands of subvolumes in their home: walks of their own, no
 # excludes of the walk around them (setfiles' argument list would be too long)
 many = {"0:40": [("/@home", None)] + [(f"/@home/alice/v{i}", None) for i in range(5000)]}
@@ -795,9 +821,8 @@ with tempfile.TemporaryDirectory() as top:
     assert not relabel.reachable(f"{top}/home/x")
 print("ok   no exclude of another file system; mount points made without following links")
 
-# a mount point without a label was made anew (impermanence): what the kernel says
-# of one, before a policy is loaded and after; not where none can be, nor deeper
-# down, where the file contexts may give none for good
+# a mount without a label is not the one that was walked: what the kernel says of
+# one, before a policy is loaded and after; not where none can be
 real, labels = os.getxattr, {}
 
 
@@ -809,16 +834,16 @@ def getxattr(path, name, follow_symlinks=True):
 
 try:
     relabel.os.getxattr = getxattr
-    labels["/home"] = errno.ENODATA
-    assert relabel.anew("/home")
-    labels["/home"] = b"system_u:object_r:unlabeled_t:s0\0"
-    assert relabel.anew("/home")
-    labels["/home"] = b"system_u:object_r:home_root_t:s0\0"
-    assert not relabel.anew("/home")
-    labels["/home"] = errno.EOPNOTSUPP
-    assert not relabel.anew("/home")
-    labels["/mnt/a"] = errno.ENODATA
-    assert not relabel.anew("/mnt/a")
+    for p in ("/", "/usr/bin"):
+        m = relabel.Mount("8:1", "/", p, "xfs")
+        for labels[p], want in (
+            (errno.ENODATA, True),
+            (b"system_u:object_r:unlabeled_t:s0\0", True),
+            (b"system_u:object_r:root_t:s0\0", False),
+            (errno.EOPNOTSUPP, False),
+        ):
+            assert relabel.unlabelled(p) == want, (p, labels)
+            assert relabel.tree_key(m).endswith(p + (" (no label)" if want else "")), labels
 finally:
     relabel.os.getxattr = real
 print("ok   a mount made anew has no label")

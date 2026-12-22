@@ -1224,10 +1224,17 @@ def render(r, first_port=True):
         if lab.get("changed_since"):
             lines.append(f"  label: {cur} now; it was {lab['changed_since']} at the denial")
         if lab.get("relabel_to"):
+            was = type_of(lab["current"])
+            why = f"wrong label: {was}", "a file that is moved keeps its old one). To correct it:"
+            if was in (None, "unlabeled_t"):
+                why = (
+                    "no label",
+                    "written by a system without SELinux, or restored or rolled back without"
+                    " labels: there will be more). For all files: sudo touch"
+                    " /var/lib/selinux/autorelabel, and reboot. For this one:",
+                )
             lines += [
-                f"  => wrong label: {type_of(lab['current']) or 'none'}, should be"
-                f" {type_of(lab['relabel_to'])} (a file that is moved keeps its old one)."
-                " To correct it:",
+                f"  => {why[0]}, should be {type_of(lab['relabel_to'])} ({why[1]}",
                 f"     sudo {lab['fix']}",
             ]
             if lab.get("allowed_after"):
