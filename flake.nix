@@ -1070,14 +1070,45 @@
             assert fails { security.selinux.pathAliases."/srv/www" = "var/www"; };
             assert fails { security.selinux.pathAliases."/" = "/var/www"; };
             assert fails { security.selinux.checks.ignoreUnits = [ "firewall" ]; };
-            assert fails {
-              security.selinux.ports = [
-                {
-                  port = "70000-70001";
+            assert
+              let
+                ports = map (port: {
+                  inherit port;
                   type = "ssh_port_t";
-                }
-              ];
-            };
+                });
+                other = port: {
+                  inherit port;
+                  type = "http_port_t";
+                };
+                overlap = entries: trips "these entries overlap: " { security.selinux.ports = entries; };
+              in
+              fails { security.selinux.ports = ports [ "70000-70001" ]; }
+              && fails { security.selinux.ports = ports [ "900-800" ]; }
+              && overlap (ports [ 2222 ] ++ [ (other 2222) ])
+              && overlap (ports [ "2200-2299" ] ++ [ (other "2250-2350") ])
+              && overlap (ports [ "2200-2299" ] ++ [ (other 2222) ])
+              && overlap (ports [
+                2222
+                "2222-2222"
+              ])
+              # the message names them, and not the third
+              && trips "overlap: tcp 2222 (ssh_port_t), tcp 2200-2299 (http_port_t)." {
+                security.selinux.ports =
+                  ports [
+                    2222
+                    2300
+                  ]
+                  ++ [ (other "2200-2299") ];
+              }
+              # what two modules both say, another protocol, a neighbour
+              && !(overlap (
+                ports [
+                  2222
+                  2222
+                  "2223-2230"
+                ]
+                ++ [ (other 2222 // { protocol = "udp"; }) ]
+              ));
             assert fails {
               security.selinux = {
                 nixDaemonDomain = false;

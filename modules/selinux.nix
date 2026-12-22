@@ -692,12 +692,9 @@ let
     443
   ];
   # (a declared port can be a range, "2200-2299")
+  portEnds = declared: map lib.toIntBase10 (lib.splitString "-" (toString declared));
   inRange =
-    port: declared:
-    let
-      ends = map lib.toIntBase10 (lib.splitString "-" (toString declared));
-    in
-    port >= lib.head ends && port <= lib.last ends;
+    port: declared: port >= lib.head (portEnds declared) && port <= lib.last (portEnds declared);
   declaredTcp = map (p: p.port) (lib.filter (p: p.protocol == "tcp") cfg.ports);
   sshPorts = map (port: {
     inherit port;
@@ -1882,8 +1879,11 @@ in
             port = mkOption {
               type = types.either types.port (
                 types.addCheck (types.strMatching "[0-9]{1,5}-[0-9]{1,5}") (
-                  s: lib.all (n: lib.toIntBase10 n <= 65535) (lib.splitString "-" s)
+                  s: inRange (lib.head (portEnds s)) s && lib.last (portEnds s) <= 65535
                 )
+                // {
+                  description = "range of ports, \"<lowest>-<highest>\"";
+                }
               );
               example = "8000-8010";
               description = "A port, or a range of them (`\"8000-8010\"`).";
@@ -2370,6 +2370,25 @@ in
               assertion = lib.all (p: builtins.match "/[^[:space:]]+" p != null) (lib.attrNames cfg.pathAliases);
               message = "security.selinux.pathAliases: the paths must be absolute, not /, and contain no spaces (file_contexts.subs cannot hold them).";
             }
+            (
+              let
+                overlap =
+                  a: b:
+                  a.protocol == b.protocol
+                  && (inRange (lib.head (portEnds a.port)) b.port || inRange (lib.head (portEnds b.port)) a.port);
+                ports = lib.unique cfg.ports;
+                # (each overlaps itself)
+                twice = lib.filter (p: lib.count (overlap p) ports > 1) ports;
+              in
+              {
+                # libsemanage refuses any overlap, but only when the policy is
+                # linked, and without naming the option.
+                assertion = twice == [ ];
+                message = "security.selinux.ports: a port has one type per protocol, but these entries overlap: ${
+                  lib.concatMapStringsSep ", " (p: "${p.protocol} ${toString p.port} (${p.type})") twice
+                }.";
+              }
+            )
             {
               assertion =
                 nixBuildDomain
