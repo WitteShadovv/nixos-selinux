@@ -155,6 +155,15 @@ HARMLESS = [
         "udmabuf",
         "programs of a GNOME session try /dev/udmabuf, and work without it",
     ),
+    (
+        {"init_t"},
+        "init_t",
+        "process",
+        {"setcurrent"},
+        {"systemd"},
+        None,
+        "after a soft reboot systemd sets the context it already has, and goes on without",
+    ),
 ]
 # the types the file contexts give paths they have no entry of their own for
 GENERIC = {

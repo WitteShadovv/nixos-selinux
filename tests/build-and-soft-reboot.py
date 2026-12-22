@@ -29,7 +29,7 @@ def soft_reboot():
     """A new user space, started by the same kernel with the policy loaded:
     NixOS' initrd and activation do not run again."""
     core_setup()
-    since = audit_offset()
+    window = audit_window()
     boot_id = machine.succeed("tr -d - < /proc/sys/kernel/random/boot_id").strip()
     count = "systemctl show -P SoftRebootsCount"
     assert machine.succeed(count).strip() == "0"
@@ -69,8 +69,11 @@ def soft_reboot():
     boots = machine.succeed("cat /var/lib/selinux/boots").split()
     assert boots.count(boot_id) == 1, (boot_id, boots)
 
-    unexpected = denials(**KNOWN, since=since)
-    assert not unexpected, explain(unexpected)
+    # PID 1 loads the policy again, and then sets the context it already has
+    # (systemd's mac_selinux_setup). Fedora's policy refuses that; systemd says
+    # "ignoring", and goes on in init_t (above).
+    window.may(expect("init_t", "init_t", "process", "setcurrent", comm="systemd"))
+    window.clean()
     failed = machine.succeed("systemctl --failed --no-legend").strip()
     assert failed == "", failed
     relabel_failures()
@@ -86,6 +89,7 @@ else:
         real_build()
     with subtest("a soft reboot: enforcing, everything in its domain, one boot on record"):
         soft_reboot()
+    end_of_suite()
     assert not FAILED, "failed subtests:\n" + "\n".join(FAILED)
 
 machine.shutdown()
