@@ -412,6 +412,34 @@ with tempfile.TemporaryDirectory() as tmp:
         assert late() == [], name
     print("ok   --late, --since: a record cut off is made again")
 
+    # the directories behind an overlay on that file system are left out, with
+    # a line each; not those the file contexts describe (a pathAlias)
+    os.makedirs(os.path.join(home, "s/upper/etc"))
+    os.makedirs(os.path.join(home, "s/known"))
+    os.makedirs(os.path.join(home, "s/other"))
+    with open(os.path.join(fc_dir, "file_contexts.subs"), "w") as f:
+        f.write(f"{home}/s/known /etc\n")
+    os.unlink(argv)
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        input=system
+        + f"4 1 0:9 / /m rw - overlay o rw,lowerdir={home}/s/known,upperdir={home}/s/upper\n",
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    told = [x for x in r.stdout.split("\n") if "overlay at /m" in x]
+    assert len(told) == 1 and told[0].startswith(f"{home}/s/upper: the upperdir"), r.stdout
+    with open(argv) as f:
+        calls = f.read()
+    assert f" -e {home}/s/upper " in calls, calls
+    assert not re.search(f" {re.escape(home)}/s/upper(/.*)?$", calls, re.M), calls
+    os.unlink(os.path.join(fc_dir, "file_contexts.subs"))
+    print("ok   --late: the directories behind an overlay are left out")
+
     # setfiles gets the contexts to apply, and what to leave out (proc here)
     os.unlink(argv)
     os.unlink(os.path.join(state, ".relabelled"))

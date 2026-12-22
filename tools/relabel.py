@@ -34,6 +34,12 @@ it sees the mounts as they are below /sysroot.
    cannot take labels and is left out; one whose place cannot be found is
    listed in relabel-failures. (bcachefs gives its subvolumes the
    file system's device number: setfiles walks into them.)
+   The directories behind an overlay (upperdir, workdir, lowerdir) are left
+   out where they lie, with a line of output: what is in them has its place
+   where the overlay is mounted, and the path they lie at gives it the label
+   of something else (/data/root/upper/etc/shadow: default_t). Not those the
+   file contexts have a word for (undescribed(): the upper directory of
+   NixOS' /etc overlay, container storage).
    A mount of a tree that another mount already shows in full is not run
    twice. Where two mounts show the same files, the deeper directory of the
    file system wins (a bind mount's target, as with impermanence: /var/log,
@@ -173,6 +179,8 @@ class Mount:
         self.parent = parent
         # read-only, the mount or its file system: takes no labels
         self.ro = ro
+        # an overlay: the directories behind it, [(mount option, path)]
+        self.storage = []
 
     def __repr__(self):
         return f"Mount({self.dev} {self.root} at {self.path}, {self.fstype})"
@@ -181,6 +189,26 @@ class Mount:
 def unescape(s):
     # mountinfo writes space, tab, newline and backslash as \ooo
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+def overlay_storage(options):
+    """[(mount option, path)] of the directories behind an overlay, from the
+    last field of its line in mountinfo. The kernel shows the paths as they
+    were given to mount (fs/overlayfs/params.c): with a backslash before a
+    colon or a backslash, but for lowerdir+ and datadir+ (one directory each);
+    a comma as \\054. One mounted in the initrd keeps its /sysroot for good."""
+    found = []
+    for option in options.split(","):
+        key, _, value = option.partition("=")
+        if key not in ("lowerdir", "lowerdir+", "datadir+", "upperdir", "workdir"):
+            continue
+        value = unescape(value)
+        for d in re.findall(r"(?:\\.|[^\\:])+", value, re.S) if key == "lowerdir" else [value]:
+            if not key.endswith("+"):
+                d = re.sub(r"\\(.)", r"\1", d, flags=re.S)
+            d = os.path.normpath(d)
+            found.append((key, (d[len("/sysroot") :] or "/") if under(d, "/sysroot") else d))
+    return found
 
 
 def under(path, top):
@@ -210,7 +238,18 @@ def parse_mountinfo(text, sysroot="/sysroot"):
         # the options of the mount, and those of its file system
         ro = any("ro" in o.split(",") for o in (f[5], *f[sep + 3 : sep + 4]))
         found[rel] = Mount(f[2], unescape(f[3]), rel, f[sep + 1], ro=ro)
+        if f[sep + 1] == "overlay":
+            found[rel].storage = overlay_storage(f[sep + 3])
     return list(found.values())
+
+
+def lies_on(mounts, path):
+    """(the mount path is on, the deepest that contains it; the directory of
+    its file system it is there), or (None, None)"""
+    on = max((m for m in mounts if under(path, m.path)), key=lambda m: len(m.path), default=None)
+    if on is None:
+        return None, None
+    return on, join(on.root, (path[len(on.path) :] if on.path != "/" else path) or "/")
 
 
 def later_mounts(mounts, binds):
@@ -222,17 +261,10 @@ def later_mounts(mounts, binds):
     for source, target in binds:
         if any(m.path == target for m in mounts):
             continue
-        src = max(
-            (m for m in mounts if under(source, m.path)),
-            key=lambda m: len(m.path),
-            default=None,
-        )
+        src, root = lies_on(mounts, source)
         if src is None or src.fstype not in LABELLED:
             continue
-        rest = source[len(src.path) :] if src.path != "/" else source
-        later.append(
-            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, ro=src.ro)
-        )
+        later.append(Mount(src.dev, root, target, src.fstype, source, ro=src.ro))
     return later
 
 
@@ -269,18 +301,11 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
     system (subvolume_mounts). keep: only the walks of the mounts it keeps
     (and of the subvolumes seen in them). skipped: a list to add (path, why)
     of what is not walked to: read-only mounts and subvolumes (they cannot
-    take labels) and snapshots (btrfs_subvolumes)."""
-    # The store's file system and directory there: the mount it is on (the
-    # deepest that contains it).
-    on = max(
-        (m for m in mounts if under(store, m.path)),
-        key=lambda m: len(m.path),
-        default=None,
-    )
-    stores = []
-    if on is not None:
-        rest = store[len(on.path) :] if on.path != "/" else store
-        stores.append((on.dev, join(on.root, rest or "/")))
+    take labels), snapshots (btrfs_subvolumes) and the directories behind
+    overlays (each Mount's storage)."""
+    # The store's file system and directory there
+    on, root = lies_on(mounts, store)
+    stores = [(on.dev, root)] if on is not None else []
 
     def is_store(m):
         return under(m.path, store) or any(
@@ -288,6 +313,21 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
         )
 
     mounts = mounts + later_mounts(mounts, binds)
+
+    # The directories behind overlays: {path: (file system, directory there)}
+    behind, unseen = {}, []
+    for o in mounts:
+        for key, d in o.storage:
+            on, root = lies_on(mounts, d) if d.startswith("/") else (None, None)
+            if on is None or on is o:
+                why = f"the {key} of this overlay, {d}, is not seen here: it may get wrong labels"
+                unseen.append((o.path, why))
+            elif d not in behind and (on.fstype in LABELLED or on.path == "/"):
+                behind[d] = (on.dev, root)
+                if skipped is not None and (keep is None or keep(on)):
+                    why = f"the {key} of the overlay at {o.path}, left out (its files belong there)"
+                    skipped.append((d, why))
+
     for m, why in subvolume_mounts(mounts, subvols or {}):
         if is_store(m):
             continue
@@ -305,6 +345,8 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
         # (a later bind mount onto /run is labelled where it will be: systemd
         # relabels /run, but does not cross into mounts)
         if m.source is None and any(under(m.path, e) for e in BASE_EXCLUDES):
+            continue
+        if any(under(m.path, d) for d in behind):
             continue
         if m.ro:
             if m.parent is None and skipped is not None and (keep is None or keep(m)):
@@ -348,16 +390,18 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
             excludes.append(o.path)
             if o.source is None:
                 detach.append(o.path)
-        # where other trees of this file system (walked themselves, or the
-        # store) lie inside this one
+        # where other trees of this file system (walked themselves, the store,
+        # or behind an overlay) lie inside this one
         # (not subvolumes: setfiles stops at them)
-        inner = [(o.dev, o.root) for o in real if id(o) in real_walks and o is not w] + stores
-        for dev, root in inner:
+        inner = [(o.dev, o.root) for o in real if id(o) in real_walks and o is not w]
+        for dev, root in (*inner, *stores, *behind.values()):
             if dev == w.dev and root != w.root and under(root, w.root):
                 excludes.append(join(w.path, root[len(w.root) :] if w.root != "/" else root))
         # deepest first
         detach = sorted(set(detach), key=lambda d: -d.count("/"))
         result.append((w.path, sorted(set(excludes)), detach, w.source))
+    if result and skipped is not None:
+        skipped += unseen
     return result
 
 
@@ -678,6 +722,38 @@ def changed_roots(old, new):
     return sorted(roots), broad
 
 
+def undescribed(storage, contexts, store="/nix/store"):
+    """Of an overlay's storage, what plan() is to leave out: not a directory
+    that the file contexts (read_contexts) describe where it lies, or
+    something below it, more closely than "somewhere below /data" (or /var:
+    BROAD, but for home directories, which a lowerdir may well be). Its files
+    get the right labels there: container storage, a pathAlias, the upper
+    directory of NixOS' /etc overlay (with its workdir). Nor what is never
+    walked anyway."""
+
+    def up(d):
+        while d not in ("", "/"):
+            yield d
+            d = os.path.dirname(d)
+
+    specs = {spec_root(r) for f in CONTEXT_FILES[:3] for r, _ in parse_specs(contexts[f])}
+    aliases = {a for f in CONTEXT_FILES[3:] for a, _ in parse_subs(contexts[f])}
+    described = (specs | aliases) - {None}
+    above = {"/"} | {d for r in described for d in up(r)}
+    described -= BROAD - {"/home"}
+    # (a mount option may name a link)
+    storage = [(key, os.path.realpath(d) if d.startswith("/") else d) for key, d in storage]
+    upper = dict(storage).get("upperdir")
+
+    def left_out(key, d):
+        if any(under(d, e) for e in (*BASE_EXCLUDES, store)):
+            return False
+        place = upper if key == "workdir" else d
+        return place not in above and not any(x in described for x in up(place))
+
+    return [(key, d) for key, d in storage if left_out(key, d)]
+
+
 def since_runs(walks, roots, skipped=()):
     """[(walk, directory, excludes)]: each root walked within the walk that
     holds it (the deepest; with its bind mount, store exclusion and detached
@@ -872,6 +948,11 @@ def main():
     mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
     if full and attempts >= ATTEMPTS:
         return give_up(args, mounts, binds, attempts, marker, attempts_file, gave_up, t0)
+    overlays = [m for m in mounts if m.storage]
+    if overlays:
+        contexts = read_contexts(os.path.dirname(args.file_contexts))
+        for m in overlays:
+            m.storage = undescribed(m.storage, contexts)
     # btrfs subvolumes that could not be listed: in relabel-failures
     problems = []
     subvols = subvolumes(mounts, problems)

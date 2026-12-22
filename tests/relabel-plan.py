@@ -80,6 +80,153 @@ runs = relabel.since_runs(walks, ["/etc/ssh", "/.rw-etc/upper/ssh"])
 assert [(w[0], d) for w, d, _ in runs] == [("/", "/.rw-etc/upper/ssh")], runs
 print("ok   ... and a changed directory below /etc only in the upper directory")
 
+
+# The directories behind an overlay belong where it is mounted: they are left
+# out of the walk of the file system they lie on, and nothing else of it.
+# (The options as the kernel shows them, here and below: from real mounts,
+# Linux 6.18.)
+def overlay_line(dev, path, options):
+    return f"9 1 {dev} / {path} rw,relatime - overlay overlay rw,seclabel,{options},uuid=null\n"
+
+
+SESSION = mountinfo(
+    ("8:1", "/", "/data", "ext4"),
+    ("8:1", "/srv", "/srv", "ext4"),
+    ("8:1", "/root/upper/var/x", "/var/x", "ext4"),
+    ("0:50", "/", "/pool", "btrfs"),
+    ("8:7", "/", "/base", "ext4"),
+) + overlay_line(
+    "0:60",
+    "/",
+    "lowerdir=/base:/pool/low,upperdir=/data/root/upper,workdir=/data/root/work",
+)
+skipped = []
+session = relabel.parse_mountinfo(SESSION, "/")
+subvols = {"0:50": [("/low/v", None), ("/v", None)]}
+walks = relabel.plan(session, subvols=subvols, skipped=skipped)
+assert {p: ex for p, ex, *_ in walks} == {
+    "/data": [
+        "/data/root/upper",
+        "/data/root/upper/var/x",
+        "/data/root/work",
+        "/data/srv",
+    ],
+    "/srv": [],
+    # mounted somewhere else too: walked there
+    "/var/x": [],
+    "/pool": ["/pool/low"],
+    "/pool/v": [],
+}, walks
+assert [p for p, _ in skipped] == [
+    "/base",
+    "/pool/low",
+    "/data/root/upper",
+    "/data/root/work",
+], skipped
+assert skipped[2][1].startswith("the upperdir of the overlay at /, left out"), skipped
+runs = relabel.since_runs(walks, ["/data/root", "/data/root/upper/etc"], skipped)
+assert [(d, ex) for _, d, ex in runs] == [
+    ("/data/root", ["/data/root/upper", "/data/root/upper/var/x", "/data/root/work"])
+], runs
+print("ok   the directories behind an overlay are left out where they lie")
+# only those on a mount that is walked are told (--late), at every boot
+skipped = []
+assert relabel.plan(session, keep=lambda m: False, skipped=skipped) == [] and not skipped
+# one that is not seen: said, and nothing left out
+for d in ("gone/upper", "/gone/upper"):
+    skipped = []
+    walks = relabel.plan(
+        relabel.parse_mountinfo(
+            mountinfo(("8:1", "/", "/data", "ext4")) + overlay_line("0:60", "/", f"upperdir={d}"),
+            "/",
+        ),
+        skipped=skipped,
+    )
+    assert walks == [("/data", [], [], None)], walks
+    assert len(skipped) == 1 and skipped[0][0] == "/" and d in skipped[0][1], skipped
+print("ok   ... one that is not in the mount table is said")
+
+for options, want in (
+    (
+        "lowerdir=a\\040b:l\\134:c:q\\134\\134z,upperdir=u\\054x,workdir=w,redirect_dir=nofollow",
+        [("lowerdir", "a b"), ("lowerdir", "l:c"), ("lowerdir", "q\\z")]
+        + [("upperdir", "u,x"), ("workdir", "w")],
+    ),
+    ("lowerdir=/n\\012l,upperdir=up:c", [("lowerdir", "/n\nl"), ("upperdir", "up:c")]),
+    ("upperdir=up\\134:c", [("upperdir", "up:c")]),
+    ("upperdir=up\\134\\134b", [("upperdir", "up\\b")]),
+    (
+        "lowerdir+=/low,lowerdir+=/lo:w,lowerdir+=/lo\\134w,redirect_dir=on",
+        [("lowerdir+", "/low"), ("lowerdir+", "/lo:w"), ("lowerdir+", "/lo\\w")],
+    ),
+    # data-only layers (Documentation/filesystems/overlayfs.rst)
+    ("lowerdir=/a::/b", [("lowerdir", "/a"), ("lowerdir", "/b")]),
+    # mounted in the initrd
+    ("upperdir=/sysroot/data/u", [("upperdir", "/data/u")]),
+):
+    (m,) = relabel.parse_mountinfo(overlay_line("0:60", "/m", options), "/")
+    assert m.storage == want, (options, m.storage)
+print("ok   ... mountinfo's escapes in an overlay's options")
+
+# Not left out: what the file contexts describe where it lies.
+CONTEXTS = dict.fromkeys(relabel.CONTEXT_FILES, "")
+CONTEXTS["file_contexts"] = "".join(
+    f"{regex}\tsystem_u:object_r:some_t:s0\n"
+    for regex in (
+        "/.*",
+        "/srv/.*",
+        "/var/.*",
+        "/var/lib(/.*)?",
+        "/usr/.*",
+        "/var/lib/containerd/[^/]*/snapshots(/.*)?",
+        "/var/lib/containers/storage/overlay(/.*)?",
+        "/var/lib/docker/overlay2(/.*)?",
+    )
+)
+CONTEXTS["file_contexts.homedirs"] = "/home/[^/]+/.+\tsystem_u:object_r:user_home_t:s0\n"
+CONTEXTS["file_contexts.subs"] = "/.rw-etc/upper /etc\n/persistent/var/log /var/log\n"
+
+
+def left_out(options):
+    (m,) = relabel.parse_mountinfo(overlay_line("0:60", "/m", options), "/")
+    return [d for _, d in relabel.undescribed(m.storage, CONTEXTS)]
+
+
+STORAGE = "/var/lib/containers/storage/overlay"
+SNAPSHOTS = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots"
+for options, want in (
+    # NixOS' /etc overlay, its workdir with it
+    (
+        "lowerdir=/run/nixos-etc-metadata::/nix/store/x-etc-lowerdir"
+        ",upperdir=/.rw-etc/upper,workdir=/.rw-etc/work",
+        [],
+    ),
+    # podman, docker, containerd
+    (
+        f"lowerdir={STORAGE}/l/AB:{STORAGE}/l/CD,upperdir={STORAGE}/1/diff"
+        f",workdir={STORAGE}/1/work",
+        [],
+    ),
+    ("lowerdir=/var/lib/docker/overlay2/l/AB,upperdir=/var/lib/docker/overlay2/1/diff", []),
+    (f"lowerdir={SNAPSHOTS}/1/fs,upperdir={SNAPSHOTS}/2/fs,workdir={SNAPSHOTS}/2/work", []),
+    # a place of its own used as a lower layer: all of /, a home directory,
+    # one that holds directories with labels of their own
+    ("lowerdir=/", []),
+    ("lowerdir=/usr:/srv:/var/lib:/home/alice/src:/persistent", []),
+    # only "somewhere below /", /srv or /var/lib
+    (
+        "lowerdir=/srv/base,upperdir=/data/root/upper,workdir=/data/root/work",
+        ["/srv/base", "/data/root/upper", "/data/root/work"],
+    ),
+    ("lowerdir=/usr,upperdir=/var/lib/session/upper", ["/var/lib/session/upper"]),
+):
+    assert left_out(options) == want, (options, left_out(options))
+with tempfile.TemporaryDirectory() as top:
+    top = os.path.realpath(top)
+    os.symlink("real", f"{top}/link")
+    assert left_out(f"upperdir={top}/link/upper") == [f"{top}/real/upper"]
+print("ok   ... but not what the file contexts describe: /etc's, containers, homes")
+
 check(
     "separate /nix",
     INITRD
