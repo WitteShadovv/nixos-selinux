@@ -2377,8 +2377,10 @@ Left out, and why:
   Fedora's spec writes. *ly*: a `.te` and `.fc` in dist-git, for a display manager the
   tests do not cover. Both candidates for later.
 - *linuxptp*, *pcp*, *nbdkit*, *keylime*, *fapolicyd*, *snapd*, *tigervnc* (vncserver),
-  *bluechi*, *trafficserver*, *xrootd*, *nfs-ganesha*, *vsomeip3*, *waydroid*, *mlmmj*,
-  *dnsconfd* and others: software NixOS has no service for.
+  *bluechi*, *trafficserver*, *xrootd*, *nfs-ganesha*, *vsomeip3*, *mlmmj*, *dnsconfd*
+  and others: software NixOS has no service for.
+- *waydroid*: NixOS has a service, and it needs Fedora's `waydroid-selinux`: the policy
+  has no rule for the class `binder`, for any domain. A known gap (README).
 - *ceph*: a NixOS service exists, but the policy is in Ceph's source tree, a download
   of hundreds of megabytes for one module.
 - *bitcoin-core*, *radicale*, *nagios*, *nrpe*, *pure-ftpd*, *crossfire*: niche, or only

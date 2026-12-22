@@ -181,7 +181,8 @@ sudo selinux-audit
 At the end it lists what to look at before you enforce, and the command that explains it.
 Go on when nothing on that list concerns something you use. It knows only what has run so far.
 
-On a server, see [What servers usually need](#what-servers-usually-need) first.
+See [What servers usually need](#what-servers-usually-need) or
+[What laptops and desktops need](#what-laptops-and-desktops-need) first.
 
 ### 5. Enforce
 
@@ -359,6 +360,7 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
   | homes elsewhere (else sshd may not read their `authorized_keys`) | `"/data/home" = "/home"` |
   | docker's `data-root` | `"/data/docker" = "/var/lib/docker"` |
   | podman's storage, also below a service user's home in `/var/lib` | `"/data/containers" = "/var/lib/containers"` |
+  | snapper on another subvolume than `/`, `/home`, `/var` (make its `.snapshots` first) | `"/persist/.snapshots" = "/.snapshots"` |
 - **Samba and rsync shares:** `security.selinux.booleans.samba_export_all_rw = true;` or
   `rsync_export_all_ro`, as on Fedora.
 - **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
@@ -386,6 +388,22 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
 - **OpenVPN** reads its configuration and keys from `/etc/openvpn`, not from `/root`.
 - **extra-container, microvm.nix** and other tools that have systemd start what is not
   part of the system configuration: `security.selinux.store.trust = "everything";`.
+
+### What laptops and desktops need
+
+Usually nothing: what you start after a normal login runs unconfined, as on Fedora.
+What to know:
+
+- **A security key** (`security.pam.u2f`) works for login and `sudo`. In the desktop's own
+  administrator prompt (polkit) the policy refuses it: type the password there.
+- **Warnings of a failing disk** (`services.smartd`) do not reach your terminals, since
+  the policy hides the list of logins from smartd. On a desktop add
+  `services.smartd.notifications.systembus-notify.enable = true;`.
+- **MPD as a system service** that plays from your home:
+  `security.selinux.booleans.mpd_enable_homedirs = true;`.
+- **External disks, and a home that is only opened at login**, keep the labels they have,
+  or none. Your own login does not mind. A confined one (`staff_u`) may be refused there:
+  `sudo restorecon -R <directory>`.
 
 ### Your own services
 
@@ -499,6 +517,9 @@ Not available here:
   on the layout of `.links`, an internal of Nix. It stays until Nix itself keeps files
   with different labels apart (`upstream-proposals/`). A Nix that changed that layout
   would keep the labels right but lose the protection.
+- **Waydroid does not work in enforcing mode.** Android's programs talk through `binder`,
+  which the policy allows nobody. Fedora allows it in a package of its own
+  (`waydroid-selinux`), which is not included here.
 - **`services.envfs`** makes `/bin` and `/usr/bin` a FUSE file system. Logins may use it,
   many confined services may not, `/bin/sh` included (PostgreSQL's `archive_command`).
   `programs.nix-ld` has no such problem.
