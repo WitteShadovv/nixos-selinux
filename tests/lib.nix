@@ -27,6 +27,27 @@ rec {
       '';
     };
 
+  # The same on btrfs, as many install NixOS: / and /nix are subvolumes of one
+  # file system, neither below the other (mkRelabelMounts).
+  mkBtrfsRootImage =
+    toplevel:
+    pkgs.runCommand "btrfs-root.img"
+      {
+        nativeBuildInputs = [
+          pkgs.btrfs-progs
+          pkgs.fakeroot
+        ];
+        closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
+      }
+      ''
+        mkdir -p top/root/nix top/nix/store
+        xargs -I % cp -a --reflink=auto % -t top/nix/store/ < $closure/store-paths
+        cp $closure/registration top/root/nix-path-registration
+        touch $out
+        # (as large as its files: the machine makes it as large as its disk)
+        fakeroot mkfs.btrfs -q -L nixos --rootdir top --subvol root --subvol nix --shrink $out
+      '';
+
   # What a machine with impermanence looks like to the one-off relabel: the
   # file system that holds the store is mounted a second time, whole
   # (/persistent, there), and directories are bind mounted out of it. All of
@@ -93,6 +114,8 @@ rec {
           image =
             if store.readOnlyImage then
               "${nodes.machine.system.build.image}/${nodes.machine.image.filePath}"
+            else if nodes.machine.fileSystems."/".fsType == "btrfs" then
+              mkBtrfsRootImage nodes.machine.system.build.toplevel
             else
               mkRootImage nodes.machine.system.build.toplevel;
         in
@@ -417,7 +440,7 @@ rec {
     );
 
   # File systems made before SELinux was turned on, which the one-off relabel
-  # has to reach: /srv (btrfs, mounted in the initrd) with nested subvolumes
+  # has to reach: / and /nix, subvolumes of one btrfs; /srv (btrfs, mounted in the initrd) with nested subvolumes
   # that are not mount points, one of them read-only; /home (ext4) and /data
   # (btrfs, a nested subvolume in it) mounted only after the initrd, as a
   # /home partition usually is. alice logs in with the key in her home.
@@ -500,6 +523,18 @@ rec {
           64
         ];
         virtualisation.fileSystems = {
+          "/" = lib.mkForce {
+            device = "/dev/disk/by-label/nixos";
+            fsType = "btrfs";
+            options = [ "subvol=root" ];
+            autoResize = true;
+          };
+          "/nix" = {
+            device = "/dev/disk/by-label/nixos";
+            fsType = "btrfs";
+            options = [ "subvol=nix" ];
+            neededForBoot = true;
+          };
           "/srv" = {
             device = "/dev/disk/by-label/srv";
             fsType = "btrfs";

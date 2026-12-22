@@ -26,6 +26,10 @@ the git history.
   `selinux-why <service>` shows what concerns one service. `selinux-why --service <unit>`
   lists what a service may do, and `selinux-why --report` prints a block for a denial
   report, without your file names, host name and accounts.
+- **btrfs with `/` and `/nix` as subvolumes of one file system:** since 2026-12-09 the relabel
+  could not label `/` (`cannot run setfiles`), and gave up after three boots. If
+  `sudo selinux-audit` says that it gave up: update, `sudo touch
+  /var/lib/selinux/autorelabel`, and reboot.
 - `selinux-audit` names the services that are confined. Docker, libvirtd, cron and a few more,
   to which Fedora's policy allows everything, are no longer among them. Nothing changed for
   them.

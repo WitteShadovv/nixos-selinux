@@ -3297,13 +3297,17 @@ def impermanence_checks():
 
 def relabel_mounts_checks():
     """File systems made before SELinux was turned on (tests/lib.nix,
-    mkRelabelMounts): /srv, btrfs, mounted in the initrd, holds nested
-    subvolumes that are not mount points (sub, sub/deeper, machines; snap is
-    read-only); /home (ext4, alice's ~/.ssh/authorized_keys) and /data (btrfs,
-    with the nested subvolume vol) are mounted only after the initrd. The
-    one-off relabel labels all of them, once; not snapshots, nor at a live
-    switch what has been mounted by hand."""
+    mkRelabelMounts): / and /nix, subvolumes of one btrfs; /srv, btrfs,
+    mounted in the initrd, holds nested subvolumes that are not mount points
+    (sub, sub/deeper, machines; snap is read-only); /home (ext4, alice's
+    ~/.ssh/authorized_keys) and /data (btrfs, with the nested subvolume vol)
+    are mounted only after the initrd. The one-off relabel labels all of
+    them, once; not snapshots, nor at a live switch what has been mounted by
+    hand."""
     files = (
+        "/root",
+        "/etc/machine-id",
+        "/var/lib/selinux/.relabelled",
         "/srv/plain/file",
         "/srv/sub/file",
         "/srv/sub/deeper/file",
@@ -3352,6 +3356,12 @@ def relabel_mounts_checks():
         log = relabel_log()
         print(log)
         print("relabel-failures:", machine.execute("cat /var/lib/selinux/relabel-failures")[1])
+        # the walk of / runs without other mounts of its file system: /nix is
+        # one, and has setfiles
+        roots = machine.succeed("findmnt -no FSROOT / && findmnt -no FSROOT /nix").split()
+        assert roots == ["/root", "/nix"], roots
+        assert "cannot run setfiles" not in log, log
+        machine.fail("test -e /var/lib/selinux/relabel-gave-up")
         bad = wrong()
         status, out = alice_login()
         print(f"labels not as the file contexts say: {bad}; alice's key login: {status} {out}")
@@ -4391,7 +4401,9 @@ def end_of_suite():
         assert not permissive & set(CONFINED), sorted(permissive & set(CONFINED))
 
     with subtest("end of suite: services run in the domains the build predicted"):
-        status, out = machine.execute("selinux-audit")
+        # (it explains every denial of this boot, those of the policy without
+        # dontaudit rules too: long without KVM)
+        status, out = machine.execute("selinux-audit", timeout=3600)
         print(out)
         assert status == 0, out
 
