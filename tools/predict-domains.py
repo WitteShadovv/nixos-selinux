@@ -18,8 +18,9 @@ Warnings:
 
   UNCONFINED  the unit names a program that the upstream policy starts in a
               daemon domain of its own (a type_transition from init_t or
-              initrc_t exists for its type), but the chain predicted here never
-              reaches that domain. The daemon would run unconfined, silently.
+              initrc_t exists for its type), but in the chain predicted here
+              it does not leave an unconfined domain. The daemon would run
+              unconfined, silently.
               (Found the hard way with atd: log §13.)
   MISPLACED   the service runs unconfined and its program carries no telling
               label, but a program of that name installed where distributions
@@ -69,7 +70,7 @@ STORE_REF = re.compile(r"/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-
 UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
 
 
-CLASSES = {"file", "dir", "process", "process2"}  # of the questions asked below
+CLASSES = {"file", "dir", "process"}  # of the questions asked below
 
 
 class Policy:
@@ -105,7 +106,11 @@ class Policy:
             # makes one each
             self._allow = collections.defaultdict(set)
             for r in self.p.terules():
-                if r.ruletype == self.setools.TERuletype.allow and str(r.tclass) in CLASSES:
+                if (
+                    r.ruletype == self.setools.TERuletype.allow
+                    and str(r.tclass) in CLASSES
+                    and r.enabled()  # (not under a boolean that is off)
+                ):
                     self._allow[str(r.source), str(r.target), str(r.tclass)] |= r.perms
         granted = set()
         for s in self.names(source):
@@ -211,75 +216,36 @@ def interpreter(path):
     return words[0].decode(errors="replace") if words else None
 
 
-SHELL_WORDS = {
-    "if",
-    "then",
-    "else",
-    "elif",
-    "fi",
-    "for",
-    "while",
-    "until",
-    "do",
-    "done",
-    "case",
-    "esac",
-    "exec",
-    "!",
-    "{",
-    "}",
-    "(",
-    ")",
-    "[[",
-    "set",
-    "export",
-    "local",
-    "echo",
-    "printf",
-    "test",
-    "[",
-    "cd",
-    "return",
-    "exit",
-    "shift",
-    "read",
-    "trap",
-    "source",
-    ".",
-    "eval",
-    "true",
-    "false",
-    ":",
-    "unset",
-    "declare",
-    "wait",
-}
+# what may stand in front of a command, itself a command or not
+SHELL_WORDS = set("if then else elif while until do exec eval ! { (".split())
 
 
 def store_programs(path, unit_path=()):
-    """Executable store files a script runs: those its text names by store
-    path, and the command word of each line looked up in the unit's PATH."""
+    """Executable store files a script runs, in the order it names them last:
+    those its text names by store path, and the command word of each line
+    looked up in the unit's PATH."""
     try:
         with open(path, "rb") as f:
             text = f.read(1 << 20).decode(errors="replace")
     except OSError:
         return []
-    cands = set(STORE_REF.findall(text))
+    cands = []
     for line in text.split("\n")[1:]:
+        cands += STORE_REF.findall(line)
         words = line.strip().split()
         while words and (words[0] in SHELL_WORDS or "=" in words[0]):
             words = words[1:]
         if words and re.fullmatch(r"[A-Za-z0-9_.+-]+", words[0]):
             for d in unit_path:
                 if os.path.isfile(os.path.join(d, words[0])):
-                    cands.add(os.path.join(d, words[0]))
+                    cands.append(os.path.join(d, words[0]))
                     break
     out = []
-    for ref in sorted(cands):
+    for ref in reversed(cands):
         real = os.path.realpath(ref)
         if os.path.isfile(real) and os.access(real, os.X_OK) and real != os.path.realpath(path):
             out.append(real)
-    return sorted(set(out))
+    return list(dict.fromkeys(out))[::-1]
 
 
 def unescape(s):
@@ -344,13 +310,13 @@ def load(units_dir, name):
     if not os.path.lexists(path) and template:
         path = os.path.join(units_dir, template)
     real = os.path.realpath(path)
-    if not os.path.isfile(real) or real == "/dev/null":
+    if not os.path.isfile(real):
         return None  # no such unit, masked, or a dangling link
     base = os.path.basename(real)
     canon = name
-    if base != os.path.basename(path) and "@." in base and base.endswith(name[name.rfind(".") :]):
-        # an alias: the unit is named after the file it links to
-        canon = base.replace("@.", f"@{inst}.", 1) if template_of(base) is None else base
+    if base.endswith(name[name.rfind(".") :]):
+        # (of an alias, the unit it links to)
+        canon = base.replace("@.", f"@{inst}.", 1)
     dropins = {}
     for n in dict.fromkeys([template, template_of(canon), name, canon]):
         d = os.path.join(units_dir, f"{n}.d")
@@ -442,7 +408,7 @@ def instances(units_dir):
     return found
 
 
-def parse_unit(files, spec=None):
+def parse_unit(files, spec):
     """ExecStart= and the other Exec*= lines of a unit, drop-ins applied in
     order, the directories of its PATH= (under the key "PATH") and the type
     of its SELinuxContext= (under "CONTEXT", if it has one); specifiers
@@ -451,8 +417,7 @@ def parse_unit(files, spec=None):
     for fn in files:
         with open(fn, errors="replace") as f:
             for line in f:
-                if spec:
-                    line = substitute(line, spec)
+                line = substitute(line, spec)
                 m = re.match(r'\s*Environment\s*=\s*"?PATH=([^"\s]*)', line)
                 if m:
                     execs["PATH"] = [d for d in m.group(1).split(":") if d]
@@ -461,7 +426,11 @@ def parse_unit(files, spec=None):
                 if m:
                     execs["CONTEXT"] = m.group(1).split(":")[2:3]
                     continue
-                m = re.match(r"\s*(Exec(?:Start|StartPre|StartPost|Stop|Reload))\s*=\s*(.*)", line)
+                m = re.match(
+                    r"\s*(Exec(?:Condition|Start|StartPre|StartPost|Reload|Stop|StopPost))"
+                    r"\s*=\s*(.*)",
+                    line,
+                )
                 if not m:
                     continue
                 key, val = m.group(1), m.group(2).strip()
@@ -554,7 +523,7 @@ class NameLookup:
         base = os.path.basename(prog)
         # <hash>-name-1.2.3 -> name
         pkg = (
-            re.sub(r"-[0-9][^/]*$", "", os.path.basename(prog.split("/")[3]).split("-", 1)[1])
+            re.sub(r"-[0-9].*$", "", prog[len(STORE) + 1 :].split("/")[0].split("-", 1)[1])
             if prog.startswith(STORE + "/")
             else ""
         )
@@ -640,13 +609,9 @@ def main():
     for name in sorted(os.listdir(args.units)):
         if not name.endswith(".service") or "@" in name:
             continue
-        files = [os.path.join(args.units, name)]
-        dropins = os.path.join(args.units, name + ".d")
-        if os.path.isdir(dropins):
-            files += [
-                os.path.join(dropins, d) for d in sorted(os.listdir(dropins)) if d.endswith(".conf")
-            ]
-        units[name] = [f for f in files if os.path.isfile(f)]
+        unit = load(args.units, name)
+        if unit:
+            units[name] = unit[1]
     # Template units, through their instances, each under the name systemd
     # (and selinux-audit) shows; a template alone is never started.
     units = dict(sorted({**units, **instances(args.units)}.items()))
@@ -678,10 +643,12 @@ def main():
         # what upstream would have started this unit's programs as (not for a
         # login: what it runs, it runs as that user would)
         intended = set()
-        for _, _, _prog, ftype in steps if not seuser else []:
-            if ftype:
-                intended |= pol.daemon_entry.get(ftype, set())
-        intended -= UNCONFINED
+        missed = {}  # the unconfined domain that one of them runs in -> upstream's
+        for dom, _, _prog, ftype in steps if not seuser else []:
+            upstream = pol.daemon_entry.get(ftype, set()) - UNCONFINED
+            intended |= upstream
+            if upstream and dom in UNCONFINED:
+                missed.setdefault(dom, set()).update(upstream)
         for key, lines in execs.items():
             if key == "ExecStart":
                 continue
@@ -704,10 +671,10 @@ def main():
         if name in args.ignore or template_of(name) in args.ignore:
             continue
         before = len(warnings)
-        if intended and domain not in intended:
+        for dom, upstream in missed.items():
             warnings.append(
-                f"UNCONFINED {name}: runs as {domain}, upstream starts "
-                f"{', '.join(sorted(intended))} for a program it names"
+                f"UNCONFINED {name}: runs as {dom}, upstream starts "
+                f"{', '.join(sorted(upstream))} for a program it names"
             )
         for p in problems:
             warnings.append(f"DENIED {name}: {p}")
@@ -719,27 +686,22 @@ def main():
         # confined a program of this name, installed where it installs them?
         if names and not seuser and domain in UNCONFINED | {"unresolved"} and not intended:
             # only the unit's own program: what a setup script runs is no daemon
-            for _, _, prog, _ftype in steps[:1]:
-                if not prog or not prog.startswith(STORE + "/"):
-                    continue
-                # (a link to it may have the name the policy knows)
-                link = [main_prog] if (main_prog or "").startswith(STORE + "/") else []
-                for cand in (c for p in [prog, *link] for c in NameLookup.candidates(p)):
-                    ctype = names.type_of(cand)
-                    want = (pol.daemon_entry.get(ctype, set()) - UNCONFINED) if ctype else set()
-                    if want:
-                        # (without the hash, which changes with every update)
-                        inside = "/" + prog.removeprefix(STORE + "/").partition("/")[2]
-                        warnings.append(
-                            f"MISPLACED {name}: {prog} would be {ctype} as {cand} "
-                            f"(upstream starts {', '.join(sorted(want))}); "
-                            "suggested: security.selinux.fhsEquivalents ="
-                            f' [ {{ path = "${{pkgs.<package>}}{inside}"; fhs = "{cand}"; }} ]'
-                        )
-                        break
-                else:
-                    continue
-                break
+            # (a link to it may have the name the policy knows)
+            prog = steps[0][2]
+            known = [p for p in (prog, main_prog) if (p or "").startswith(STORE + "/")]
+            for cand in (c for p in known for c in NameLookup.candidates(p)):
+                ctype = names.type_of(cand)
+                want = pol.daemon_entry.get(ctype, set()) - UNCONFINED
+                if want:
+                    # (without the hash, which changes with every update)
+                    inside = "/" + prog.removeprefix(STORE + "/").partition("/")[2]
+                    warnings.append(
+                        f"MISPLACED {name}: {prog} would be {ctype} as {cand} "
+                        f"(upstream starts {', '.join(sorted(want))}); "
+                        "suggested: security.selinux.fhsEquivalents ="
+                        f' [ {{ path = "${{pkgs.<package>}}{inside}"; fhs = "{cand}"; }} ]'
+                    )
+                    break
         # Nothing above fired. Two more things a reader must not mistake for
         # "fine": a program the check could not find at all, and a service
         # running unconfined although the policy has a daemon domain of the
