@@ -43,8 +43,9 @@ What has been tested:
 - Fresh installs on cloud machines (x86_64 and aarch64) with ext4, XFS, btrfs,
   ZFS, a separate `/nix` and a tmpfs root. Deploys with deploy-rs and colmena.
 - aarch64 in CI: the enforcing VM test, under emulation (GitHub's arm runners have no
-  KVM), for both nixpkgs versions. It has passed since 2026-12-18 (`notes/00-research-log.md`
-  §55, §62–§65); the other VM tests run on x86_64 only.
+  KVM), for both nixpkgs versions, weekly and before a release. It has passed since
+  2026-12-18 (`notes/00-research-log.md` §55, §62–§65); the other VM tests run on x86_64
+  only.
 - One desktop on bare metal (GDM and Niri, impermanence, a `staff_u`
   login), since December 2026.
 
@@ -63,12 +64,18 @@ template, also when it just works.
 ### How this was made
 
 Much of the code, the tests and the notes were written with an AI coding assistant
-(Claude Code), directed by the author. The notes name the test or experiment behind each
+(Claude Code), under human direction. The notes name the test or experiment behind each
 claim; the raw output of most is in the repository. CI runs about 30 VM test jobs on
 every change.
 
-What has been checked is the behaviour: the author runs it on their own desktop
-and turns every problem found there into a VM test. No part has had an independent
+CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main` and
+`development`: lint, the builds for x86_64 and aarch64, and the x86_64 VM tests. These
+gate a merge, through the one required check `ci-result`. The aarch64 VM test runs under
+emulation for hours and gates nothing yet, so it runs only weekly, on a manual start and
+on pull requests into `main` (a release).
+
+What has been checked is the behaviour: it is tested on one desktop on bare metal,
+and every problem found there becomes a VM test. No part has had an independent
 line-by-line review yet.
 
 This project changes how the machine boots, labels its files and logs users in. A
