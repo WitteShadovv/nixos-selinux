@@ -15,6 +15,7 @@ Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [A service that runs unconfined](#a-service-that-runs-unconfined) ·
 [A machine you only reach over ssh](#a-machine-you-only-reach-over-ssh) ·
 [A machine nobody watches](#a-machine-nobody-watches) ·
+[Stricter than Fedora's default](#stricter-than-fedoras-default) ·
 [An update](#an-update).
 Nobody can log in: the README's
 [Recovery](../README.md#the-machine-does-not-boot-or-nobody-can-log-in).
@@ -355,6 +356,50 @@ systemd.services.selinux-audit = {
 build, or when its policy or labels could not be applied. The build also stops for a service
 that the update would leave unconfined, and then every later update stops with it, security
 fixes included. `security.selinux.checks.domains = "warn";` installs it and warns in the log.
+
+## Stricter than Fedora's default
+
+For a server with several people on it. From the policy's rules, not tried in a VM: start
+with `mode = "permissive"`.
+
+```nix
+security.selinux = {
+  logins.__default__ = "user_u";        # 1. everyone is confined,
+  logins.alice = "staff_u";             #    and alice may use sudo
+  booleans.user_exec_content = false;   # 2. they run only what is installed
+  booleans.deny_ptrace = true;          # 3. no process traces another one
+};
+```
+
+1. Whoever has no entry of their own has no `sudo` and may not use the Nix daemon. Root
+   stays unconfined, so deploying as root works. **Costs:** what
+   [confined logins](confined-login.md) cost. It also meets the accounts that a service logs
+   people in as: a `git push` to Forgejo over ssh fails, since `user_t` may not write to
+   `/var/lib`. Such an account needs `logins.forgejo = "unconfined_u";`, and
+   `users.users.forgejo.uid` set to the uid it has.
+2. Programs in their homes, in `/tmp` and in store paths outside the system do not start
+   (`staff_exec_content` for `staff_u`). It is a hurdle: a script still runs as
+   `bash script`. **Costs:** what they build or download themselves.
+3. **Costs:** gdb and strace, for root too. Nix builds keep them.
+
+An account that only stores files, or pushes to git repositories in its home, can be `guest_u`:
+as `user_u`, and it opens no TCP connections (but to Kerberos).
+
+**Without dhcpcd:** Fedora's policy keeps the domain of its scripts permissive: nothing is
+refused there. `networking.useNetworkd = true;` or NetworkManager does without dhcpcd. No option
+takes out Fedora's other permissive domains (mostly systemd's generators, at boot) or its
+module `unconfined`, in which every service without a policy of its own runs.
+
+**Leave these booleans alone:**
+
+| Boolean | What it does here |
+|---|---|
+| `secure_mode_policyload` | Policy, booleans and mode are fixed until the next boot. So every `nixos-rebuild switch` fails at the policy, and one to a system without SELinux leaves a machine nobody can log in to; only `boot` and a reboot work. It does not hold root, who can change what boots |
+| `secure_mode_insmod` | No kernel module loads once the policy is there, the network card's neither. `security.lockKernelModules = true;` does it when the machine is up |
+| `unconfined_login = false` | Root, and whoever is not confined, can log in neither over ssh nor on the console or the rescue shell |
+| `deny_execmem` | No program makes memory it can write and run: expect browsers, Java and Node to fail, as services too |
+
+**Check:** `sudo semanage login -l`, `getsebool deny_ptrace`, and as one of them `id -Z`.
 
 ## An update
 

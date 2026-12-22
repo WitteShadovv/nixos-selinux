@@ -50,7 +50,8 @@ What changes for her:
   `/etc/nixos`, owned by root (`sudoedit`), or read the changes before you rebuild.
 - Stricter: map the everyday account to `user_u`, without `wheel`, and administer from a
   second one mapped to `staff_u`, logged in on its own (not with `su`). A program of the
-  first can then not wait for a `sudo`.
+  first can then not wait for a `sudo`. For everyone on a machine:
+  [Stricter than Fedora's default](recipes.md#stricter-than-fedoras-default).
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
   So does access to a running one (the group `docker`). If she needs no containers, close
