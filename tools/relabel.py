@@ -772,7 +772,12 @@ def write(path, text, sync=False):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(
+        prog="relabel",
+        description=__doc__.split("\n")[0],
+        epilog="Exit status: 0 when the walk went through (or there was nothing to do),"
+        " 1 when setfiles or a walk failed (the next boot or switch tries again).",
+    )
     ap.add_argument("--file-contexts", required=True)
     ap.add_argument("--setfiles", required=True)
     ap.add_argument("--lsattr", required=True)

@@ -1120,7 +1120,7 @@ let
           if [ "$n" != 0 ]; then
             cat $out/problems >&2
             echo "selinux: $n service(s) would not run as the upstream policy intends." >&2
-            echo "Add them to security.selinux.checks.ignoreUnits to accept that, or set checks.domains = \"warn\"." >&2
+            echo "To accept that (the unit then runs unconfined, or is refused, at run time), add it to security.selinux.checks.ignoreUnits, or set checks.domains = \"warn\"." >&2
             exit 1
           fi
         ''}
@@ -1177,6 +1177,28 @@ let
     # Re-applies the label manifest of a system generation (default: the
     # running one) to the Nix store. Run by activation and after the store
     # optimiser; by hand after `nix-store --optimise` or `--repair-path`.
+    case "''${1:-}" in
+      -h | --help)
+        cat <<'EOF'
+    Usage: selinux-relabel-store [TOPLEVEL [APPLY-LABELS OPTIONS]]
+
+    Apply the store labels of a system generation (default: the running one,
+    /run/current-system) to the Nix store. Activation and the store optimiser
+    run it; run it by hand as root after `nix-store --optimise` or
+    `nix-store --repair-path`. Options after TOPLEVEL go to its
+    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them;
+    with two tiers, --deep checks every file of the trusted paths instead of
+    only the paths that are new).
+
+    Examples:
+      sudo selinux-relabel-store
+      sudo selinux-relabel-store /run/current-system --deep
+
+    Exit status: 0 when the labels were applied, non-zero when that failed.
+    EOF
+        exit 0
+        ;;
+    esac
     toplevel=''${1:-/run/current-system}
     [ $# -eq 0 ] || shift
     exec ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
@@ -1289,9 +1311,10 @@ let
     };
 
   # The domains services really run in, against domainReport's prediction
-  # (tools/selinux-audit.py); a command for people, no service.
+  # (tools/selinux-audit.py); a command for people, no service. Through
+  # manifestTool so that --help names it selinux-audit.py, not a store hash.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
-    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-audit.py} "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-audit.py"} "$@"
   '';
 
   # What a label, a boolean or the policy has to do with a denial
@@ -1887,8 +1910,11 @@ in
       description = ''
         Run the Nix daemon in a domain of its own (`nix_daemon_t`) instead of
         the generic `unconfined_service_t`. It stays unconfined; the point is
-        that the policy can then say who may connect to it, and confined login
-        users (`user_u`, `staff_u`) may.
+        that the policy can then say who may connect to it. The policy lets
+        confined login users (`user_u`, `staff_u`) connect, but with the
+        default {option}`security.selinux.nixForConfinedLogins` = `false`
+        the daemon itself refuses them (through
+        {option}`nix.settings.allowed-users`).
       '';
     };
 
@@ -2227,9 +2253,20 @@ in
           in, from its unit, the label manifest and the policy, and report
           services that would run unconfined although the upstream policy has a
           domain for a program they start (UNCONFINED), or that would be
-          refused (DENIED). "error" fails the build on those (accept single
-          units with {option}`security.selinux.checks.ignoreUnits`); "warn"
-          lists them when the system is activated. The report is kept in
+          refused (DENIED). Only these two kinds fail or warn: "error" fails
+          the build on them (accept single units with
+          {option}`security.selinux.checks.ignoreUnits`; such a unit then runs
+          unconfined or is refused at run time); "warn" lists them when the
+          system is activated.
+
+          Two kinds never fail and are never shown on activation; they are
+          only in `report.txt`: UPSTREAM-POLICY (the service runs unconfined,
+          although the policy has a daemon domain of its name: its program is
+          installed where the labels do not recognise it, such as tomcat) and
+          UNRESOLVED (the program a unit names was not found).
+          With libvirtd enabled, `libvirt-guests.service` is added to
+          {option}`security.selinux.checks.ignoreUnits` by this module
+          (Fedora runs that script unconfined too). The report is kept in
           `$toplevel/selinux/domains` either way.
         '';
       };
@@ -2237,7 +2274,11 @@ in
         type = types.listOf types.str;
         default = [ ];
         example = [ "firewall.service" ];
-        description = "Units whose warnings are known and accepted.";
+        description = ''
+          Units whose UNCONFINED or DENIED finding is known and accepted: the
+          check no longer fails or warns for them, and they still run
+          unconfined (or are refused) at run time.
+        '';
       };
     };
 
@@ -3490,7 +3531,7 @@ in
               # script refers to (labelRoots), so naming its store path here is a loop.
               lib.optionalString (cfg.checks.domains == "warn") ''
                 if [ -s "$systemConfig/selinux/domains/problems" ]; then
-                  echo "warning: SELinux: these services would not run as the upstream policy intends:" >&2
+                  echo "warning: SELinux: these services would not run as the upstream policy intends (they run unconfined, or are refused):" >&2
                   sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
                 fi
               ''
@@ -3581,7 +3622,7 @@ in
                     # boot tries again). Lenient by design (notes/02-design.md 3.4):
                     # single files that refuse their label (listed in
                     # /var/lib/selinux/relabel-failures), and changes too broad to
-                    # walk on a switch (relabel-pending, a notice at every login).
+                    # walk on a switch (relabel-pending, a notice at logins of root and wheel).
                     $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || {
                       echo "SELinux: relabelling what the new file contexts change failed" >&2
                       _selinux_failed=1
@@ -3641,7 +3682,7 @@ in
           # Configured, but not active: a kernel without SELinux (one built
           # without it, as arm64's defconfig, or a custom one) or selinux=0. The
           # system then runs entirely without SELinux and nothing else says so.
-          # Fail a unit (the system shows as degraded) and tell every login.
+          # Fail a unit (the system shows as degraded) and tell every login shell.
           systemd.services.selinux-inactive = {
             description = "Report that SELinux is configured but not active";
             wantedBy = [ "multi-user.target" ];

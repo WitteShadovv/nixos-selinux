@@ -217,7 +217,7 @@ def report(old_pkg, new_pkg, limit=50):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="policy-diff", description=__doc__.split("\n\n")[0])
     ap.add_argument("old", help="the policy package before the update")
     ap.add_argument("new", help="the policy package after it")
     ap.add_argument("--max", type=int, default=50, help="items per list (default 50)")
