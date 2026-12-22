@@ -34,6 +34,9 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
       Not root, it cannot read /proc/<pid>/exe of other users' processes
       (kernel threads included), so it says that it could not make this
       check, and exits 1.
+  CONTAINER <name>: in spc_t
+      a container that nothing confines: --privileged, label=disable, or made
+      before SELinux was on, which stays so until it is made anew.
   BOOLEAN <name>: on, configured off
       changed at run time (setsebool), until the next boot.
 
@@ -42,7 +45,7 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
 Exit status 1 also when the system is configured to enforce and does not.
 
 While the system is permissive, it ends with what to look at before it
-enforces: the labels, the findings above but INITRC and UNCONFINED, and the
+enforces: the labels, the findings above but INITRC, UNCONFINED and CONTAINER, and the
 denials of all boots on record (selinux-why --all --json) that are neither a
 permissive domain's, nor fixed since, nor known to be harmless. With none of
 them it says so, and never that enforcing is safe: what has not run was not
@@ -58,6 +61,7 @@ directory (tests/selinux-audit.py).
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -150,7 +154,7 @@ def denied(why):
 def before_enforcing(root, kinds, why):
     """The answer to "may this system enforce?", as far as there is one"""
     todo = [] if label_state(root) == LABELLED else [label_state(root)]
-    kinds = sorted(set(kinds) - {"INITRC", "UNCONFINED"})
+    kinds = sorted(set(kinds) - {"INITRC", "UNCONFINED", "CONTAINER"})
     if kinds:
         todo.append(f"{', '.join(kinds)} above")
     if not os.path.exists(os.path.join(root, "run/audit/auditd.pid")):
@@ -288,7 +292,7 @@ def audit(root, report_path):
                 }
             )
     kernel, unreadable = kernel_programs(proc)
-    return findings + kernel, unreadable
+    return findings + kernel + containers(proc), unreadable
 
 
 def kernel_programs(proc):
@@ -308,6 +312,17 @@ def kernel_programs(proc):
             continue
         found.append({"kind": "KERNEL", "pid": int(name), "domain": "kernel_t", "exe": exe})
     return found, unreadable
+
+
+def containers(proc):
+    """A finding for each container whose processes run in spc_t, by the name
+    of its cgroup (docker-<id>.scope, libpod-<id>.scope/...)"""
+    names = {}
+    for pid in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
+        if domain_of(proc, pid) == "spc_t":
+            m = re.search(r"(\w+-[0-9a-f]{12})[0-9a-f]*\.scope", read(proc, f"{pid}/cgroup") or "")
+            names[m[1] if m else f"{pid} ({exe_of(proc, pid)})"] = None
+    return [{"kind": "CONTAINER", "name": n, "domain": "spc_t"} for n in names]
 
 
 def shown(s):
@@ -346,6 +361,11 @@ def line(f):
         return f"INITRC {f['unit']}: {f['exe']} in initrc_t"
     if f["kind"] == "KERNEL":
         return f"KERNEL {f['pid']}: {f['exe']} in kernel_t"
+    if f["kind"] == "CONTAINER":
+        return (
+            f"CONTAINER {f['name']} in spc_t, which nothing confines: --privileged, label=disable,"
+            " or made before SELinux was on (then make it anew)"
+        )
     if f["kind"] == "BOOLEAN":
         now, then = ("on", "off") if f["configured"] == "0" else ("off", "on")
         return f"BOOLEAN {f['name']}: {now}, configured {then}"

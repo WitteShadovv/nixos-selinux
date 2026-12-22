@@ -169,6 +169,32 @@ check(
     others=[(2, "kernel_t", None), (300, "kernel_t", "/nix/store/ffff-early/bin/early")],
 )
 
+# containers that nothing confines, each once; the others are not named
+with tempfile.TemporaryDirectory() as root:
+    spc = [(p, "spc_t", "/bin/app") for p in (400, 401, 402, 403)]
+    fake(root, {}, {}, others=[*spc, (404, "container_t", "/bin/app")])
+    docker, podman = (f"{n}-{c * 64}.scope" for n, c in (("docker", "a"), ("libpod", "b")))
+    for pid, cgroup in (
+        (400, f"system.slice/{docker}"),
+        (401, f"system.slice/{docker}"),
+        (402, f"machine.slice/{podman}/container"),
+        (403, "user.slice/x.scope"),
+        (404, f"system.slice/docker-{'c' * 64}.scope"),
+    ):
+        with open(os.path.join(root, f"proc/{pid}/cgroup"), "w") as f:
+            f.write(f"0::/{cgroup}\n")
+    status, out = run(root)
+    got = [x.split(" in spc_t")[0] for x in out.splitlines()[1:]]
+    want = ["docker-aaaaaaaaaaaa", "libpod-bbbbbbbbbbbb", "403 (/bin/app)"]
+    assert (status, got) == (0, [f"CONTAINER {x}" for x in want]), (status, out)
+    # enforcing refuses them nothing
+    os.makedirs(os.path.join(root, "sys/fs/selinux"))
+    with open(os.path.join(root, "sys/fs/selinux/enforce"), "w") as f:
+        f.write("0")
+    out = run(root, "--why", "true")[1]
+    assert "CONTAINER docker" in out and "CONTAINER above" not in out, out
+    print("ok   containers that run unconfined are named, each once")
+
 with tempfile.TemporaryDirectory() as root:
     fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))

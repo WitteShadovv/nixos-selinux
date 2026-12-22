@@ -670,9 +670,9 @@ They are kept apart as on Fedora. The containers of podman (also rootless) and o
 system's docker run in `container_t`, libvirt's guests in `svirt_t`, each with categories
 of its own. A volume given with `:Z` is labelled for its container alone. **Containers
 made before SELinux was on stay unconfined** until you make them anew
-(`docker compose up -d --force-recreate`): `ps -eZ | grep spc_t` lists them, and those
-that run with `--privileged`. Not confined:
-the containers of rootless docker, the pods of k3s and NixOS containers (`containers.<name>`).
+(`docker compose up -d --force-recreate`): `selinux-audit` lists them, and those that run
+with `--privileged`. Not confined either: the containers of rootless docker, the pods of
+k3s and NixOS containers (`containers.<name>`).
 
 With SELinux enabled, the module turns on docker's SELinux support (`selinux-enabled`)
 and builds libvirt with its SELinux driver, which nixpkgs leaves out. libvirt then comes
