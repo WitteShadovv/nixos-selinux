@@ -29,7 +29,8 @@ Contents: [Status and limits](#status-and-limits) ·
 [Try it](#try-it) · [Recovery](#recovery) · [Known gaps](#known-gaps) ·
 [How it works](#how-it-works) · [Configuration](#configuration) ·
 [When something is denied](#when-something-is-denied) ·
-[The research behind it](#the-research-behind-it)
+[The research behind it](#the-research-behind-it) ·
+[Recipes for common problems](docs/recipes.md)
 
 ## Status and limits
 
@@ -172,6 +173,8 @@ in this module or a known gap.
 ## Recovery
 
 ### The machine does not come up
+
+If it boots but nobody can log in, see [docs/recipes.md](docs/recipes.md#nobody-can-log-in).
 
 1. In the boot menu, edit the entry and add `enforcing=0` to the kernel command line.
    That boot is permissive. Or boot the previous generation.
@@ -643,6 +646,11 @@ What is not covered is under [Known gaps](#known-gaps). Details: `notes/02-desig
 §3.13 and §8.
 
 ## When something is denied
+
+If anything says `Permission denied` and the file permissions look right, run
+`sudo selinux-why`. [docs/recipes.md](docs/recipes.md) has fixes for the common cases:
+reverse proxies, moved data, secrets, container volumes, backups, SSH keys, and what
+to do when nobody can log in. It also says what has been tested with which setup.
 
 ```sh
 sudo selinux-audit                         # services not in the domain the build predicted
