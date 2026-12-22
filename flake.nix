@@ -312,8 +312,10 @@
                 ((minimal system).extendModules {
                   modules = [
                     {
-                      environment.systemPackages = [ fake ];
-                      environment.etc.line-break.source = evil;
+                      environment.systemPackages = [
+                        fake
+                        evil
+                      ];
                     }
                   ];
                 }).config.security.selinux.labels;
