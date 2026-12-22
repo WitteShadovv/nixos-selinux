@@ -8,16 +8,6 @@
   tests,
 }:
 let
-  inherit (pkgs) lib;
-
-  # tests/lab.py up to where it boots the machine and runs its suites: the helpers
-  helpers =
-    let
-      parts = lib.splitString "\nprepare_disk()\nboot()\n" (builtins.readFile ./lab.py);
-    in
-    assert lib.assertMsg (lib.length parts == 2) "tests/lab.py no longer boots where its helpers end";
-    lib.head parts;
-
   # Everything stdenv.mkDerivation passes to Nix for hello. The text names each
   # build input, so this one file brings them all into the image, and into the
   # sandbox. (Not the .drv: whatever holds one in its closure asks Nix for the
@@ -63,7 +53,7 @@ pkgs.testers.runNixOSTest {
       CONFINED_NIX = False
       ALICE_SEUSER = "unconfined_u"
       ALICE_KEY = ""
-      ${helpers}
+      ${tests.labHelpers}
       ${builtins.readFile ./build-and-soft-reboot.py}
     '';
 }
