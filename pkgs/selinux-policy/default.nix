@@ -397,7 +397,7 @@ let
         # tries to relabel its own output using the build host's file contexts.
         semod -X 100 ${lib.optionalString disableDontaudit "-D"} "''${args[@]}"
 
-        # Every boolean, type and SELinux user the configuration names must be
+        # Every boolean, domain, port type and SELinux user the configuration names must be
         # in the policy just linked: a misspelled boolean would be accepted
         # without a word, the others fail in the next link with libsemanage's
         # messages. One line per unknown name, with the closest the policy has.
@@ -405,9 +405,9 @@ let
         ${lib.concatStrings (
           lib.mapAttrsToList (n: _: "boolean	security.selinux.booleans.${n}	${n}
 ") booleans
-          ++ map (t: "type	security.selinux.permissiveDomains	${t}
+          ++ map (t: "domain	security.selinux.permissiveDomains	${t}
 ") permissiveDomains
-          ++ map (p: "type	security.selinux.ports (port ${toString p.port})	${p.type}
+          ++ map (p: "port type	security.selinux.ports (port ${toString p.port})	${p.type}
 ") ports
           ++ lib.mapAttrsToList (u: s: "user	security.selinux.logins.${u}	${s}
 ") logins
@@ -519,18 +519,6 @@ let
         # The domains it keeps permissive. Fedora does that with a new domain for some
         # months, and then no longer: a switch names those (selinux-changes).
         seinfo --flat --permissive $out/etc/selinux/${name}/policy/policy.* | sort > $out/permissive
-        bad=
-        ${lib.optionalString (ports != [ ]) ''
-          # any type will do for semodule, a domain too (httpd_t for http_port_t)
-          seinfo -a port_type -x $out/etc/selinux/${name}/policy/policy.* | tr -d ' \t' > port-types
-          for t in ${toString (lib.unique (map (p: p.type) ports))}; do
-            grep -qx "$t" port-types || {
-              echo "security.selinux.ports: $t is not a port type (seinfo -a port_type -x lists them)" >&2
-              bad=1
-            }
-          done
-        ''}
-        [ -z "$bad" ] || exit 1
         test -s $out/etc/selinux/${name}/policy/policy.*
         test -s $fc/file_contexts
       '';

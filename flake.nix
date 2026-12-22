@@ -555,7 +555,7 @@
                     }
                   ];
                 }).config.system.build.toplevel;
-              # a domain where a port type belongs
+              # a domain where a port type belongs, a file's type where a domain does
               typo =
                 pkgs.testers.testBuildFailure
                   ((minimal system).extendModules {
@@ -567,6 +567,7 @@
                             type = "httpd_t";
                           }
                         ];
+                        security.selinux.permissiveDomains = [ "var_lib_t" ];
                       }
                     ];
                   }).config.security.selinux.policy.package;
@@ -594,7 +595,8 @@
               fi
               cat err
               grep -q "init_exec_t.*renamed" err
-              grep -q 'ports: httpd_t is not a port type' ${typo}/testBuildFailure.log
+              grep -q 'ports (port 8123): httpd_t is not a port type' ${typo}/testBuildFailure.log
+              grep -q 'permissiveDomains: var_lib_t is not a domain' ${typo}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits = \[ .*"odd-nginx.service" "tunnel.service"' ${failed}/testBuildFailure.log
               [ "$(grep -c '^MISPLACED odd-nginx' ${failed}/testBuildFailure.log)" = 1 ]
@@ -957,8 +959,8 @@
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
-              grep -qF 'security.selinux.permissiveDomains: the policy has no type httpd (did you mean httpd_t' $log
-              grep -qF 'security.selinux.ports (port 2222): the policy has no type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.permissiveDomains: the policy has no domain httpd (did you mean httpd_t' $log
+              grep -qF 'security.selinux.ports (port 2222): the policy has no port type ssh_port (did you mean ssh_port_t' $log
               grep -qF 'security.selinux.logins.alice: the policy has no user staf_u (did you mean staff_u' $log
               grep -F 'there is a module postgresql already' ${clash "postgresql.pp"}/testBuildFailure.log
               # (from a package of its own)
