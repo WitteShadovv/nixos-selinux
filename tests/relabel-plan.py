@@ -955,4 +955,13 @@ try:
 finally:
     relabel.os.getxattr = real
 print("ok   a mount made anew has no label")
+
+# On a first boot with nixos-init the chroot has no /dev yet: setfiles is run
+# without /dev/null (nothing was labelled, and no service started), and what it
+# writes to stdout, however much, holds nothing up
+kept, os.devnull = os.devnull, "/nowhere/null"
+got = relabel.said(["sh", "-c", "head -c 300000 /dev/zero; echo x >&2; exit 3"])
+os.devnull = kept
+assert got == (3, "x\n"), got
+print("ok   setfiles runs where there is no /dev/null")
 print("OK")

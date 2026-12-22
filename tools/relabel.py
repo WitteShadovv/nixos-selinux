@@ -256,12 +256,17 @@ def said(cmd, prepare=None):
     of its end, where it says whether it went through). Not what it writes to
     stdout: directories that the file contexts give no label, their names as they
     are (say())."""
-    pipes = dict(stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    pipes = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     with subprocess.Popen(cmd, preexec_fn=prepare, **pipes) as p:
+        # (read and dropped here: on a first boot with nixos-init the chroot has
+        # no /dev yet, so no /dev/null)
+        drop = threading.Thread(target=lambda: all(iter(lambda: p.stdout.read(KEPT), b"")))
+        drop.start()
         text, tail, size = p.stderr.read(KEPT), b"", 0
         while block := p.stderr.read(KEPT):
             size += len(block)
             tail = (tail + block)[-KEPT:]
+        drop.join()
     if size > len(tail):
         left_out = f"messages left out: {(size - len(tail)) >> 10} KB".encode()
         text = b"\n".join((text.rpartition(b"\n")[0], left_out, tail.partition(b"\n")[2]))
