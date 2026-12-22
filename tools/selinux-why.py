@@ -898,6 +898,16 @@ def read_known(path):
         if not sep or len(words) < 4 or len(extra) != len(words) - 4:
             print(f"warning: {shown(path)}:{n}: not a known denial; ignored", file=sys.stderr)
             continue
+        # the class and the permissions are always named; a comm=, name= or
+        # path= only narrows a line that names both types too: a process sets
+        # its own comm, so it must never be what makes a denial harmless
+        if "*" in words[2:4] or (extra and "*" in words[:2]):
+            print(
+                f"warning: {shown(path)}:{n}: a known denial names its class and permissions,"
+                " and both types when it names a field; ignored",
+                file=sys.stderr,
+            )
+            continue
         any_ = [None if w == "*" else w for w in words[:4]]
         found.append(
             {
@@ -1239,6 +1249,13 @@ def status(root="/", boot=True):
         out.append(
             "relabel: failed and not tried again (files may lack labels);"
             " to retry: sudo touch /var/lib/selinux/autorelabel and reboot"
+        )
+    if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-failures")):
+        # the wording of the login notice (modules/selinux.nix)
+        out.append(
+            "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
+            " they show up as denials. Once they are fixed, a full relabel clears the list:"
+            " sudo touch /var/lib/selinux/autorelabel and reboot"
         )
     if boot:
         out.append("audit log: read (this boot's denials)")

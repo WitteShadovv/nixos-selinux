@@ -888,6 +888,11 @@ with tempfile.TemporaryDirectory() as tmp:
             "rabbitmq_t rabbitmq_t process execmem comm=beam.smp : the JIT probes\n"
             "* * process rlimitinh,siginh : checked at every transition\n"
             "not a line\n"
+            # a field never stands in for a type, a class or permissions
+            "staff_t * process signull comm=.ibus-daemon-wr : comm alone\n"
+            "* x_t file read name=y : a name alone\n"
+            "a_t b_t * read : any class\n"
+            "a_t b_t file * : any permission\n"
         )
     err = io.StringIO()
     import contextlib
@@ -895,11 +900,23 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stderr(err):
         known = why.read_known(kf)
     assert len(known) == 2 and ":4: not a known denial" in err.getvalue(), (known, err.getvalue())
+    assert all(f":{n}: a known denial names its class" in err.getvalue() for n in (5, 6, 7, 8)), (
+        err.getvalue()
+    )
     assert why.read_known(os.path.join(tmp, "none")) == []
     # the shipped list reads without a warning
     with contextlib.redirect_stderr(err := io.StringIO()):
         shipped = why.read_known(why.KNOWN)
     assert len(shipped) > 30 and err.getvalue() == "", err.getvalue()
+    # no shipped line lets a field (comm= above all) do the work of a type
+    assert all(e["source"] and e["target"] for e in shipped if e["fields"]), shipped
+    assert all(e["class"] and e["perms"] for e in shipped), shipped
+    # dhcpc_hook_t: the denials seen, not every denial of the domain
+    hook = [e for e in shipped if e["source"] == "dhcpc_hook_t"]
+    assert hook and all(e["target"] for e in hook), hook
+    probe = avc(2100, "write", "dhcpc_hook_t", "shadow_t", "file", "", ctx("dhcpc_hook_t"))
+    res = why.run([probe], FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+    assert "known" not in res[0], res
 
 beam = 'comm="beam.smp"'
 lines = [
@@ -983,6 +1000,14 @@ with tempfile.TemporaryDirectory() as root:
     ), head
     assert any(x.startswith("relabel: pending") for x in head), head
     assert any(x.startswith("relabel: failed") for x in head), head
+    assert not any("relabel-failures" in x for x in head), head
+    put("var/lib/selinux/relabel-failures", "/srv/x\n")
+    head = why.status(root)
+    assert (
+        "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
+        " they show up as denials. Once they are fixed, a full relabel clears the list:"
+        " sudo touch /var/lib/selinux/autorelabel and reboot" in head
+    ), head
 print("ok   status header: mode, relabel, booleans that differ, with the Nix line")
 
 # --- the real Files: restorecon's rule, the search's limit -----------------------
