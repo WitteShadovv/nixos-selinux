@@ -222,53 +222,66 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # the bind mount itself, from and onto what was opened without following
     # a link a user could have put there (a user namespace, where unshare
-    # works: CI and most machines; its root owns what the test made). A link
-    # owned by root in a directory only root can write is followed, as the
-    # kernel's protected_symlinks would: impermanence setups have /persist ->
-    # /nix/persist or /home -> /persist/home. Not one in a directory others
-    # can write, nor more than 40 of them. (A user's own link is refused:
-    # tests/relabel-run.py, which runs as a user.)
+    # works: CI and most machines; chrooted to a directory of the test, so
+    # that its root owns all there is). A link owned by root, reached
+    # through directories only root can change, is followed (as the kernel
+    # would): impermanence setups have /persist -> /nix/persist or /home ->
+    # /persist/home. Not one in a directory others can write, nor one below
+    # one (a user could have moved root's directory with it there), nor
+    # more than 40. (A user's own link: tests/relabel-run.py, as a user.)
     check = (
-        "import importlib.util, os, subprocess, sys\n"
+        "import importlib.util, os, sys\n"
         "spec = importlib.util.spec_from_file_location('relabel', sys.argv[1])\n"
         "r = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(r)\n"
-        "d = sys.argv[2]\n"
+        "os.chroot(sys.argv[2])\n"
+        "os.chdir('/')\n"
         "def bound(src, dst):\n"
-        "    try:\n"
-        "        return subprocess.run(['ls', d + '/dst'], preexec_fn=r.detached([], (src, dst)),"
-        " capture_output=True, text=True).stdout\n"
-        "    except subprocess.SubprocessError:\n"
-        "        return None\n"
-        "assert bound(d + '/src', d + '/dst') == 'f\\n'\n"
-        "os.symlink(d + '/src', d + '/lnk')\n"
-        "os.symlink('src', d + '/rel')\n"
-        "os.symlink('../b/dst', d + '/up')\n"
-        "assert bound(d + '/lnk', d + '/dst') == 'f\\n', 'root-owned link'\n"
-        "assert bound(d + '/rel', d + '/up') == 'f\\n', 'relative root-owned links'\n"
-        "os.makedirs(d + '/open')\n"
-        "os.chmod(d + '/open', 0o777)\n"
-        "os.symlink(d + '/src', d + '/open/lnk')\n"
-        "assert bound(d + '/open/lnk', d + '/dst') is None, 'others can write'\n"
-        "os.chmod(d + '/open', 0o775)\n"
-        "assert bound(d + '/open/lnk', d + '/dst') is None, 'its group can write'\n"
-        "os.symlink('loop2', d + '/loop1')\n"
-        "os.symlink('loop1', d + '/loop2')\n"
-        "try:\n"
-        "    r.open_nofollow(d + '/loop1')\n"
-        "    sys.exit('a loop of links opened')\n"
-        "except OSError as e:\n"
-        "    assert e.errno == 40, e\n"
+        "    prepare = r.detached([], (src, dst))\n"
+        "    rd, wr = os.pipe()\n"
+        "    pid = os.fork()\n"
+        "    if pid == 0:\n"
+        "        try:\n"
+        "            prepare()\n"
+        "            os.write(wr, ' '.join(os.listdir('/dst')).encode())\n"
+        "        except BaseException as e:\n"
+        "            print(repr(e), file=sys.stderr)\n"
+        "        finally:\n"
+        "            os._exit(0)\n"
+        "    os.close(wr)\n"
+        "    os.waitpid(pid, 0)\n"
+        "    with os.fdopen(rd) as f:\n"
+        "        return f.read()\n"
+        "assert bound('/src', '/dst') == 'f'\n"
+        "os.symlink('/src', '/lnk')\n"
+        "os.symlink('src', '/rel')\n"
+        "os.makedirs('/sub')\n"
+        "os.symlink('../dst', '/sub/up')\n"
+        "assert bound('/lnk', '/dst') == 'f', 'root-owned link'\n"
+        "assert bound('/rel', '/sub/up') == 'f', 'relative root-owned links'\n"
+        "os.makedirs('/open/d')\n"
+        "os.symlink('/src', '/open/lnk')\n"
+        "os.symlink('/src', '/open/d/lnk')\n"
+        "for mode in (0o777, 0o775):\n"
+        "    os.chmod('/open', mode)\n"
+        "    assert bound('/open/lnk', '/dst') == '', oct(mode)\n"
+        "    assert bound('/open/d/lnk', '/dst') == '', 'below ' + oct(mode)\n"
+        "os.chmod('/open', 0o1777)\n"
+        "assert bound('/open/lnk', '/dst') == 'f', 'root-owned link in a sticky directory'\n"
+        "os.symlink('loop2', '/loop1')\n"
+        "os.symlink('loop1', '/loop2')\n"
         "for i in range(41):\n"
-        "    os.symlink(f'c{i + 1}' if i < 40 else 'src', d + f'/c{i}')\n"
-        "try:\n"
-        "    r.open_nofollow(d + '/c0')\n"
-        "    sys.exit('41 links followed')\n"
-        "except OSError as e:\n"
-        "    assert e.errno == 40, e\n"
-        "os.close(r.open_nofollow(d + '/c1'))\n"
-        "assert r.make(d + '/lnk/new/x', True) and os.path.isdir(d + '/src/new/x')\n"
-        "assert not r.make(d + '/open/lnk/y', True) and not os.path.exists(d + '/src/y')\n"
+        "    os.symlink(f'c{i + 1}' if i < 40 else 'src', f'/c{i}')\n"
+        "for bad in ('/loop1', '/c0'):\n"
+        "    try:\n"
+        "        r.open_nofollow(bad)\n"
+        "        sys.exit(bad + ' opened')\n"
+        "    except OSError as e:\n"
+        "        assert e.errno == 40, e\n"
+        "os.close(r.open_nofollow('/c1'))\n"
+        "assert r.make('/lnk/new/x', True) and os.path.isdir('/src/new/x')\n"
+        "os.chmod('/open', 0o777)\n"
+        "assert not r.make('/open/lnk/y', True) and not os.path.exists('/src/y')\n"
     )
     d = os.path.join(tmp, "b")
     os.makedirs(os.path.join(d, "src"))
@@ -277,7 +290,9 @@ with tempfile.TemporaryDirectory() as tmp:
     open(os.path.join(d, "src", "f"), "w").close()
     if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0:
         r = subprocess.run(
-            ["unshare", "-Urm", sys.executable, "-I", "-c", check, relabel_py, d],
+            # (d a mount of its own: the new root, made private by detached)
+            ["unshare", "-Urm", "sh", "-c", 'mount --bind "$0" "$0" && exec "$@"', d]
+            + [sys.executable, "-I", "-c", check, relabel_py, d],
             capture_output=True,
             text=True,
         )

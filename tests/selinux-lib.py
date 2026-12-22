@@ -133,21 +133,18 @@ with tempfile.TemporaryDirectory() as top:
             got = e.errno
         check(f"open_nofollow: refuses {bad}", got in (40, 22), repr(got))
 
-    # trusted_link: root's link in a directory only root can write (the
-    # walk through one: tests/relabel-boot.py, in a user namespace)
-    def st(uid, mode):
-        return os.stat_result((mode, 0, 0, 0, uid, 0, 0, 0, 0, 0))
-
-    link, dir_ = stat.S_IFLNK | 0o777, stat.S_IFDIR
-    for link_uid, dir_uid, mode, ok in [
-        (0, 0, 0o755, True),
-        (1000, 0, 0o755, False),  # the user's link
-        (0, 1000, 0o755, False),  # in the user's directory
-        (0, 0, 0o775, False),  # in one its group can write
-        (0, 0, 0o1777, False),  # /tmp
+    # root_only: a directory only root can change what is in (the walk
+    # through root's links: tests/relabel-boot.py, in a user namespace)
+    for uid, mode, ok in [
+        (0, 0o755, True),
+        (1000, 0o755, False),  # the user's
+        (0, 0o775, False),  # its group can write it
+        (0, 0o777, False),
+        (0, 0o1777, True),  # /tmp: others can only add to it
     ]:
-        got = lib.trusted_link(st(link_uid, link), st(dir_uid, dir_ | mode))
-        check(f"trusted_link: {link_uid}'s link in {dir_uid}:{mode:o}", got == ok, repr(got))
+        st = os.stat_result((stat.S_IFDIR | mode, 0, 0, 0, uid, 0, 0, 0, 0, 0))
+        got = lib.root_only(st)
+        check(f"root_only: {uid}:{mode:o}", got == ok, repr(got))
     # open_flags: a regular file or directory, opened for its flags; not a
     # link, a fifo, or anything reached through a link
     open(os.path.join(top, "d", "f"), "w").close()
