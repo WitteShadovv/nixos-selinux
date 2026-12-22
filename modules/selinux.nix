@@ -965,16 +965,56 @@ let
       p: !(lib.elem p bases) && !(lib.any (n: p == n || lib.hasPrefix "${n}/" p) nixos)
     ) paths;
 
+  # Restores the contexts of the given paths and everything below them, as
+  # root, for paths below directories that a service owns. Not restorecon: it
+  # resolves symlinks in a path's parents, so a service could point the walk
+  # at any tree by replacing a directory of its own with a link (that tree
+  # keeps the policy's labels, but loses hand-set ones, and a big one holds
+  # up the start). setfiles opens each component without following links and
+  # refuses such a path. Symlinks that root owns (/var/run) are resolved
+  # first, as restorecon would; from the first link anyone else owns on, the
+  # path is passed as it is. Unlike restorecon -R, setfiles does not cross
+  # into other mounts below a path.
+  relabelPaths = pkgs.writeShellScript "selinux-relabel-paths" ''
+    resolve() {
+      local out= rest=$1 c t n=0
+      while [ -n "$rest" ]; do
+        rest=''${rest#/}
+        c=''${rest%%/*}
+        rest=''${rest:''${#c}}
+        if [ -n "$rest" ] && [ -L "$out/$c" ]; then
+          if [ "$(${pkgs.coreutils}/bin/stat -c %u -- "$out/$c")" != 0 ] || [ $((n += 1)) -gt 40 ]; then
+            printf '%s\n' "$out/$c$rest"
+            return
+          fi
+          t=$(${pkgs.coreutils}/bin/readlink -- "$out/$c")
+          case $t in /*) out= ;; esac
+          rest=/$t$rest
+        elif [ "$c" = .. ]; then
+          out=''${out%/*}
+        elif [ -n "$c" ] && [ "$c" != . ]; then
+          out=$out/$c
+        fi
+      done
+      printf '%s\n' "''${out:-/}"
+    }
+    paths=()
+    for p in "$@"; do paths+=("$(resolve "$p")"); done
+    exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"
+  '';
+
   # For each path: relabelled with everything below it if its own context is
   # not the policy's (just created by the script); otherwise the same for each
   # entry directly in it. Deeper entries of a directory that was right are
   # left alone, so a large state directory costs a lookup per top-level entry.
-  # Failures are logged; they do not keep the service from starting.
+  # Failures are logged; they do not keep the service from starting. The check
+  # is restorecon -n without -R: it only reads, and only the path itself
+  # (setfiles always walks the whole tree).
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
     shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
     wrong() { [ -n "$($restorecon -n -v "$1" 2>/dev/null)" ]; }
-    fix() { $restorecon -R "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
+    fix() { ${relabelPaths} "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
     for p in "$@"; do
       [ -e "$p" ] || [ -L "$p" ] || continue
       if wrong "$p"; then
@@ -2176,7 +2216,8 @@ in
         directories already labelled. NixOS creates them at run time from setup
         scripts with plain `mkdir`, so they inherit a generic type. This is the
         hook that puts them right; it goes together with
-        {option}`security.selinux.pathAliases`.
+        {option}`security.selinux.pathAliases`. A path through a symlink that
+        root does not own is refused, and the unit then fails to start.
       '';
     };
 
@@ -3138,7 +3179,7 @@ in
           systemd.services = lib.mkMerge [
             (lib.mapAttrs (_: paths: {
               serviceConfig.ExecStartPre = lib.mkAfter [
-                "+${pkgs.policycoreutils}/bin/restorecon -R ${lib.escapeShellArgs paths}"
+                "+${relabelPaths} ${lib.escapeShellArgs paths}"
               ];
             }) cfg.relabelBeforeStart)
             # openresolv's first update of a boot copies the resolv.conf it did
@@ -3254,7 +3295,17 @@ in
                 "security.selinux: the Nix store is a squashfs image, which cannot carry labels from its build (mksquashfs has no file contexts) and is not labelled when the system runs: its programs enter no domains, and enforcing mode denies them. Build the store image as erofs (security.selinux.store.imageFileContexts)."
             ++
               lib.optional (!cfg.store.canonicalLinks && labelStore)
-                "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";
+                "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store)."
+            # systemd sets it to 1; the full relabel (setfiles -A) keeps no
+            # table of hard links, so a link in a home gets the home's label
+            ++
+              lib.optional
+                (lib.elem (config.boot.kernel.sysctl."fs.protected_hardlinks" or null) [
+                  0
+                  "0"
+                  false
+                ])
+                "security.selinux: fs.protected_hardlinks is 0, so users can hard-link files they do not own (a program in the store, a file in /etc) into their home. A full relabel then gives such a file the home's label, and a program loses its domain until labels are next applied. Leave the sysctl at 1, its default.";
 
         }
         {
