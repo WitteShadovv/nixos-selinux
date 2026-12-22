@@ -353,6 +353,12 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
 - **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
   anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
   Look for them in `selinux-why` before you enforce.
+- **SFTP:** NixOS' default works. `internal-sftp` in a `ChrootDirectory` may not transfer
+  files: Fedora's policy gives sshd's own process no access to them. Stay permissive, or
+  add the rules `selinux-why` shows to be missing (`policy.extraRules`). Without a chroot
+  it may write to home directories only.
+- **A forwarded ssh agent** works for a login that has a `~/.ssh` directory, not for
+  confined logins.
 - **OpenVPN** reads its configuration and keys from `/etc/openvpn`, not from `/root`.
 - **extra-container, microvm.nix** and other tools that have systemd start what is not
   part of the system configuration: `security.selinux.store.trust = "everything";`.
