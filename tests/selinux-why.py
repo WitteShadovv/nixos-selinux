@@ -1018,8 +1018,16 @@ check(
         contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
     ),
     FakePolicy([("httpd_t", "httpd_var_run_t", "sock_file", "write", None)]),
-    ["have it listen on a port", "!pathAliases", "!report that"],
+    ["have it listen on a port", "!pathAliases", "!report that", "2 with its own advice"],
     [["socket"], ["socket"]],
+)
+check(
+    "the socket of a confined service that lost its label: relabel, nothing else",
+    [avc(1007, "write", "", "var_run_t", "sock_file", 'path="/run/postgresql/s" ino=46', http)],
+    FakeFiles({"/run/postgresql/s": (46, "var_run_t", "postgresql_var_run_t", None)}),
+    FakePolicy([("httpd_t", "postgresql_var_run_t", "sock_file", "write", None)]),
+    ["!listen on a port"],
+    [["relabel"]],
 )
 
 # the path is chosen by whoever made it: a Nix string that holds it as it is
@@ -1191,6 +1199,7 @@ with tempfile.TemporaryDirectory() as tmp:
     lines = [
         avc(1600, "read", "httpd_t", "shadow_t", "file", "ino=1"),
         avc(1601, "read", "sshd_t", "shadow_t", "file", "ino=1"),
+        avc(1601, "read", "sshd_session_t", "default_t", "file", "ino=2"),
     ] + [
         avc(n, "search", "init_t", "home_root_t", "dir", "ino=1").replace("bash", comm)
         for n, comm in ((1602, "(nginx)"), (1603, "(nginx-pre-sta)"), (1604, "(other)"))
@@ -1201,6 +1210,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [(r["source"], r["count"]) for r in res] == [("httpd_t", 1), ("init_t", 2)], text
     assert "the build's check: STATE nginx.service: httpd_t may not write" in text, text
     assert "OUTSIDE" not in text and "its domain (httpd_t)" in text, text
+    # a login's part of sshd has a domain of its own
+    unit = ("sshd.service", "sshd_t", {"(sshd)"}, [])
+    res = why.run(lines, FakeFiles(), FakePolicy([]), out=io.StringIO(), unit=unit)
+    assert [r["source"] for r in res] == ["sshd_t", "sshd_session_t"], res
     out = io.StringIO()
     why.run(lines, FakeFiles(), FakePolicy([]), out=out, unit=why.service("myapp"))
     text = out.getvalue()

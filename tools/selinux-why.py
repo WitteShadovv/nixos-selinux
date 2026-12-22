@@ -379,9 +379,14 @@ def service(name):
     return unit, domain, comms, [x for x in report if re.match(rf"[A-Z-]+ {re.escape(unit)}: ", x)]
 
 
+def part_of(s, domain):
+    """s is the domain, or one named after it: sshd_session_t of sshd_t"""
+    return s == domain or (s or "").startswith(stem(domain) + "_")
+
+
 def of_service(d, domain, comms):
     s = type_of(d["scontext"])
-    return s == domain or (s == "init_t" and d["comm"] in comms)
+    return part_of(s, domain) or (s == "init_t" and d["comm"] in comms)
 
 
 def selinux_errors(lines):
@@ -1208,9 +1213,11 @@ def explain(g, files, policy, values):
                 r["verdict"].append("start")
         elif s in CONTAINERS and t in UNKNOWN | HOMES:
             r["verdict"].append("volume")
-        elif c == "sock_file" and t == "var_run_t" and s not in CONTAINERS and not fixes:
+        elif s in CONTAINERS or "relabel" in r["verdict"]:
+            pass
+        elif c == "sock_file" and t == "var_run_t" and not fixes:
             r["verdict"].append("socket")
-        elif s not in CONTAINERS and "relabel" not in r["verdict"]:
+        else:
             r["path_aliases"] = alias_fixes(g, s, t, label, files, policy, values)
             if r["path_aliases"]:
                 r["verdict"].append("alias")
@@ -1356,7 +1363,7 @@ def render(r):
             "     Media that Samba and the like share with containers, or a directory of a tmpfiles"
             " rule (which resets `:Z`): without either,"
             f'\n     security.selinux.pathAliases.{where} = "/srv/containers";'
-            "\n     Docker's data-root and podman's storage: see the README"
+            "\n     Docker's data-root and podman's storage: see docs/recipes.md"
         )
     if "socket" in r["verdict"]:
         lines.append(
@@ -1466,7 +1473,7 @@ FIXES = (
     ({"boolean"}, "by boolean"),
     ({"allowed-now", "fixed"}, "allowed now"),
     (
-        {"volume", "start", "store", "nix-daemon", "port-owned", "categories"},
+        {"volume", "start", "store", "nix-daemon", "port-owned", "categories", "socket"},
         "with its own advice",
     ),
 )
@@ -1627,10 +1634,11 @@ def run(
         name, domain, comms, findings = unit
         confined = domain not in ("unconfined_service_t", "initrc_t")
         found = [d for d in found if of_service(d, domain, comms)]
-        errors = [e for e in errors if f":{domain}:" in e["record"]]
+        errors = [e for e in errors if f":{domain}:" in e["record"] or part_of(e["source"], domain)]
         if not as_json:
             about = (
-                f"{name}: denials of its domain ({domain}), and of systemd starting it:"
+                f"{name}: denials of its domain ({domain}) and those named after it"
+                f" ({stem(domain)}_*_t), and of systemd starting it:"
                 if confined
                 else f"{name} runs in {domain}: SELinux does not confine it. Why it fails is"
                 f" more likely in: journalctl -u {name}"
