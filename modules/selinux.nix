@@ -1490,9 +1490,9 @@ let
   # The policy's documentation of its modules and booleans (doc/policy.xml,
   # which Fedora installs as /usr/share/selinux/devel/policy.xml): where
   # sepolicy and semanage read the description of a boolean.
-  policyDoc = pkgs.runCommand "selinux-policy-doc" { } ''
-    mkdir -p $out/share/selinux/devel
-    ln -s ${policy.modules}/usr/share/selinux/devel/policy.xml $out/share/selinux/devel/
+  # Copied (4 MB): a link would keep all modules (93 MB) in the system's closure.
+  policyDoc = pkgs.runCommand "selinux-policy-doc" { disallowedReferences = [ policy.modules ]; } ''
+    install -Dm0644 -t $out/share/selinux/devel ${policy.modules}/usr/share/selinux/devel/policy.xml
   '';
 
   # selinux-pre-switch: the closure of the system whose switch-to-configuration
