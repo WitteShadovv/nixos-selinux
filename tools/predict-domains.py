@@ -707,9 +707,14 @@ def main():
         # confined a program of this name, installed where it installs them?
         if names and not seuser and domain in UNCONFINED | {"unresolved"} and not intended:
             # only the unit's own program: what a setup script runs is no daemon
-            # (a link to it may have the name the policy knows)
+            # (a link to it may have the name the policy knows; one that does
+            # not exist is UNRESOLVED, whatever its name)
             prog = steps[0][2]
-            known = [p for p in (prog, main_prog) if (p or "").startswith(STORE + "/")]
+            known = [
+                p
+                for p in (prog, main_prog)
+                if (p or "").startswith(STORE + "/") and os.path.exists(p)
+            ]
             for cand in (c for p in known for c in NameLookup.candidates(p)):
                 ctype = names.type_of(cand)
                 want = pol.daemon_entry.get(ctype, set()) - UNCONFINED

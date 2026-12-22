@@ -686,7 +686,7 @@ case(
         "c.service": start("/srv/$APP/server"),
         "d.service": start("/srv/%H/server"),
         "e.service": start("no-such-program"),
-        "f.service": start(f"{S}/{0:032d}-gone/bin/server"),
+        "f.service": start(f"{S}/{0:032d}-gone/bin/redis-server"),
         "g.service": start("/run/wrappers/bin/x"),
         "h.service": start(NOT_STORE),
     },

@@ -464,9 +464,9 @@ sudo sepolicy interface -l                 # the interfaces audit2allow -R can c
 - `restorecon` and `matchpathcon` work outside the store only. `/nix/store` is
   `<<none>>` in the file contexts: its labels come from the label manifest each
   generation carries.
-- `sudo selinux-relabel-store` applies the running generation's manifest again. With two
-  tiers, `sudo selinux-relabel-store /run/current-system --deep` also checks every entry
-  of the system's paths, not only their top-level label.
+- `sudo selinux-relabel-store` applies the running generation's manifest again.
+  `sudo selinux-relabel-store /run/current-system --deep` also checks every entry of the
+  system's paths, not only their top-level label.
 
 Not available here:
 
