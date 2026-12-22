@@ -1,9 +1,9 @@
 {
   description = "SELinux for NixOS: Fedora's targeted policy, unmodified, with labels computed at build time";
 
-  # The binary cache CI fills (systemd, PAM, OpenSSH, coreutils with SELinux, the
-  # aarch64 kernel). Used for builds of this flake itself; machines that import the
-  # module set it in nix.settings (README).
+  # The binary cache CI fills (systemd, PAM, OpenSSH, coreutils, sudo and D-Bus
+  # with SELinux, the aarch64 kernel). Used for builds of this flake itself;
+  # machines that import the module set it in nix.settings (README).
   nixConfig = {
     extra-substituters = [ "https://nixos-selinux.cachix.org" ];
     extra-trusted-public-keys = [
@@ -118,6 +118,9 @@
     {
       # imports = [ nixos-selinux.nixosModules.default ];
       # security.selinux.enable = true;
+      # security.selinux.mode = "permissive";  # first boots: log, block nothing
+      # Once `sudo selinux-why` shows only known harmless denials, remove the
+      # mode line (the default is enforcing). README: "Try it".
       nixosModules.default = module;
       nixosModules.selinux = module;
 
