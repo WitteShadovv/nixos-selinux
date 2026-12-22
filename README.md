@@ -84,7 +84,9 @@ Before you start:
 - You need NixOS 26.11 or unstable, and a way to the boot menu (on a server: the
   provider's console).
 - To try it in a VM, install NixOS in one. `nixos-rebuild build-vm`, ISO and netboot
-  images keep the store in an overlay, which cannot take labels well.
+  images keep the store in an overlay, which cannot take labels well. If you use `build-vm`
+  for other tests, leave SELinux out of it:
+  `virtualisation.vmVariant.security.selinux.enable = lib.mkForce false;`.
 - Not together with AppArmor: the kernel runs one of the two.
 - With a root that is wiped at boot (impermanence), persist `/var/lib/selinux`
   ([Impermanence](#impermanence)).
@@ -360,11 +362,16 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
 - **Samba and rsync shares:** `security.selinux.booleans.samba_export_all_rw = true;` or
   `rsync_export_all_ro`, as on Fedora.
 - **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
-  `/srv/app:/data:Z`. Not `/home`, `/var/lib` or another one the host's services use.
+  `./project:/data:Z`. It relabels all that is in it: not your whole home, `/var/lib` or
+  another one the host's services use.
   Where a tmpfiles rule makes the directory, take one below `/srv/containers`, without
   `:Z`: the rule resets the label at a switch, and there it is the right one (for all
-  containers, which are then not kept apart). A container that talks to `docker.sock`, `podman.sock` or the host's Nix daemon, or runs
-  programs from the host's store, needs `--security-opt label=disable`.
+  containers, which are then not kept apart).
+- **Containers that need the host:** one that talks to `docker.sock`, `podman.sock` or the
+  host's Nix daemon, or runs programs from the host's store, needs
+  `--security-opt label=disable` (compose: `security_opt: [ "label=disable" ]`). So does a
+  devcontainer under docker, which mounts the project without `:Z`:
+  `"runArgs": [ "--security-opt=label=disable" ]`.
 - **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
   anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
   Look for them in `selinux-why` before you enforce. sops-nix's own key, which opens all of
@@ -404,6 +411,13 @@ says in which domain the service will run.
 A program that happens to have the name of a daemon Fedora knows (`router`, `motion`) gets
 that daemon's domain. `security.selinux.fhsEquivalents = [ { path =
 "${pkg}/bin/router"; fhs = "/usr/bin/my-router"; } ];` gives it another name.
+
+A unit of your own around a program that Fedora confines (`redis-server`, `postgres`, `nginx`)
+runs in that daemon's domain, with its directories and ports only. For one that works in a
+project directory take a user unit (`systemd.user.services`): it runs as what you start
+yourself. The system's nginx, PostgreSQL and Redis do not see `/home` at all, whatever
+SELinux allows (`ProtectHome=`, and no denial is logged). A site you work on goes below
+`/srv/www`, which the policy knows; run `sudo restorecon -R /srv/www` after you made it.
 
 ### Fedora's commands and their options here
 
@@ -485,6 +499,9 @@ Not available here:
   on the layout of `.links`, an internal of Nix. It stays until Nix itself keeps files
   with different labels apart (`upstream-proposals/`). A Nix that changed that layout
   would keep the labels right but lose the protection.
+- **`services.envfs`** makes `/bin` and `/usr/bin` a FUSE file system. Logins may use it,
+  many confined services may not, `/bin/sh` included (PostgreSQL's `archive_command`).
+  `programs.nix-ld` has no such problem.
 - **File systems mounted with `x-systemd.automount`** are never relabelled
   automatically. Run `restorecon -R <mount point>` by hand. One with `nofail` may not be
   mounted when the relabel runs.
@@ -698,7 +715,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 8900; type = "http_port_t"; } ]` for nginx on 8900; the ports of `services.openssh` get theirs by themselves |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
 | `nixForConfinedLogins` | `false` | the policy keeps confined logins from the Nix daemon (through it they could have anything run unconfined); `true` lets them in |
-| `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6) |
+| `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6). `false` for builds that need more: a GPU, NixOS tests with `containers`, `sandbox-paths` |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one); the services without a domain of their own are listed in `$toplevel/selinux/domains/unconfined` |
@@ -734,6 +751,12 @@ What changes for her:
   the permissions let her.
 - A server she starts on a port that belongs to some service in the policy (3000, 5000,
   8080 and others) needs `security.selinux.booleans.selinuxuser_tcp_server = true;`.
+- Developing: gdb, strace, JITs, and what pip, npm or cargo put into her home are allowed.
+  Dev shells and `nix build` need `nixForConfinedLogins = true` (below), virtual machines of
+  her own `booleans.staff_use_svirt = true`, `perf` needs `sudo`. Refused, as on Fedora: USB
+  serial adapters (`/dev/ttyUSB0`), the unix socket of a service that Fedora has no policy
+  for (`tailscale status`), and starting `postgres` or another confined daemon of the
+  system's packages herself.
 - `sudo` takes her to `sysadm_t`, `staff_u`'s administrator role. The module gives sudo
   `Defaults:alice role=sysadm_r, type=sysadm_t`.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step

@@ -71,6 +71,33 @@ let
     ]
   );
   isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" path;
+  # What builds are shown ("<path in the sandbox>=<path>?") and may not use:
+  # not the store and what else nix_build_t may read.
+  nixSandboxPaths =
+    lib.filter
+      (
+        path:
+        !lib.any (dir: covers dir path) (
+          [
+            builtins.storeDir
+            "/bin"
+            "/dev/kvm"
+            "/etc"
+            "/run/binfmt"
+            "/usr/bin"
+          ]
+          ++ lib.attrNames cfg.pathAliases
+        )
+      )
+      (
+        map (path: lib.removeSuffix "?" (lib.last (lib.splitString "=" path))) (
+          nixConfWords "sandbox-paths" ++ nixConfWords "extra-sandbox-paths"
+        )
+      );
+  # Caches the daemon runs ssh for, itself, outside any build.
+  nixSshCaches = lib.filter (lib.hasPrefix "ssh") (
+    nixConfWords "substituters" ++ nixConfWords "extra-substituters"
+  );
 
   # A tool that reads or writes the label manifest, with the manifest's format
   # (tools/label_manifest.py) next to it, and nothing else of tools/.
@@ -3050,29 +3077,35 @@ in
 
           # openresolv keeps its state below /run/resolvconf; have it exist (and be
           # labelled by tmpfiles) before the first client creates it with a generic type.
-          systemd.tmpfiles.rules =
-            lib.optional config.networking.resolvconf.enable "d /run/resolvconf 0755 root root -"
-            # avahi's unit has systemd create this (ConfigurationDirectory=), which
-            # init_t may not do inside avahi_conf_t; tmpfiles may
-            ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
-            # see the file context entry for this directory
-            ++ [ "d /run/nixos/network 0755 root root -" ]
-            # The Nix daemon creates its build-log directory with the first build,
-            # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
-            # Created by tmpfiles it is labelled, and the logs inherit that.
-            ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
-            # A build-dir of its own choosing (nixpkgs creates the default
-            # one): the daemon would create it with the type of what holds it,
-            # and one made before nixBuildDomain keeps the type it has.
-            ++ lib.optionals (nixBuildDomain && nixBuildDir != "/nix/var/nix/builds") [
-              "d ${nixBuildDir} 0755 root root -"
-              "z ${nixBuildDir} - - - -"
-            ]
+          systemd.tmpfiles = {
+            rules =
+              lib.optional config.networking.resolvconf.enable "d /run/resolvconf 0755 root root -"
+              # avahi's unit has systemd create this (ConfigurationDirectory=), which
+              # init_t may not do inside avahi_conf_t; tmpfiles may
+              ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
+              # see the file context entry for this directory
+              ++ [ "d /run/nixos/network 0755 root root -" ]
+              # The Nix daemon creates its build-log directory with the first build,
+              # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
+              # Created by tmpfiles it is labelled, and the logs inherit that.
+              ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
+              # A build-dir of its own choosing (nixpkgs creates the default
+              # one): the daemon would create it with the type of what holds it,
+              # and one made before nixBuildDomain keeps the type it has.
+              ++ lib.optionals (nixBuildDomain && nixBuildDir != "/nix/var/nix/builds") [
+                "d ${nixBuildDir} 0755 root root -"
+                "z ${nixBuildDir} - - - -"
+              ];
             # A relocated state directory should exist, labelled, before the service's
             # own setup script gets to `mkdir` it with an inherited generic type.
-            # tmpfiles looks the label up (through the alias); "-" leaves mode and
-            # owner of an existing directory alone.
-            ++ map (path: "d ${path} - - - -") (lib.attrNames cfg.pathAliases);
+            # tmpfiles looks the label up (through the alias); without mode and owner
+            # an existing directory keeps its own. In a file that is read last: of
+            # two lines for one path tmpfiles takes the first, and the service's own
+            # (or the user's) says who owns the directory.
+            settings = lib.mkIf (cfg.pathAliases != { }) {
+              zz-selinux-path-aliases = lib.mapAttrs (_: _: { d = { }; }) cfg.pathAliases;
+            };
+          };
 
           warnings =
             map (
@@ -3113,6 +3146,15 @@ in
               hook:
               "security.selinux.nixBuildDomain: the Nix daemon would run ${hook} (a hook in nix.settings or nix.extraOptions, not a store path) as a build, in nix_build_t: it could read no home directory and no file outside the store and the build directory, and a hook in /etc would not run at all. Give it as a store path (pkgs.writeShellScript, say), which runs unconfined as the build hook does, or set security.selinux.nixBuildDomain = false."
             ) (lib.optionals nixBuildDomain (lib.filter (hook: !isStorePath hook) nixHooks))
+            ++ map (
+              path:
+              "security.selinux.nixBuildDomain: sandbox-paths shows builds ${path}, which nix_build_t may not use. If it is a directory for builds alone (a compiler cache): security.selinux.pathAliases.\"${path}\" = \"${nixBuildDir}\"; for anything else: security.selinux.nixBuildDomain = false."
+            ) (lib.optionals nixBuildDomain nixSandboxPaths)
+            ++ map (
+              cache:
+              "security.selinux.nixBuildDomain: the Nix daemon runs ssh for the substituter ${cache} as a build, in nix_build_t, which may not read ssh keys. Serve the cache over http, copy from it as root (nix copy --from), or set security.selinux.nixBuildDomain = false."
+            ) (lib.optionals nixBuildDomain nixSshCaches)
+            ++ lib.optional (lib.elem "nix_build_t" cfg.permissiveDomains) "security.selinux.permissiveDomains names nix_build_t: a build can then give its output any label it likes (an entrypoint type, or the trusted store type). To not confine builds: security.selinux.nixBuildDomain = false, which keeps that closed."
             ++
               map
                 (
@@ -3133,7 +3175,7 @@ in
                 "security.selinux: the Nix store is a squashfs image, which cannot carry labels from its build (mksquashfs has no file contexts) and is not labelled when the system runs: its programs enter no domains, and enforcing mode denies them. Build the store image as erofs (security.selinux.store.imageFileContexts)."
             ++
               lib.optional (labelStore && storeFileSystem != null && storeFileSystem.fsType == "overlay")
-                "security.selinux: the Nix store is an overlay (nixos-rebuild build-vm, an ISO or a netboot image). A label written there copies the file into the upper layer, usually memory: the first boot may fill it, and then programs lack their labels. Not supported; try a VM with a disk of its own."
+                "security.selinux: the Nix store is an overlay (nixos-rebuild build-vm, an ISO or a netboot image). A label written there copies the file into the upper layer, usually memory: the first boot may fill it, and then programs lack their labels. Not supported: leave it out of build-vm (virtualisation.vmVariant.security.selinux.enable = lib.mkForce false;), or try it in a VM with a disk of its own."
             ++
               lib.optional (!cfg.store.canonicalLinks && labelStore)
                 "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";

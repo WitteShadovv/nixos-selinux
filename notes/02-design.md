@@ -938,8 +938,9 @@ constraints.
   userfaultfd, keys, nested namespaces with mounts, a port below 1024), with the sandbox
   and without; no real nixpkgs package and no NixOS VM test was built in `nix_build_t`. A
   build that needs something not listed above is refused in enforcing
-  mode, which `security.selinux.permissiveDomains = [ "nix_build_t" ]` turns into log
-  entries.
+  mode; `nixBuildDomain = false` runs builds unconfined. Not `permissiveDomains = [
+  "nix_build_t" ]`: no constraint holds a permissive domain, and a build could label its own
+  output (below).
 
 The consequence for confined users stays: a `user_u` or `staff_u` user who may talk to
 the daemon has code of their choosing run in `nix_build_t`, which may read the whole

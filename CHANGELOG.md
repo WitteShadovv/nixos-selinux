@@ -17,6 +17,9 @@ the git history.
   `build-dir` in `/tmp` or `/var/tmp`. `nix.extraOptions` is read as well.
 - `selinux-audit` ends with what to look at before you enforce, and
   `selinux-why <service>` shows what concerns one service.
+- A directory in `pathAliases` that has a tmpfiles rule of its own gets the owner and mode
+  of that rule. Until now it became root's, 0755, if the rule was read after the module's:
+  look at yours if a service complains.
 - The audit log is limited to 5 files of 8 MB, as on Fedora; older entries are deleted. To
   keep them all: `security.auditd.settings.max_log_file_action = "KEEP_LOGS";`.
 - The ports of `services.openssh` are labelled by themselves (not 80 and 443). An entry

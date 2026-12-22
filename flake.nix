@@ -907,6 +907,20 @@
                   nix.settings.post-build-hook = etcHook;
                   security.selinux.nixBuildDomain = false;
                 } == [ ]
+              # paths builds are shown and may not use, a cache the daemon runs ssh for
+              &&
+                lib.length (hookWarnings {
+                  nix.settings.extra-sandbox-paths = [
+                    "/var/cache/ccache"
+                    "/dev/net"
+                    "/dev/kvm"
+                    "/etc/ssl/certs"
+                    "/run/binfmt"
+                    "/bin/sh=${pkgs.bash}/bin/sh"
+                  ];
+                  nix.settings.substituters = [ "ssh-ng://nix@cache" ];
+                  security.selinux.pathAliases."/var/cache/ccache" = "/nix/var/nix/builds";
+                }) == 2
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
@@ -1135,6 +1149,22 @@
                 "/persist/srv/www /var/www"
                 "/srv/www /var/www"
               ];
+            # Who owns an aliased directory is said by a rule of the user's: of two
+            # for one path tmpfiles takes the first it reads (rules: 00-nixos.conf).
+            assert
+              let
+                t =
+                  ((minimal system).extendModules {
+                    modules = [
+                      {
+                        security.selinux.pathAliases."/var/backup/wal" = "/var/lib/postgresql";
+                        systemd.tmpfiles.rules = [ "d /var/backup/wal 0700 postgres postgres -" ];
+                      }
+                    ];
+                  }).config.systemd.tmpfiles;
+              in
+              lib.length (lib.filter (lib.hasInfix "/var/backup/wal") t.rules) == 1
+              && t.settings.zz-selinux-path-aliases ? "/var/backup/wal";
             # another system's root, labelled as this one's
             assert
               let

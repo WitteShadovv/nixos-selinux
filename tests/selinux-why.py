@@ -686,6 +686,30 @@ check(
     [["policy"]],
 )
 
+# a permissive domain is no answer where it gives up more than it says
+check(
+    "a build, a container and an administrator's login: another way out than a permissive domain",
+    [
+        avc(746, "write", "nix_build_t", "var_t", "dir", 'name="ccache" ino=9'),
+        avc(747, "write", "container_t", "container_var_run_t", "sock_file", 'name="s" ino=9'),
+        avc(748, "execute", "container_t", "nix_store_t", "file", 'name="sh" ino=9'),
+        avc(749, "open", "staff_t", "staff_t", "perf_event", ""),
+    ],
+    FakeFiles({"/var/cache/ccache": (9, "var_t", "var_t", None)}),
+    FakePolicy([]),
+    ['"/nix/var/nix/builds"', "nixBuildDomain = false", "label=disable", "sudo -r unconfined_r"]
+    + ["!permissiveDomains", "!/var/www", "!ExecStart"],
+    [["no-boolean"], ["no-boolean"], ["no-boolean"], ["policy"]],
+)
+check(
+    "a confined login and the Nix daemon: the option for it, and nothing else",
+    [avc(740, "write", "staff_t", "nix_var_run_t", "sock_file", 'name="socket" ino=9')],
+    FakeFiles(),
+    FakePolicy([]),
+    ["nixForConfinedLogins = true", "!permissiveDomains", "!no boolean"],
+    [["nix-daemon"]],
+)
+
 mysqld = avc(750, "create", "mysqld_t", "io_uring_t", "anon_inode", "")
 beam = avc(751, "execmem", "rabbitmq_t", "rabbitmq_t", "process", "")
 udmabuf = avc(752, "read write", "staff_t", "dma_device_t", "chr_file", 'name="udmabuf" ino=9')

@@ -41,8 +41,9 @@ count, and prints for each only what it checked:
             nothing else.
   stopgap   last, unless the access is allowed now or the domain is already
             permissive: security.selinux.permissiveDomains for this domain
-            alone, in place of the whole system permissive. Not for PID 1,
-            nor for containers, which can go without confinement one by one.
+            alone, in place of the whole system permissive. Not for PID 1;
+            for an administrator's login, a build and a container what lets
+            one command or that kind of build or container go on instead.
 
 selinux-why nginx: only the denials of the domain the build predicts for
 nginx.service, and those of PID 1 starting its programs; first what the build's
@@ -122,6 +123,17 @@ UNKNOWN = {"default_t", "mnt_t", "var_t", "var_lib_t"}
 # A container reaches the host's files only through volumes.
 CONTAINERS = {"container_t", "container_init_t", "container_userns_t"}
 HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
+# Domains with a better way out than being permissive, which would be no
+# confinement at all for every such login, build or container
+ADMIN = "for one command: sudo -r unconfined_r -t unconfined_t <command>"
+INSTEAD = dict.fromkeys(("staff_t", "sysadm_t"), ADMIN) | dict.fromkeys(
+    CONTAINERS, "to run this container without confinement: --security-opt label=disable"
+)
+INSTEAD["nix_build_t"] = (
+    "a build may use the store and its build directory. A directory of Nix's sandbox-paths"
+    ' (a compiler cache): security.selinux.pathAliases."<directory>" = "/nix/var/nix/builds";'
+    " anything else (a GPU, NixOS tests with containers): security.selinux.nixBuildDomain = false;"
+)
 
 # Denials of a system without a fault, which the VM tests expect too (KNOWN in
 # tests/lab.py): (domains, type, class, permissions, programs, file name, why)
@@ -1114,9 +1126,13 @@ def explain(g, files, policy, values):
         if policy.allows(s, type_of(label["current"]), c, perms, values):
             r["verdict"].append("fixed")
             return r
-    # (PID 1 permissive would be a system without most of SELinux; a container
-    # can go without confinement alone)
-    if not (r["permissive"] or r.get("permissive_domain")) and s not in CONTAINERS | {"init_t"}:
+    if s in ("staff_t", "user_t") and t in ("nix_var_run_t", "nix_daemon_t"):
+        r["verdict"] = ["nix-daemon"]
+        return r
+    # (PID 1 permissive would be a system without most of SELinux)
+    if s in INSTEAD:
+        r["instead"] = INSTEAD[s]
+    elif not (r["permissive"] or r.get("permissive_domain")) and s != "init_t":
         r["stopgap"] = f'security.selinux.permissiveDomains = [ "{s}" ];'
     fixes = boolean_fixes(policy, s, t, c, perms, values)
     if c in PROTOCOLS:
@@ -1140,7 +1156,7 @@ def explain(g, files, policy, values):
             r["path_aliases"] = alias_fixes(g, s, t, label, files, policy, values)
             if r["path_aliases"]:
                 r["verdict"].append("alias")
-            elif t in UNKNOWN and nix_string(directory(g) or ""):
+            elif t in UNKNOWN and s != "nix_build_t" and nix_string(directory(g) or ""):
                 r["verdict"].append("path")
     r["booleans"] = []
     for f in fixes:
@@ -1150,7 +1166,7 @@ def explain(g, files, policy, values):
         )
     if fixes:
         r["verdict"].append("boolean")
-    if t == "nix_store_t" and "execute" in perms and not r["verdict"]:
+    if t == "nix_store_t" and "execute" in perms and not r["verdict"] and s not in CONTAINERS:
         r["verdict"].append("store")
     if not r["verdict"]:
         # a file whose label could not be checked: only the booleans are ruled out
@@ -1247,6 +1263,13 @@ def render(r):
     if "fixed" in r["verdict"]:
         lines.append("  => with its label of now the policy allows this: try again")
         return "\n".join(lines)
+    if "nix-daemon" in r["verdict"]:
+        lines.append(
+            "  => the Nix daemon is closed to confined logins (what it builds and fetches for them"
+            " is not confined as they are). For dev shells, nix build and Home Manager:"
+            " security.selinux.nixForConfinedLogins = true; opens it to all of them"
+        )
+        return "\n".join(lines)
     if "port-owned" in r["verdict"]:
         lines.append(
             f"  => port {r['port']} is {r['target']}, another service's: use another port."
@@ -1255,8 +1278,8 @@ def render(r):
     if "volume" in r["verdict"]:
         lines.append(
             "  => the host directory of a volume needs `:Z` (this container alone) or `:z`"
-            " (several): /srv/app:/data:Z. It relabels the directory: not for /home, /var/lib"
-            " or another one that the host's services use too"
+            " (several): ./project:/data:Z. It relabels the directory: not for the whole home,"
+            " /var/lib or another one that the host's services use too"
         )
         lines.append(
             "     If it has that: a tmpfiles rule for the directory resets it; use one below"
@@ -1320,8 +1343,8 @@ def render(r):
     if "store" in r["verdict"]:
         lines.append(
             "  => the program belongs to no system that was activated (nix build, nix profile,"
-            " nix copy): services may not run those. Add it to the configuration; ExecStart="
-            " with its package is enough"
+            " nix copy): only logins may run those. Add it to the configuration; for a"
+            " service, ExecStart= with its package is enough"
         )
     if "start" in r["verdict"]:
         program = shlex.quote(r["path"] or "<program>")
@@ -1332,12 +1355,10 @@ def render(r):
         )
     if "policy" in r["verdict"]:
         lines.append(f"  => {VERDICT_POLICY}")
-        if r["source"] in CONTAINERS:
-            lines.append(
-                "     To run this container without confinement: --security-opt label=disable"
-            )
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this; the file's label was not checked")
+    if r.get("instead"):
+        lines.append(f"  => {r['instead']}")
     if r.get("stopgap"):
         lines.append(f"  => stopgap: {r['stopgap']}")
         lines.append(
@@ -1436,7 +1457,8 @@ def run(lines, files, policy, as_json=False, out=sys.stdout, one_boot=False, uni
             + (
                 "Is it SELinux at all? sudo setenforce 0, try again, sudo setenforce 1. If that"
                 " helped, a dontaudit rule hides the denial:"
-                " security.selinux.policy.disableDontaudit = true shows it.\n"
+                " security.selinux.policy.disableDontaudit = true shows it. If not, look at owner,"
+                " mode and the unit's own hardening (ProtectHome=, ProtectSystem=).\n"
                 if confined
                 else ""
             )
