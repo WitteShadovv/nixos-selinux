@@ -202,7 +202,7 @@
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
           # upstream-proposals/nixpkgs: each draft applies to the pinned nixpkgs
-          # and evaluates (not in CI's list: import-from-derivation)
+          # and evaluates (apply and evaluate only, no package build)
           upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
           # The build probes' system call numbers (tests/lab.py), against the
           # kernel headers of both architectures the VM tests run on (log §61).

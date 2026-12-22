@@ -25,16 +25,17 @@ after the package flags have been reviewed.
 
 ## How the drafts are checked
 
-- nixpkgs: the flake check `upstream-drafts` (`nixpkgs/check.nix`) applies
-  each patch on its own to the nixpkgs revision in flake.lock and evaluates
-  the package with the flag on: the flag reaches the build (`-Dselinux=enabled`,
-  `--with-selinux`, the kernel options set, not optional), and with the flag
-  off the derivation is the same as before (no rebuild). It does not build the
-  packages; the module builds dbus and sudo with the same settings in CI, and
-  boots an aarch64 kernel with `SECURITY_SELINUX` in its VM tests. It reads the
-  patched tree at evaluation time, so it is not in CI's list of checks; run it
-  with `nix build .#checks.x86_64-linux.upstream-drafts`. When flake.lock
-  moves and a patch no longer applies, rebase the patch.
+- nixpkgs: the flake check `upstream-drafts` (`nixpkgs/check.nix`,
+  `nixpkgs/eval.nix`) applies each patch on its own to the nixpkgs revision in
+  flake.lock, then evaluates the changed packages with the flag on: the flag
+  reaches the build (`-Dselinux=enabled`, `--with-selinux`, libselinux; the
+  kernel options set and not optional, on x86_64 and aarch64), and with the
+  flag off the derivation is the same as before (no rebuild). It does not
+  build the packages: the module builds dbus and sudo with the same settings
+  in CI, and boots an aarch64 kernel with `SECURITY_SELINUX` in its VM tests.
+  CI's build list does not name it yet; run it with
+  `nix build .#checks.x86_64-linux.upstream-drafts`. When flake.lock moves
+  and a patch no longer applies, rebase the patch.
 - Fedora: the patches apply to selinux-policy `rawhide`; the interfaces they
   use exist there. Not compiled with Fedora's build.
 
