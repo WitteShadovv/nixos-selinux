@@ -2,8 +2,8 @@
 # after a release so a broken release has time to be pulled. Merging is manual:
 # CI boots the result first.
 #   - the GitHub Actions in the workflows (pinned by commit)
-#   - flake.lock (nixpkgs and container-selinux; the Fedora policy follows
-#     Fedora's release tags through policy-update.yml instead)
+#   - flake.lock (nixpkgs; the policy sources follow what Fedora ships, through
+#     policy-update.yml instead)
 #   - .pre-commit-config.yaml (the hook revisions)
 version: 2
 updates:
@@ -26,11 +26,20 @@ updates:
       interval: "monthly"
     cooldown:
       default-days: 7
-    # The Fedora policy is left to policy-update.yml: it takes only release
-    # tags of the form vMAJOR.MINOR, while Dependabot also takes the stray tag
-    # v2026 (January 2026) for the newest and proposes a downgrade.
+    # The policy sources are left to policy-update.yml: it takes the versions
+    # Fedora ships, while Dependabot takes the newest tag of each project
+    # (flatpak 1.19, which Fedora 45 went back from; the stray tag v2026 of the
+    # Fedora policy).
     ignore:
       - dependency-name: "fedora-selinux-policy"
+      - dependency-name: "container-selinux"
+      - dependency-name: "mysql-selinux"
+      - dependency-name: "usbguard-selinux"
+      - dependency-name: "flatpak"
+      - dependency-name: "cockpit"
+      - dependency-name: "fedora-fail2ban"
+      - dependency-name: "fedora-frr"
+      - dependency-name: "fedora-grafana"
     commit-message:
       prefix: "build"
       include: "scope"
