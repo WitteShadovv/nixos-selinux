@@ -3543,6 +3543,14 @@ in
               path:
               "security.selinux.nixBuildDomain: sandbox-paths shows builds ${path}, which nix_build_t may not use. If it is a directory for builds alone (a compiler cache): security.selinux.pathAliases.\"${path}\" = \"${nixBuildDir}\"; for anything else: security.selinux.nixBuildDomain = false."
             ) (lib.optionals nixBuildDomain nixSandboxPaths)
+            ++
+              lib.optional
+                (
+                  nixBuildDomain
+                  && config.programs.nix-required-mounts.enable
+                  && lib.any (preset: preset.enable) (lib.attrValues config.programs.nix-required-mounts.presets)
+                )
+                "security.selinux.nixBuildDomain: programs.nix-required-mounts shows builds the GPU, which nix_build_t may not use. Set security.selinux.nixBuildDomain = false."
             ++ map (
               cache:
               "security.selinux.nixBuildDomain: the Nix daemon runs ssh for the substituter ${cache} as a build, in nix_build_t, which may not read ssh keys. Serve the cache over http, copy from it as root (nix copy --from), or set security.selinux.nixBuildDomain = false."
@@ -4053,16 +4061,17 @@ in
                   _selinux_now=$systemConfig/selinux/domains/report.txt
                   if [ -e "$_selinux_was" ] && [ -e "$_selinux_now" ]; then
                     ${pkgs.gawk}/bin/awk -F '\t' '
-                      function free(d) { return d ~ /^(unconfined_service_t|initrc_t)$/ }
+                      function free(d) { return d in allowed || d ~ /^(unconfined_service_t|initrc_t)$/ }
                       function confined(d) { return !free(d) && d !~ /^(unconfined_t|init_t|kernel_t|unresolved)$/ }
                       NF != 4 { next }
-                      NR == FNR { was[$1] = $2; next }
+                      ARGIND == 1 { allowed[$2]; next }
+                      ARGIND == 2 { was[$1] = $2; next }
                       !($1 in was) { was[$1] = "unconfined_service_t" }
                       confined(was[$1]) && free($2) { print "warning: SELinux: " $1 " was confined (" was[$1] "), and now runs unconfined: " $4 }
                       # new, or by an update of the policy: the first suspect if it fails
                       free(was[$1]) && confined($2) { new = new " " $1 }
                       END { if (new) print "SELinux: confined from now on, or a program they run:" new ". If one fails: sudo selinux-why <service>" }
-                    ' "$_selinux_was" "$_selinux_now" >&2
+                    ' "$systemConfig/selinux/domains/unconfined" "$_selinux_was" "$_selinux_now" >&2
                   fi
                   _selinux_was=$(cat /run/current-system/selinux/policy-version 2>/dev/null || true)
                   _selinux_now=$(cat "$systemConfig/selinux/policy-version")

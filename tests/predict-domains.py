@@ -127,6 +127,10 @@ class FakePolicy:
             raise ValueError(name)  # (setools.exception.InvalidType)
         return Type(name)
 
+    def lookup_typeattr(self, name):
+        assert name == "unconfined_domain_type", name
+        return types.SimpleNamespace(expand=lambda: [Type("unconfined_service_t"), Type("httpd_t")])
+
     def terules(self):
         for s, t, c, perms, on in ALLOW:
             yield Rule(
@@ -734,6 +738,7 @@ units = {
     "d.service": start(SLEEP),
     "e.service": start(script(f"exec {REDIS}", label=None)),
     "f.service": start(ODD),
+    "g.service": start(NGINX),  # in a domain of its own that may do everything
 }
 for fail in (True, False):
     _, _, warnings = predict(units, ["--fail"] if fail else [])
@@ -749,9 +754,9 @@ for fail in (True, False):
         ]
         and GATE["unconfined"][0] == f"d.service\tunconfined_service_t\tbin_t\t{SLEEP}"
         and [x.split("\t")[0] for x in GATE["unconfined"]]
-        == ["d.service", "e.service", "f.service"]
+        == ["d.service", "e.service", "f.service", "g.service"]
         and (GATE["status"], stops) == ((1, True) if fail else (0, False))
-        and (fail or "3 services run unconfined" in GATE["said"])
+        and (fail or "4 services run unconfined" in GATE["said"])
         # (a switch says each once: by the text, which an update must not change)
         and not any(re.search("[0-9a-z]{32}-", w) for w in GATE["problems"]),
         f"{GATE}\n{warnings}",

@@ -357,7 +357,7 @@
                 sed "s#/run/current-system/#$PWD/old/#g; s#/nix/store/[^ ]*/bin/##g" \
                   ${pkgs.writeText "changes" (builtins.unsafeDiscardStringContext scripts.changes)} > changes
                 mkdir -p {old,new}/selinux/{domains,policy}
-                touch {old,new}/selinux/{domains/{problems,report.txt},policy/permissive}
+                touch {old,new}/selinux/{domains/{problems,report.txt,unconfined},policy/permissive}
                 echo 2026-12-01 | tee {old,new}/selinux/policy-version
                 changes() { (. ./changes) 2>&1; }
                 [ -z "$(changes)" ] || { echo "nothing changed, and it says something"; exit 1; }
@@ -373,7 +373,11 @@
                 printf '%s\t%s\tt\t/p\n' gains unconfined_service_t loses httpd_t same sshd_t \
                   > old/selinux/domains/report.txt
                 printf '%s\t%s\tt\t/p\n' gains redis_t loses initrc_t same sshd_t \
-                  added httpd_t plain unconfined_service_t > new/selinux/domains/report.txt
+                  added httpd_t plain unconfined_service_t \
+                  docker container_runtime_t > new/selinux/domains/report.txt
+                # (a domain of its own, and everything allowed)
+                grep 'container_runtime_t\|unconfined_service_t' new/selinux/domains/report.txt \
+                  > new/selinux/domains/unconfined
                 echo 2026-12-17 > new/selinux/policy-version
                 printf '%s\n' dhcpc_hook_t sshd_session_t tuned_ppd_t > old/selinux/policy/permissive
                 printf '%s\n' a_new_t dhcpc_hook_t > new/selinux/policy/permissive
@@ -1408,6 +1412,13 @@
                   nix.settings.substituters = [ "ssh-ng://nix@cache" ];
                   security.selinux.pathAliases."/var/cache/ccache" = "/nix/var/nix/builds";
                 }) == 2
+              &&
+                lib.length (hookWarnings {
+                  programs.nix-required-mounts = {
+                    enable = true;
+                    presets.zluda.enable = true;
+                  };
+                }) == 1
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;

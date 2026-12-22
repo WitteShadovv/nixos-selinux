@@ -79,8 +79,9 @@ PROBLEMS = {
     "STATE": False,
     "OUTSIDE": False,
 }
-# the domains of services that run unconfined, listed in `unconfined`
-UNCONFINED_SERVICE = ("unconfined_service_t", "initrc_t")
+# the domains of services that run unconfined, listed in `unconfined`, with those
+# to which the policy itself allows everything (docker's, libvirtd's, cron's)
+UNCONFINED_SERVICE = {"unconfined_service_t", "initrc_t"}
 
 
 CLASSES = {"file", "dir", "process"}  # of the questions asked below
@@ -111,6 +112,8 @@ class Policy:
                         if str(s) in ("init_t", "initrc_t"):
                             self.daemon_entry[str(t)].add(str(r.default))
         self._names = {}
+        everything = self.p.lookup_typeattr("unconfined_domain_type").expand()
+        self.free = UNCONFINED_SERVICE | {str(t) for t in everything}
 
     def names(self, t):
         """A type and its attributes: what a rule may name it by"""
@@ -800,8 +803,9 @@ def main():
         if args.libselinux and args.file_contexts
         else None
     )
+    policy = Policy(args.policy)
     results, warnings = predict(
-        Policy(args.policy),
+        policy,
         Labels(args.manifest, args.default_type),
         args.units,
         sw=args.sw,
@@ -832,12 +836,11 @@ def main():
     problems = [w for w in warnings if w.split(" ", 1)[0] in PROBLEMS]
     with open(os.path.join(out, "problems"), "w") as f:
         f.writelines(w + "\n" for w in problems)
-    # Information, not a problem: every service that runs unconfined, in the
-    # domain of a service the policy has nothing for or as an init script
+    # Information, not a problem: every service that runs unconfined
     unconfined = [
         f"{name}\t{r['domain']}\t{r['type']}\t{r['program']}\n"
         for name, r in sorted(results.items())
-        if r["domain"] in UNCONFINED_SERVICE
+        if r["domain"] in policy.free
     ]
     with open(os.path.join(out, "unconfined"), "w") as f:
         f.writelines(unconfined)
@@ -860,8 +863,8 @@ def main():
         )
         return 1
     print(
-        f"SELinux: {len(unconfined)} services run unconfined, as without it (most of them, Fedora"
-        f" has no policy for): {out}/unconfined"
+        f"SELinux: {len(unconfined)} services run unconfined, as without it (Fedora has no"
+        f" policy for them, or one that allows everything): {out}/unconfined"
     )
     return 0
 

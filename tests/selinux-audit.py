@@ -69,9 +69,8 @@ def check(name, procs, prediction, want_lines, want_status, others=(), normal=()
         assert first.startswith("SELinux: "), out
         jstatus, jout = run(root, "--json")
         kinds = [f["kind"] for f in json.loads(jout)]
-    want_kinds = [w.split()[0] for w in want_lines if w not in (FINE, REST) and "Not" not in w] + [
-        *normal
-    ]
+    want_kinds = [w.split()[0] for w in want_lines if not w.startswith(("Not", "Confined"))]
+    want_kinds += normal
     if got != want_lines or status != want_status or jstatus != want_status or kinds != want_kinds:
         print(
             f"FAIL {name}:\n  got  {status} {jstatus} {got} {kinds}"
@@ -81,20 +80,26 @@ def check(name, procs, prediction, want_lines, want_status, others=(), normal=()
     print(f"ok   {name}")
 
 
-FINE = "Every service is confined as the build predicted."
-REST = FINE.replace("Every", "Every other")
-FREE = "Not confined, as without SELinux; normal for what Fedora has no policy for "
+def held(names):
+    n = len(names.split(", "))
+    return f"Confined once it enforces, each to what Fedora's policy gives it ({n}): {names}"
+
+
+FREE = (
+    "Not confined, as without SELinux; normal where Fedora has no policy, or one that allows"
+    " everything "
+)
 NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
 
 check(
-    "everything where predicted: one line that all is fine",
+    "everything where predicted: one line with what is confined",
     {
         "nginx.service": [(10, "httpd_t", NGINX), (11, "httpd_t", NGINX)],
         "sshd.service": [(20, "sshd_t", SSHD)],
     },
     {"nginx.service": "httpd_t", "sshd.service": "sshd_t"},
-    [FINE],
+    [held("nginx, sshd")],
     0,
 )
 
@@ -118,7 +123,10 @@ check(
         "sshd.service": [(20, "sshd_t", SSHD)],
     },
     {"nginx.service": "httpd_t", "sshd.service": "sshd_t"},
-    [f"MISMATCH nginx.service: predicted httpd_t, runs as unconfined_service_t ({NGINX})"],
+    [
+        f"MISMATCH nginx.service: predicted httpd_t, runs as unconfined_service_t ({NGINX})",
+        held("sshd"),
+    ],
     1,
 )
 
@@ -126,7 +134,7 @@ check(
     "one process in the predicted domain is enough (helpers transition elsewhere)",
     {"postfix.service": [(30, "postfix_master_t", "/m"), (31, "postfix_pickup_t", "/p")]},
     {"postfix.service": "postfix_master_t"},
-    [FINE],
+    [held("postfix")],
     0,
 )
 
@@ -140,8 +148,8 @@ check(
     },
     {"foo.service": "initrc_t", "bar.service": "unconfined_service_t"},
     [
+        held("getty@tty1"),
         FREE + "(2): bar, foo",
-        REST,
     ],
     0,
     normal=["UNCONFINED", "INITRC"],
@@ -157,6 +165,7 @@ check(
     {"web.service": "httpd_t", "db.service": "postgresql_t", "x.service": "unresolved"},
     [
         "MISMATCH web.service: predicted httpd_t, runs as unconfined_service_t (/w)",
+        held("db"),
         FREE + "(1): x",
     ],
     1,
@@ -183,10 +192,41 @@ check(
     "a program left in kernel_t, outside any service; kernel threads run none",
     {"sshd.service": [(20, "sshd_t", SSHD)]},
     {"sshd.service": "sshd_t"},
-    ["KERNEL 300: /nix/store/ffff-early/bin/early" + EARLY],
+    ["KERNEL 300: /nix/store/ffff-early/bin/early" + EARLY, held("sshd")],
     1,
     others=[(2, "kernel_t", None), (300, "kernel_t", "/nix/store/ffff-early/bin/early")],
 )
+
+# a domain of its own in which the policy refuses nothing is no confinement;
+# an X server that a confined service starts does not count
+with tempfile.TemporaryDirectory() as root:
+    docker = [(10, "container_runtime_t", "/d"), (11, "container_t", "/c")]
+    desktop = [(20, "xdm_t", "/sddm"), (21, "xserver_t", "/X")]
+    fake(
+        root,
+        {"docker.service": docker, "display-manager.service": desktop},
+        {"docker.service": "container_runtime_t", "display-manager.service": "xdm_t"},
+    )
+    with open(os.path.join(root, "run/current-system/selinux/domains/unconfined"), "w") as f:
+        f.write("docker.service\tcontainer_runtime_t\tcontainer_runtime_exec_t\t/d\n")
+        f.write("nvidia.service\txserver_t\txserver_exec_t\t/n\nx.service\tinitrc_t\tt\t/x\n")
+    status, out = run(root)
+    want = [held("display-manager"), FREE + "(1): docker (but its containers)"]
+    assert (status, out.splitlines()[1:]) == (0, want), (status, out)
+    assert [f["domain"] for f in json.loads(run(root, "--json")[1])] == ["container_runtime_t"]
+    print("ok   a service in a domain that may do everything is not called confined")
+    # what is confined now, and in a domain that only logs
+    os.makedirs(os.path.join(root, "sys/fs/selinux"))
+    os.makedirs(os.path.join(root, "run/current-system/selinux/policy"))
+    for path, text in (
+        ("sys/fs/selinux/enforce", "1"),
+        ("run/current-system/selinux/policy/permissive", "xdm_t\n"),
+    ):
+        with open(os.path.join(root, path), "w") as f:
+            f.write(text)
+    line = held("display-manager (permissive)").replace(" once it enforces", "")
+    assert run(root, "--why", "true")[1].splitlines()[1] == line, run(root)
+    print("ok   what is confined now, and what only logs")
 
 # containers that nothing confines, each once; the others are not named
 with tempfile.TemporaryDirectory() as root:
@@ -227,7 +267,7 @@ with tempfile.TemporaryDirectory() as root:
     fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
     status, out = run(root)
-    assert (status, out.splitlines()[1:]) == (0, [FREE + "(1): a", REST]), (
+    assert (status, out.splitlines()[1:]) == (0, [FREE + "(1): a"]), (
         status,
         out,
     )
@@ -326,10 +366,9 @@ with tempfile.TemporaryDirectory() as root:
         # without their labels
         labelled = "files labelled" in out.splitlines()[0]
         assert status == (0 if labelled else 1), (status, out)
-        assert labelled or REST not in out, out
         assert " safe" not in out, out
         json.loads(run(root, "--why", why, "--json")[1])
-        return out.partition(FREE + "(1): a\n")[2].removeprefix(REST + "\n")
+        return out.partition(FREE + "(1): a\n")[2]
 
     def denial(**more):
         return dict({"source": "httpd_t", "verdict": ["boolean"], "last": 1765530000}, **more)
@@ -451,14 +490,7 @@ with tempfile.TemporaryDirectory() as root:
 with tempfile.TemporaryDirectory() as root:
     fake(root, {}, {}, others=[(2, "kernel_t", None), (3, "kernel_t", None)])
     status, out, err = main_as(0, root, False)
-    assert (status, out.splitlines()[1:], err) == (0, [FINE], ""), (status, out, err)
-    # but not where files lack their labels, or the build's check found something
-    report = os.path.join(root, "run/current-system/selinux/domains/report.txt")
-    with open(report, "w") as f:
-        f.write("STATE r.service: r_t may not\n")
-    assert FINE not in main_as(0, root, False)[1]
-    os.unlink(report)
+    assert (status, out.splitlines()[1:], err) == (0, [], ""), (status, out, err)
     os.unlink(os.path.join(root, "var/lib/selinux/.relabelled"))
-    status, out, err = main_as(0, root, False)
-    assert status == 1 and FINE not in out, (status, out, err)
+    assert main_as(0, root, False)[0] == 1
 print("ok   root, only kernel threads in kernel_t: nothing to report, exits 0")

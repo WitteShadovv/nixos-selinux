@@ -21,9 +21,12 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
       it. Exit status 1.
   Not confined, as without SELinux; ... (<n>): <unit>, ...
       one line for all units that run in unconfined_service_t (upstream's
-      domain for a service it has no policy for: UNCONFINED in --json) or have
-      a program in initrc_t, that of a script (INITRC). That is normal. After
-      it the build's hints, if it had any: what would confine one of them.
+      domain for a service it has no policy for) or in a domain to which the
+      policy allows everything (docker, cron: the build's list `unconfined`
+      has them; both UNCONFINED in --json; containers have a domain of their
+      own, see CONTAINER), or have a program in initrc_t,
+      that of a script (INITRC). That is normal. After it the build's hints,
+      if it had any: what would confine one of them.
   KERNEL <pid>: <exe> in kernel_t
       a program (anywhere, not only in a service) in the kernel's domain: it
       was started before the policy was loaded and never left it, and nothing
@@ -43,8 +46,9 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
 
   STATE, OUTSIDE <unit>: what the build said about it
 
-With no other finding, and all files labelled, it says that every service runs
-in the domain the build predicted.
+  Confined, each to what Fedora's policy gives it (<n>): <unit>, ...
+      the other services: what SELinux does for this machine. "(permissive)":
+      that domain only logs. What one may do: selinux-why --service <unit>.
 
 Exit status 1 also when not all files have their labels (the first line says
 why: the relabel gave up, or is still to be done), and when the system is
@@ -81,7 +85,10 @@ from selinux_lib import UNCONFINED, domain_of, read_below, shown, units  # noqa:
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
 LABELLED = "files labelled"
-FREE = "Not confined, as without SELinux; normal for what Fedora has no policy for"
+FREE = (
+    "Not confined, as without SELinux; normal where Fedora has no policy, or one that allows"
+    " everything"
+)
 NORMAL = {"INITRC", "UNCONFINED"}  # findings that are nothing to act on
 
 
@@ -94,6 +101,16 @@ def read_report(path):
         print(f"selinux-audit: no prediction at {path}", file=sys.stderr)
         return {}
     return {unit: r.get("domain") for unit, r in report.items() if isinstance(r, dict)}
+
+
+def free_domains(path):
+    """The domains of the build's list of services that run unconfined"""
+    try:
+        with open(path) as f:
+            listed = {x.split("\t")[1] for x in f if x.count("\t") == 3}
+    except OSError:
+        listed = set()
+    return (listed | {"unconfined_service_t"}) - {"initrc_t"}  # (INITRC)
 
 
 def hints(path):
@@ -215,10 +232,12 @@ def exe_of(proc, pid):
 
 def audit(root, report_path):
     """(findings, the number of kernel_t processes whose program cannot be
-    read)"""
+    read, the services that are confined)"""
     proc = os.path.join(root, "proc")
     predicted = read_report(report_path)
-    findings = []
+    free = free_domains(os.path.join(os.path.dirname(report_path), "unconfined"))
+    only_logs = (read_below(root, "run/current-system/selinux/policy/permissive") or "").split()
+    findings, held = [], []
     for unit, pids in sorted(units(os.path.join(root, CGROUP.lstrip("/"))).items()):
         live = []  # (pid, domain, exe) of the processes still there
         for pid in pids:
@@ -244,6 +263,7 @@ def audit(root, report_path):
                 }
             )
             continue
+        before = len(findings)
         for pid, dom, exe in live:
             if dom == "initrc_t":
                 findings.append(
@@ -256,17 +276,21 @@ def audit(root, report_path):
                         "pid": pid,
                     }
                 )
-        if any(dom == "unconfined_service_t" for _, dom, _ in live):
+        # (the first process: a confined one may start a mount or an X server)
+        loose = next((d for _, d, _ in live if d == "unconfined_service_t"), live[0][1])
+        if loose in free:
             findings.append(
                 {
                     "kind": "UNCONFINED",
                     "unit": unit,
                     "predicted": want,
-                    "domain": "unconfined_service_t",
+                    "domain": loose,
                 }
             )
+        if len(findings) == before and loose not in UNCONFINED:
+            held.append(unit.removesuffix(".service") + " (permissive)" * (loose in only_logs))
     kernel, unreadable = kernel_programs(proc)
-    return findings + kernel + containers(proc), unreadable
+    return findings + kernel + containers(proc), unreadable, held
 
 
 def kernel_programs(proc):
@@ -374,7 +398,7 @@ def main():
     args = ap.parse_args()
 
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
-    findings, unreadable = audit(args.root, report)
+    findings, unreadable, held = audit(args.root, report)
     findings += booleans(args.root)
     labelled = label_state(args.root) == LABELLED
     if args.json:
@@ -386,9 +410,22 @@ def main():
         for f in findings:
             if f["kind"] not in NORMAL:
                 print(shown(line(f)))
+        if held:
+            now = (
+                ""
+                if read_below(args.root, "sys/fs/selinux/enforce") == "1"
+                else " once it enforces"
+            )
+            print(
+                f"Confined{now}, each to what Fedora's policy gives it ({len(held)}): "
+                + shown(", ".join(held))
+            )
         free = dict.fromkeys(f["unit"] for f in findings if f["kind"] in NORMAL)
         if free:
-            names = ", ".join(u.removesuffix(".service") for u in free)
+            runs = {f["unit"] for f in findings if f.get("domain") == "container_runtime_t"}
+            names = ", ".join(
+                u.removesuffix(".service") + " (but its containers)" * (u in runs) for u in free
+            )
             print(f"{FREE} ({len(free)}): {shown(names)}")
         for unit in free:
             for hint in built.get(unit, []):
@@ -414,10 +451,6 @@ def main():
             f" {why}",
             file=sys.stderr,
         )
-    elif not args.json and labelled and not built.get(""):
-        if all(f["kind"] in NORMAL for f in findings):
-            other = "other " if findings else ""
-            print(f"Every {other}service is confined as the build predicted.")
     enforce = read_below(args.root, "sys/fs/selinux/enforce")
     sys.stdout.flush()
     if not args.json and not unreadable and enforce == "0":
