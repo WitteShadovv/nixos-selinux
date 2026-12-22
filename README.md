@@ -303,6 +303,9 @@ ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (see Recovery)
 ```
 
+A service that logs "Permission denied" although owner and mode are right was probably
+refused by SELinux; its own log does not say so.
+
 `selinux-why` groups identical denials. For each, it prints only what it checked:
 
 - the file's label against the one the file contexts (in the store: the label manifest)
