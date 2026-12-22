@@ -1381,6 +1381,14 @@ def checks_core():
             " sleep 15 > /dev/null 2>&1",
             "curl -sf http://localhost:8088/ | grep 'hello from nginx'",
         )
+        # a forwarded agent (its socket is below ~/.ssh), and files both ways
+        machine.succeed(
+            "ssh-agent sh -c 'ssh-add -q /root/.ssh/id_ed25519 &&"
+            f" {SSH} -A alice@localhost ssh-add -l' | grep ED25519",
+            "echo by-sftp > /tmp/up && printf 'put /tmp/up up\\nget up /tmp/down\\n'"
+            f" | {SSH.replace('ssh -n', 'sftp -b -', 1)} alice@localhost",
+            "grep by-sftp /tmp/down",
+        )
         manager = machine.succeed("pgrep -u alice -x systemd").split()[0]
         assert ":unconfined_t:" in context_of(manager), context_of(manager)
         assert (
