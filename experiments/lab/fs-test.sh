@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# The file system matrix of log §26: install a hetzner-* configuration on a target
+# The file system matrix of log §26: install a cloud-* configuration on a target
 # with nixos-anywhere, check it after the first boot and after a reboot.
 #   usage: fs-test.sh <rootFs> <target-host>
-#   rootFs: ext4 | xfs | btrfs | split | zfs | tmpfs   (nixosConfigurations.hetzner-*)
-# Needs your SSH public key in prototype/hetzner-key.pub (git-ignored) and root ssh
-# access to the target (e.g. its rescue system). Output: experiments/results/22-hetzner-fs-<rootFs>.txt
+#   rootFs: ext4 | xfs | btrfs | split | zfs | tmpfs   (nixosConfigurations.cloud-*)
+# Needs your SSH public key in prototype/ssh-key.pub (git-ignored) and root ssh
+# access to the target (e.g. its rescue system). Output: experiments/results/22-cloud-fs-<rootFs>.txt
 set -u
 fs=$1; T=$2
-cfg=hetzner-$fs-selinux; [ "$fs" = ext4 ] && cfg=hetzner-selinux
+cfg=cloud-$fs-selinux; [ "$fs" = ext4 ] && cfg=cloud-selinux
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-out=$repo/experiments/results/22-hetzner-fs-$fs.txt
+out=$repo/experiments/results/22-cloud-fs-$fs.txt
 ssh_t() { ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$T" "$@"; }
 wait_up() { sleep 25; local t0; t0=$(date +%s); until ssh_t true </dev/null 2>/dev/null; do sleep 10; [ $(( $(date +%s) - t0 )) -gt 900 ] && return 1; done; }
 {

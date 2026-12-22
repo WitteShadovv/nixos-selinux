@@ -1,6 +1,6 @@
 # Overhead benchmark (log §28): medians of seven runs, boot = median of five boots
 
-Same Hetzner machine (ccx23: 4 dedicated vCPUs, 16 GiB, ext4), each system installed
+Same cloud machine (4 dedicated vCPUs, 16 GiB, ext4), each system installed
 fresh with `experiments/bench/run.sh`. Each SELinux system is compared with the plain
 system on its own nixpkgs (this prototype: dd3cfca; SENix: its pin, 58d0d3e).
 

@@ -213,7 +213,7 @@ not be born correct (see 5).
 
 `prototype/tools/apply-labels.py` (Python in the prototype; a few hundred lines of C or
 Rust in a real implementation). It needs neither a loaded policy nor libselinux, only
-`lgetxattr`/`lsetxattr`. Without root and without a VM, `prototype/tests/applier-unit-test.sh` runs it on a scratch store and prints the labels for inspection (it asserts nothing; the VM tests do).
+`lgetxattr`/`lsetxattr`. The VM tests check it.
 
 1. **Bulk.** Every top-level store entry with no label is labelled recursively with the
    default, the top-level entry last (so its label doubles as the "done" marker). On a
@@ -1241,7 +1241,7 @@ Not tested at all:
 
 - **Bare metal**, and stores with millions of files (first-boot labelling scales with
   file count; with two tiers also with bytes). Real machines were tested, but cloud VMs
-  (Hetzner, log §24, §26).
+  (log §24, §26).
 - **Desktops other than GNOME, Plasma and Xfce**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
   ran enforcing with no denials observed (log §23, §24); the raw log of that run was not
   kept, so the repository has only the permissive run's log (results `18`) and a summary.
@@ -1374,7 +1374,7 @@ Not tested at all:
 - **aarch64 in CI**: CI is set up to boot only the `enforcing` test, under TCG
   (GitHub's arm runners have no `/dev/kvm`); not yet seen passing, and it is not a merge
   gate (not in `ci-result`); the desktop, container, image and other layout tests run on
-  x86_64 only (log §55). aarch64 was also booted on a Hetzner CAX machine by hand
+  x86_64 only (log §55). aarch64 was also booted on an arm64 cloud machine by hand
   (log §29).
 
 And a caveat on every "no denials" above: it means none during those tests. 25 services

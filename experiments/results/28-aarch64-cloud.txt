@@ -1,4 +1,4 @@
-# aarch64 on real hardware: Hetzner Cloud CAX31 (Ampere Altra, 8 vCPU, UEFI), 2026-12-08
+# aarch64 on real hardware: an arm64 cloud VM (Ampere Altra, 8 vCPU, UEFI), 2026-12-08
 # installed from experiments/user-flake (what a user writes), nixpkgs unstable c555305
 # experiments/user-flake/check.sh after each step; IP addresses removed
 
