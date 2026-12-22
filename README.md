@@ -252,7 +252,8 @@ A full relabel that fails or never finishes (out of memory, power loss) is count
 After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and new shells
 of root and `wheel` members warn. Then:
 
-- `/var/lib/selinux/relabel-failures` lists the files it could not label;
+- `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
+  subvolumes it could not find;
 - `/var/lib/selinux/relabel-report.json` has how long it took and how much memory it
   used.
 
@@ -265,6 +266,9 @@ of root and `wheel` members warn. Then:
   Fedora's `/.autorelabel` works too, but not on a root that is wiped at boot.
   `autorelabel` on the kernel command line does it for that boot. A full relabel resets
   labels set by hand and those podman or docker gave volumes (`:z`, `:Z`).
+- An overlay's `upperdir`, `workdir` and `lowerdir` in a place the policy does not know
+  (`/data/home` for an overlay on `/home`) are left out, and the log names them. With
+  `security.selinux.pathAliases."/data/home" = "/home";` that directory is labelled too.
 
 ### `SELinux is configured but not active`
 

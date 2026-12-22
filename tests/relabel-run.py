@@ -11,11 +11,15 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 - --since: a setfiles that fails makes it exit 1 and record nothing
 - a setfiles that cannot be started (an argument list too long) fails the
   pass; relabel.py does not crash
+- a pass that crashes is counted first, and given up after ATTEMPTS
+- a btrfs subvolume that cannot be placed is listed in relabel-failures, the
+  pass goes on
 - --late (the running system): the file systems the initrd did not mount,
   once after each full pass, and a change of the file contexts in them that
   the initrd's --since could not reach; one that fails is not tried again,
   and root's logins say so (relabel-gave-up)"""
 
+import itertools
 import json
 import os
 import re
@@ -23,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 # relabel.py that says which directories it would walk, and walks none
 PLANNED = """
@@ -46,7 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
     fc = os.path.join(fc_dir, "file_contexts")
     with open(fc, "w") as f:
         f.write("/.*\tsystem_u:object_r:default_t:s0\n")
-    # setfiles as the environment says: go through, fail, or kill the pass
+    # setfiles as the environment says: go through, fail, or hang until run()
+    # has killed the pass (run() does it: only a process it started itself)
     fake = os.path.join(tmp, "setfiles")
     with open(fake, "w") as f:
         f.write(
@@ -54,7 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
             'case "$FAKE" in\n'
             "  fail) echo 'Error obtaining file context handle' >&2; exit 1 ;;\n"
             # only ever the relabel itself (never what runs the test)
-            "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
+            '  kill) : > "$STARTED"; exec sleep 5 >&- ;;\n'
             # immutable files refuse their label in the walk of the whole tree
             # (the last argument); labelling one alone goes through
             '  odd) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -89,6 +95,8 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write(f'#!/bin/sh\nprintf \'%s %s\\0\' "$1" "$2" >> {chattr_log}\n')
     os.chmod(chattr, 0o755)
 
+    count = itertools.count()
+
     def run(state, mode, fds=False, odd=False, since=False):
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
         if since:
@@ -100,17 +108,29 @@ with tempfile.TemporaryDirectory() as tmp:
             fd = os.open(stat, os.O_RDONLY)
             cmd += ["--memory-stat-fd", str(fd)]
             kw["pass_fds"] = (fd,)
-        r = subprocess.run(
-            cmd,
-            input=mountinfo,
-            capture_output=True,
-            text=True,
-            # it prints file names as they are
-            errors="surrogateescape",
-            env={"FAKE": mode, "TREE": tree, "PATH": os.environ["PATH"]},
-            **kw,
-        )
-        return r
+        started = os.path.join(tmp, f"started{next(count)}")
+        env = {"FAKE": mode, "TREE": tree, "STARTED": started, "PATH": os.environ["PATH"]}
+        with tempfile.TemporaryFile("w+") as stdin:
+            stdin.write(mountinfo)
+            stdin.seek(0)
+            p = subprocess.Popen(
+                cmd,
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                # it prints file names as they are
+                errors="surrogateescape",
+                env=env,
+                **kw,
+            )
+        while mode == "kill" and p.poll() is None:
+            if os.path.exists(started):
+                p.kill()
+                break
+            time.sleep(0.02)
+        out, err = p.communicate()
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
     def has(state, name):
         return os.path.exists(os.path.join(state, name))
@@ -165,7 +185,7 @@ with tempfile.TemporaryDirectory() as tmp:
     state = os.path.join(tmp, "s3")
     for _ in range(3):
         assert run(state, "kill").returncode == -9
-    r = run(state, "kill")  # would kill the pass again if it walked
+    r = run(state, "kill")  # would hang, and be killed, if it walked
     assert r.returncode == 0, (r.returncode, r.stderr)
     assert has(state, ".relabelled") and has(state, "relabel-gave-up")
     # a full pass asked for later goes through and clears it
@@ -287,6 +307,55 @@ with tempfile.TemporaryDirectory() as tmp:
         os.rmdir(os.path.join(tree, n))
     print("ok   --since: only directories that exist count as too many")
 
+    # relabel.py with a bug planted: the planning crashes ("crash"), or the
+    # btrfs file system's subvolume references loop (ioctls stubbed)
+    wrapped = os.path.join(tmp, "wrapped.py")
+    with open(wrapped, "w") as f:
+        f.write(
+            "import importlib.util, struct, sys, types\n"
+            "spec = importlib.util.spec_from_file_location('relabel', sys.argv.pop(1))\n"
+            "relabel = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(relabel)\n"
+            "if sys.argv.pop(1) == 'crash':\n"
+            "    def plan(*a, **k):\n"
+            "        raise RuntimeError('a bug in the planning')\n"
+            "    relabel.plan = plan\n"
+            "else:\n"
+            "    ref = struct.pack('<QQH', 256, 0, 1) + b'v'\n"
+            "    items = {(258, 257): ref, (257, 258): ref}\n"
+            "    relabel.btrfs_items = lambda fd, t: items if t == relabel.ROOT_REF else {}\n"
+            "    relabel.fcntl = types.SimpleNamespace(ioctl=lambda *a: 0)\n"
+            "sys.exit(relabel.main())\n"
+        )
+
+    def planted(state, bug):
+        return subprocess.run(
+            [sys.executable, "-I", wrapped, relabel_py, bug, "--file-contexts", fc]
+            + ["--setfiles", fake, "--lsattr", true, "--chattr", true, "--state", state],
+            input=mountinfo.replace("ext4", "btrfs"),
+            capture_output=True,
+            text=True,
+            env={"FAKE": "ok", "PATH": os.environ["PATH"]},
+        )
+
+    # a pass that crashes is counted before it can: given up after three
+    state = os.path.join(tmp, "s9")
+    for i in range(1, 4):
+        r = planted(state, "crash")
+        assert r.returncode == 1 and "a bug in the planning" in r.stderr, (r.returncode, r.stderr)
+        assert read(state, ".relabel-attempts").strip() == str(i), os.listdir(state)
+    r = planted(state, "crash")
+    assert r.returncode == 0 and has(state, "relabel-gave-up"), (r.returncode, r.stderr)
+    print("ok   a pass that crashes counts as an attempt; after three it gives up")
+
+    # a subvolume whose place cannot be found: listed, the pass goes through
+    state = os.path.join(tmp, "s8")
+    r = planted(state, "loop")
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert has(state, ".relabelled"), os.listdir(state)
+    assert read(state, "relabel-failures").count("btrfs subvolume") == 2, r.stderr
+    print("ok   a btrfs subvolume that cannot be placed is listed in relabel-failures")
+
     # --late: a setfiles that logs what it walks; /home is a file system the
     # initrd does not mount
     home = os.path.join(tmp, "home")
@@ -366,6 +435,34 @@ with tempfile.TemporaryDirectory() as tmp:
         assert late() == [f"-F {home}"], name
         assert late() == [], name
     print("ok   --late, --since: a record cut off is made again")
+
+    # the directories behind an overlay on that file system are left out, with
+    # a line each; not those the file contexts describe (a pathAlias)
+    os.makedirs(os.path.join(home, "s/upper/etc"))
+    os.makedirs(os.path.join(home, "s/known"))
+    os.makedirs(os.path.join(home, "s/other"))
+    with open(os.path.join(fc_dir, "file_contexts.subs"), "w") as f:
+        f.write(f"{home}/s/known /etc\n")
+    os.unlink(argv)
+    os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        input=system
+        + f"4 1 0:9 / /m rw - overlay o rw,lowerdir={home}/s/known,upperdir={home}/s/upper\n",
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    told = [x for x in r.stdout.split("\n") if "overlay at /m" in x]
+    assert len(told) == 1 and told[0].startswith(f"{home}/s/upper: the upperdir"), r.stdout
+    with open(argv) as f:
+        calls = f.read()
+    assert f" -e {home}/s/upper " in calls, calls
+    assert not re.search(f" {re.escape(home)}/s/upper(/.*)?$", calls, re.M), calls
+    os.unlink(os.path.join(fc_dir, "file_contexts.subs"))
+    print("ok   --late: the directories behind an overlay are left out")
 
     # setfiles gets the contexts to apply, and what to leave out (proc here)
     os.unlink(argv)
