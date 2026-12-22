@@ -804,6 +804,11 @@ def explain(g, files, policy, values):
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
         return r
+    label = r.get("label", {})
+    if label.get("changed_since") and "relabel" not in r["verdict"]:
+        if policy.allows(s, type_of(label["current"]), c, perms, values):
+            r["verdict"].append("fixed")
+            return r
     if g["port"] and "name_bind" in perms:
         if t not in FREE_PORTS:
             # another service's: relabelling it would take it from that one
@@ -908,10 +913,12 @@ def render(r):
         return "\n".join(lines)
     if r.get("allowed_now"):
         lines.append(
-            "  the loaded policy's allow rules grant this with the booleans as they are now:"
-            " the denial was not for a missing allow rule (a constraint, an ioctl command"
-            " filter, or a boolean or policy that has changed since)"
+            "  => allowed now: something changed since (a boolean, the policy). Try again. If it"
+            " is refused again, report it: a constraint or an ioctl filter"
         )
+        return "\n".join(lines)
+    if "fixed" in r["verdict"]:
+        lines.append("  => with its label of now the policy allows this: try again")
         return "\n".join(lines)
     if "port" in r["verdict"]:
         kinds = r["port_types"]
@@ -995,11 +1002,11 @@ def read_input(args):
         try:
             os.stat(AUDITD_PID)
         except FileNotFoundError:
-            print(
-                "auditd does not run: this boot's denials are only in the kernel log:"
-                " sudo journalctl -k -b | sudo selinux-why -",
-                file=sys.stderr,
-            )
+            if not args.all:
+                sys.exit(
+                    "selinux-why: auditd does not run, this boot's denials are only in the"
+                    " kernel log: sudo journalctl -k -b | sudo selinux-why -"
+                )
         except OSError:
             pass  # not root
         # (--input-logs: not our standard input, where that is a pipe)
@@ -1053,8 +1060,9 @@ def run(lines, files, policy, as_json=False, out=sys.stdout, one_boot=False):
                 if one_boot
                 else "no denials and no SELinux errors.\n"
             )
-            + "Denials that dontaudit rules hide are not logged:"
-            " security.selinux.policy.disableDontaudit = true links the policy without them.\n"
+            + "Is it SELinux at all? sudo setenforce 0, try again, sudo setenforce 1. If that"
+            " helped, a dontaudit rule hides the denial:"
+            " security.selinux.policy.disableDontaudit = true shows it.\n"
         )
     else:
         out.write("\n\n".join(render(r) for r in results) + "\n")

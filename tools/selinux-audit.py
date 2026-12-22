@@ -29,11 +29,14 @@ with the mode, the version and whether files are labelled, then:
       was started before the policy was loaded and never left it, and nothing
       confines it. The kernel's own threads run no program and are left out.
       Exit status 1 (Debian's check-selinux-installation looks for these too).
+      If it is there after a reboot too, please report it.
       Not root, it cannot read /proc/<pid>/exe of other users' processes
       (kernel threads included), so it says that it could not make this
       check, and exits 1.
   BOOLEAN <name>: on, configured off
       changed at run time (setsebool), until the next boot.
+
+  STATE, OUTSIDE <unit>: what the build said about it
 
 Exit status 1 also when the system is configured to enforce and does not.
 
@@ -73,6 +76,8 @@ def hints(path):
         with open(path) as f:
             for text in f:
                 kind, _, rest = text.rstrip("\n").partition(" ")
+                if kind in ("STATE", "OUTSIDE"):
+                    found.setdefault("", []).append(text.rstrip("\n"))
                 if kind in ("MISPLACED", "UPSTREAM-POLICY"):
                     found.setdefault(rest.partition(":")[0], []).append(text.rstrip("\n"))
     except OSError:
@@ -310,6 +315,14 @@ def main():
             if f["kind"] == "UNCONFINED":
                 for hint in why.get(f["unit"], []):
                     print(f"    {hint}")
+        for text in why.get("", []):
+            print(text)
+        if any(f["kind"] == "MISMATCH" for f in findings):
+            print(
+                "MISMATCH: not confined as intended. sudo selinux-relabel-store, then restart the"
+                " service; if it stays, please report it",
+                file=sys.stderr,
+            )
     if unreadable:
         print(
             f"selinux-audit: cannot read the program of {unreadable} processes in kernel_t:"

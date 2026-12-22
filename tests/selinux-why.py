@@ -2,7 +2,6 @@
 and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-applier)"""
 
 import argparse
-import contextlib
 import importlib.util
 import io
 import json
@@ -15,6 +14,7 @@ import tempfile
 spec = importlib.util.spec_from_file_location("why", sys.argv[1])
 why = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(why)
+why.AUDITD_PID = __file__  # as if auditd ran, wherever the tests do
 
 
 def ctx(t, user="system_u", role="object_r"):
@@ -302,6 +302,15 @@ check(
     [["policy"]],
 )
 
+check(
+    "the label is right by now, and the policy allows that: no advice about the old one",
+    [avc(241, "read", "httpd_t", "default_t", "file", 'path="/srv/www/a" ino=8')],
+    FakeFiles({"/srv/www/a": (8, "httpd_sys_content_t", "httpd_sys_content_t", None)}),
+    FakePolicy([("httpd_t", "httpd_sys_content_t", "file", "read", None)]),
+    ["with its label of now the policy allows this", "!pathAliases", "!permissiveDomains"],
+    [["fixed"]],
+)
+
 http = ctx("httpd_t", "system_u", "system_r")
 check(
     "booleans that would allow it, with their values now",
@@ -500,7 +509,7 @@ check(
     FakePolicy(
         [("user_t", "sysadm_t", "process", "transition", (["b"], lambda b: b))], {"b": True}
     ),
-    ["the denial was not for a missing allow rule"],
+    ["allowed now: something changed since"],
     [["allowed-now"]],
 )
 
@@ -644,11 +653,15 @@ with tempfile.TemporaryDirectory() as tmp:
         return why.read_input(argparse.Namespace(all=False, files=[], ausearch=fake))
 
     # nothing, and no auditd that would have written it down: say where to look
-    for pid_file, note in ((fake, False), (tmp + "/none", True)):
-        why.AUDITD_PID, err = pid_file, io.StringIO()
-        with contextlib.redirect_stderr(err):
-            assert ausearch("<no matches>") == [""]
-        assert ("journalctl -k -b" in err.getvalue()) == note, err.getvalue()
+    why.AUDITD_PID = os.path.join(tmp, "none")
+    try:
+        ausearch("<no matches>")
+    except SystemExit as e:
+        assert "journalctl -k -b" in str(e), e
+    else:
+        raise AssertionError("without auditd nobody has looked: not no denials")
+    why.AUDITD_PID = __file__
+    assert ausearch("<no matches>") == [""]
     try:
         ausearch("Error opening /var/log/audit/audit.log (Permission denied)")
     except SystemExit as e:

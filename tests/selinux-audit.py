@@ -197,7 +197,7 @@ with tempfile.TemporaryDirectory() as root:
     hint = "MISPLACED a.service: /nix/store/x/bin/a would be a_exec_t as /usr/bin/a"
     put(
         "run/current-system/selinux/domains/report.txt",
-        f"{hint}\nMISPLACED aa.service: other\na.service\tx\n",
+        f"{hint}\nMISPLACED aa.service: other\nSTATE r.service: r_t may not\na.service\tx\n",
     )
     put("run/current-system/selinux/mode", "enforcing\n")
     put("run/current-system/nixos-version", "26.11.1")
@@ -211,6 +211,8 @@ with tempfile.TemporaryDirectory() as root:
         " nixos-selinux 0123456789ab-dirty, 1 services running, files labelled"
     ), out
     assert "    " + hint in lines and "other" not in out, out
+    # what a build says once, and `nixos-rebuild boot` where nobody reads it
+    assert "STATE r.service: r_t may not" in lines, out
     # configured to enforce, and does not; a boolean set at run time
     assert run(root)[0] == 1
     put("run/current-system/selinux/policy/booleans", "a_bool=0\nb_bool=1\n")

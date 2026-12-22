@@ -1111,7 +1111,7 @@ let
         ${lib.optionalString (cfg.checks.domains == "error") ''
           if [ "$n" != 0 ]; then
             cat $out/problems >&2
-            echo "selinux: $n service(s) would not run as the upstream policy intends." >&2
+            echo "selinux: $n problem(s): services that would not run as Fedora's policy intends." >&2
             echo "Take the suggestion, if there is one. Add them to security.selinux.checks.ignoreUnits to accept that, or set checks.domains = \"warn\"." >&2
             exit 1
           fi
@@ -3552,7 +3552,7 @@ in
                 # script refers to (labelRoots), so naming its store path here is a loop.
                 lib.optionalString (cfg.checks.domains != "off") ''
                   if [ -s "$systemConfig/selinux/domains/problems" ]; then
-                    echo "warning: SELinux: these services would not run as the upstream policy intends, or are refused their own directories (to accept one: security.selinux.checks.ignoreUnits):" >&2
+                    echo "warning: SELinux: these services would not run as Fedora's policy intends, or are refused their own directories (to accept one: security.selinux.checks.ignoreUnits):" >&2
                     ${pkgs.gnused}/bin/sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
                   fi
                 ''
@@ -3683,7 +3683,7 @@ in
                       ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
                       ${lib.optionalString labelStore ''
                         ${relabelStore}/bin/selinux-relabel-store "$systemConfig" --live --brief ${lib.optionalString twoTier "--deep"} || {
-                          echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                          echo "SELinux: labelling the new closure failed; run: sudo selinux-relabel-store" >&2
                           _selinux_failed=1
                         }
                       ''}
@@ -3700,7 +3700,7 @@ in
                         if [ "$_selinux_mode-${modeBit}" = 0-1 ] && {
                           [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
                         }; then
-                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. Have it label everything first: rm /var/lib/selinux/.relabelled" >&2
+                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. To have everything labelled first: sudo rm /var/lib/selinux/.relabelled, and reboot" >&2
                           : > "$_selinux_mode_unapplied"
                           _selinux_failed=1
                         elif echo ${modeBit} > /sys/fs/selinux/enforce; then
@@ -3771,22 +3771,24 @@ in
           # (-t: for a person, not for `ssh host command` or a backup job)
           environment.extraInit = ''
             if [ -t 2 ]; then
-            if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
-              echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: rm /var/lib/selinux/.relabelled, and reboot" >&2
-            fi
             # (-x: a guest may not look into it, and is told nothing)
-            if [ -x /var/lib/selinux ] && [ -e /var/lib/selinux/relabel-gave-up ]; then
+            if [ ! -x /var/lib/selinux ]; then
+              :
+            elif [ ! -e /var/lib/selinux/.relabelled ]; then
+              if [ -e /sys/fs/selinux/enforce ]; then
+                echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel" >&2
+              fi
+            elif [ -e /var/lib/selinux/relabel-gave-up ]; then
               echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo rm /var/lib/selinux/.relabelled, and reboot" >&2
-            fi
-            if [ -e /sys/fs/selinux/enforce ] && [ -x /var/lib/selinux ] && [ ! -e /var/lib/selinux/.relabelled ]; then
-              echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel" >&2
+            elif [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
+              echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: rm /var/lib/selinux/.relabelled, and reboot" >&2
             fi
             if [ ! -e /run/booted-system/selinux/apply-labels ]; then
               : # installed by a switch: the switch said to reboot
             elif [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
             elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
-              echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode}" >&2
+              echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode} (sudo selinux-audit)" >&2
             fi
             fi
           '';

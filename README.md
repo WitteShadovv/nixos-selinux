@@ -172,8 +172,8 @@ sudo selinux-audit        # the mode, and services not in the domain the build p
 sudo selinux-why --all    # what enforcing mode would have refused, and why
 ```
 
-You can enforce when the first shows no `MISMATCH` or `KERNEL` line, and the second
-nothing that you need.
+You can enforce when the first shows no `MISMATCH`, `KERNEL`, `STATE` or `OUTSIDE` line for
+a service you use, and the second nothing that you need.
 
 On a server, see [What servers usually need](#what-servers-usually-need) first.
 

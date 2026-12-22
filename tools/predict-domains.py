@@ -493,6 +493,10 @@ def directories(files, spec):
     return [f"{DIRECTORIES[k]}{private}/{n}" for k, names in found.items() for n in names]
 
 
+# the types of directories nobody in particular owns
+NOBODYS = {"var_lib_t", "var_t", "var_run_t", "var_log_t", "default_t"}
+
+
 def state_problems(pol, names, domain, dirs):
     """What a service in `domain` may not write to of its own directories"""
 
@@ -502,7 +506,9 @@ def state_problems(pol, names, domain, dirs):
 
     for path in dirs:
         ftype, ok = writes(path)
-        if ok:
+        # (a type of its own that the service may only read is meant so:
+        # sssd's conf.d)
+        if ok or ftype not in NOBODYS:
             continue
         # DynamicUser= has it below private/, and one instance of several,
         # redis-lab, is what upstream calls redis
@@ -510,13 +516,12 @@ def state_problems(pol, names, domain, dirs):
         general = os.path.join(
             os.path.dirname(public), re.split("[-@.]", os.path.basename(public))[0]
         )
-        known = next(
-            (p for p in (public, general) if p != path and writes(p)[1]),
-            "<the one upstream uses>",
-        )
-        yield (
-            f"{domain} may not write to {path} ({ftype}); suggested:"
-            f' security.selinux.pathAliases."{path}" = "{known}";'
+        known = next((p for p in (public, general) if p != path and writes(p)[1]), None)
+        yield f"{domain} may not write to {path} ({ftype}); " + (
+            f'suggested: security.selinux.pathAliases."{path}" = "{known}";'
+            if known
+            else "Fedora's policy has no directory of that name. If the service fails:"
+            " sudo selinux-why, and please report it"
         )
 
 
