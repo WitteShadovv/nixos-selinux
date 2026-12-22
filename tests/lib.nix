@@ -387,6 +387,11 @@ rec {
         networking.networkmanager.enable = true;
         networking.useDHCP = lib.mkForce false;
         system.switch.enable = true;
+        # /etc as an overlay whose upper directory is on the tmpfs root
+        specialisation.overlay.configuration = {
+          system.etc.overlay.enable = true;
+          services.userborn.enable = true;
+        };
         # what impermanence generates (a trailing slash included)
         systemd.mounts =
           map

@@ -3364,6 +3364,29 @@ def impermanence_checks():
     with subtest("nothing outside the store is without a label"):
         unlabeled_scan()
 
+    with subtest("a tmpfs root with a mutable /etc overlay"):
+        overlay = machine.succeed("readlink -f /run/booted-system/specialisation/overlay").strip()
+        machine.shutdown()
+        # (the overlay is mounted in the initrd)
+        os.environ["QEMU_OPTS"] = f"-initrd {overlay}/initrd"
+        os.environ["QEMU_KERNEL_PARAMS"] = f"init={overlay}/init"
+        try:
+            boot()
+        finally:
+            del os.environ["QEMU_OPTS"], os.environ["QEMU_KERNEL_PARAMS"]
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert machine.succeed("findmnt -no FSTYPE /etc").strip() == "overlay"
+        for path in ("/etc", "/etc/machine-id", "/etc/passwd", "/etc/shadow"):
+            assert label(path) == wanted(path), label(path)
+        # nothing of the image was copied out of it
+        machine.succeed("test ! -e /.rw-etc/upper/pam.d")
+        machine.succeed("systemctl is-active dbus.service NetworkManager.service")
+        # a password, and logins with the new one
+        core_setup()
+        wait_running()
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+
 
 def relabel_mounts_checks():
     """File systems made before SELinux was turned on (tests/lib.nix,

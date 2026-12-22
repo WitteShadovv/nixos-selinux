@@ -3547,6 +3547,20 @@ in
                 ${setfiles} -F -q ${fileContexts} "''${mounts[@]}" \
                   || echo "SELinux: labelling the mounts below /etc failed" >&2
               fi
+              ${lib.optionalString
+                (etcOverlay.enable && etcOverlay.mutable && (config.fileSystems."/".fsType or null) == "tmpfs")
+                ''
+                  # What was in memory when the policy was loaded has the label tmpfs_t.
+                  # systemd puts that right below /, but the overlay on /etc still has
+                  # the old label of what had been opened there: /etc, /etc/machine-id
+                  # (D-Bus did not start). Only what is in the upper directory, by name:
+                  # a label for anything else would copy it there, and hide the file of
+                  # the next generation.
+                  (cd ${etcUpper} && find . -printf '/etc/%P\0') \
+                    | ${pkgs.policycoreutils}/bin/restorecon -F -i -0 -f - \
+                    || echo "SELinux: labelling /etc failed" >&2
+                ''
+              }
               # last: its status is the unit's
               /run/current-system/selinux/relabel --late --sysroot / < /proc/self/mountinfo
             '';
