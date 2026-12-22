@@ -2,8 +2,9 @@
 # after a release so a broken release has time to be pulled. Merging is manual:
 # CI boots the result first.
 #   - the GitHub Actions in the workflows (pinned by commit)
-#   - flake.lock (nixpkgs and container-selinux; the Fedora policy follows
-#     Fedora's release tags through policy-update.yml instead)
+#   - flake.lock: nixpkgs only. Every policy input (Fedora's policy, its
+#     packages' policy modules, container-selinux, usbguard, ...) moves only
+#     through policy-update.yml, whose pull requests a person reviews and merges
 #   - .pre-commit-config.yaml (the hook revisions)
 version: 2
 updates:
@@ -26,11 +27,13 @@ updates:
       interval: "monthly"
     cooldown:
       default-days: 7
-    # The Fedora policy is left to policy-update.yml: it takes only release
-    # tags of the form vMAJOR.MINOR, while Dependabot also takes the stray tag
-    # v2026 (January 2026) for the newest and proposes a downgrade.
-    ignore:
-      - dependency-name: "fedora-selinux-policy"
+    # nixpkgs only. The policy inputs are left to policy-update.yml: it takes
+    # only release tags a week old and shows what changes on machines, while
+    # Dependabot would fold a policy change into a routine-looking "bump the
+    # nix group" (and once took the stray Fedora tag v2026 for the newest).
+    # An allow list, so an input added later is left out too.
+    allow:
+      - dependency-name: "nixpkgs"
     commit-message:
       prefix: "build"
       include: "scope"

@@ -25,7 +25,13 @@ import shutil
 import stat
 import sys
 
-STORE = "/nix/store"
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import selinux_lib  # noqa: E402
+from selinux_lib import STORE  # noqa: E402
+
 # the store's line in the policy (the NixOS add-on module's file contexts)
 STORE_LINE = re.compile(r"/nix/store/\.\+\s+<<none>>\s*")
 SIBLINGS = ("homedirs", "local", "subs", "subs_dist")
@@ -43,18 +49,6 @@ def literal(path):
     return WHITESPACE.sub(lambda m: f"\\x{ord(m.group()):02x}", escaped)
 
 
-def read_manifest(path):
-    """ctx \\t path per line (compute-labels.py --manifest-tsv) -> {path: ctx}"""
-    out = {}
-    with open(path, encoding="utf-8", errors="surrogateescape") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if line and not line.startswith("#"):
-                ctx, p = line.split("\t", 1)
-                out[p] = ctx
-    return out
-
-
 def empty_file(path):
     try:
         st = os.lstat(path)
@@ -65,7 +59,9 @@ def empty_file(path):
 
 def main():
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="image-file-contexts",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--file-contexts", required=True, help="the policy's file_contexts")
     ap.add_argument("--manifest", required=True, help="the label manifest (manifest.tsv)")
@@ -78,13 +74,14 @@ def main():
         help="give PATH the manifest label of LIKE (as apply-labels.py --alias)",
     )
     ap.add_argument("--out", required=True, help="directory to write the context files to")
+    ap.add_argument("--store", default=STORE, help="the store's directory (tests use another)")
     args = ap.parse_args()
 
-    manifest = read_manifest(args.manifest)
-    for a in args.alias:
-        path, like = a.split("=", 1)
-        if like in manifest:
-            manifest[path] = manifest[like]
+    manifest, bad = selinux_lib.read_manifest(args.manifest, args.store)
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        sys.exit(f"{args.manifest} is not a valid label manifest")
+    selinux_lib.with_aliases(manifest, args.alias)
     specials = {p: ctx for p, ctx in manifest.items() if not empty_file(p)}
 
     os.makedirs(args.out, exist_ok=True)

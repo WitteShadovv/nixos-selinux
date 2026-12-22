@@ -17,13 +17,14 @@ plus explicit equivalences that the NixOS module system knows about, e.g.
 This needs no SELinux support in the running kernel and no privileges, so it can
 run inside a Nix build.
 
-Output: a manifest (file_contexts syntax, literal paths) of every file whose
-label differs from the store default, plus statistics on stdout.
+Output: a manifest (selinux_lib.py) of every file whose label differs from
+the store default, plus a summary on stdout. A file whose name has a control
+character or a byte that is not UTF-8 keeps the store default: its name could
+not be written as one line of the manifest.
 """
 
 import argparse
 import collections
-import ctypes
 import json
 import os
 import re
@@ -31,66 +32,17 @@ import stat
 import sys
 import time
 
-SELABEL_CTX_FILE = 0
-SELABEL_OPT_PATH = 3
-
-STORE = "/nix/store"
-
-
-class SelinuxOpt(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_int), ("value", ctypes.c_char_p)]
-
-
-class Labeler:
-    """Thin ctypes wrapper around selabel_open()/selabel_lookup_raw()."""
-
-    def __init__(self, libselinux, file_contexts):
-        self.lib = ctypes.CDLL(libselinux, use_errno=True)
-        self.lib.selabel_open.restype = ctypes.c_void_p
-        self.lib.selabel_open.argtypes = [ctypes.c_uint, ctypes.POINTER(SelinuxOpt), ctypes.c_uint]
-        self.lib.selabel_lookup_raw.restype = ctypes.c_int
-        self.lib.selabel_lookup_raw.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.c_char_p,
-            ctypes.c_int,
-        ]
-        self.lib.freecon.argtypes = [ctypes.c_void_p]
-        self.lib.freecon.restype = None
-        opts = (SelinuxOpt * 1)(SelinuxOpt(SELABEL_OPT_PATH, file_contexts.encode()))
-        self.hnd = self.lib.selabel_open(SELABEL_CTX_FILE, opts, 1)
-        if not self.hnd:
-            raise OSError(ctypes.get_errno(), f"selabel_open({file_contexts}) failed")
-        self.cache = {}
-
-    def lookup(self, path, mode):
-        """Context for `path` with file type bits `mode`, or None (no match / <<none>>)."""
-        key = (path, stat.S_IFMT(mode))
-        hit = self.cache.get(key, 0)
-        if hit != 0:
-            return hit
-        con = ctypes.c_void_p()
-        rc = self.lib.selabel_lookup_raw(
-            self.hnd, ctypes.byref(con), path.encode("utf-8", "surrogateescape"), key[1]
-        )
-        if rc != 0 or not con.value:
-            res = None
-        else:
-            res = ctypes.string_at(con.value).decode()
-            self.lib.freecon(con)
-        self.cache[key] = res
-        return res
-
-
-def ctx_type(ctx):
-    # user:role:type:range (range may contain ':')
-    return ctx.split(":")[2] if ctx else None
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import selinux_lib  # noqa: E402
+from selinux_lib import STORE, FileContexts, ctx_type, pname  # noqa: E402
 
 
 def top_of(path):
     """/nix/store/<hash>-name[/...] -> /nix/store/<hash>-name"""
-    rest = path[len(STORE) + 1 :]
-    return STORE + "/" + rest.split("/", 1)[0]
+    return selinux_lib.store_top(path, STORE)
 
 
 class Equivalences:
@@ -103,10 +55,9 @@ class Equivalences:
     components, nixpkgs' sbin -> bin, an /etc entry pointing into a package), it
     also holds for what the link resolves to."""
 
-    def __init__(self, mapping):
+    def __init__(self, pairs):
+        """pairs: [(path, fhs)]"""
         self.by_top = collections.defaultdict(list)
-        # a JSON object {path: fhs} or a list of [path, fhs] pairs
-        pairs = mapping.items() if isinstance(mapping, dict) else mapping
         for key, fhs in pairs:
             key = key.rstrip("/")
             if not key.startswith(STORE + "/"):
@@ -164,18 +115,6 @@ def fhs_path(rel, top_is_dir, top_exec):
         if rel == share or rel.startswith(share + "/"):
             return "/usr" + lib + rel[len(share) :]
     return "/usr" + rel
-
-
-def fc_kind(mode):
-    return {
-        stat.S_IFREG: "--",
-        stat.S_IFDIR: "-d",
-        stat.S_IFLNK: "-l",
-        stat.S_IFCHR: "-c",
-        stat.S_IFBLK: "-b",
-        stat.S_IFIFO: "-p",
-        stat.S_IFSOCK: "-s",
-    }[stat.S_IFMT(mode)]
 
 
 def walk(top):
@@ -295,17 +234,92 @@ def high_privilege_types(lab, default_type):
     return found
 
 
-def pname(top):
-    """The package name of a store path, split off as builtins.parseDrvName
-    does: the version starts at the first dash not followed by a letter."""
-    name = os.path.basename(top).split("-", 1)[-1]
-    m = re.match(r"(.*?)-[^a-zA-Z]", name)
-    return m.group(1) if m else name
+class Labeller:
+    """The label of each store file: the decision the walk makes, apart from
+    the walk (tests/compute-labels.py asks it with a fake lookup).
+
+    lab: lookup(fhs path, mode) -> context or None (selinux_lib.FileContexts);
+    equiv: Equivalences; keep: the types a regular file keeps in uniform
+    mode; wrappers: {setuid wrapper: the store program it runs}."""
+
+    def __init__(self, lab, equiv, keep, default_type, mode="uniform", wrappers=None):
+        self.lab = lab
+        self.equiv = equiv
+        self.keep = keep
+        self.mode = mode
+        self.default_type = default_type
+        self.default_ctx = f"system_u:object_r:{default_type}:s0"
+        self.wrappers = wrappers or {}
+
+    def decide(self, top, top_is_dir, top_exec, path, mode):
+        """(context, whether libselinux had no entry, the upstream type folded
+        into the default or None) for one store entry, by its path alone"""
+        fhs = self.equiv.lookup(top, path)
+        if fhs is None:
+            fhs = fhs_path(path[len(top) :], top_is_dir, top_exec)
+        if self.mode == "uniform" and not stat.S_ISREG(mode):
+            # A directory or symlink in an immutable, world-readable store
+            # carries no information worth a type of its own, and giving it one
+            # only creates search/read denials for domains that never expected
+            # to traverse that type.
+            ctx = self.default_ctx
+        else:
+            ctx = self.lab.lookup(fhs, mode)
+        unmatched = ctx is None
+        if unmatched:
+            ctx = self.default_ctx
+        folded = None
+        if self.mode == "uniform" and ctx_type(ctx) not in self.keep:
+            folded = ctx_type(ctx)
+            ctx = self.default_ctx
+        return ctx, unmatched, folded
+
+    def type_of(self, path):
+        """The type a store file gets by decide(); None if unknown."""
+        path = os.path.realpath(self.wrappers.get(path, path))
+        if not path.startswith(STORE + "/"):
+            return None
+        top = top_of(path)
+        try:
+            tst, st = os.lstat(top), os.lstat(path)
+        except OSError:
+            return None
+        ctx = self.decide(
+            top, stat.S_ISDIR(tst.st_mode), bool(tst.st_mode & 0o111), path, st.st_mode
+        )
+        return ctx_type(ctx[0])
+
+    def label(self, top, top_is_dir, top_exec, path, st):
+        """(context, unmatched, why it was left at the default or None) of one
+        store entry: decide(), then two exceptions.
+
+        A launcher script found where upstream has a program with a domain of
+        its own (nixpkgs puts one in front of a setuid wrapper, or of the real
+        program) would enter that domain itself, and the program it then runs
+        could not be run from within it (execute_no_trans is not granted on
+        entrypoints). When the program it runs carries the same type, the
+        launcher is plain store content and the domain is entered there,
+        where upstream enters it ("launcher"). A launcher whose target is
+        generic (makeWrapper's .foo-wrapped) keeps its type: it is then the
+        only place the domain can be entered.
+
+        A path whose name cannot be a manifest line keeps the default
+        ("unsafe")."""
+        ctx, unmatched, _folded = self.decide(top, top_is_dir, top_exec, path, st.st_mode)
+        if ctx != self.default_ctx:
+            target = launcher_target(path, st)
+            if target is not None and self.type_of(target) == ctx_type(ctx):
+                return self.default_ctx, unmatched, "launcher"
+            if not selinux_lib.safe_path(path, STORE):
+                return self.default_ctx, unmatched, "unsafe"
+        return ctx, unmatched, None
 
 
 def main():
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="compute-labels",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--libselinux", required=True, help="path to libselinux.so.1")
     ap.add_argument(
@@ -336,16 +350,12 @@ def main():
     ap.add_argument(
         "--manifest-tsv", help="write manifest of non-default labels here (context<TAB>path)"
     )
-    ap.add_argument("--stats", help="also write the statistics to this file")
+    ap.add_argument("--stats", help="also write the summary to this file")
     ap.add_argument(
         "--collisions",
         help="write the store files that got a high-privilege type by their name here "
         "(type, pname, COLLISION if packages of different names got it, path)",
     )
-    ap.add_argument(
-        "--dump", help="write every (type, kind, path, fhs) decision here, tab separated"
-    )
-    ap.add_argument("--top", type=int, default=40)
     ap.add_argument(
         "--units",
         help="system units directory: single-script ExecStart= programs are labelled as "
@@ -369,28 +379,13 @@ def main():
     )
     args = ap.parse_args()
 
-    if args.stats:
-        # tee stdout into the stats file
-        class Tee:
-            def __init__(self, *fs):
-                self.fs = fs
-
-            def write(self, s):
-                for f in self.fs:
-                    f.write(s)
-
-            def flush(self):
-                for f in self.fs:
-                    f.flush()
-
-        sys.stdout = Tee(sys.__stdout__, open(args.stats, "w"))
-
-    lab = Labeler(args.libselinux, args.file_contexts)
+    lab = FileContexts(args.libselinux, args.file_contexts)
+    out = []  # the summary
     pairs = json.load(open(args.equiv)) if args.equiv else []
     pairs = list(pairs.items()) if isinstance(pairs, dict) else list(pairs)
     if args.units:
         extra = unit_start_scripts(args.units, args.unit_script_fhs, set(args.program_unit))
-        print(f"unit start scripts labelled as the shell: {len(extra)}")
+        out.append(f"unit start scripts labelled as the shell: {len(extra)}")
         pairs += extra
     equiv = Equivalences(pairs)
     keep = set()
@@ -398,71 +393,19 @@ def main():
         keep = {t.strip() for t in open(args.keep_types) if t.strip() and not t.startswith("#")}
     elif args.mode == "uniform":
         sys.exit("uniform mode needs --keep-types")
-    default_ctx = f"system_u:object_r:{args.default_type}:s0"
+    wrappers = json.load(open(args.wrappers)) if args.wrappers else {}
+    labeller = Labeller(lab, equiv, keep, args.default_type, args.mode, wrappers)
+    default_ctx = labeller.default_ctx
 
     paths = [p.strip() for p in open(args.store_paths) if p.strip()]
     t0 = time.time()
 
-    by_type = collections.Counter()
-    by_type_kind = collections.Counter()
-    special = []  # (path, mode, ctx)
-    inode_labels = collections.defaultdict(set)  # (dev, ino) -> {type}
-    inode_paths = collections.defaultdict(list)
-    nolabel = 0
-    nfiles = 0
-    collapsed = collections.Counter()  # upstream type -> entries folded into the default
-    dump = open(args.dump, "w", encoding="utf-8", errors="surrogateescape") if args.dump else None
-
-    wrappers = json.load(open(args.wrappers)) if args.wrappers else {}
-
+    types = set()
+    special = []  # (path, ctx)
+    nolabel = nfiles = launchers = 0
+    unsafe = []  # paths left at the default: their names cannot be manifest lines
     high = high_privilege_types(lab, args.default_type)
     named_high = []  # (type, pname, path)
-
-    def decide(top, top_is_dir, top_exec, path, mode):
-        """(context, fhs path, whether libselinux had no entry, the upstream type
-        folded into the default or None) for one store entry"""
-        fhs = equiv.lookup(top, path)
-        if fhs is None:
-            fhs = fhs_path(path[len(top) :], top_is_dir, top_exec)
-        if args.mode == "uniform" and not stat.S_ISREG(mode):
-            # A directory or symlink in an immutable, world-readable store
-            # carries no information worth a type of its own, and giving it one
-            # only creates search/read denials for domains that never expected
-            # to traverse that type.
-            ctx = default_ctx
-        else:
-            ctx = lab.lookup(fhs, mode)
-        unmatched = ctx is None
-        if unmatched:
-            ctx = default_ctx
-        folded = None
-        if args.mode == "uniform" and ctx_type(ctx) not in keep:
-            folded = ctx_type(ctx)
-            ctx = default_ctx
-        return ctx, fhs, unmatched, folded
-
-    def type_of(path):
-        """The type a store file gets, decided as in the walk; None if unknown."""
-        path = os.path.realpath(wrappers.get(path, path))
-        if not path.startswith(STORE + "/"):
-            return None
-        top = top_of(path)
-        try:
-            tst, st = os.lstat(top), os.lstat(path)
-        except OSError:
-            return None
-        ctx = decide(top, stat.S_ISDIR(tst.st_mode), bool(tst.st_mode & 0o111), path, st.st_mode)
-        return ctx_type(ctx[0])
-
-    # A launcher script found where upstream has a program with a domain of its
-    # own (nixpkgs puts one in front of a setuid wrapper, or of the real program)
-    # would enter that domain itself, and the program it then runs could not be
-    # run from within it (execute_no_trans is not granted on entrypoints). When
-    # the program it runs carries the same type, the launcher is plain store
-    # content and the domain is entered there, where upstream enters it. A
-    # launcher whose target is generic (makeWrapper's .foo-wrapped) keeps its type:
-    # it is then the only place the domain can be entered.
-    launchers = 0
 
     for top in paths:
         try:
@@ -474,76 +417,34 @@ def main():
         top_exec = bool(tst.st_mode & 0o111)
         for path, st in walk(top):
             nfiles += 1
-            mode = st.st_mode
-            ctx, fhs, unmatched, folded = decide(top, top_is_dir, top_exec, path, mode)
-            if unmatched:
-                nolabel += 1
-            if folded is not None:
-                collapsed[folded] += 1
+            ctx, unmatched, why = labeller.label(top, top_is_dir, top_exec, path, st)
+            nolabel += unmatched
+            launchers += why == "launcher"
+            if why == "unsafe":
+                unsafe.append(path)
             t = ctx_type(ctx)
-            if ctx != default_ctx:
-                target = launcher_target(path, st)
-                if target is not None and type_of(target) == t:
-                    launchers += 1
-                    ctx = default_ctx
-                    t = args.default_type
             if (t in high or "shadow" in t) and equiv.lookup(top, path) is None:
                 # no module said what this file is: the type came from its name
                 named_high.append((t, pname(top), path))
-            by_type[t] += 1
-            by_type_kind[(t, fc_kind(mode))] += 1
-            if dump:
-                dump.write(f"{t}\t{fc_kind(mode)}\t{path}\t{fhs}\n")
+            types.add(t)
             if ctx != default_ctx:
-                special.append((path, mode, ctx))
-            if stat.S_ISREG(mode) and st.st_nlink > 1:
-                key = (st.st_dev, st.st_ino)
-                inode_labels[key].add(t)
-                if len(inode_paths[key]) < 6:
-                    inode_paths[key].append((path, t))
+                special.append((path, ctx))
 
     dt = time.time() - t0
-    print(
+    out.append(
         f"mode={args.mode} default={args.default_type} store_paths={len(paths)} entries={nfiles} "
         f"time={dt:.1f}s lookups_cached={len(lab.cache)}"
     )
-    print(f"entries with no fc match (got default): {nolabel}")
-    print(f"launcher scripts left to their target's transition: {launchers}")
-    print(
+    out.append(f"entries with no fc match (got default): {nolabel}")
+    out.append(f"launcher scripts left to their target's transition: {launchers}")
+    out.append(f"names that cannot be manifest lines (left at the default): {len(unsafe)}")
+    for path in unsafe[:20]:
+        print(f"warning: left at the default, name not writable: {path!r}", file=sys.stderr)
+    out.append(
         f"entries needing a non-default label: {len(special)} "
         f"({100.0 * len(special) / max(nfiles, 1):.2f}%)"
     )
-    print(f"distinct types: {len(by_type)}")
-    print(f"\n-- entries per type (top {args.top}) --")
-    for t, n in by_type.most_common(args.top):
-        kinds = " ".join(
-            f"{k}:{by_type_kind[(t, k)]}" for k in ("--", "-d", "-l") if by_type_kind[(t, k)]
-        )
-        print(f"{n:8d}  {t:40s} {kinds}")
-
-    if collapsed:
-        print(
-            f"\n-- upstream types folded into the default"
-            f" (top {min(args.top, len(collapsed))} of {len(collapsed)}) --"
-        )
-        for t, n in collapsed.most_common(args.top):
-            print(f"{n:8d}  {t}")
-
-    conflicts = {k: v for k, v in inode_labels.items() if len(v) > 1}
-    multi = len(inode_labels)
-    print(
-        f"\n-- hard links: {multi} multiply-linked inodes seen in this closure, "
-        f"{len(conflicts)} would need conflicting types --"
-    )
-    conflict_sets = collections.Counter(tuple(sorted(v)) for v in conflicts.values())
-    for s, n in conflict_sets.most_common(25):
-        print(f"{n:8d}  {' vs '.join(s)}")
-    shown = 0
-    for k in conflicts:
-        if shown >= 8:
-            break
-        shown += 1
-        print("   e.g. " + " | ".join(f"{t}:{p}" for p, t in inode_paths[k][:3]))
+    out.append(f"distinct types: {len(types)}")
 
     # A report, not a gate: a second package that ships a program of the same
     # name (a fake passwd, a mount from another suite) gets the same privilege.
@@ -551,12 +452,17 @@ def main():
     for t, pn, _path in named_high:
         pnames[t].add(pn)
     clashing = sorted(t for t, s in pnames.items() if len(s) > 1)
-    print(
-        f"\n-- high-privilege types given by name: {len(named_high)} entries, "
-        f"{len(clashing)} given to packages of different names --"
+    out.append(
+        f"high-privilege types given by name: {len(named_high)} entries, "
+        f"{len(clashing)} given to packages of different names"
     )
     for t in clashing:
-        print(f"   {t}: {' '.join(sorted(pnames[t]))}")
+        out.append(f"   {t}: {' '.join(sorted(pnames[t]))}")
+    text = "".join(x + "\n" for x in out)
+    sys.stdout.write(text)
+    if args.stats:
+        with open(args.stats, "w") as f:
+            f.write(text)
     if args.collisions:
         with open(args.collisions, "w", encoding="utf-8", errors="surrogateescape") as f:
             f.write("# type\tpname\tcollision\tpath\n")
@@ -571,8 +477,8 @@ def main():
 
     if args.manifest_tsv:
         with open(args.manifest_tsv, "w", encoding="utf-8", errors="surrogateescape") as f:
-            for path, _mode, ctx in sorted(special):
-                f.write(f"{ctx}\t{path}\n")
+            for path, ctx in sorted(special):
+                f.write(selinux_lib.manifest_line(ctx, path, STORE))
 
 
 if __name__ == "__main__":

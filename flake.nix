@@ -1,9 +1,9 @@
 {
   description = "SELinux for NixOS: Fedora's targeted policy, unmodified, with labels computed at build time";
 
-  # The binary cache CI fills (systemd, PAM, OpenSSH, coreutils with SELinux, the
-  # aarch64 kernel). Used for builds of this flake itself; machines that import the
-  # module set it in nix.settings (README).
+  # The binary cache CI fills (systemd, PAM, OpenSSH, coreutils, sudo and D-Bus
+  # with SELinux, the aarch64 kernel). Used for builds of this flake itself;
+  # machines that import the module set it in nix.settings (README).
   nixConfig = {
     extra-substituters = [ "https://nixos-selinux.cachix.org" ];
     extra-trusted-public-keys = [
@@ -118,6 +118,9 @@
     {
       # imports = [ nixos-selinux.nixosModules.default ];
       # security.selinux.enable = true;
+      # security.selinux.mode = "permissive";  # first boots: log, block nothing
+      # Once `sudo selinux-why` shows only known harmless denials, remove the
+      # mode line (the default is enforcing). README: "Try it".
       nixosModules.default = module;
       nixosModules.selinux = module;
 
@@ -129,11 +132,21 @@
         policy-diff = pkgs.writeShellApplication {
           name = "policy-diff";
           runtimeInputs = [ pkgs.python3 ];
-          # the whole tools directory: policy-diff.py loads relabel.py next to it
-          text = ''
-            PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
-              exec python3 ${./tools}/policy-diff.py "$@"
-          '';
+          # policy-diff.py with the helpers it shares (tools/selinux_lib.py)
+          text =
+            let
+              tools = pkgs.lib.fileset.toSource {
+                root = ./tools;
+                fileset = pkgs.lib.fileset.unions [
+                  ./tools/policy-diff.py
+                  ./tools/selinux_lib.py
+                ];
+              };
+            in
+            ''
+              PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
+                exec python3 ${tools}/policy-diff.py "$@"
+            '';
         };
       });
 
@@ -142,10 +155,68 @@
         let
           system = pkgs.stdenv.hostPlatform.system;
           tests = import ./tests/lib.nix { inherit pkgs nixpkgs module; };
+          # A script that links a system's policy again with neverallow
+          # checking on (its build does not check them: expand-check = 0, as on
+          # Fedora). It fails when the rules that break one are not exactly
+          # Fedora's own, listed in tests/neverallow-upstream.txt: whatever
+          # module adds the rule (nixos, nixos_builds, nixos_sysctl_user, an
+          # extra module), and also when a policy update breaks a new one.
+          checkNeverallow =
+            config:
+            let
+              inherit (config.security.selinux) policy type;
+            in
+            pkgs.writeShellScript "check-neverallow" ''
+              set -eu
+              export PATH=${
+                lib.makeBinPath (
+                  with pkgs;
+                  [
+                    coreutils
+                    gnugrep
+                    gnused
+                    gawk
+                    diffutils
+                    policycoreutils
+                    fakeroot
+                    libselinux.bin
+                    libsepol.bin
+                  ]
+                )
+              }:$PATH
+              cd "$(mktemp -d)"
+              mkdir -p root/var/lib root/etc
+              cp -r ${policy.package}/var/lib/selinux root/var/lib/
+              cp -r ${policy.package}/etc/selinux root/etc/
+              chmod -R u+w root
+              sed 's/^expand-check = 0$/expand-check = 1/' ${policy.package.semanageConf} > semanage.conf
+              grep -qx 'expand-check = 1' semanage.conf
+              # -v: every rule broken, and where the allow rules that break it are
+              fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${type} -v -B > out.txt 2>&1 || true
+              echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
+              # one line per allow rule and neverallow rule it breaks:
+              # "module: (allow ...) breaks (neverallow ...)", the neverallow
+              # rule's generated attribute names (base_typeattr_N) as *
+              awk '
+                /^neverallow check failed/ { getline; na = $0; sub(/^ +/, "", na); gsub(/[a-z0-9_]+_typeattr_[0-9]+/, "*", na); next }
+                /^ *allow at / { m = $0; sub(/.*\/modules\/[0-9]+\//, "", m); sub(/\/.*/, "", m); getline; r = $0; sub(/^ +/, "", r); print m ": " r " breaks " na }
+              ' out.txt | sort -u > broken
+              grep -v '^#' ${./tests/neverallow-upstream.txt} | sed '/^$/d' | sort -u > expected
+              if ! diff -u expected broken; then
+                echo "The rules that break a neverallow rule (+) are not the ones" >&2
+                echo "tests/neverallow-upstream.txt expects (-)." >&2
+                echo "A rule of this module's or of policy.extraModules must not break one." >&2
+                echo "After a policy update: review the change, then update the list." >&2
+                exit 1
+              fi
+            '';
         in
         {
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
+          # upstream-proposals/nixpkgs: each draft applies to the pinned nixpkgs
+          # and evaluates (apply and evaluate only, no package build)
+          upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
           # The build probes' system call numbers (tests/lab.py), against the
           # kernel headers of both architectures the VM tests run on (log §61).
           syscall-numbers =
@@ -164,8 +235,13 @@
           # prints the report it links (once a loop: the report depends on the
           # labels, which depend on what the activation script refers to).
           # It lists what runs unconfined anyway (libvirt-guests) in domains/unconfined.
+          # It also stands on the types kept under uniform labelling: if Fedora
+          # renames an attribute, or a type the module relies on leaves it,
+          # every program would fold into bin_t and every daemon would run
+          # unconfined. tools/keep-types.sh must fail then, naming what is gone.
           domain-check =
             let
+              policy = (minimal system).config.security.selinux.policy.package;
               strict = (minimal system).extendModules {
                 modules = [
                   {
@@ -180,7 +256,27 @@
                   modules = [ { security.selinux.checks.domains = "warn"; } ];
                 }).config.system.build.toplevel;
             in
-            pkgs.runCommand "selinux-domain-check" { } ''
+            pkgs.runCommand "selinux-domain-check" { nativeBuildInputs = [ pkgs.setools ]; } ''
+              p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
+              keep() { bash ${./tools/keep-types.sh} "$p" kept --generic-attr base_ro_file_type "$@"; }
+              anchors="--anchor init_exec_t --anchor sshd_exec_t --anchor shell_exec_t --anchor systemd_unit_file_t"
+              # the attributes and anchors the module uses: fine
+              keep --attr entry_type --attr systemd_unit_file_type $anchors
+              grep -qx sshd_exec_t kept
+              # an attribute the policy no longer has
+              if keep --attr entry_type --attr systemd_unit_file_type --attr no_such_attribute $anchors 2> err; then
+                echo "keep-types accepted an attribute the policy does not have" >&2
+                exit 1
+              fi
+              cat err
+              grep -q "no_such_attribute.*renamed" err
+              # an anchor type the attributes no longer give (here: no entry_type)
+              if keep --attr systemd_unit_file_type $anchors 2> err; then
+                echo "keep-types accepted a result without init_exec_t" >&2
+                exit 1
+              fi
+              cat err
+              grep -q "init_exec_t.*renamed" err
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
@@ -189,6 +285,120 @@
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
             '';
+          # The notices at login and in interactive shells: the hook parses in
+          # every shell's generated files (bash, zsh, and fish through
+          # babelfish, which once turned `read` and `{ }` into something
+          # else), and on a fake tree each shell prints what it should, to
+          # the terminal only, and once.
+          login-notice =
+            let
+              with' =
+                mode:
+                ((minimal system).extendModules {
+                  modules = [
+                    {
+                      security.selinux.mode = mode;
+                      programs.zsh.enable = true;
+                      programs.fish = {
+                        enable = true;
+                        useBabelfish = true;
+                      };
+                    }
+                  ];
+                }).config;
+              enforcing = with' "enforcing";
+              permissive = with' "permissive";
+              files = config: {
+                inherit (config.system.build) setEnvironment;
+                bashrc = pkgs.writeText "bashrc" config.environment.etc.bashrc.text;
+                zshrc = pkgs.writeText "zshrc" config.environment.etc.zshrc.text;
+                fishEnv = config.environment.etc."fish/setEnvironment.fish".source;
+                fishInteractive = config.environment.etc."fish/interactiveShellInit.fish".source;
+              };
+              e = files enforcing;
+              p = files permissive;
+            in
+            pkgs.runCommand "selinux-login-notice"
+              {
+                nativeBuildInputs = with pkgs; [
+                  zsh
+                  fish
+                  babelfish
+                  util-linux
+                ];
+              }
+              ''
+                set -eu
+                export HOME=$PWD
+                # every generated file parses
+                for f in ${e.setEnvironment} ${e.bashrc}; do bash -n $f; grep -q selinux-login-notice $f; done
+                for f in ${e.setEnvironment} ${e.zshrc}; do zsh -n $f; grep -q selinux-login-notice $f; done
+                for f in ${e.fishEnv} ${e.fishInteractive}; do fish -n $f; grep -q selinux-login-notice $f; done
+                babelfish < ${e.setEnvironment} | fish -n
+
+                # the hook of each system, with its script reading a fake tree
+                # and a fake `id`
+                T=$PWD/tree
+                mkdir -p bin
+                printf '#!/bin/sh\ncase "$1" in -un) echo "$FAKE_USER" ;; -Gn) echo "$FAKE_GROUPS" ;; esac\n' > bin/id
+                chmod +x bin/id
+                export PATH=$PWD/bin:$PATH
+                hook() {
+                  script=$(grep -o '/nix/store/[^ ;]*-selinux-login-notice' $1 | head -1)
+                  sed -e "s|^sys=.*|sys=$T/sys|" -e "s|^state=.*|state=$T/state|" \
+                    -e "s|^booted=.*|booted=$T/booted|" $script > $2-notice
+                  chmod +x $2-notice
+                  grep -m1 -F "$script" $1 | sed "s|$script|$PWD/$2-notice|" > $2.sh
+                  babelfish < $2.sh > $2.fish
+                }
+                hook ${e.setEnvironment} e
+                hook ${p.setEnvironment} p
+                # in: system, shell, user, groups; out: terminal text, stdout
+                run() {
+                  case $2 in
+                    fish) cmd="fish --no-config $1.fish" ;;
+                    *) cmd="$2 $1.sh" ;;
+                  esac
+                  FAKE_USER=$3 FAKE_GROUPS=$4 script -qec "$cmd > stdout" /dev/null > tty
+                  [ ! -s stdout ] || { echo "$2: stdout: $(cat stdout)" >&2; exit 1; }
+                }
+                expect() { grep -qF "$1" tty || { echo "$shell: no '$1' in: $(cat tty)" >&2; exit 1; }; }
+                expect_not() { ! grep -qF "$1" tty || { echo "$shell: '$1' in: $(cat tty)" >&2; exit 1; }; }
+                tree() { rm -rf $T; mkdir -p $T/sys $T/state $T/booted/selinux; touch $T/booted/selinux/apply-labels; }
+                for shell in bash zsh fish; do
+                  # enforcing, relabel pending: the note to an administrator only
+                  tree; echo 1 > $T/sys/enforce; touch $T/state/relabel-pending
+                  run e $shell alice "users wheel"
+                  expect "To apply them: sudo touch /var/lib/selinux/autorelabel"
+                  expect_not "WARNING"
+                  run e $shell bob users
+                  expect_not "SELinux"
+                  # the configured mode is not the one that runs
+                  echo 0 > $T/sys/enforce; rm $T/state/relabel-pending
+                  run e $shell bob users
+                  expect "Note: SELinux runs permissive, the configuration says enforcing"
+                  # permissive as configured: the reminder, to administrators
+                  run p $shell root root
+                  expect "Note: SELinux is permissive, as configured"
+                  run p $shell bob users
+                  expect_not "SELinux"
+                  # not active: expected after the first switch, else a warning
+                  rm $T/sys/enforce
+                  run e $shell bob users
+                  expect "WARNING: SELinux is configured but not active"
+                  rm $T/booted/selinux/apply-labels
+                  run e $shell bob users
+                  expect "SELinux is configured and starts with the next boot"
+                  expect_not "WARNING"
+                  # once: not again where the hook already ran
+                  __SELINUX_NOTICE_DONE=1 run e $shell bob users
+                  expect_not "SELinux"
+                  # not without a terminal
+                  case $shell in fish) $shell --no-config e.fish 2> err ;; *) $shell e.sh 2> err ;; esac
+                  [ ! -s err ] || { echo "$shell: printed without a terminal: $(cat err)" >&2; exit 1; }
+                done
+                touch $out
+              '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t
           # by its name; the labels' collisions.tsv must name it next to shadow.
           collisions =
@@ -286,6 +496,35 @@
                     { security.selinux.policy.packageModules.cockpit = null; }
                   ];
                 }).config.security.selinux.policy.package;
+              # A misspelled boolean, permissive domain, port type or SELinux
+              # user fails the build right after the first link, one line per
+              # name naming the option, with the closest name the policy has.
+              # A login's SELinux user without _u fails evaluation.
+              typos = (minimal system).extendModules {
+                modules = [
+                  {
+                    users.users.alice = {
+                      isNormalUser = true;
+                      uid = 1000;
+                    };
+                    security.selinux = {
+                      booleans.httpd_can_network_conect = true;
+                      permissiveDomains = [ "httpd" ];
+                      ports = [
+                        {
+                          port = 2222;
+                          type = "ssh_port";
+                        }
+                      ];
+                      logins.alice = "staf_u";
+                    };
+                  }
+                ];
+              };
+              failed = pkgs.testers.testBuildFailure typos.config.security.selinux.policy.package;
+              staff = (minimal system).extendModules {
+                modules = [ { security.selinux.logins.alice = "staff"; } ];
+              };
               python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
               portType = pkgs.writeText "port-type.py" ''
                 import sys
@@ -299,6 +538,7 @@
                         break
               '';
             in
+            assert !(builtins.tryEval (builtins.deepSeq staff.config.security.selinux.logins true)).success;
             pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ]; } ''
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
               seinfo "$p" --portcon 2222 | tee ports
@@ -321,44 +561,42 @@
               if grep -qx '   cockpit_ws_t' types; then exit 1; fi
               # the build-dir set above, labelled as new store paths are (two tiers)
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              log=${failed}/testBuildFailure.log
+              grep -F 'security.selinux.' $log
+              grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
+              grep -qF 'security.selinux.permissiveDomains: the policy has no type httpd (did you mean httpd_t' $log
+              grep -qF 'security.selinux.ports (port 2222): the policy has no type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.logins.alice: the policy has no user staf_u (did you mean staff_u' $log
               touch $out
             '';
-          # The policy's neverallow rules, which its build does not check
-          # (expand-check = 0, as on Fedora): the module's own policy (nixos,
-          # nixos_builds) must break none of them. Fedora's policy as it is
-          # breaks 13 of base's, all through container-selinux's module.
+          # The policy's neverallow rules (checkNeverallow): on the minimal
+          # system, and (x86_64) on the GNOME desktop, whose NixOS options add
+          # rules (NetworkManager, avahi, colord, auditd); a policy build, no VM.
+          # And the check itself: a rule in an extra module that lets logins
+          # write shadow_t fails it.
           neverallow =
             let
-              policy = (minimal system).config.security.selinux.policy.package;
-            in
-            pkgs.runCommand "selinux-neverallow"
-              {
-                nativeBuildInputs = with pkgs; [
-                  policycoreutils
-                  fakeroot
-                  libselinux.bin
-                  libsepol.bin
-                ];
-              }
-              ''
-                mkdir -p root/var/lib root/etc
-                cp -r ${policy}/var/lib/selinux root/var/lib/
-                cp -r ${policy}/etc/selinux root/etc/
-                chmod -R u+w root
-                sed 's/^expand-check = 0$/expand-check = 1/' ${policy.semanageConf} > semanage.conf
-                grep -qx 'expand-check = 1' semanage.conf
-                # -v: every rule broken, and where the allow rules that break it are
-                fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${(minimal system).config.security.selinux.type} -v -B > out.txt 2>&1 || true
-                echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
-                if grep -E 'allow at .*/modules/[0-9]+/(nixos|nixos_builds)/' out.txt; then
-                  echo "the module's own policy breaks a neverallow rule:" >&2
-                  cat out.txt >&2
-                  exit 1
-                fi
-                # the check did run: it names container-selinux's rules
-                grep -Eq 'allow at .*/modules/[0-9]+/container/' out.txt
-                touch $out
+              bad = pkgs.writeTextDir "site_local.cil" ''
+                (allow login_userdomain shadow_t (file (read write)))
               '';
+              withBad =
+                ((minimal system).extendModules {
+                  modules = [ { security.selinux.policy.extraModules = [ "${bad}/site_local.cil" ]; } ];
+                }).config;
+            in
+            pkgs.runCommand "selinux-neverallow" { } ''
+              ${checkNeverallow (minimal system).config}
+              ${lib.optionalString (system == "x86_64-linux")
+                "${checkNeverallow (tests.mkDesktop "enforcing").nodes.machine}"
+              }
+              if ${checkNeverallow withBad} > bad.txt 2>&1; then
+                cat bad.txt
+                echo "the neverallow check missed a rule of site_local that breaks one" >&2
+                exit 1
+              fi
+              grep -F '+site_local: (allow login_userdomain shadow_t (file (read write)))' bad.txt
+              touch $out
+            '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
           assertions =
@@ -407,9 +645,96 @@
                 extra:
                 lib.any (a: !a.assertion && lib.hasInfix "use the Nix daemon after all" a.message)
                   (confined extra).assertions;
+              # the assertion whose message has `infix` fails
+              trips =
+                infix: extra:
+                lib.any (a: !a.assertion && lib.hasInfix infix a.message)
+                  ((minimal system).extendModules { modules = [ extra ]; }).config.assertions;
+              noNewPrivs = trips "needs nix.settings.allow-new-privileges = false";
+              seccomp = trips "needs nix.settings.filter-syscalls";
+              sudoRs = trips "needs sudo, not sudo-rs";
+              # a warning whose text has `infix`
+              warns =
+                infix: extra:
+                lib.any (lib.hasInfix infix)
+                  ((minimal system).extendModules { modules = [ extra ]; }).config.warnings;
+              # Fall-open settings: they build, but the system runs with less
+              # SELinux than it declares. Fatal ones stop the evaluation, the
+              # others are named; the defaults trip neither.
+              fallOpen = {
+                pam = trips "security.pam.package is built without SELinux";
+                systemd = trips "systemd.package is built without SELinux";
+                dbus = trips "services.dbus.dbusPackage is built without SELinux";
+                broker = trips "services.dbus.brokerPackage is built without SELinux";
+                selinuxOff = trips "selinux=0 in boot.kernelParams";
+                lsm = trips "an lsm= without selinux in boot.kernelParams";
+                permissive = warns "enforcing=0 in boot.kernelParams";
+                sudo = warns "security.sudo.package is built without SELinux";
+                openssh = warns "services.openssh.package is built without SELinux";
+              };
+              sshd = {
+                services.openssh.enable = true;
+              };
             in
+            assert lib.all (check: !(check { })) (lib.attrValues fallOpen);
+            assert !(fallOpen.openssh sshd);
+            assert fallOpen.pam { security.pam.package = pkgs.linux-pam; };
+            assert fallOpen.systemd { systemd.package = pkgs.systemd; };
+            assert fallOpen.broker { services.dbus.brokerPackage = pkgs.dbus-broker; };
+            # only the bus that runs (broker by default)
+            assert !(fallOpen.dbus { services.dbus.dbusPackage = pkgs.dbus; });
+            assert fallOpen.dbus {
+              services.dbus.implementation = "dbus";
+              services.dbus.dbusPackage = pkgs.dbus;
+            };
+            assert !(fallOpen.dbus { services.dbus.implementation = "dbus"; });
+            assert fallOpen.selinuxOff { boot.kernelParams = [ "selinux=0" ]; };
+            assert fallOpen.lsm { boot.kernelParams = [ "lsm=landlock,yama" ]; };
+            assert fallOpen.lsm { security.lsm = lib.mkForce [ "landlock" ]; };
+            assert !(fallOpen.lsm { boot.kernelParams = [ "lsm=landlock,selinux" ]; });
+            assert fallOpen.permissive { boot.kernelParams = [ "enforcing=0" ]; };
+            assert
+              !(fallOpen.permissive {
+                boot.kernelParams = [ "enforcing=0" ];
+                security.selinux.mode = "permissive";
+              });
+            assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
+            assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
             assert fails { security.selinux.type = "mls"; };
+            # Builds keep no_new_privs and the seccomp filter, set through
+            # nix.settings or nix.extraOptions (its lines come later and win).
+            assert !(noNewPrivs { }) && !(seccomp { });
+            assert noNewPrivs { nix.settings.allow-new-privileges = true; };
+            assert noNewPrivs { nix.extraOptions = "allow-new-privileges = true"; };
+            assert
+              !(noNewPrivs {
+                nix.settings.allow-new-privileges = true;
+                nix.extraOptions = "allow-new-privileges = false # builds";
+              });
+            assert
+              !(noNewPrivs {
+                nix.settings.allow-new-privileges = true;
+                security.selinux.nixBuildDomain = false;
+              });
+            assert seccomp { nix.settings.filter-syscalls = false; };
+            assert seccomp { nix.extraOptions = "max-jobs = 2\nfilter-syscalls = false\n"; };
+            assert !(seccomp { nix.extraOptions = "# filter-syscalls = false"; });
+            # confined logins need sudo, which changes the role
+            assert
+              let
+                bob = {
+                  users.users.bob = {
+                    isNormalUser = true;
+                    uid = 1001;
+                  };
+                  security.selinux.logins.bob = "staff_u";
+                };
+              in
+              !(sudoRs bob)
+              && sudoRs (lib.recursiveUpdate bob { security.sudo-rs.enable = true; })
+              && !(sudoRs { security.sudo-rs.enable = true; });
             assert lib.elem "alice" allowed && lib.elem "root" allowed;
             assert !(lib.elem "bob" allowed) && !(lib.elem "dave" allowed);
             assert !(lets { });
@@ -551,6 +876,8 @@
             actionlint
             zizmor
           ];
+          # tests/selinux-lib.py and tests/selinux-why.py look up file contexts with it
+          LIBSELINUX = "${pkgs.libselinux.out}/lib/libselinux.so.1";
           # A fresh clone has no git hooks: install them on first entry.
           shellHook = ''
             if git rev-parse --git-dir >/dev/null 2>&1; then

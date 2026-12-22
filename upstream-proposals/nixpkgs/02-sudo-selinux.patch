@@ -1,0 +1,32 @@
+diff --git a/pkgs/by-name/su/sudo/package.nix b/pkgs/by-name/su/sudo/package.nix
+index c14504d..04290df 100644
+--- a/pkgs/by-name/su/sudo/package.nix
++++ b/pkgs/by-name/su/sudo/package.nix
+@@ -7,4 +7,5 @@
+   coreutils,
+   pam,
++  libselinux,
+   groff,
+   sssd,
+@@ -16,4 +17,5 @@
+   withInsults ? false,
+   withSssd ? false,
++  withSelinux ? false,
+ }:
+
+@@ -67,5 +69,6 @@ stdenv.mkDerivation (finalAttrs: {
+     "--with-sssd"
+     "--with-sssd-lib=${sssd}/lib"
+-  ];
++  ]
++  ++ lib.optional withSelinux "--with-selinux";
+
+   outputs = [
+@@ -92,5 +95,6 @@ stdenv.mkDerivation (finalAttrs: {
+   depsBuildBuild = [ buildPackages.stdenv.cc ];
+   nativeBuildInputs = [ groff ];
+-  buildInputs = lib.optionals (!stdenv.hostPlatform.isOpenBSD) [ pam ];
++  buildInputs =
++    lib.optionals (!stdenv.hostPlatform.isOpenBSD) [ pam ] ++ lib.optional withSelinux libselinux;
+
+   enableParallelBuilding = true;

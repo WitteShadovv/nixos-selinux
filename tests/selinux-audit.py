@@ -1,6 +1,9 @@
 """What tools/selinux-audit.py reports, on fake /proc and /sys trees:
 python3 -I tests/selinux-audit.py tools/selinux-audit.py   (just test-applier)"""
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -30,7 +33,7 @@ def fake(root, procs, prediction, others=()):
             f.write(ctx(dom) + "\0")
         if exe:
             os.symlink(exe, os.path.join(p, "exe"))
-        with open(os.path.join(p, "comm"), "w") as f:
+        with open(os.path.join(p, "comm"), "w", errors="surrogateescape") as f:
             f.write(os.path.basename(exe or "zombie") + "\n")
     rep = os.path.join(root, "run/current-system/selinux/domains")
     os.makedirs(rep)
@@ -60,24 +63,25 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
         got = out.splitlines()
         jstatus, jout = run(root, "--json")
         kinds = [f["kind"] for f in json.loads(jout)]
-    want_kinds = [w.split()[0] for w in want_lines]
+    want_kinds = [w.split()[0] for w in want_lines if w != FINE]
     if got != want_lines or status != want_status or jstatus != want_status or kinds != want_kinds:
         print(f"FAIL {name}:\n  got  {status} {got} {kinds}\n  want {want_status} {want_lines}")
         sys.exit(1)
     print(f"ok   {name}")
 
 
+FINE = "selinux-audit: all fine: every service runs where predicted, no program in kernel_t"
 NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
 
 check(
-    "everything where predicted: no output",
+    "everything where predicted: one line that all is fine",
     {
         "nginx.service": [(10, "httpd_t", NGINX), (11, "httpd_t", NGINX)],
         "sshd.service": [(20, "sshd_t", SSHD)],
     },
     {"nginx.service": "httpd_t", "sshd.service": "sshd_t"},
-    [],
+    [FINE],
     0,
 )
 
@@ -96,7 +100,7 @@ check(
     "one process in the predicted domain is enough (helpers transition elsewhere)",
     {"postfix.service": [(30, "postfix_master_t", "/m"), (31, "postfix_pickup_t", "/p")]},
     {"postfix.service": "postfix_master_t"},
-    [],
+    [FINE],
     0,
 )
 
@@ -154,3 +158,60 @@ with tempfile.TemporaryDirectory() as root:
     status, out = run(root)
     assert (status, out) == (0, "UNCONFINED a.service\n"), (status, out)
     print("ok   no report: units are audited without a prediction")
+
+check(
+    "a program name with control characters and bytes that are not UTF-8",
+    {"x.service": [(10, "init_t", b"/tmp/a\n\x1b[2J\xff".decode("utf-8", "surrogateescape"))]},
+    {"x.service": "httpd_t"},
+    ["MISMATCH x.service: predicted httpd_t, runs as init_t (/tmp/a\\x0a\\x1b[2J\\xff)"],
+    1,
+)
+
+# Not root: /proc/<pid>/exe of another user's process cannot be read, kernel
+# threads' included, so the KERNEL check cannot tell a program from a thread.
+spec = importlib.util.spec_from_file_location("audit", TOOL)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+def main_as(euid, root, unreadable_exe):
+    """mod.main() on root as user euid; /proc/<pid>/exe refused (EACCES)
+    when unreadable_exe. (status, stdout, stderr)"""
+    readlink, geteuid = os.readlink, os.geteuid
+
+    def denied(path, *a, **k):
+        if os.path.basename(path) == "exe":
+            raise PermissionError(13, "Permission denied", path)
+        return readlink(path, *a, **k)
+
+    if unreadable_exe:
+        os.readlink = denied
+    os.geteuid = lambda: euid
+    out, err = io.StringIO(), io.StringIO()
+    sys.argv = ["selinux-audit", "--root", root]
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = mod.main()
+    finally:
+        os.readlink, os.geteuid = readlink, geteuid
+    return status, out.getvalue(), err.getvalue()
+
+
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {}, others=[(2, "kernel_t", None), (300, "kernel_t", "/early")])
+    status, out, err = main_as(1000, root, True)
+    assert status == 1, (status, out, err)
+    assert "KERNEL check" in err and "sudo" in err, err
+    print("ok   not root: says the KERNEL check was not made, exits 1")
+    # root, and the policy refuses the read all the same: sudo would not help
+    status, out, err = main_as(0, root, True)
+    assert status == 1, (status, out, err)
+    assert "KERNEL check" in err and "sudo" not in err and "policy denies" in err, err
+    print("ok   root refused by the policy: says so, not 'run it with sudo'")
+
+# root, only kernel threads in kernel_t (their exe: ENOENT): nothing to report
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {}, others=[(2, "kernel_t", None), (3, "kernel_t", None)])
+    status, out, err = main_as(0, root, False)
+    assert (status, out, err) == (0, FINE + "\n", ""), (status, out, err)
+print("ok   root, only kernel threads in kernel_t: all fine, exits 0")

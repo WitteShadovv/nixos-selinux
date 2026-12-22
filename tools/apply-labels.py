@@ -70,10 +70,18 @@ import argparse
 import errno
 import hashlib
 import os
+import re
 import stat
 import struct
 import sys
 import time
+
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import selinux_lib  # noqa: E402
+from selinux_lib import ctx_type as type_of  # noqa: E402
 
 XATTR = "security.selinux"
 SELINUXFS = "/sys/fs/selinux"
@@ -96,11 +104,6 @@ def getcon(path):
     if len(parts) > 2 and parts[2] in UNLABELED_TYPES:
         return None
     return ctx
-
-
-def type_of(ctx):
-    parts = ctx.split(":") if ctx else []
-    return parts[2] if len(parts) > 2 else None
 
 
 def setcon(path, ctx):
@@ -169,26 +172,23 @@ def write_state(path, text):
     except FileNotFoundError:
         pass
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    selinux_lib.write_state(path, text)
     ctx = getcon(os.path.dirname(path))
     if ctx is not None and getcon(path) != ctx:
         setcon(path, ctx)
 
 
-def read_manifest(path):
-    """ctx \\t path per line -> dict path -> ctx"""
-    m = {}
-    with open(path, encoding="utf-8", errors="surrogateescape") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line or line.startswith("#"):
-                continue
-            ctx, p = line.split("\t", 1)
-            m[p] = ctx
-    return m
+INODE = re.compile(r"[0-9]+")
+
+
+def read_record(path, store, key=selinux_lib.CONTEXT):
+    """The manifest, or a record this tool keeps in its format: a line that is
+    not well formed is dropped with a warning (one written before the format
+    was checked may have one), so its path is never acted on."""
+    entries, bad = selinux_lib.read_manifest(path, store, key)
+    for b in bad:
+        print(f"warning: {b}; dropped", file=sys.stderr)
+    return entries
 
 
 def walk(top):
@@ -211,7 +211,9 @@ def walk(top):
 
 def main():
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="apply-labels",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--manifest")
     ap.add_argument("--default-context")
@@ -287,6 +289,9 @@ def main():
     ap.add_argument("--dry-run", "-n", action="store_true")
     ap.add_argument("--verbose", "-v", action="store_true")
     args = ap.parse_args()
+    # a store file's name may be bytes that are not UTF-8 (--verbose prints it)
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.stderr.reconfigure(errors="backslashreplace")
 
     if args.hash_file:
         print(links_name(args.hash_file, os.lstat(args.hash_file)))
@@ -296,11 +301,14 @@ def main():
 
     t0 = time.time()
     default = args.default_context
-    manifest = read_manifest(args.manifest)
-    for a in args.alias:
-        path, like = a.split("=", 1)
-        if like in manifest:
-            manifest[path] = manifest[like]
+    # A line that is not well formed (selinux_lib.py) is dropped with a
+    # warning and the rest is applied. compute-labels.py writes no such line
+    # now, but one from before it checked names may (selinux-pre-switch runs
+    # this labeller on the manifest of the system switched to, which can be
+    # an old generation). Dropping a line is no less safe than refusing the
+    # manifest: its path keeps the store default. Refusing would block the
+    # switch, or a boot's labelling.
+    manifest = selinux_lib.with_aliases(read_record(args.manifest, args.store), args.alias)
 
     two_tier = args.untrusted_context is not None
     untrusted = args.untrusted_context
@@ -413,7 +421,7 @@ def main():
     # labels applied by earlier runs (step 2)
     old = {}
     if os.path.exists(args.state):
-        old = read_manifest(args.state)
+        old = read_record(args.state, args.store)
     # Step 1 leaves alone what has a label of its own: the manifest's paths,
     # and with --add-only also those of the record that still carry the
     # recorded label (the running system's, which a raising or a repair would
@@ -594,10 +602,9 @@ def main():
         reg_state = args.state + ".links"
         registered = {}
         if os.path.exists(reg_state):
-            with open(reg_state, encoding="utf-8", errors="surrogateescape") as f:
-                for line in f:
-                    ino, p = line.rstrip("\n").split("\t", 1)
-                    registered[p] = int(ino)
+            registered = {
+                p: int(ino) for p, ino in read_record(reg_state, args.store, INODE).items()
+            }
         now = {}
         if args.add_only:
             now = {p: ino for p, ino in registered.items() if p not in manifest}

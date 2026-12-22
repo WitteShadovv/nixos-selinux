@@ -27,6 +27,11 @@ word. This reads, for every process in a service's control group below
       was started before the policy was loaded and never left it, and nothing
       confines it. The kernel's own threads run no program and are left out.
       Exit status 1 (Debian's check-selinux-installation looks for these too).
+      Not root, it cannot read /proc/<pid>/exe of other users' processes
+      (kernel threads included), so it says that it could not make this
+      check, and exits 1 (as root, the same when the policy refuses it).
+
+With no finding at all it prints one line that all is fine.
 
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
@@ -39,10 +44,14 @@ import json
 import os
 import sys
 
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from selinux_lib import UNCONFINED, ctx_type, shown  # noqa: E402
+
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
-# Domains that mean "not confined"; the same set as tools/predict-domains.py.
-UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
 
 
 def read_report(path):
@@ -88,8 +97,7 @@ def domain_of(proc, pid):
             ctx = f.read().strip("\0\n ")
     except OSError:
         return None
-    parts = ctx.split(":")
-    return parts[2] if len(parts) >= 3 else ctx
+    return ctx_type(ctx) or ctx
 
 
 def exe_of(proc, pid):
@@ -107,6 +115,8 @@ def exe_of(proc, pid):
 
 
 def audit(root, report_path):
+    """(findings, the number of kernel_t processes whose program cannot be
+    read)"""
     proc = os.path.join(root, "proc")
     predicted = read_report(report_path)
     findings = []
@@ -156,22 +166,27 @@ def audit(root, report_path):
                     "domain": "unconfined_service_t",
                 }
             )
-    return findings + kernel_programs(proc)
+    kernel, unreadable = kernel_programs(proc)
+    return findings + kernel, unreadable
 
 
 def kernel_programs(proc):
     """Processes in kernel_t that run a program. A kernel thread has none:
-    its /proc/<pid>/exe cannot be read."""
-    found = []
+    its /proc/<pid>/exe does not exist. ([finding], the number of those
+    whose exe this may not read)"""
+    found, unreadable = [], 0
     for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
         if domain_of(proc, name) != "kernel_t":
             continue
         try:
             exe = os.readlink(os.path.join(proc, name, "exe"))
+        except PermissionError:
+            unreadable += 1
+            continue
         except OSError:
             continue
         found.append({"kind": "KERNEL", "pid": int(name), "domain": "kernel_t", "exe": exe})
-    return found
+    return found, unreadable
 
 
 def line(f):
@@ -196,14 +211,28 @@ def main():
     args = ap.parse_args()
 
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
-    findings = audit(args.root, report)
+    findings, unreadable = audit(args.root, report)
     if args.json:
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")
     else:
         for f in findings:
-            print(line(f))
-    return 1 if any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
+            print(shown(line(f)))
+    if unreadable:
+        # as root, only the policy (or a security module) refuses the read
+        why = (
+            "the policy denies root reading /proc/<pid>/exe (selinux-why shows the denial)"
+            if os.geteuid() == 0
+            else "run it with sudo"
+        )
+        print(
+            f"selinux-audit: cannot read the program of {unreadable} processes in kernel_t:"
+            f" the KERNEL check was not made; {why}",
+            file=sys.stderr,
+        )
+    elif not findings and not args.json:
+        print("selinux-audit: all fine: every service runs where predicted, no program in kernel_t")
+    return 1 if unreadable or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
 
 
 if __name__ == "__main__":

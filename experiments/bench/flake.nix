@@ -1,9 +1,9 @@
-# Overhead benchmark: the same Hetzner machine four ways, two baselines.
+# Overhead benchmark: the same cloud machine four ways, two baselines.
 #   ours-plain  / ours   : this prototype's nixpkgs, without / with its SELinux
 #   senix-plain / senix  : SENix's nixpkgs, without / with SENix (metafs, FUSE)
 # Each SELinux system is compared with the plain system on its own nixpkgs.
 # Install with nixos-anywhere: --flake "path:$PWD#<name>" (the SSH key comes
-# from the git-ignored prototype/hetzner-key.pub, see prototype/flake.nix).
+# from the git-ignored prototype/ssh-key.pub, see prototype/flake.nix).
 {
   inputs = {
     prototype.url = "path:../../prototype";
@@ -21,7 +21,7 @@
     let
       sshKeys =
         let
-          f = prototype + "/hetzner-key.pub";
+          f = prototype + "/ssh-key.pub";
         in
         if builtins.pathExists f then
           builtins.filter (k: k != "") (prototype.inputs.nixpkgs.lib.splitString "\n" (builtins.readFile f))
@@ -37,7 +37,7 @@
           };
           modules = [
             disko.nixosModules.disko
-            (prototype + "/nixos/hetzner.nix")
+            (prototype + "/nixos/cloud.nix")
           ]
           ++ senix.inputs.nixpkgs.lib.optionals withSenix [
             senix.nixosModules.senix
@@ -57,8 +57,8 @@
     in
     {
       nixosConfigurations = {
-        ours-plain = ours "hetzner-plain";
-        ours = ours "hetzner-selinux";
+        ours-plain = ours "cloud-plain";
+        ours = ours "cloud-selinux";
         senix-plain = mkSenix false;
         senix = mkSenix true;
       };

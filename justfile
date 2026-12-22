@@ -42,7 +42,8 @@ check: lint test-applier
 build:
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).minimal-system .#packages.$(nix eval --impure --raw --expr builtins.currentSystem).policy
 
-# Run one VM test: enforcing, enforcing-trust-everything or desktop. Needs KVM.
+# Run one VM test by its flake check name (enforcing, desktop, containers, ...;
+# the list is in flake.nix). Slow without KVM.
 test name="enforcing":
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).{{ name }}
 
@@ -50,8 +51,10 @@ test name="enforcing":
 # tmpfs takes security.* xattrs), of the one-off relabel's plan, and of
 # selinux-audit on fake /proc and /sys trees, of policy-diff on fake policy
 # packages, of selinux-why with a fake policy and fake files, of the labels
-# of the /etc overlay's image on a fake dump, and of the file contexts a store
-# image is built with.
+# of the /etc overlay's image on a fake dump, of the file contexts a store
+# image is built with, of the label manifest with hostile file names, of the
+# tools' shared helpers (the file contexts lookup with the dev shell's
+# libselinux), of the store labelling decision and of the domain prediction.
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
     python3 -I tests/relabel-plan.py tools/relabel.py
@@ -62,3 +65,7 @@ test-applier:
     python3 -I tests/selinux-why.py tools/selinux-why.py
     python3 -I tests/label-etc-image.py tools/label-etc-image.py
     python3 -I tests/image-file-contexts.py tools/image-file-contexts.py
+    python3 -I tests/label-manifest.py tools
+    python3 -I tests/selinux-lib.py tools/selinux_lib.py
+    python3 -I tests/compute-labels.py tools/compute-labels.py
+    python3 -I tests/predict-domains.py tools/predict-domains.py
