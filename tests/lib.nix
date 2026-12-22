@@ -33,10 +33,7 @@ rec {
     toplevel:
     pkgs.runCommand "btrfs-root.img"
       {
-        nativeBuildInputs = [
-          pkgs.btrfs-progs
-          pkgs.fakeroot
-        ];
+        nativeBuildInputs = [ pkgs.btrfs-progs ];
         closure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
       }
       ''
@@ -44,8 +41,9 @@ rec {
         xargs -I % cp -a --reflink=auto % -t top/nix/store/ < $closure/store-paths
         cp $closure/registration top/root/nix-path-registration
         touch $out
-        # (as large as its files: the machine makes it as large as its disk)
-        fakeroot mkfs.btrfs -q -L nixos --rootdir top --subvol root --subvol nix --shrink $out
+        # As large as its files: the machine makes it as large as its disk, and
+        # root the owner (lab-owner: mkfs.btrfs does not see fakeroot's).
+        mkfs.btrfs -q -L nixos --rootdir top --subvol root --subvol nix --shrink $out
       '';
 
   # What a machine with impermanence looks like to the one-off relabel: the
@@ -415,6 +413,10 @@ rec {
         specialisation.overlay.configuration = {
           system.etc.overlay.enable = true;
           services.userborn.enable = true;
+          # the order in which D-Bus did not start: the file below the mount on
+          # /etc/machine-id comes to light after the labelling
+          systemd.services.systemd-machine-id-commit.serviceConfig.ExecStartPre =
+            "${pkgs.coreutils}/bin/sleep 15";
         };
         # what impermanence generates (a trailing slash included)
         systemd.mounts =
@@ -496,6 +498,24 @@ rec {
         # policy is loaded.
         boot.initrd.systemd = {
           extraBin.setfattr = "${pkgs.attr}/bin/setfattr";
+          # once: whoever built the image owns what is in it (mkBtrfsRootImage),
+          # / too, below which systemd-tmpfiles then makes nothing
+          services.lab-owner = {
+            unitConfig.DefaultDependencies = false;
+            requires = [ "dev-disk-by\\x2dlabel-nixos.device" ];
+            after = [ "dev-disk-by\\x2dlabel-nixos.device" ];
+            before = [ "sysroot.mount" ];
+            requiredBy = [ "sysroot.mount" ];
+            serviceConfig.Type = "oneshot";
+            script = ''
+              mkdir -p /run/lab-top
+              mount -t btrfs -o subvol=/ /dev/disk/by-label/nixos /run/lab-top
+              if [ "$(stat -c %u /run/lab-top/root)" != 0 ]; then
+                chown -hR 0:0 /run/lab-top/nix /run/lab-top/root
+              fi
+              umount /run/lab-top
+            '';
+          };
           services.lab-wipe = {
             unitConfig = {
               DefaultDependencies = false;

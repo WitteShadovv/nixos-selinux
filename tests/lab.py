@@ -3295,8 +3295,11 @@ def impermanence_checks():
             del os.environ["QEMU_OPTS"], os.environ["QEMU_KERNEL_PARAMS"]
         assert machine.succeed("getenforce").strip() == "Enforcing"
         assert machine.succeed("findmnt -no FSTYPE /etc").strip() == "overlay"
+        # (delayed there: until then a mount hides the file)
+        machine.wait_for_unit("systemd-machine-id-commit.service")
+        machine.fail("mountpoint -q /etc/machine-id")
         for path in ("/etc", "/etc/machine-id", "/etc/passwd", "/etc/shadow"):
-            assert label(path) == wanted(path), label(path)
+            assert label(path) == wanted(path), (path, label(path))
         # nothing of the image was copied out of it
         machine.succeed("test ! -e /.rw-etc/upper/pam.d")
         machine.succeed("systemctl is-active dbus.service NetworkManager.service")

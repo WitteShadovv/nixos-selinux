@@ -3710,6 +3710,14 @@ in
                   (cd ${etcUpper} && find . -printf '/etc/%P\0') \
                     | ${pkgs.policycoreutils}/bin/restorecon -F -i -0 -f - \
                     || echo "SELinux: labelling /etc failed" >&2
+                  # On a first boot a mount hides the machine ID's file until
+                  # systemd-machine-id-commit has written it, which may be before or
+                  # after this. (Not ordered after that unit: with systemd-homed it
+                  # waits for sysinit.target, which waits for this one.)
+                  ${pkgs.util-linux}/bin/unshare -m ${pkgs.runtimeShell} -c '
+                    ${pkgs.util-linux}/bin/umount -q /etc/machine-id
+                    ${pkgs.policycoreutils}/bin/restorecon -F -i /etc/machine-id
+                  ' || echo "SELinux: labelling /etc/machine-id failed" >&2
                 ''
               }
               # last: its status is the unit's
