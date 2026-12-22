@@ -19,6 +19,9 @@
     # by the rules' default of 1024, and records were lost.
     audit.backlogLimit = 65536;
     auditd.enable = true;
+    # No rotation: the tests read one file, and a live switch to a system
+    # without SELinux alone logs several MB.
+    auditd.settings.max_log_file = 200;
   };
 
   virtualisation = {

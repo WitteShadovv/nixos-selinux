@@ -282,7 +282,7 @@ def audit_offset():
 def audit_not_rotated():
     """denials() reads one file, and offsets into it (audit_offset, SKIP)
     hold only while auditd has not rotated it (max_log_file, 8 MB by
-    default; the test writes about 2 MB). Nor may the kernel have dropped
+    default, more in tests/lab-vm.nix). Nor may the kernel have dropped
     records of this boot, before auditd ran (security.audit.backlogLimit)."""
     machine.fail("test -e /var/log/audit/audit.log.1")
     lost = machine.succeed("journalctl -k -b -o cat | grep -E 'audit_lost=[1-9]' | tail -1 || true")
@@ -3779,8 +3779,19 @@ def desktop_checks():
     shell_proc = f"pgrep -u alice -x '\\.?{shell}(-wr.*)?'"
 
     def wait_session():
-        machine.wait_until_succeeds(shell_proc, timeout=BOOT_TIMEOUT)
-        machine.wait_until_succeeds(ready, timeout=BOOT_TIMEOUT)
+        limit = BOOT_TIMEOUT if SLOW else 900
+        try:
+            machine.wait_until_succeeds(shell_proc, timeout=limit)
+            machine.wait_until_succeeds(ready, timeout=limit)
+        except Exception as e:
+            # what hangs, in the message: of a CI run that is all one gets to read
+            state = machine.execute(
+                "loginctl --no-pager; systemctl list-jobs --no-pager;"
+                " ps -eo pid,user,etimes,stat,wchan:20,args | grep -v ' \\[' |"
+                " tail -40 | cut -c1-150;"
+                " journalctl -b -p warning -o short-monotonic --no-pager | tail -40 | cut -c1-220"
+            )[1]
+            raise AssertionError(f"{e}\n{state}") from e
 
     with subtest(f"enforcing, and the {DESKTOP} session comes up"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
