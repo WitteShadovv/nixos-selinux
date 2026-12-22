@@ -3,7 +3,7 @@
 #   unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py   (just test-applier)
 # In a user namespace a tmpfs mounted there accepts security.* xattrs; the mount
 # goes away with the namespace.
-set -eu
+set -euo pipefail
 AP=$(realpath "$1")
 work=$(mktemp -d)
 mount -t tmpfs none "$work"
@@ -45,7 +45,7 @@ run() {
 two() { run --untrusted-context "$U" --trusted-paths trusted "$@"; }
 want() {
   local got
-  got=$(lab "$1")
+  got=$(lab "$1") || true # (no label at all: a host without SELinux)
   [ "$got" = "$2" ] || {
     echo "FAIL ${1#"$S"/}: $got, wanted $2"
     exit 1
@@ -340,11 +340,14 @@ want "$S"/g2-pg/bin/postgres postgresql_exec_t
 echo "== a manifest line for a path outside the store is not obeyed"
 echo x > "$work"/beyond
 printf '%s\t%s\n' "$PG" "$work"/beyond "$PG" "$S"/../beyond > manifest
-two --deep --add-only > /dev/null
-if [ -n "$(lab "$work"/beyond)" ] && [ "$(lab "$work"/beyond)" = postgresql_exec_t ]; then
-  echo "FAIL: a file outside the store was labelled"
+if two --deep --add-only > /dev/null 2>&1; then
+  echo "FAIL: accepted"
   exit 1
 fi
+[ "$(lab "$work"/beyond)" != postgresql_exec_t ] || {
+  echo "FAIL: a file outside the store was labelled"
+  exit 1
+}
 
 echo "== g2's activation (or boot) resets what g1 alone wanted"
 printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres > manifest
@@ -383,9 +386,7 @@ echo "== a manifest line that is not well formed: nothing is done"
   printf '%s\t%s\n' "$SH" "$PWD"/outside-file
 } > manifest
 setfattr -h -n security.selinux -v "$T" "$S"/g2-pg/bin/postgres
-# (not run(): its pipe would hide the exit status)
-if python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
-  --manifest manifest --default-context "$T" 2> err > /dev/null; then
+if run 2> err > /dev/null; then
   echo "FAIL: accepted"
   exit 1
 fi
@@ -444,7 +445,7 @@ echo eio > "$S"/h2-sys/bin/eio2
 INIT=system_u:object_r:init_exec_t:s0
 SSHD=system_u:object_r:sshd_exec_t:s0
 printf '%s\t%s\n' "$SSHD" "$S"/h1-sys/bin/eio "$INIT" "$S"/h1-sys/bin/init "$SSHD" "$S"/h2-sys/bin/sshd > manifest
-for args in "" "--force"; do
+for args in "" "--deep"; do
   # shellcheck disable=SC2086
   if out=$(broken /bin/eio,/lost,/h3 $args 2> err); then
     echo "FAIL: exit 0 with entries left out"
@@ -552,6 +553,11 @@ echo hello > hello
   echo "FAIL: --hash-file is not Nix's hash"
   exit 1
 }
+chmod +x hello
+[ "$(python3 -I "$AP" --hash-file hello)" = 1yhh619m3cy1mird7f0l7zsmiv9rayqn075zinda2g7rscwn0hv5 ] || {
+  echo "FAIL: --hash-file is not Nix's hash of a program"
+  exit 1
+}
 entry() { echo "$S/.links/$(python3 -I "$AP" --hash-file "$1")"; }
 twin() { # the optimiser, on a copy a user added: a link to the entry in .links
   cp -p "$1" "$2"
@@ -564,11 +570,14 @@ mkdir -p "$S"/aaa-sys/bin "$S"/bbb-user/bin "$S"/.links
 echo svc > "$S"/aaa-sys/bin/svc
 echo lib > "$S"/aaa-sys/bin/lib
 echo lib2 > "$S"/aaa-sys/bin/lib2
-# somebody's copy of lib2 is the canonical one already
-cp -p "$S"/aaa-sys/bin/lib2 "$S"/bbb-user/bin/lib2
-ln "$S"/bbb-user/bin/lib2 "$(entry "$S"/bbb-user/bin/lib2)"
+echo svc2 > "$S"/aaa-sys/bin/svc2
+# somebody's copies of these are the canonical ones already
+for f in lib2 svc2; do
+  cp -p "$S"/aaa-sys/bin/$f "$S"/bbb-user/bin/$f
+  ln "$S"/bbb-user/bin/$f "$(entry "$S"/bbb-user/bin/$f)"
+done
 SVC=system_u:object_r:httpd_exec_t:s0
-printf '%s\t%s\n' "$SVC" "$S"/aaa-sys/bin/svc > manifest
+printf '%s\t%s\n' "$SVC" "$S"/aaa-sys/bin/svc "$SVC" "$S"/aaa-sys/bin/svc2 > manifest
 echo "$S"/aaa-sys > trusted
 # a run that was killed between its two steps; and the store's directories keep
 # their time, which Nix sets to 1
@@ -583,9 +592,10 @@ two --register-links > /dev/null
 [ "$(stat -c %Y "$S"/aaa-sys/bin)" = 1 ] || { echo "FAIL: a directory's time changed"; exit 1; }
 want "$S"/.links nix_store_t
 want "$S"/bbb-user/bin/empty nix_store_t
-for f in svc lib lib2; do one "$S"/aaa-sys/bin/$f "$(entry "$S"/aaa-sys/bin/$f)"; done
+for f in svc svc2 lib lib2; do one "$S"/aaa-sys/bin/$f "$(entry "$S"/aaa-sys/bin/$f)"; done
 one "$S"/aaa-sys/bin/lib2 "$S"/bbb-user/bin/lib2
 want "$S"/aaa-sys/bin/svc httpd_exec_t
+want "$S"/aaa-sys/bin/svc2 httpd_exec_t
 want "$S"/aaa-sys/bin/lib bin_t
 want "$S"/aaa-sys/bin/lib2 bin_t
 for f in svc lib; do

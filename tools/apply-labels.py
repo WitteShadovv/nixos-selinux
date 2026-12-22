@@ -330,9 +330,6 @@ def main():
         help="give PATH the manifest label of LIKE (e.g. <toplevel>/init = the systemd binary)",
     )
     ap.add_argument(
-        "--force", action="store_true", help="relabel every store path, not only unlabelled ones"
-    )
-    ap.add_argument(
         "--deep",
         action="store_true",
         help="look at every entry of every trusted path (with one tier: of every path), not "
@@ -531,16 +528,10 @@ def main():
             redo.update(line.rstrip("\n") for line in f)
     again = set()
 
-    # 1. bulk default for unlabelled (or all, with --force) store paths, and
+    # 1. bulk default for unlabelled store paths, and
     #    raising of newly trusted ones
     with os.scandir(args.store) as it:
         tops = [e.path for e in it if e.name != ".links"]
-    if two_tier:
-        # Untrusted paths first: where the optimiser has hard-linked a file
-        # across the tiers, the trusted label must be the one that stays (the
-        # contents are identical; only a script that loads files next to itself
-        # would load the user's when it is started from there).
-        tops.sort(key=lambda p: p in trusted)
     # Lowering leaves alone a file that is one inode with a file of a trusted
     # path (the optimiser made it so): that file's label must stay, and its
     # contents are that file's anyway. A link to the file's own entry in
@@ -579,11 +570,11 @@ def main():
         # (with the entries of a wrong type, as in a repair)
         retry = top in redo
         deep = ((is_trusted or not two_tier) and args.deep) or retry
-        if not (args.force or cur is None or raise_ or lower_ or repair or deep):
+        if not (cur is None or raise_ or lower_ or repair or deep):
             continue
         if repair:
             stats["repaired_paths"] += 1
-        if args.force or cur is None or raise_ or lower_ or repair:
+        if cur is None or raise_ or lower_ or repair:
             stats["bulk_paths"] += 1
         else:
             stats["deep_paths"] += 1
@@ -619,7 +610,6 @@ def main():
             # untrusted path got labelled through.
             if (
                 c is None
-                or (args.force and c != want)
                 or ((is_trusted or not two_tier) and type_of(c) == untrusted_type)
                 or ((repair or retry) and type_of(c) not in (default_type, untrusted_type))
                 or (lower_ and not shared and type_of(c) == default_type)
