@@ -145,6 +145,56 @@ let
     + " '${pkgs.util-linux}/bin/mount --rbind /nix/store /nix/store"
     + " && ${pkgs.util-linux}/bin/mount -o remount,bind,rw /nix/store && exec ${command}'";
 
+  # The notices on a terminal, to stderr: a script, so that every shell runs the
+  # same code, and one line that each shell reads alike (fish gets it through
+  # babelfish). checks.login-notice (flake.nix) runs it on a fake tree (the
+  # three paths below).
+  noticeHook = ''
+    if [ -t 2 ] && [ -z "$__SELINUX_NOTICE_DONE" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
+  '';
+  loginNotice = pkgs.writeScript "selinux-login-notice" ''
+    #!${pkgs.runtimeShell}
+    exec >&2
+    sys=/sys/fs/selinux
+    state=/var/lib/selinux
+    booted=/run/booted-system
+    enforce=
+    [ ! -r $sys/enforce ] || read -r enforce < $sys/enforce
+    # those who can do something about it: root, and who may use sudo
+    case " $(id -un 2>/dev/null) $(id -Gn 2>/dev/null) " in
+      " root "* | *" wheel "*)
+        if [ -z "$enforce" ]; then
+          :
+        elif [ ! -e $state/.relabelled ] || [ -e $state/autorelabel ]; then
+          echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel"
+        else
+          if [ -e $state/relabel-pending ]; then
+            echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon)."
+          fi
+          if [ -e $state/relabel-gave-up ]; then
+            echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo touch /var/lib/selinux/autorelabel and reboot"
+          fi
+        fi
+        # (as configured)
+        if [ "${modeBit}$enforce" = 00 ]; then
+          echo "Note: SELinux is permissive: it refuses nothing, it only logs. What to look at before it enforces: sudo selinux-audit"
+        fi
+        ;;
+    esac
+    if [ -n "$enforce" ]; then
+      if [ "$enforce" != ${modeBit} ]; then
+        if [ "$enforce" = 1 ]; then now=enforcing; else now=permissive; fi
+        echo "Note: SELinux runs $now, the configuration says ${cfg.mode} (sudo selinux-audit)"
+      fi
+    elif [ -e $booted/selinux/apply-labels ]; then
+      echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive"
+    else
+      # installed by a switch
+      echo "Note: SELinux is configured and starts with the next boot: reboot to activate it."
+    fi
+    exit 0
+  '';
+
   # A tool of tools/, with the helpers it shares (tools/selinux_lib.py) next to
   # it, and nothing else of tools/: an edit to one tool rebuilds only what runs it.
   tool =
@@ -4138,44 +4188,13 @@ in
               '';
             };
           };
-          # In every new terminal, not in the shells started in it (a login's
-          # environment is set up once: in extraInit the terminals of a desktop
-          # said nothing). -t: for a person.
-          environment.interactiveShellInit = ''
-            if [ -t 2 ] && [ -z "''${__SELINUX_NOTED:-}" ]; then
-            export __SELINUX_NOTED=1
-            # those who can do something about it: root, and who may use sudo
-            case "$(id -u) $(id -Gn 2>/dev/null) " in
-              "0 "* | *" wheel "*)
-                if [ ! -e /sys/fs/selinux/enforce ]; then
-                  :
-                elif [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/autorelabel ]; then
-                  echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel" >&2
-                else
-                  if [ -e /var/lib/selinux/relabel-pending ]; then
-                    echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon)." >&2
-                  fi
-                  if [ -e /var/lib/selinux/relabel-gave-up ]; then
-                    echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo touch /var/lib/selinux/autorelabel and reboot" >&2
-                  fi
-                fi
-                ${lib.optionalString (cfg.mode == "permissive") ''
-                  if [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 0 ]; then
-                    echo "Note: SELinux is permissive: it refuses nothing, it only logs. What to look at before it enforces: sudo selinux-audit" >&2
-                  fi
-                ''}
-                ;;
-            esac
-            if [ ! -e /run/booted-system/selinux/apply-labels ]; then
-              # installed by a switch
-              [ -e /sys/fs/selinux/enforce ] || echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
-            elif [ ! -e /sys/fs/selinux/enforce ]; then
-              echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
-            elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
-              echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode} (sudo selinux-audit)" >&2
-            fi
-            fi
-          '';
+          # Notices on a terminal, once per session: at login (/etc/profile,
+          # also for `su - user -c cmd` on one), and else in the first
+          # interactive shell, such as a desktop session's terminal (the
+          # session ran /etc/profile without one). Not for `ssh host command`
+          # or scripts.
+          environment.extraInit = noticeHook;
+          environment.interactiveShellInit = noticeHook;
         }
       ]
     ))

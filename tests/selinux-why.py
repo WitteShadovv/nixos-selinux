@@ -754,7 +754,7 @@ check(
     [avc(740, "write", "staff_t", "nix_var_run_t", "sock_file", 'name="socket" ino=9')],
     FakeFiles(),
     FakePolicy([]),
-    ["nixForConfinedLogins = true", "!permissiveDomains", "!no boolean"],
+    ["nixForConfinedLogins = true", "through sudo", "!permissiveDomains", "!no boolean"],
     [["nix-daemon"]],
 )
 

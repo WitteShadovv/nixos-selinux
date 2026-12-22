@@ -2,7 +2,8 @@
 python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 
 - a pass that dies in the middle of its walk counts as an attempt
-- after ATTEMPTS passes that failed it gives up, and says so
+- after ATTEMPTS passes that failed it gives up, and says so; also when
+  part of recording that fails
 - after ATTEMPTS passes that never finished it gives up without walking
 - a pass that went through: the record, the copy of the contexts, the report
 - an immutable file whose name holds bytes that are not UTF-8 is labelled
@@ -223,6 +224,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not has(state, "autorelabel"), os.listdir(state)
     assert "is not tried again" in r.stderr, r.stderr
     print("ok   after three failed passes it gives up, and says so")
+
+    # giving up fails itself (here: the record of the walked trees cannot be
+    # written; the same error may be what made the passes fail): the trigger
+    # is still used up, or every boot would run into it again
+    state = os.path.join(tmp, "s2b")
+    os.makedirs(os.path.join(state, "relabelled-mounts", "x"))
+    open(os.path.join(state, "autorelabel"), "w").close()
+    for _ in range(3):
+        r = run(state, "fail")
+    assert r.returncode == 1 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert "cannot write its state" in r.stderr, r.stderr
+    assert not has(state, "autorelabel") and not has(state, ".relabel-attempts"), os.listdir(state)
+    assert has(state, "relabel-gave-up") and has(state, ".relabelled"), os.listdir(state)
+    print("ok   giving up that fails still uses up the trigger")
 
     # never finishes (the boot dies every time): gives up without walking
     state = os.path.join(tmp, "s3")

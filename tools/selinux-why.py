@@ -1270,6 +1270,7 @@ def render(r, first_port=True):
             "  => the Nix daemon is closed to confined logins (what it builds and fetches for them"
             " is not confined as they are). To open it to all of them, for dev shells, nix build"
             " and Home Manager:\n     security.selinux.nixForConfinedLogins = true;"
+            "\n     An administrator can run nix through sudo instead"
         )
         return "\n".join(lines)
     if "port-owned" in r["verdict"]:
