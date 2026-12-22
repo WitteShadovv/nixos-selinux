@@ -30,9 +30,11 @@ like a line break and the fields of another entry. Therefore:
 
 import collections
 import ctypes
+import fcntl
 import os
 import re
 import stat
+import struct
 
 STORE = "/nix/store"
 
@@ -409,9 +411,17 @@ def domain_of(proc, pid):
 
 def write_state(path, text, sync=False):
     """Replace a state file atomically (a .tmp next to it, renamed); with
-    sync, on disk before this returns."""
+    sync, on disk before this returns. Readable by root only (relabel-failures
+    names files in private homes); a link at the .tmp is not followed."""
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)  # (a .tmp left by a run before)
+    except BaseException:
+        os.close(fd)
+        raise
+    with open(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text)
         if sync:
             f.flush()
@@ -423,6 +433,102 @@ def write_state(path, text, sync=False):
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+# --- paths others may control ---------------------------------------------------
+#
+# Root working on a path where a user can put a symbolic link (a persisted
+# directory of theirs, their home) must not follow it: each name is opened
+# on its own, below the one before, none of them a link.
+
+ELOOP, EINVAL = 40, 22
+
+
+def open_nofollow(path, parent=False):
+    """An O_PATH descriptor of path (with parent, of the directory it is in,
+    and its last name: (fd, name)), opened a name at a time from /, none of
+    them a symbolic link: OSError ELOOP if one is (as any other error)."""
+    names = [n for n in path.split("/") if n not in ("", ".")]
+    if ".." in names or (parent and not names):
+        raise OSError(EINVAL, f"{path}: not a plain path")
+    last = names.pop() if parent else None
+    fd = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for name in names:
+            below = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = below
+            # (O_PATH | O_NOFOLLOW opens a link itself)
+            if stat.S_ISLNK(os.fstat(fd).st_mode):
+                raise OSError(ELOOP, f"{path}: reached through a symbolic link")
+        return (fd, last) if parent else fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def open_flags(path):
+    """A descriptor of path, a regular file or directory, that its inode
+    flags (chattr) can be read and set through, or None if it is something
+    else (a fifo, a device, a link); OSError ELOOP if it is reached through
+    a link."""
+    parent, name = open_nofollow(path, parent=True)
+    try:
+        st = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+            return None
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY | os.O_CLOEXEC
+        fd = os.open(name, flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+    got = os.fstat(fd)
+    if (got.st_dev, got.st_ino) != (st.st_dev, st.st_ino):
+        os.close(fd)  # swapped in between
+        return None
+    return fd
+
+
+# linux/fs.h (the size in their numbers is a long's: 64-bit only), as chattr
+FS_IOC_GETFLAGS, FS_IOC_SETFLAGS = 0x80086601, 0x40086602
+FS_IMMUTABLE_FL = 0x10
+
+
+def get_flags_fd(fd):
+    buf = bytearray(8)
+    fcntl.ioctl(fd, FS_IOC_GETFLAGS, buf)
+    return struct.unpack_from("i", buf)[0]
+
+
+def set_flags_fd(fd, flags):
+    buf = bytearray(8)
+    struct.pack_into("i", buf, 0, flags)
+    fcntl.ioctl(fd, FS_IOC_SETFLAGS, buf)
+
+
+# open_tree(2) and move_mount(2): the same numbers on every architecture
+OPEN_TREE, MOVE_MOUNT = 428, 429
+OPEN_TREE_CLONE, AT_EMPTY_PATH = 1, 0x1000
+MOVE_MOUNT_F_EMPTY_PATH, MOVE_MOUNT_T_EMPTY_PATH = 0x4, 0x40
+
+
+def bind_fd(source, target, syscall):
+    """Bind mount the tree of descriptor source onto descriptor target (both
+    from open_nofollow): what was opened, with nothing to swap in between,
+    and without /proc (the initrd's chroot has none). syscall: libc's,
+    looked up before a fork."""
+
+    def call(r):
+        if r < 0:
+            e = ctypes.get_errno()
+            raise OSError(e, os.strerror(e))
+        return r
+
+    tree = call(syscall(OPEN_TREE, source, b"", OPEN_TREE_CLONE | AT_EMPTY_PATH))
+    try:
+        flags = MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH
+        call(syscall(MOVE_MOUNT, tree, b"", target, b"", flags))
+    finally:
+        os.close(tree)
 
 
 # --- audit records -----------------------------------------------------------------

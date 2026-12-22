@@ -262,7 +262,7 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # or switch
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
 After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, the login
 shells of root and of `wheel` members warn, and `selinux-relabel-mounts` fails at every
-boot. Then:
+boot. Then (the files below are readable by root only: `sudo cat`):
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
   subvolumes it could not find;
@@ -442,6 +442,11 @@ The first boot with SELinux does the same pass.
   has been walked. If a walk fails, it is not retried, and the shells of root and
   `wheel` warn until a full pass goes through. A file system first mounted later is
   walked at the next boot that has it mounted by then.
+- That means every file system mounted at boot that keeps labels, whatever is on it: a
+  second disk in `fileSystems`, such as another Linux system's root (dual boot) or a
+  backup disk, gets this system's labels too. Mount such a disk only when you need it
+  (`noauto`), or with `context=`: a file system mounted with `context=` shows one label
+  for all its files, cannot be relabelled, and is left out.
 
 ### Impermanence
 

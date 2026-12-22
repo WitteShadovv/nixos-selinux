@@ -1573,10 +1573,17 @@ let
     exec ${pkgs.python3}/bin/python3 -I -u ${tool "relabel.py"} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
-      --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr \
       --state ${stateDir} \
       ${
-        lib.concatMapStringsSep " " (b: lib.escapeShellArg "--bind=${b.what}=${b.where}") laterBinds
+        lib.concatMapStringsSep " " (
+          b:
+          "--bind ${
+            lib.escapeShellArgs [
+              b.what
+              b.where
+            ]
+          }"
+        ) laterBinds
       } "$@"
   '';
 
@@ -3341,8 +3348,8 @@ in
             pkgs.setools
             selinuxPython
             policyDoc
-            # lsattr/chattr: what the one-off relabel lifts the immutable flag
-            # with, for anyone who wants to look at the files it lists
+            # lsattr/chattr: to look at the immutable files the one-off relabel
+            # lists or lifts the flag of
             pkgs.e2fsprogs
           ]
           ++ lib.optional labelStore relabelStore
@@ -3566,7 +3573,6 @@ in
                 export PATH=/bin
                 ${findClosure}
                 [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
-                fc=$closure/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
                 ${lib.optionalString (!labelStore) ''
                   # A store image got its labels when it was built; without them
                   # no program in it enters its domain.
@@ -3587,89 +3593,37 @@ in
                   fi
                 ''}
 
-                full=0
-                # `autorelabel` on the kernel command line asks for it for one
-                # boot, as on Fedora (selinux-autorelabel-generator)
+                # A full pass when none has gone through yet, when one is asked
+                # for (/.autorelabel and `autorelabel` on the kernel command line,
+                # as on Fedora; /var/lib/selinux/autorelabel, which a tmpfs root
+                # keeps), or when the last boot ran without SELinux (the journal's
+                # boots, outside the chroot, which has no journalctl of its own);
+                # else what activation (re)writes on every boot (it does so here,
+                # in the initrd, so whatever it creates has no label at all; /etc:
+                # etcRelabel), what a change of the file contexts touches
+                # (--since), and the home directories it has just created; then the
+                # mount points of the bind mounts made later (laterBinds). Which
+                # file systems, what each walk leaves out, immutable files, and
+                # when a pass counts as done: tools/relabel.py. (A failure does
+                # not stop the boot: what is not labelled shows up as denials.)
                 read -r cmdline < /proc/cmdline
-                case " $cmdline " in
-                  *" autorelabel "* | *" autorelabel="*)
-                    echo "autorelabel on the kernel command line"
-                    full=1
-                    ;;
-                esac
-                # A full pass asked for: /.autorelabel as on Fedora, or the
-                # trigger in the state directory, which a tmpfs root keeps
-                # (persisted) where /.autorelabel is lost at shutdown.
-                if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] || [ -e $state/autorelabel ] || [ -e /sysroot/.autorelabel ]; then
-                  full=1
-                elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ]; then
-                  # A boot without SELinux since the last one with it leaves files
-                  # without labels. A generation with this module marks that
-                  # itself (selinux-autorelabel-mark); one from before SELinux was
-                  # turned on does not, so compare the journal's last boot with the
-                  # boots that had SELinux (selinux-record-boot).
-                  prev=
-                  while read -r _ id _; do
-                    case "$id" in [0-9a-f]*) prev=$id ;; esac
-                  done < <(${config.boot.initrd.systemd.package}/bin/journalctl \
-                    -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null)
-                  if [ -n "$prev" ]; then
-                    seen=0
-                    while read -r id; do
-                      [ "$id" = "$prev" ] && seen=1
-                    done < $state/boots
-                    if [ "$seen" = 0 ]; then
-                      echo "the last boot ($prev) ran without SELinux"
-                      full=1
-                    fi
-                  fi
-                fi
-                if [ "$full" = 1 ]; then
-                  # First boot with SELinux, or explicitly requested: everything, like
-                  # other distributions' autorelabel.
-                  echo "relabelling all file systems (one-off)..."
-                  # Which file systems, what each walk leaves out (the store, also
-                  # through the directory a bind mount of it comes from), immutable
-                  # files, and when the pass counts as done: tools/relabel.py.
-                  # (A failure does not stop the boot: what is not labelled shows up
-                  # as denials.)
-                  chroot /sysroot "$closure/selinux/relabel" < /proc/self/mountinfo || true
-                else
-                  # Every boot: what activation (re)writes. It does so here, in the
-                  # initrd, so whatever it creates has no label at all. /bin/sh and
-                  # /usr/bin/env are replaced on every boot. (/etc: etcRelabel.)
-                  chroot /sysroot ${setfiles} -F -q "$fc" ${lib.escapeShellArgs etcRelabel} /var/lib/nixos /bin /usr/bin || true
-                  # What a change of the file contexts touches (a policy update,
-                  # pathAliases, extraFileContexts; nixos-rebuild boot), and bind
-                  # mounts that are new: tools/relabel.py --since.
-                  chroot /sysroot "$closure/selinux/relabel" --since < /proc/self/mountinfo || true
-                  # Home directories it has just created (a user added in this
-                  # generation): the directory has no label yet, so it is new and empty.
-                  for home in ${lib.escapeShellArgs homeDirs}; do
-                    [ -d "/sysroot$home" ] || continue
-                    chroot /sysroot ${pkgs.attr}/bin/getfattr -h -n security.selinux "$home" >/dev/null 2>&1 \
-                      || chroot /sysroot ${setfiles} -F -q "$fc" "$home" || true
-                  done
-                fi
-
-                # The mount points of the bind mounts the system makes later. systemd
-                # would create a missing one itself, with the label the file contexts
-                # name, and is not allowed to make some of those (/var/lib/selinux:
-                # semanage_store_t), so that the mount fails, and with it
-                # local-fs.target. On a tmpfs root they are missing on every boot.
-                # Here no policy is loaded yet; a new one is labelled like the rest.
-                for b in ${lib.escapeShellArgs (map (b: "${b.what}=${b.where}") laterBinds)}; do
-                  src=/sysroot''${b%%=*} target=/sysroot''${b#*=}
-                  [ -e "$target" ] && continue
-                  if [ -d "$src" ]; then
-                    mkdir -p "$target"
-                  elif [ -e "$src" ]; then
-                    mkdir -p "''${target%/*}" && : > "$target"
-                  else
-                    continue
-                  fi
-                  chroot /sysroot ${setfiles} -F -q "$fc" "''${b#*=}" || true
-                done
+                chroot /sysroot "$closure/selinux/relabel" --boot --cmdline="$cmdline" \
+                  ${
+                    lib.escapeShellArgs (
+                      map (p: "--label=${p}") (
+                        etcRelabel
+                        ++ [
+                          "/var/lib/nixos"
+                          "/bin"
+                          "/usr/bin"
+                        ]
+                      )
+                      ++ map (h: "--home=${h}") homeDirs
+                    )
+                  } \
+                  --boots-fd 3 < /proc/self/mountinfo \
+                  3< <(${config.boot.initrd.systemd.package}/bin/journalctl \
+                    -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true
 
                 # systemd relabels /run right after it has loaded the policy, but it does
                 # not cross mount points, and activation mounts tmpfs instances below /run
