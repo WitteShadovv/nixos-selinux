@@ -121,7 +121,7 @@ class Policy:
             problems.append(f"{domain} may not execute {ftype}")
         new = self.trans.get(domain, {}).get(ftype)
         if new is None:
-            if not self.allowed(domain, ftype, "file", ["execute_no_trans"]):
+            if not problems and not self.allowed(domain, ftype, "file", ["execute_no_trans"]):
                 problems.append(f"{domain} may not execute {ftype} without a transition")
             return domain, problems
         if not self.allowed(domain, new, "process", ["transition"]):
@@ -673,6 +673,8 @@ def main():
         confined = [s for s in steps if s[0] not in UNCONFINED]
         domain = confined[-1][0] if confined and not seuser else steps[0][0]
         problems = [p for s in steps[:1] for p in s[1]]
+        if problems and not forced and not pol.allowed("init_t", steps[0][3], "file", ["execute"]):
+            problems[0] += f'; have the unit\'s script start it: script = "exec {steps[0][2]} ...";'
         if seuser and not forced:
             problems.append(f"the policy has no context for {seuser} from init_t")
         # what upstream would have started this unit's programs as (not for a

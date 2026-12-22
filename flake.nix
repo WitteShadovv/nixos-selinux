@@ -294,6 +294,18 @@
                   echo "$f"
                   shellcheck -s bash -S warning -e SC2043,SC2194,SC1007 "$f"
                 done
+                # a switch names, on one line, what it confines anew: a service that
+                # was unconfined, and one the old system did not have
+                sed "s/^ *//" ${pkgs.writeText "activation" (builtins.unsafeDiscardStringContext scripts.activation)} |
+                  sed -n "/bin\/awk -F/,/_selinux_was/p" | sed '1d;$d' > confined.awk
+                grep -q . confined.awk
+                printf '%s\t%s\tt\t/p\n' gains unconfined_service_t loses httpd_t same sshd_t > was
+                printf '%s\t%s\tt\t/p\n' gains redis_t loses initrc_t same sshd_t \
+                  added httpd_t plain unconfined_service_t > now
+                awk -F '\t' -f confined.awk was now | tee said
+                [ "$(grep -c . said)" = 2 ]
+                grep -q '^warning: SELinux: loses was confined (httpd_t), and now runs unconfined: /p' said
+                grep -q '^SELinux: confined from now on, .*: gains added\. If one fails: sudo selinux-why' said
                 # a boot without SELinux is noticed once, not at every boot for as long
                 # as the journal on disk ends with it (Storage=volatile)
                 cp ${pkgs.writeText "relabel" (builtins.unsafeDiscardStringContext scripts.initrd-selinux-relabel)} relabel
@@ -386,6 +398,11 @@
                           ExecStart = "${pkgs.coreutils}/bin/sleep inf";
                           SELinuxContext = "system_u:system_r:httpd_t:s0";
                         };
+                      };
+                      # a program that PID 1 may not start itself
+                      tunnel = {
+                        wantedBy = [ "multi-user.target" ];
+                        serviceConfig.ExecStart = "${pkgs.openssh}/bin/ssh -N host";
                       };
                       # a daemon the policy knows, where it does not look for it
                       odd-nginx = {
@@ -510,6 +527,7 @@
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               grep -q '^DENIED wrong-context.service: bin_t is not an entrypoint of httpd_t' ${failed}/testBuildFailure.log
+              grep -q '^DENIED tunnel.service: init_t may not execute ssh_exec_t; .*script = "exec .*/bin/ssh ..."' ${failed}/testBuildFailure.log
               grep -q '^MISPLACED odd-nginx.service: .*security.selinux.fhsEquivalents = .*/share/odd/nginx"' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
               grep -q 'selinux/domains/problems' ${warned}/activate

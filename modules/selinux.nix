@@ -1135,7 +1135,7 @@ let
           if [ "$n" != 0 ]; then
             cat $out/problems >&2
             echo "selinux: $n problem(s): services that would not run as Fedora's policy intends." >&2
-            echo "Take the suggestion, if there is one. Add them to security.selinux.checks.ignoreUnits to accept that, or set checks.domains = \"warn\"." >&2
+            echo "Take the suggestion, if there is one. Add them to security.selinux.checks.ignoreUnits to accept that (DENIED: while SELinux enforces, it does not start), or set checks.domains = \"warn\"." >&2
             exit 1
           fi
         ''}
@@ -1786,9 +1786,10 @@ in
     };
     enable = mkEnableOption ''
       SELinux with Fedora's targeted policy, enforcing unless
-      {option}`security.selinux.mode` says otherwise. It takes a reboot, whose
-      boot labels every file; systemd, PAM and OpenSSH are built with SELinux
-      support'';
+      {option}`security.selinux.mode` says otherwise. It confines the services
+      that policy knows; other services, and what you start yourself, run as
+      without it. It takes a reboot, whose boot labels every file; systemd, PAM
+      and OpenSSH are built with SELinux support'';
 
     mode = mkOption {
       type = types.enum [
@@ -1796,7 +1797,10 @@ in
         "permissive"
       ];
       default = "enforcing";
-      description = "SELinux mode written to /etc/selinux/config.";
+      description = ''
+        Refuse what the policy does not allow (`enforcing`), or only log it
+        (`permissive`). Start with `permissive`, and see what `selinux-audit` says.
+      '';
     };
 
     policy = {
@@ -3545,7 +3549,7 @@ in
                   rm -f "$state/.relabelled"
                   # First boot with SELinux, or explicitly requested: everything, like
                   # other distributions' autorelabel.
-                  echo "relabelling all file systems (one-off): this takes minutes, do not power off"
+                  echo "relabelling all file systems (one-off): this takes minutes; if it is cut off, the next boot starts over (three times at most)"
                   # Which file systems, what each walk leaves out (the store, also
                   # through the directory a bind mount of it comes from), immutable
                   # files, and when the pass counts as done: tools/relabel.py.
@@ -3648,10 +3652,11 @@ in
                       function confined(d) { return !free(d) && d !~ /^(unconfined_t|init_t|kernel_t|unresolved)$/ }
                       NF != 4 { next }
                       NR == FNR { was[$1] = $2; next }
-                      !($1 in was) { next }
+                      !($1 in was) { was[$1] = "unconfined_service_t" }
                       confined(was[$1]) && free($2) { print "warning: SELinux: " $1 " was confined (" was[$1] "), and now runs unconfined: " $4 }
-                      # by an update of the policy, say: the first suspect if it fails
-                      free(was[$1]) && confined($2) { print "SELinux: " $1 " is confined from now on, or a program it runs (" $2 "); if it fails: sudo selinux-why" }
+                      # new, or by an update of the policy: the first suspect if it fails
+                      free(was[$1]) && confined($2) { new = new " " $1 }
+                      END { if (new) print "SELinux: confined from now on, or a program they run:" new ". If one fails: sudo selinux-why <service>" }
                     ' "$_selinux_was" "$_selinux_now" >&2
                   fi
                   ${otherRoot}
@@ -3663,7 +3668,7 @@ in
                     echo "SELinux: entered from another system: all file systems are relabelled when this one boots" >&2
                   fi
                   if [ -d /run/booted-system ] && [ ! -e /run/booted-system/selinux/apply-labels ] && ! _selinux_other_root; then
-                    echo "SELinux: installed, but not active before you reboot. That boot labels all files, which can take minutes: do not power off${
+                    echo "SELinux: installed, but not active before you reboot. That boot labels all files, which can take minutes; if it is cut off, the next boot starts over${
                       lib.optionalString (
                         cfg.mode == "enforcing"
                       ) ". It enforces from then on; to only log at first: security.selinux.mode = \\\"permissive\\\""

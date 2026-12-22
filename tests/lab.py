@@ -2284,8 +2284,10 @@ def checks_switches():
         out = machine.succeed(f"{rebuild} {stc} 2>&1")
         lost = "loses-domain.service was confined (chronyd_t), and now runs unconfined: "
         assert out.count("now runs unconfined") == 1 and lost in out, out
-        gained = "gains-domain.service is confined from now on, or a program it runs (chronyd_t)"
-        assert out.count("is confined from now on") == 1 and gained in out, out
+        # one that gained a domain, and one that the old system did not have
+        gained = [x for x in out.splitlines() if "confined from now on" in x]
+        assert len(gained) == 1, out
+        assert "gains-domain.service" in gained[0] and "postgresql.service" in gained[0], out
         # once more, now without the /usr/bin that this generation removes
         machine.succeed("test ! -e /usr/bin")
         out = machine.succeed(f"{rebuild} {stc} 2>&1")
