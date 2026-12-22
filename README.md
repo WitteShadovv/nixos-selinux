@@ -442,6 +442,11 @@ The first boot with SELinux does the same pass.
   has been walked. If a walk fails, it is not retried, and the shells of root and
   `wheel` warn until a full pass goes through. A file system first mounted later is
   walked at the next boot that has it mounted by then.
+- That means every file system mounted at boot that keeps labels, whatever is on it: a
+  second disk in `fileSystems`, such as another Linux system's root (dual boot) or a
+  backup disk, gets this system's labels too. Mount such a disk only when you need it
+  (`noauto`), or with `context=`: a file system mounted with `context=` shows one label
+  for all its files, cannot be relabelled, and is left out.
 
 ### Impermanence
 

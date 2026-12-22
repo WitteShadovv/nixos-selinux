@@ -439,6 +439,22 @@ m = relabel.parse_mountinfo(mountinfo(("8:1", "/", "/", "ext4"), ("8:2", "/", "/
 assert [x.path for x in m] == ["/", "/home"], m
 print("ok   mountinfo: escapes, and a live system")
 
+# A file system mounted with context= has one label for all its files and
+# cannot be relabelled (setfiles fails on every file): not walked, and left
+# out of the walk above it. defcontext=, fscontext= and rootcontext= can.
+text = (
+    mountinfo(("8:1", "/", "/sysroot", "ext4"))
+    + "3 1 8:2 / /sysroot/data rw shared:3 - ext4 /dev/y rw,context=system_u:object_r:tmp_t:s0\n"
+    + "4 1 8:3 / /sysroot/old rw shared:4 - xfs /dev/z rw,defcontext=system_u:object_r:tmp_t:s0\n"
+    + '5 1 8:4 / /sysroot/usb rw,context="system_u:object_r:tmp_t:s0" shared:5 - xfs /dev/w rw\n'
+)
+skipped = []
+got = {p: ex for p, ex, *_ in relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)}
+assert sorted(got) == ["/", "/old"], got
+assert "/data" in got["/"] and "/usb" in got["/"], got
+assert [p for p, _ in skipped] == ["/data", "/usb"] and "context=" in skipped[0][1], skipped
+print("ok   a file system mounted with context= is not walked")
+
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.
 

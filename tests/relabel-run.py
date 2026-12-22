@@ -6,7 +6,6 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   recording that fails (the trigger is used up first)
 - after ATTEMPTS passes that never finished it gives up without walking
 - a pass that went through: the record, the copy of the contexts, the report
-  (with the cgroup's memory, read through descriptors)
 - an immutable file whose name holds bytes that are not UTF-8 is labelled
   with the flag lifted; not one whose name holds a newline, nor one reached
   through a symbolic link (listed in relabel-failures); a flag a run that died
@@ -85,9 +84,6 @@ with tempfile.TemporaryDirectory() as tmp:
         )
     os.chmod(fake, 0o755)
     mountinfo = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
-    stat = os.path.join(tmp, "memory.stat")
-    with open(stat, "w") as f:
-        f.write("anon 1048576\nfile 2097152\nslab 3145728\nshmem 0\n")
 
     # lsattr prints the name as it is, whatever bytes it holds; chattr keeps
     # a log of its calls
@@ -101,17 +97,12 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write(f'#!/bin/sh\nprintf \'%s %s\\0\' "$1" "$2" >> {chattr_log}\n')
     os.chmod(chattr, 0o755)
 
-    def run(state, mode, fds=False, odd=False, since=False):
+    def run(state, mode, odd=False, since=False):
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
         if since:
             cmd.append("--since")
         cmd += ["--lsattr", lsattr if odd else true, "--chattr", chattr if odd else true]
         cmd += ["--state", state]
-        kw = {}
-        if fds:
-            fd = os.open(stat, os.O_RDONLY)
-            cmd += ["--memory-stat-fd", str(fd)]
-            kw["pass_fds"] = (fd,)
         r = subprocess.run(
             cmd,
             input=mountinfo,
@@ -120,7 +111,6 @@ with tempfile.TemporaryDirectory() as tmp:
             # it prints file names as they are
             errors="surrogateescape",
             env={"FAKE": mode, "TREE": tree, "PATH": os.environ["PATH"]},
-            **kw,
         )
         return r
 
@@ -140,7 +130,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # then goes through: done, the copy of the contexts, the report; the
     # trigger in the state directory (one that a tmpfs root keeps) is used up
     open(os.path.join(state, "autorelabel"), "w").close()
-    r = run(state, "ok", fds=True)
+    r = run(state, "ok")
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert has(state, ".relabelled") and not has(state, ".relabel-attempts")
     assert not has(state, "autorelabel"), os.listdir(state)
@@ -148,9 +138,7 @@ with tempfile.TemporaryDirectory() as tmp:
     rep = json.loads(read(state, "relabel-report.json"))
     assert rep["went_through"] and rep["attempt"] == 2 and rep["runs"] >= 1, rep
     assert rep["walks"] == {tree: rep["runs"]}, rep
-    assert rep["cgroup_memory"] == {"anon": 1 << 20, "file": 2 << 20, "slab": 3 << 20}, rep
-    assert "cgroup anon=1 MiB file=2 MiB slab=3 MiB" in r.stdout, r.stdout
-    print("ok   a pass that dies counts; one that goes through records, reports memory")
+    print("ok   a pass that dies counts; one that goes through records and reports")
 
     # fails three times: gives up, says so, counts as done
     state = os.path.join(tmp, "s2")
@@ -449,6 +437,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go() == [f"-F {tree}"]
     assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
     print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
+
+    # --late leaves a file system mounted with context= alone (it cannot be
+    # relabelled; setfiles would fail on every file)
+    state = os.path.join(tmp, "s12")
+    media = os.path.join(tmp, "media")
+    os.makedirs(media)
+    ctx = system + f"4 1 8:3 / {media} rw shared:3 - ext4 /dev/z rw,context=a:b:c:s0\n"
+    assert go() == [f"-F {tree}"]
+    assert go("--late", "--sysroot", "/", mounts=ctx) == [f"-F {home}"]
+    print("ok   --late: a file system mounted with context= is left alone")
 
     # a full pass given up: --late fails at every boot, and the notice names
     # the list of what could not be labelled
