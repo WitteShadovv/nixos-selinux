@@ -108,11 +108,12 @@ def status(root):
         labels = "files labelled"
     else:
         labels = "relabel not done"
+    revision, _, dirty = (read("run/current-system/selinux/revision") or "unknown").partition("-")
     running = len(units(os.path.join(root, CGROUP.lstrip("/"))))
     return (
         f"SELinux: {mode} (configured: {read('run/current-system/selinux/mode') or 'unknown'}),"
         f" NixOS {read('run/current-system/nixos-version') or 'unknown'},"
-        f" nixos-selinux {(read('run/current-system/selinux/revision') or 'unknown')[:12]},"
+        f" nixos-selinux {revision[:12]}{dirty and '-' + dirty},"
         f" {running} services running, {labels}"
     )
 

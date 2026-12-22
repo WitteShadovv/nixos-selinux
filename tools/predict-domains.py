@@ -702,7 +702,8 @@ def main():
             )
         for p in problems:
             warnings.append(f"DENIED {name}: {p}")
-        if names and not seuser and domain not in UNCONFINED | {"unresolved"}:
+        # (the unit's own program: a tool its script runs has its own files)
+        if names and not seuser and steps[0][0] not in UNCONFINED | {"unresolved"}:
             for p in state_problems(pol, names, domain, directories(files, specifiers(name))):
                 warnings.append(f"STATE {name}: {p}")
         # Unconfined, and the label gives no hint: would upstream have

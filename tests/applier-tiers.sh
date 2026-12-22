@@ -314,6 +314,13 @@ if grep -q g1-hook state; then
 fi
 setfattr -h -n security.selinux -v "$HOOK" "$S"/g1-hook
 mv state.before state
+# ... and with one tier the same
+cp state state.before
+run --trusted-paths trusted --live > /dev/null
+want "$S"/g1-hook bin_t
+want "$S"/g1-pg/bin/postgres postgresql_exec_t
+setfattr -h -n security.selinux -v "$HOOK" "$S"/g1-hook
+mv state.before state
 echo "$S"/g2-pg > trusted
 grep -q /g1-pg/bin/postgres state || {
   echo "FAIL: the running generation's label is no longer on record"

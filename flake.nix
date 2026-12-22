@@ -244,6 +244,12 @@
                       lab.enable = true;
                     };
                     security.selinux.checks.ignoreUnits = lib.mkForce [ ];
+                    # a script that runs a confined tool and is no daemon of its domain
+                    systemd.services.keygen-first = {
+                      wantedBy = [ "multi-user.target" ];
+                      serviceConfig.StateDirectory = "keygen-first";
+                      script = "${pkgs.openssh}/bin/ssh-keygen -A; exec ${pkgs.coreutils}/bin/sleep inf";
+                    };
                     # a daemon the policy knows, where it does not look for it
                     systemd.services.odd-nginx = {
                       wantedBy = [ "multi-user.target" ];
@@ -258,6 +264,15 @@
               warned =
                 (strict.extendModules {
                   modules = [ { security.selinux.checks.domains = "warn"; } ];
+                }).config.system.build.toplevel;
+              oneTier =
+                (strict.extendModules {
+                  modules = [
+                    {
+                      security.selinux.checks.domains = lib.mkForce "off";
+                      security.selinux.store.trust = "everything";
+                    }
+                  ];
                 }).config.system.build.toplevel;
               # a boolean the policy does not have (misspelled), and a domain
               # where a port type belongs
@@ -294,6 +309,9 @@
               grep -q 'selinux/domains/state' ${warned}/activate
               # what runs unconfined anyway, as information
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
+              # with one tier too, a switch to a system without the module must not
+              # stay enforcing
+              grep -q selinux-pre-switch ${oneTier}/etc/systemd/system/nixos-rebuild-switch-to-configuration.service.d/overrides.conf
               touch $out
             '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t

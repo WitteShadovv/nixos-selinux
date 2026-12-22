@@ -193,7 +193,8 @@ What servers usually need:
 
 - **nginx as a reverse proxy:** `security.selinux.booleans.httpd_can_network_connect =
   true;`. Without it, as on Fedora, nginx may not connect to an application's port. An
-  application behind a unix socket is refused either way; use a port.
+  application that runs unconfined behind a unix socket is refused either way; use a port
+  (PHP-FPM runs in nginx's domain and is not affected).
 - **Caddy** needs the same, and `security.selinux.ports = [ { port = 2019; type =
   "http_port_t"; } ];` for its admin port.
 - **Redis with a name** (`services.redis.servers.<name>`, as Nextcloud, Immich and
@@ -319,7 +320,7 @@ it). Nothing is enforced or labelled until that is fixed.
 Rebuild with `security.selinux.enable = false` (`nixos-rebuild boot`, not `switch`) and
 reboot. Or boot a generation without SELinux. A live `switch` leaves the kernel running
 SELinux, in permissive mode, until you reboot. deploy-rs, colmena and others that do not
-use `nixos-rebuild` or `nh`: do not switch live to a generation from before this module
+use `nixos-rebuild` or `nh` (or with `NIXOS_REBUILD_NO_SYSTEMD_RUN` set): do not switch live to a generation from before this module
 was added; it stays enforcing, and nobody may be able to log in.
 
 After that reboot you can remove the module and its options. What stays does no harm: the

@@ -2038,24 +2038,24 @@ def checks_switches():
     if PART == "switches":
         core_setup()
         bob_refused()
-    if TWO_TIER:
-        with subtest("the pre-switch: no start timeout, and systems without the module"):
-            # The drop-in's ExecStartPre= counts against the unit's start
-            # timeout (systemd's default 90 s, 15 min in this VM: lab-vm.nix), which
-            # nixos-rebuild and nh leave as it is; a long pre-switch (a large
-            # update, a slow disk, a wait for another labeller) would be killed
-            # and the switch never run.
-            machine.succeed(
-                "systemd-run --collect --quiet --service-type=exec"
-                " --unit=nixos-rebuild-switch-to-configuration"
-                " /run/current-system/sw/bin/sleep 600"
-            )
-            timeout = machine.succeed(
-                "systemctl show -P TimeoutStartUSec nixos-rebuild-switch-to-configuration"
-            ).strip()
-            machine.succeed("systemctl stop nixos-rebuild-switch-to-configuration")
-            print("the pre-switch's start timeout:", timeout)
-            assert timeout == "infinity", timeout
+    with subtest("the pre-switch: no start timeout, and systems without the module"):
+        # The drop-in's ExecStartPre= counts against the unit's start
+        # timeout (systemd's default 90 s, 15 min in this VM: lab-vm.nix), which
+        # nixos-rebuild and nh leave as it is; a long pre-switch (a large
+        # update, a slow disk, a wait for another labeller) would be killed
+        # and the switch never run.
+        machine.succeed(
+            "systemd-run --collect --quiet --service-type=exec"
+            " --unit=nixos-rebuild-switch-to-configuration"
+            " /run/current-system/sw/bin/sleep 600"
+        )
+        timeout = machine.succeed(
+            "systemctl show -P TimeoutStartUSec nixos-rebuild-switch-to-configuration"
+        ).strip()
+        machine.succeed("systemctl stop nixos-rebuild-switch-to-configuration")
+        print("the pre-switch's start timeout:", timeout)
+        assert timeout == "infinity", timeout
+        if TWO_TIER:
             # A system without the module (turning it off, a rollback to a
             # generation from before it) has no labels of its own, and its
             # bin/switch-to-configuration, a file of that system, was born
@@ -2071,12 +2071,13 @@ def checks_switches():
             after = mismatched()
             print("running system's labels not its manifest's, before and after:", before, after)
             assert after == before, f"running system's labels changed: {after}"
-            # one that has never heard of the module cannot stop enforcing itself
-            other = machine.succeed("readlink -f /etc/selinux-lab-no-module").strip()
-            for action, mode in (("dry-activate", "Enforcing"), ("test", "Permissive")):
-                machine.succeed(f"{REBUILD} {other}/bin/switch-to-configuration {action}")
-                assert machine.succeed("getenforce").strip() == mode, action
-            machine.succeed("setenforce 1")
+        # one that has never heard of the module cannot stop enforcing itself
+        other = machine.succeed("readlink -f /etc/selinux-lab-no-module").strip()
+        for action, mode in (("dry-activate", "Enforcing"), ("test", "Permissive")):
+            machine.succeed(f"{REBUILD} {other}/bin/switch-to-configuration {action}")
+            assert machine.succeed("getenforce").strip() == mode, action
+        # should that switch be refused, the next one restores the mode
+        machine.succeed("rm /run/selinux-mode-unapplied", "setenforce 1")
 
     with subtest("switching generations switches policy, booleans and labels"):
         postgres = postgres_bin()
@@ -2137,7 +2138,7 @@ def checks_switches():
         out = machine.succeed(f"{rebuild} {stc} 2>&1")
         lost = "loses-domain.service was confined (chronyd_t), and now runs unconfined: "
         assert out.count("now runs unconfined") == 1 and lost in out, out
-        gained = "gains-domain.service is confined from now on (chronyd_t)"
+        gained = "gains-domain.service is confined from now on, or a program it runs (chronyd_t)"
         assert out.count("is confined from now on") == 1 and gained in out, out
         # the switch: activation loads gen2's policy, then labels
         assert "selinux_lab_new_exec_t" in loaded_types()

@@ -1369,26 +1369,33 @@ let
     toplevel=$(${pkgs.coreutils}/bin/readlink -f "''${BASH_REMATCH[1]%/bin/switch-to-configuration}")
     [[ $toplevel == ${builtins.storeDir}/* ]] || exit 0
     labels=$toplevel/selinux/labels
-    if [ ! -e "$labels/manifest.tsv" ]; then
-      # A system without this module (it is turned off, or a generation from
-      # before it): no labels of its own, but with two tiers PID 1 would not
-      # execute its switch-to-configuration either. Its closure is trusted as
-      # that of a system with the module is: who may start this unit may
-      # activate the system.
-      labels=$(${pkgs.coreutils}/bin/mktemp -d)
-      trap '${pkgs.coreutils}/bin/rm -rf "$labels"' EXIT
-      : > "$labels/manifest.tsv"
-      ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths" || exit
-      # Without the module's `enable = false` nothing in it would stop enforcing,
-      # with PAM and labels that know nothing of SELinux: nobody could log in.
-      if [[ $exec_start =~ argv\[\]=[^\;]*\ (switch|test)\ \; ]] && [ "$(${pkgs.coreutils}/bin/cat /sys/fs/selinux/enforce)" = 1 ]; then
-        echo 0 > /sys/fs/selinux/enforce
-        echo "SELinux: the new system runs without it: permissive from now on, off after a reboot"
+    ${lib.optionalString (twoTier && labelStore) ''
+      if [ ! -e "$labels/manifest.tsv" ]; then
+        # A system without this module (it is turned off, or a generation from
+        # before it): no labels of its own, but with two tiers PID 1 would not
+        # execute its switch-to-configuration either. Its closure is trusted as
+        # that of a system with the module is: who may start this unit may
+        # activate the system.
+        labels=$(${pkgs.coreutils}/bin/mktemp -d)
+        trap '${pkgs.coreutils}/bin/rm -rf "$labels"' EXIT
+        : > "$labels/manifest.tsv"
+        ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths" || exit
       fi
+      echo "SELinux: labelling $toplevel before switching to it"
+      SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
+        '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel" || exit
+    ''}
+    # A system from before this module (one with `enable = false` still has
+    # the module's activation) would go on enforcing, with PAM and labels that
+    # know nothing of SELinux: nobody could log in. Last, when nothing here
+    # can stop the switch any more; should the switch itself be refused, the
+    # next one to a system with the module sets the mode again.
+    if [ ! -e "$toplevel/selinux" ] && [[ $exec_start =~ argv\[\]=[^\;]*\ (switch|test)\ \; ]] &&
+      [ "$(${pkgs.coreutils}/bin/cat /sys/fs/selinux/enforce)" = 1 ]; then
+      : > /run/selinux-mode-unapplied
+      echo 0 > /sys/fs/selinux/enforce
+      echo "SELinux: the new system runs without it: permissive until the next boot"
     fi
-    echo "SELinux: labelling $toplevel before switching to it"
-    SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-      '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel"
   '';
 
   # Directories NixOS activation creates for users.
@@ -3008,7 +3015,7 @@ in
           # activation would a moment later. Only whoever may start units
           # (root, or what polkit lets do that) gets there, the same who may
           # activate a system. Independent of where nixos-rebuild runs.
-          systemd.services.nixos-rebuild-switch-to-configuration = lib.mkIf (twoTier && labelStore) {
+          systemd.services.nixos-rebuild-switch-to-configuration = {
             overrideStrategy = "asDropin";
             serviceConfig.ExecStartPre = [ "+${preSwitch}" ];
             # The pre-switch counts against the start timeout (90 s by default;
@@ -3522,7 +3529,7 @@ in
                       !($1 in was) { next }
                       confined(was[$1]) && free($2) { print "warning: SELinux: " $1 " was confined (" was[$1] "), and now runs unconfined: " $4 }
                       # by an update of the policy, say: the first suspect if it fails
-                      free(was[$1]) && confined($2) { print "SELinux: " $1 " is confined from now on (" $2 "); if it fails: sudo selinux-why" }
+                      free(was[$1]) && confined($2) { print "SELinux: " $1 " is confined from now on, or a program it runs (" $2 "); if it fails: sudo selinux-why" }
                     ' "$_selinux_was" "$_selinux_now" >&2
                   fi
                   ${otherRoot}
