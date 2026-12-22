@@ -2586,10 +2586,11 @@ def checks_switches():
         out = machine.succeed("audit2allow -a")
         assert re.search(r"allow user_t etc_t:file (append|\{[^}]* append[ }])", out), out
         # -M: the module that rule makes, for policy.extraModules
-        machine.succeed(
+        out = machine.succeed(
             f"cd /tmp && ausearch -m avc -ts boot --raw | grep 'name=\"{PROBE}\"'"
             " | audit2allow -M probe && test -s probe.pp"
         )
+        assert "policy.extraModules = [ ./probe.pp ];" in out and "semodule -i" not in out, out
         assert "allow user_t etc_t:file" in machine.succeed("cat /tmp/probe.te")
         # audit2why, against the loaded policy: no rule for bob's access; the
         # boolean selinux-why found for nginx's (/tmp/why.log, written above)
@@ -2600,7 +2601,8 @@ def checks_switches():
         assert "Missing type enforcement (TE) allow rule" in out, out
         out = machine.succeed("grep httpd_t /tmp/why.log | audit2why")
         print(out)
-        assert "httpd_can_network_connect_db" in out, out
+        # (the option to set, not Fedora's `setsebool -P`)
+        assert "security.selinux.booleans.httpd_can_network_connect_db = true;" in out, out
         # semanage reads the store the build made: booleans (with the policy's
         # descriptions, policy.xml), the port label and the permissive domain
         # this test declares, the file contexts

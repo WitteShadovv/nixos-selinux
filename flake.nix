@@ -707,6 +707,10 @@
                   expect "Note: SELinux is permissive: it refuses nothing"
                   run p $shell bob users
                   expect_not "SELinux"
+                  # a guest_u login may not read the mode: that is not "not active"
+                  chmod 000 $T/sys/enforce
+                  run e $shell carol users
+                  expect_not "SELinux"
                   # not active: expected after the first switch, else a warning
                   rm $T/sys/enforce
                   run e $shell bob users

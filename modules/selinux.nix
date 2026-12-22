@@ -194,6 +194,8 @@ let
         if [ "$enforce" = 1 ]; then now=enforcing; else now=permissive; fi
         echo "Note: SELinux runs $now, the configuration says ${cfg.mode} (sudo selinux-audit)"
       fi
+    elif [ -e $sys/enforce ]; then
+      : # it runs, and this login may not read the mode (guest_u)
     elif [ -e $booted/selinux/apply-labels ]; then
       echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive"
     else
@@ -1526,7 +1528,8 @@ let
   # and later, which no longer define PyString_FromString (libselinux's SWIG
   # file still calls it; on Python 3 it was PyUnicode_FromString). The rest:
   # programs it runs by FHS path; the policy's description of every boolean
-  # where the system profile has it (policyDoc); and semanage refuses to
+  # where the system profile has it (policyDoc); audit2why and `audit2allow -M`
+  # name options, not commands that do not work here; and semanage refuses to
   # change a store that is part of the system generation, saying what to set
   # instead (reading works: /var/lib/selinux/<type>/active leads to the store).
   libselinuxPython =
@@ -1550,6 +1553,17 @@ let
       substituteInPlace sepolgen/src/sepolgen/module.py \
         --replace-fail /usr/bin/checkmodule ${pkgs.checkpolicy}/bin/checkmodule \
         --replace-fail /usr/bin/semodule_package ${pkgs.semodule-utils}/bin/semodule_package
+      # what they tell people to run, as what to declare
+      substituteInPlace audit2allow/audit2allow \
+        --replace-fail 'To make this policy package active, execute:' \
+          'To make this policy package active, copy it to your NixOS configuration and declare:' \
+        --replace-fail 'semodule -i {packagename}' \
+          'security.selinux.policy.extraModules = [ ./{packagename} ];' \
+        --replace-fail 'Allow access by executing:' 'Allow access by declaring, in the NixOS configuration:' \
+        --replace-fail '# setsebool -P %s %d" % (b[0], b[1])' \
+          'security.selinux.booleans.%s = %s;" % (b[0], str(bool(b[1])).lower())' \
+        --replace-fail '# setsebool -P %s %d" % (data[0][0], data[0][1])' \
+          'security.selinux.booleans.%s = %s;" % (data[0][0], str(bool(data[0][1])).lower())'
       substituteInPlace sepolicy/sepolicy/{__init__,manpage,interface}.py \
         --replace-fail /usr/share/selinux/devel/policy.xml /run/current-system/sw/share/selinux/devel/policy.xml
     '';
@@ -3728,6 +3742,8 @@ in
 
           environment.etc = {
             "selinux/config".text = ''
+              # Made by NixOS: set security.selinux.mode in the configuration, not this file.
+              # For one boot only: enforcing=0 on the kernel command line.
               SELINUX=${cfg.mode}
               SELINUXTYPE=${policyType}
             '';

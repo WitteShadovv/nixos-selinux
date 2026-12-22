@@ -54,6 +54,7 @@ Contents: [Status and limits](#status-and-limits) ·
 [Try it](#try-it) · [Recovery](#recovery) · [Known gaps](#known-gaps) ·
 [How it works](#how-it-works) · [Configuration](#configuration) ·
 [When something is denied](#when-something-is-denied) ·
+[If you know SELinux from Fedora](#fedoras-commands-and-their-options-here) ·
 [The research behind it](#the-research-behind-it) ·
 [Recipes for common problems](docs/recipes.md) ·
 [Confining your own login](docs/confined-login.md)
@@ -523,12 +524,15 @@ SELinux allows (`ProtectHome=`, and no denial is logged). A site you work on goe
 ### Fedora's commands and their options here
 
 `/etc/selinux` is part of the system generation and read-only. The tools that change the
-installed policy do not work. Declare under `security.selinux` what they would record:
+installed policy fail. Declare under `security.selinux` what they would record; the switch
+also sets the labels, so no `restorecon` after it:
 
 | On Fedora | Here |
 |---|---|
-| `setsebool -P httpd_can_network_connect 1` | `booleans.httpd_can_network_connect = true;` |
-| `semanage login -a -s staff_u alice` | `logins.alice = "staff_u";` |
+| `sealert -a /var/log/audit/audit.log` | `sudo selinux-why --all` |
+| `SELINUX=permissive` in `/etc/selinux/config` | `mode = "permissive";` (`disabled`: `enable = false;`). The file is made anew at every boot and switch |
+| `setsebool -P httpd_can_network_connect 1` | `booleans.httpd_can_network_connect = true;` (`-P` fails, but the value is set until the next boot) |
+| `semanage login -a -s staff_u alice` | `logins.alice = "staff_u";` (`__default__` too) |
 | `semanage port -a -t http_port_t -p tcp 8900` | `ports = [ { port = 8900; type = "http_port_t"; } ];` |
 | `semanage permissive -a httpd_t` | `permissiveDomains = [ "httpd_t" ];` |
 | `semanage fcontext -a -e /var/www /data/www` | `pathAliases."/data/www" = "/var/www";` |
@@ -538,6 +542,9 @@ installed policy do not work. Declare under `security.selinux` what they would r
 | `semodule -DB` | `policy.disableDontaudit = true;` |
 | `fixfiles onboot` | `touch /var/lib/selinux/autorelabel`, or `/.autorelabel` (or `autorelabel` on the kernel command line) |
 | `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value or its default in the policy |
+| `setenforce 0`, `enforcing=0` on the kernel command line | the same: until the next boot |
+| `chcon -t <type> <path>` | the same: until files are relabelled, below `/etc` at every boot and switch. Not in the store |
+| `fixfiles restore <path>`, `fixfiles check <path>` | `restorecon -R <path>`, `restorecon -R -n -v <path>` |
 
 `extraRules` takes policy text as `audit2allow -r` prints it. Keep it to what you understand.
 
@@ -557,7 +564,9 @@ sudo sepolicy manpage -d httpd_t -p /tmp   # /tmp/httpd_selinux.8, made on deman
 - `semanage`'s commands that would change the store (`-a`, `-m`, `-d`, `import`,
   `module --remove`, ...) stop with a message that points to the options above.
 - Also as usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`,
-  `sestatus -v`, `restorecon -n -v <path>`.
+  `sestatus -v`, `restorecon -n -v <path>`, and `ls`, `ps`, `id`, `stat` and `cp` with `-Z`
+  or a context. `ss -Z` and `find -context` say that SELinux is not enabled: NixOS builds
+  both without it.
 - `restorecon` and `matchpathcon` work outside the store only. `/nix/store` is
   `<<none>>` in the file contexts: its labels come from the label manifest each
   generation carries.
