@@ -93,6 +93,8 @@
         fedoraPolicySrc = fedora-selinux-policy;
         containerSelinuxSrc = container-selinux;
         packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
+        # this flake's commit, for `selinux-why --report`
+        revision = inputs.self.shortRev or inputs.self.dirtyShortRev or "unknown";
       };
 
       # A minimal system with SELinux, to build the policy and to check that the

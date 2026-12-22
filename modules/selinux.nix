@@ -20,6 +20,8 @@
   # (policy.packageModules)
   packageModuleSrcs ? { },
   refpolicySrc ? null,
+  # the nixos-selinux commit, which `selinux-why --report` names
+  revision ? "unknown",
 }:
 {
   config,
@@ -1428,7 +1430,7 @@ let
 
   # The domains services really run in, against domainReport's prediction
   # (tools/selinux-audit.py); a command for people, no service. Through
-  # `tool` so that --help names it selinux-audit.py, not a store hash.
+  # `tool` so that the file is selinux-audit.py, not a store hash.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
     exec ${pkgs.python3}/bin/python3 -I ${tool "selinux-audit.py"} "$@"
   '';
@@ -3418,6 +3420,9 @@ in
             # the mode this generation declares: a switch compares it with the
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
+            # what `selinux-why --report` names
+            echo ${lib.escapeShellArg revision} > $out/selinux/revision
+            echo ${cfg.policy.flavor} > $out/selinux/flavor
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains
