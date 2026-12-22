@@ -648,12 +648,33 @@
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
-          # system, and (x86_64) on the GNOME desktop, whose NixOS options add
-          # rules (NetworkManager, avahi, colord, auditd); a policy build, no VM.
-          # And the check itself: a rule in an extra module that lets logins
-          # write shadow_t fails it.
+          # system; on one with every rule a NixOS option adds (the services'
+          # extraRules, nnpTransitions = "all", allowSuidMount = false); and
+          # (x86_64) on the GNOME desktop. A policy build, no VM. And the check
+          # itself: a rule in an extra module that lets logins write shadow_t
+          # fails it.
           neverallow =
             let
+              allRules =
+                ((minimal system).extendModules {
+                  modules = [
+                    {
+                      security = {
+                        auditd.enable = true;
+                        selinux.policy.nnpTransitions = "all";
+                        selinux.store.allowSuidMount = false;
+                      };
+                      networking = {
+                        networkmanager.enable = true;
+                        resolvconf.enable = true;
+                      };
+                      services = {
+                        avahi.enable = true;
+                        colord.enable = true;
+                      };
+                    }
+                  ];
+                }).config;
               bad = pkgs.writeTextDir "site_local.cil" ''
                 (allow login_userdomain shadow_t (file (read write)))
               '';
@@ -664,6 +685,7 @@
             in
             pkgs.runCommand "selinux-neverallow" { } ''
               ${checkNeverallow (minimal system).config}
+              ${checkNeverallow allRules}
               ${lib.optionalString (system == "x86_64-linux")
                 "${checkNeverallow (tests.mkDesktop "enforcing").nodes.machine}"
               }
@@ -795,6 +817,56 @@
               sudoFatal staff
               && !(sudoFatal { security.sudo.package = pkgs.sudo; })
               && !(sudoFatal (removeAttrs staff [ "security" ] // { security.selinux.logins.bob = "staff_u"; }));
+            # sudo takes staff_u logins to sysadm_r whatever maps them (their
+            # name, a %group, __default__), and no login of another SELinux
+            # user: sudo would refuse unconfined_u the role.
+            assert
+              let
+                sudoers =
+                  logins:
+                  ((minimal system).extendModules {
+                    modules = [
+                      {
+                        users.users = {
+                          alice = {
+                            isNormalUser = true;
+                            uid = 1000;
+                            extraGroups = [ "wheel" ];
+                          };
+                          carol = {
+                            isNormalUser = true;
+                            uid = 1002;
+                            extraGroups = [ "wheel" ];
+                          };
+                        };
+                        security.selinux.logins = logins;
+                      }
+                    ];
+                  }).config.security.sudo.extraConfig;
+                lines = logins: lib.filter (l: l != "") (lib.splitString "\n" (sudoers logins));
+                role = "role=sysadm_r, type=sysadm_t";
+                byDefault = lines {
+                  __default__ = "staff_u";
+                  carol = "unconfined_u";
+                };
+                byGroup = lines {
+                  "%wheel" = "staff_u";
+                  carol = "unconfined_u";
+                };
+              in
+              lib.elem "Defaults:alice ${role}" byDefault
+              && lib.any (
+                l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!carol" l && lib.hasInfix ",!root" l
+              ) byDefault
+              && !(lib.any (lib.hasInfix "__default__") byDefault)
+              && !(lib.any (lib.hasPrefix "Defaults:carol ") byDefault)
+              && lib.elem "Defaults:alice ${role}" byGroup
+              && lib.any (l: l == "Defaults:%wheel,!carol ${role}") byGroup
+              && !(lib.any (lib.hasPrefix "Defaults:carol ") byGroup)
+              && !(lib.any (lib.hasPrefix "Defaults:ALL") byGroup)
+              && !(lib.any (lib.hasInfix "sysadm_r") (lines {
+                carol = "unconfined_u";
+              }));
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
