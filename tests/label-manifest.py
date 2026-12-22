@@ -1,6 +1,8 @@
 """The label manifest with hostile file names: what compute-labels.py writes and
 what every reader (apply-labels.py, image-file-contexts.py, selinux-why.py,
-predict-domains.py) accepts, with a fake store and fake file contexts:
+predict-domains.py) accepts, with a fake store and fake file contexts. The
+build-time readers refuse a manifest with a bad line; the ones that run on a
+machine (apply-labels.py, selinux-why.py) drop the line and go on:
 python3 -I tests/label-manifest.py tools   (just test-applier)
 
 A file name can hold any byte but / and NUL, so a store path's file can be
@@ -116,6 +118,21 @@ for ctx in ("", "bin_t", UNIT + "\t/etc/shadow", UNIT + " ", "a:b:c", "a:b:c:s0:
     except ValueError:
         pass
 check("a context that is not plain is never written", True)
+
+# A carriage return inside a name ends no line: read with universal newlines
+# (Python's default, or newline=""), the line below would be two good entries.
+with tempfile.TemporaryDirectory() as top:
+    m = os.path.join(top, "manifest.tsv")
+    with open(m, "w", encoding="utf-8", newline="") as f:
+        f.write(f"{UNIT}\t/nix/store/a-x/y\r{UNIT}\t/nix/store/a-x/z\n")
+        f.write(f"{UNIT}\t/nix/store/a-x/w\r\n")
+        f.write(f"{UNIT}\t/nix/store/a-x/ok\n")
+    entries, bad = lm.read(m)
+    check(
+        "a carriage return in a name splits no line",
+        entries == {"/nix/store/a-x/ok": UNIT} and len(bad) == 2,
+        f"{entries}\n{bad}",
+    )
 
 # Seeded random lines: a reader never returns a bad entry, keeps every line
 # that is good, and says which lines it rejected.
@@ -250,15 +267,23 @@ why = load("selinux-why")
 pd = load("predict-domains")
 
 
-def apply_labels_accepts(m, S, top):
+def apply_labels(m, S, top, *extra):
+    """apply-labels.py in a dry run: (exit status, {path: context it would set
+    other than the default}, stdout, stderr)"""
     p = subprocess.run(
-        [sys.executable, "-I", os.path.join(TOOLS, "apply-labels.py"), "--dry-run"]
+        [sys.executable, "-I", os.path.join(TOOLS, "apply-labels.py"), "--dry-run", "--verbose"]
         + [f"--store={S}", f"--manifest={m}", f"--default-context={DEFAULT}"]
-        + [f"--state={top}/state", f"--tiers-state={top}/tiers"],
+        + [f"--state={top}/state", f"--tiers-state={top}/tiers", *extra],
         capture_output=True,
         text=True,
+        errors="surrogateescape",
     )
-    return p.returncode == 0, p.stdout + p.stderr
+    sets = {}
+    for out in p.stdout.split("\n"):
+        path, sep, change = out.rpartition(": ")
+        if sep and " -> " in change and not change.endswith(f" -> {DEFAULT}"):
+            sets[path] = change.split(" -> ")[1]
+    return p.returncode, sets, p.stdout, p.stderr
 
 
 def image_accepts(m, S, top):
@@ -304,9 +329,13 @@ with tempfile.TemporaryDirectory() as top:
         rejected += not clean
         accepted += clean
 
-        ok, out = apply_labels_accepts(ms, S, top)
-        if ok != clean or (not clean and "nothing done" not in out):
-            check(f"apply-labels on random manifest {i}: refused iff a line is bad", False, out)
+        # apply-labels drops a bad line with a warning and goes on (it runs at
+        # boot and before a switch, where a refusal would block the machine)
+        rc, _, out, err = apply_labels(ms, S, top)
+        if rc != 0 or err.count("rejected line") != len(bad):
+            check(f"apply-labels on random manifest {i}: drops bad lines, goes on", False, err)
+        if f" special_missing={len(lm.read(ms, S)[0])} " not in out:
+            check(f"apply-labels on random manifest {i}: keeps every good line", False, out)
         ok, out = image_accepts(ms, S, top)
         if ok != clean:
             check(f"image-file-contexts on random manifest {i}: refused iff bad", False, out)
@@ -327,9 +356,39 @@ with tempfile.TemporaryDirectory() as top:
         if bad_entries(files._manifest, store):
             check(f"selinux-why on random manifest {i}: no bad entry", False)
     check(
-        f"every reader refuses what is bad, takes what is good ({rejected} bad, {accepted} good)",
+        f"every reader rejects what is bad, takes what is good ({rejected} bad, {accepted} good)",
         rejected > 20 and accepted > 20,
     )
+
+# -- a manifest from before names were checked ----------------------------------
+
+# selinux-pre-switch runs the running system's labeller on the manifest of the
+# system switched to, which may be a generation built before compute-labels
+# checked names. Its labeller applies the good lines and drops the rest.
+with tempfile.TemporaryDirectory() as top:
+    S = os.path.join(top, "store")
+    pkg = os.path.join(S, "ccc-old", "bin").encode()
+    os.makedirs(pkg)
+    good = [b"plain", b"with space", "caf\u00e9".encode()]
+    hostile = [b"a\tb", b"a\rb", "a\x85b".encode(), "a\u2028b".encode(), b"a\xe9b"]
+    hostile += [b"x\n" + CTX.format("shadow_t").encode() + b"\t" + S.encode() + b"/../etc"]
+    for name in good + hostile:
+        with open(os.path.join(pkg, name.split(b"\n")[0]), "w") as f:
+            f.write("x\n")
+    m = os.path.join(top, "manifest.tsv")
+    exe = CTX.format("sshd_exec_t")
+    with open(m, "wb") as f:
+        for name in good + hostile:  # the old writer: f"{ctx}\t{path}\n"
+            f.write(exe.encode() + b"\t" + os.path.join(pkg, name) + b"\n")
+    rc, sets, _, err = apply_labels(m, S, top, "--deep", "--add-only")
+    check("an old writer's manifest: apply-labels goes on", rc == 0, err)
+    # (the injected name is two lines: the first, naming .../x, is well formed)
+    check(
+        "... applies every good line",
+        sets == {decode(os.path.join(pkg, n)): exe for n in good + [b"x"]},
+        repr(sets),
+    )
+    check("... and warns of every line it drops", err.count("rejected line") == len(hostile), err)
 
 # -- the tools leave their own directory alone ----------------------------------
 

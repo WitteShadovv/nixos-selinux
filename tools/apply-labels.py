@@ -189,8 +189,8 @@ INODE = re.compile(r"[0-9]+")
 
 
 def read_record(path, store, key=label_manifest.CONTEXT):
-    """A record this tool keeps, in the manifest's format: a line that is not
-    well formed is dropped with a warning (a record written before the format
+    """The manifest, or a record this tool keeps in its format: a line that is
+    not well formed is dropped with a warning (one written before the format
     was checked may have one), so its path is never acted on."""
     entries, bad = label_manifest.read(path, store, key)
     for b in bad:
@@ -294,6 +294,9 @@ def main():
     ap.add_argument("--dry-run", "-n", action="store_true")
     ap.add_argument("--verbose", "-v", action="store_true")
     args = ap.parse_args()
+    # a store file's name may be bytes that are not UTF-8 (--verbose prints it)
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.stderr.reconfigure(errors="backslashreplace")
 
     if args.hash_file:
         print(links_name(args.hash_file, os.lstat(args.hash_file)))
@@ -303,14 +306,14 @@ def main():
 
     t0 = time.time()
     default = args.default_context
-    # Every line of the manifest must be well formed (label_manifest.py), or
-    # nothing is done: compute-labels.py writes no other.
-    manifest, bad = label_manifest.read(args.manifest, args.store)
-    if bad:
-        print("\n".join(bad), file=sys.stderr)
-        sys.exit(
-            f"selinux-apply-labels: {args.manifest} is not a valid label manifest; nothing done"
-        )
+    # A line that is not well formed (label_manifest.py) is dropped with a
+    # warning and the rest is applied. compute-labels.py writes no such line
+    # now, but one from before it checked names may (selinux-pre-switch runs
+    # this labeller on the manifest of the system switched to, which can be
+    # an old generation). Dropping a line is no less safe than refusing the
+    # manifest: its path keeps the store default. Refusing would block the
+    # switch, or a boot's labelling.
+    manifest = read_record(args.manifest, args.store)
     for a in args.alias:
         path, like = a.split("=", 1)
         if like in manifest:
