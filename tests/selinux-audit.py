@@ -338,6 +338,13 @@ with tempfile.TemporaryDirectory() as root:
     put("var/lib/selinux/relabel-gave-up")
     assert "relabel gave up (journalctl -u selinux-relabel)" in run(root)[1]
     os.unlink(os.path.join(root, "var/lib/selinux/relabel-gave-up"))
+    # single files that could not be labelled are no failure, but said
+    put("var/lib/selinux/relabel-failures", "/srv/x: Operation not permitted\n")
+    first = run(root)[1].splitlines()[0]
+    assert first.endswith(
+        "files labelled, but not those listed in /var/lib/selinux/relabel-failures"
+    ), first
+    os.unlink(os.path.join(root, "var/lib/selinux/relabel-failures"))
     os.unlink(os.path.join(root, "var/lib/selinux/.relabelled"))
     assert "relabel not done" in run(root)[1]
     os.unlink(os.path.join(root, "sys/fs/selinux/enforce"))
@@ -417,6 +424,9 @@ with tempfile.TemporaryDirectory() as root:
         assert f"look at:\n  - {text}" in answer(), (name, answer())
         assert text in run(root)[1].splitlines()[0], run(root)[1]
         os.unlink(os.path.join(root, name))
+    put("var/lib/selinux/relabel-failures", "/srv/x: Operation not permitted\n")
+    assert "look at:\n  - the files that could not be labelled: " in answer(), answer()
+    os.unlink(os.path.join(root, "var/lib/selinux/relabel-failures"))
     os.unlink(os.path.join(root, "var/lib/selinux/.relabelled"))
     assert "  - relabel not done\n" in answer(), answer()
     # a system that enforces, or runs without SELinux, does not ask

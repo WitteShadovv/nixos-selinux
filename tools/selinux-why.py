@@ -1592,7 +1592,6 @@ def status(root="/", log="this boot"):
             " to retry: sudo touch /var/lib/selinux/autorelabel and reboot"
         )
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-failures")):
-        # the wording of the login notice (modules/selinux.nix)
         out.append(
             "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
             " they show up as denials. Once they are fixed, a full relabel clears the list:"

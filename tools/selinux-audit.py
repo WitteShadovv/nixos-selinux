@@ -88,6 +88,7 @@ from selinux_lib import UNCONFINED, domain_of, read_below, shown, units  # noqa:
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
 LABELLED = "files labelled"
+FAILURES = "var/lib/selinux/relabel-failures"  # what a finished relabel could not label
 SEEN = "var/lib/selinux/denials-seen"  # touched by who has looked at them
 FREE = (
     "Not confined, as without SELinux; normal where Fedora has no policy, or one that allows"
@@ -195,6 +196,8 @@ def on_record(why, since=None):
 def before_enforcing(root, kinds, why):
     """The answer to "may this system enforce?", as far as there is one"""
     todo = [] if label_state(root) == LABELLED else [label_state(root)]
+    if os.path.exists(os.path.join(root, FAILURES)):
+        todo.append(f"the files that could not be labelled: sudo cat /{FAILURES}")
     kinds = sorted(set(kinds) - NORMAL - {"CONTAINER"})
     if kinds:
         todo.append(f"{', '.join(kinds)} above")
@@ -220,6 +223,8 @@ def status(root):
         f" NixOS {read_below(root, 'run/current-system/nixos-version') or 'unknown'},"
         f" {running} services running, {label_state(root)}"
     )
+    if os.path.exists(os.path.join(root, FAILURES)):
+        text += f", but not those listed in /{FAILURES}"
     domains = (read_below(root, "run/current-system/selinux/permissive-domains") or "").split()
     if domains:
         text += "\nPermissive in enforcing mode too (security.selinux.permissiveDomains): "
