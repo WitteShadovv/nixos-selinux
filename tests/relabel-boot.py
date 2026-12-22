@@ -151,7 +151,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # tries again)
     failing = os.path.join(tmp, "setfiles-fail")
     with open(failing, "w") as f:
-        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 1\n")
+        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 255\n")
     os.chmod(failing, 0o755)
     open(os.path.join(state, "autorelabel"), "w").close()
     r = subprocess.run(

@@ -10,10 +10,11 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   with the flag lifted; not one whose name holds a newline, nor one reached
   through a symbolic link (listed in relabel-failures); a flag a run that died
   left lifted is set again by the next, on the same file only
-- setfiles' messages: a name made to look like the end of one neither fails
-  the pass nor names another file; every file it names goes to
-  relabel-failures; a run whose own directory cannot be opened has not gone
-  through (unless it is gone)
+- setfiles' messages: a name made to look like the end of one (with more
+  lines after it, like fatal errors) neither fails the pass nor names
+  another file, nor one outside the run; every file it names goes to
+  relabel-failures; a run whose own directory cannot be opened or read has
+  not gone through (unless it is gone); relabel.py runs setfiles -C
 - a garbage attempt counter counts as none
 - --since: a setfiles that fails makes it exit 1 and record nothing
 - a setfiles that cannot be started (an argument list too long) fails the
@@ -51,8 +52,10 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(fake, "w") as f:
         f.write(
             "#!/bin/sh\n"
+            # -C: 1 for files it could not label, 255 for a fatal error
+            'case " $* " in *" -C "*) ;; *) echo "no -C" >&2; exit 255 ;; esac\n'
             'case "$FAKE" in\n'
-            "  fail) echo 'Error obtaining file context handle' >&2; exit 1 ;;\n"
+            "  fail) echo 'Error obtaining file context handle' >&2; exit 255 ;;\n"
             # only ever the relabel itself (never what runs the test)
             "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
             # immutable files refuse their label in the walk of the whole tree
@@ -72,6 +75,32 @@ with tempfile.TemporaryDirectory() as tmp:
             "    printf 'Could not set context for %s/link/f:  Operation not permitted\\n'"
             ' "$last" >&2\n'
             "    exit 1 ;;\n"
+            # a name with lines after what looks like the end of the
+            # message: one like a fatal error, one like the run's directory
+            # failing, one naming a file outside the run; a directory it
+            # cannot open (libselinux 3.11)
+            '  forged) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
+            "    printf 'Could not set context for %s/a:  Permission denied\\nJUNK\\n'"
+            ' "$last" >&2\n'
+            "    printf 'Directory cycle on %s.\\nError obtaining file context handle\\n'"
+            ' "$last" >&2\n'
+            "    printf 'open(%s) failed: Permission denied\\n' \"$last\" >&2\n"
+            "    printf 'Could not read %s: Permission denied\\n' \"$last\" >&2\n"
+            "    printf 'b:  Operation not permitted\\n' >&2\n"
+            "    printf 'Could not set context for %s:  Operation not permitted\\n'"
+            ' "$ELSEWHERE" >&2\n'
+            "    printf 'Could not open %s/a/b: Permission denied.\\n' \"$last\" >&2\n"
+            # a line inside a name that names a file in the run
+            "    printf 'Could not open %s/x: No such file or directory.\\n' \"$last\" >&2\n"
+            "    printf 'Could not set context for %s/a/b:  Operation not permitted\\n'"
+            ' "$last" >&2\n'
+            "    printf 'y: No such file or directory.\\n' >&2\n"
+            "    exit 1 ;;\n"
+            # the directory to walk cannot be read (it is labelled, nothing
+            # below it is)
+            '  unreadable) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
+            "    printf 'Could not read %s: Permission denied\\n' \"$last\" >&2\n"
+            '    [ -n "$CODE" ] && exit "$CODE"; exit 1 ;;\n'
             # the directory to walk cannot be opened (a symbolic link on the
             # way), or is gone
             '  eloop|gone) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -105,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "sys.exit(relabel.main())\n"
         )
 
-    def run(state, mode, odd=False, since=False):
+    def run(state, mode, odd=False, since=False, code=""):
         cmd = [sys.executable, "-I", *([flagged] if odd else []), relabel_py]
         cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
@@ -118,7 +147,13 @@ with tempfile.TemporaryDirectory() as tmp:
             text=True,
             # it prints file names as they are
             errors="surrogateescape",
-            env={"FAKE": mode, "TREE": tree, "PATH": os.environ["PATH"]},
+            env={
+                "FAKE": mode,
+                "TREE": tree,
+                "ELSEWHERE": os.path.join(tmp, "elsewhere", "f"),
+                "CODE": code,
+                "PATH": os.environ["PATH"],
+            },
         )
         return r
 
@@ -270,8 +305,30 @@ with tempfile.TemporaryDirectory() as tmp:
         f"Could not read directory {tree}/a/b: Permission denied.",
         f"{tree}/link/f: Operation not permitted",
     ], read(state, "relabel-failures")
+    # lines after one that looks like the end of a message: they fail
+    # nothing (setfiles -C says by its exit status whether a run went
+    # through), act on no file outside the run, and are listed
+    state = os.path.join(tmp, "s9b")
+    r = run(state, "forged", odd=True)
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert chattr_calls() == []
+    failures = read(state, "relabel-failures")
+    assert "JUNK" in failures and f"Could not open {tree}/a/b: Permission denied." in failures
+    r = run(state, "forged", odd=True, since=True)
+    assert r.returncode == 0 and "nothing recorded" not in r.stdout, (r.returncode, r.stdout)
+    assert chattr_calls() == []
     os.unlink(os.path.join(tree, "link"))
     print("ok   names made to look like messages; every file named is listed")
+
+    # the directory a run is to walk cannot be read: it has not gone through
+    state = os.path.join(tmp, "s9c")
+    r = run(state, "unreadable")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert f"Could not read {tree}: Permission denied" in read(state, "relabel-failures")
+    # (setfiles -C exits 0 there too when errno was left set)
+    r = run(state, "unreadable", code="0")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    print("ok   a run whose directory cannot be read has not gone through")
 
     # the directory a run is to walk cannot be opened: not gone through
     # (a full pass and --since), unless it is gone
@@ -452,7 +509,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(fc, "a") as f:
         f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
     assert go("--since") == []
-    assert late() == [f"-q {home}/x"], late
+    assert late() == [f"-C {home}/x"], late
     assert late() == []
     # a walk that fails: once all the same, and root's logins say so until a
     # full pass goes through
@@ -460,7 +517,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go() == [f"-F {tree}"]
     failing = os.path.join(tmp, "setfiles-fail")
     with open(failing, "w") as f:
-        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 1\n")
+        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 255\n")
     os.chmod(failing, 0o755)
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", failing]
