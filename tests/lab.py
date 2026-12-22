@@ -490,8 +490,8 @@ def records(since=0):
     log = "/var/log/audit/audit.log"
     # grep exits 1 when nothing matches, 2 on an error
     out = machine.succeed(
-        f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}';"
-        " test $? -le 1; }"
+        f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}'"
+        " || test $? -le 1; }"
     )
     found = []
     # split on newlines only: auditd appends its enriched fields after a 0x1d
@@ -4018,7 +4018,7 @@ def end_of_suite():
         kernel = machine.succeed(
             "journalctl -k -b -o cat"
             " | grep -E 'audit: (backlog limit exceeded|audit_lost=|kauditd hold queue overflow)'"
-            "; test $? -le 1"
+            " || test $? -le 1"
         )
         assert kernel.strip() == "", kernel[:2000]
 
