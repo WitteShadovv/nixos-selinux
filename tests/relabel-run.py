@@ -19,6 +19,7 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   the initrd's --since could not reach; one that fails is not tried again,
   and root's logins say so (relabel-gave-up)"""
 
+import itertools
 import json
 import os
 import re
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 # relabel.py that says which directories it would walk, and walks none
 PLANNED = """
@@ -49,7 +51,8 @@ with tempfile.TemporaryDirectory() as tmp:
     fc = os.path.join(fc_dir, "file_contexts")
     with open(fc, "w") as f:
         f.write("/.*\tsystem_u:object_r:default_t:s0\n")
-    # setfiles as the environment says: go through, fail, or kill the pass
+    # setfiles as the environment says: go through, fail, or hang until run()
+    # has killed the pass (run() does it: only a process it started itself)
     fake = os.path.join(tmp, "setfiles")
     with open(fake, "w") as f:
         f.write(
@@ -57,7 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
             'case "$FAKE" in\n'
             "  fail) echo 'Error obtaining file context handle' >&2; exit 1 ;;\n"
             # only ever the relabel itself (never what runs the test)
-            "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
+            '  kill) : > "$STARTED"; exec sleep 5 >&- ;;\n'
             # immutable files refuse their label in the walk of the whole tree
             # (the last argument); labelling one alone goes through
             '  odd) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -92,6 +95,8 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write(f'#!/bin/sh\nprintf \'%s %s\\0\' "$1" "$2" >> {chattr_log}\n')
     os.chmod(chattr, 0o755)
 
+    count = itertools.count()
+
     def run(state, mode, fds=False, odd=False, since=False):
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
         if since:
@@ -103,17 +108,29 @@ with tempfile.TemporaryDirectory() as tmp:
             fd = os.open(stat, os.O_RDONLY)
             cmd += ["--memory-stat-fd", str(fd)]
             kw["pass_fds"] = (fd,)
-        r = subprocess.run(
-            cmd,
-            input=mountinfo,
-            capture_output=True,
-            text=True,
-            # it prints file names as they are
-            errors="surrogateescape",
-            env={"FAKE": mode, "TREE": tree, "PATH": os.environ["PATH"]},
-            **kw,
-        )
-        return r
+        started = os.path.join(tmp, f"started{next(count)}")
+        env = {"FAKE": mode, "TREE": tree, "STARTED": started, "PATH": os.environ["PATH"]}
+        with tempfile.TemporaryFile("w+") as stdin:
+            stdin.write(mountinfo)
+            stdin.seek(0)
+            p = subprocess.Popen(
+                cmd,
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                # it prints file names as they are
+                errors="surrogateescape",
+                env=env,
+                **kw,
+            )
+        while mode == "kill" and p.poll() is None:
+            if os.path.exists(started):
+                p.kill()
+                break
+            time.sleep(0.02)
+        out, err = p.communicate()
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
     def has(state, name):
         return os.path.exists(os.path.join(state, name))
@@ -168,7 +185,7 @@ with tempfile.TemporaryDirectory() as tmp:
     state = os.path.join(tmp, "s3")
     for _ in range(3):
         assert run(state, "kill").returncode == -9
-    r = run(state, "kill")  # would kill the pass again if it walked
+    r = run(state, "kill")  # would hang, and be killed, if it walked
     assert r.returncode == 0, (r.returncode, r.stderr)
     assert has(state, ".relabelled") and has(state, "relabel-gave-up")
     # a full pass asked for later goes through and clears it
