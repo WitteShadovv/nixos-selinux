@@ -491,4 +491,26 @@ assert got == [
     ("/var/lib/bound", "/var/lib/bound/x", ()),
 ], got
 print("ok   ... each walked where it is used (bind mounts, the store left out)")
+
+# Read-only mounts cannot take labels: not walked (setfiles would complain about
+# every file), said so, and not on record as walked; what is mounted
+# read-write below them still is, by --since too.
+text = (
+    mountinfo(*INITRD, ("8:1", "/", "/sysroot", "ext4"), ("8:4", "/", "/sysroot/a/rw", "ext4"))
+    + "20 1 8:2 / /sysroot/a ro,relatime shared:20 - ext4 /dev/y rw\n"
+    + "21 1 8:3 / /sysroot/b rw,relatime shared:21 - xfs /dev/z ro,attr2\n"
+    + "22 1 8:1 /nix/store /sysroot/nix/store ro,nodev shared:1 - ext4 /dev/x rw\n"
+)
+mounts = relabel.parse_mountinfo(text)
+skipped = []
+walks = relabel.plan(mounts, skipped=skipped, binds=[("/a/x", "/c")])
+assert [w[0] for w in walks] == ["/", "/a/rw"], walks
+assert "/nix/store" in walks[0][1], walks
+assert skipped == [(p, "mounted read-only, not relabelled") for p in ("/a", "/b", "/c")], skipped
+assert {k.split()[1] for k in relabel.trees(mounts, [])} == {"/", "/nix/store", "/a/rw"} - {
+    "/nix/store"
+}
+runs = relabel.since_runs(walks, ["/a/x", "/a/rw/y", "/z"], skipped)
+assert [r[1] for r in runs] == ["/a/rw/y", "/z"], runs
+print("ok   read-only mounts")
 print("OK")

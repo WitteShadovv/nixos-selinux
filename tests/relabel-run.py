@@ -52,6 +52,9 @@ with tempfile.TemporaryDirectory() as tmp:
             "    printf 'Could not set context for %s/bad\\377:  Operation not permitted\\n'"
             ' "$last" >&2\n'
             "    exit 1 ;;\n"
+            # the kernel kills setfiles (out of memory) after a message about one
+            # file
+            "  oom) echo 'Could not stat /x: No such file or directory' >&2; kill -9 $$ ;;\n"
             "esac\n"
             "exit 0\n"
         )
@@ -159,6 +162,40 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
     print("ok   a setfiles that cannot be started fails the pass")
 
+    # a setfiles that is killed did not go through, whatever it said before
+    state = os.path.join(tmp, "s7")
+    r = run(state, "oom")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    print("ok   a setfiles that is killed fails the pass")
+
+    # a full disk (/dev/full; a directory where a file should go): the walk
+    # comes first, whatever cannot be written down
+    everything = (".relabel-attempts", ".relabelling", ".relabelled", "relabel-report.json")
+    everything += ("relabelled-mounts", "relabel-failures", "relabel-gave-up")
+    for broken in (*((n,) for n in everything), everything):
+        state = os.path.join(tmp, "full-" + str(len(broken)) + broken[0])
+        os.makedirs(state)
+        for name in broken:
+            os.symlink("/dev/full", os.path.join(state, name + ".tmp"))
+        if ".relabelling" in broken:
+            # (an empty file: /dev/full takes it)
+            os.unlink(os.path.join(state, ".relabelling.tmp"))
+            os.mkdir(os.path.join(state, ".relabelling.tmp"))
+            os.unlink(os.path.join(state, ".relabelled.tmp")) if len(broken) > 1 else None
+            os.makedirs(os.path.join(state, ".relabelled.tmp"), exist_ok=True)
+        r = run(state, "odd")
+        assert "Traceback" not in r.stderr, (broken, r.stderr)
+        assert "relabel: largest setfiles" in r.stdout, (broken, r.stdout, r.stderr)
+        if broken[0] not in (".relabelled", "relabel-failures", "relabel-gave-up"):
+            assert "cannot write" in r.stderr, (broken, r.stderr)
+        if ".relabelling" in broken:
+            assert r.returncode == 1 and "again on the next boot" in r.stderr, r.stderr
+    # not even the directory
+    r = run(os.path.join(fake, "state"), "ok")
+    assert r.returncode == 1 and "Traceback" not in r.stderr, r.stderr
+    assert "relabel: largest setfiles" in r.stdout, (r.stdout, r.stderr)
+    print("ok   a full disk does not keep the pass from walking")
+
     # immutable files with odd names: the flag lifted, labelled, set again
     state = os.path.join(tmp, "s4")
     r = run(state, "odd", odd=True)
@@ -247,6 +284,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go("--since") == []
     assert late() == [f"-q {home}/x"], late
     assert late() == []
+    # a record cut off by a power failure: not a crash at every boot; what the
+    # initrd does not mount is walked once more
+    for name in ("relabelled-mounts", "relabel-late-roots"):
+        with open(os.path.join(state, name), "w"):
+            pass
+        late()
+        assert go("--since") == [], name
+        assert late() == [f"-F {home}"], name
+        assert late() == [], name
+    # the same found by the initrd, with a change of the contexts
+    with open(os.path.join(state, "relabel-late-roots"), "w"):
+        pass
+    with open(fc, "a") as f:
+        f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:var_t:s0\n")
+    assert go("--since") == []
+    assert f"-F {home}" in late()
+    assert late() == []
+    print("ok   --late, --since: a record cut off is made again")
+
     # a walk that fails: once all the same, and root's logins say so until a
     # full pass goes through
     os.unlink(os.path.join(state, ".relabelled"))
