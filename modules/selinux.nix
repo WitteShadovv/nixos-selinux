@@ -3861,7 +3861,7 @@ in
                   echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel" >&2
                 else
                   if [ -e /var/lib/selinux/relabel-pending ]; then
-                    echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
+                    echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon)." >&2
                   fi
                   if [ -e /var/lib/selinux/relabel-gave-up ]; then
                     echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo touch /var/lib/selinux/autorelabel and reboot" >&2

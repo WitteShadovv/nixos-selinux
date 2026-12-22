@@ -27,10 +27,10 @@ camera, the microphone and the network. Flatpak-style sandboxes are for that; th
 complement this.
 
 It does not confine what Fedora has no policy for either: Traefik, Forgejo, Vaultwarden,
-Jellyfin, Prometheus and many others run unconfined. `sudo selinux-audit` counts them,
-`/run/current-system/selinux/domains/unconfined` names them; systemd's own hardening
-options still matter there (`systemd-analyze security` rates each service). And every domain may read the Nix store: a label does not
-protect a secret in it.
+Jellyfin, Prometheus and many others run unconfined
+(`/run/current-system/selinux/domains/unconfined` names them); systemd's own hardening
+options still matter there (`systemd-analyze security` rates each service). And every
+domain may read the Nix store: a label does not protect a secret in it.
 
 Contents: [Status and limits](#status-and-limits) ·
 [Try it](#try-it) · [Recovery](#recovery) · [Known gaps](#known-gaps) ·
@@ -264,7 +264,7 @@ of root and `wheel` members warn. Then:
 - To have everything labelled again: `sudo touch /var/lib/selinux/autorelabel`, and reboot.
   Fedora's `/.autorelabel` works too, but not on a root that is wiped at boot.
   `autorelabel` on the kernel command line does it for that boot. A full relabel resets
-  labels set by hand and those podman or docker gave volumes (`:z`, `:Z`).
+  labels set by hand.
 - An overlay's `upperdir`, `workdir` and `lowerdir` in a place the policy does not know
   (`/data/home` for an overlay on `/home`) are left out, and the log names them. With
   `security.selinux.pathAliases."/data/home" = "/home";` that directory is labelled too.
@@ -369,11 +369,15 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
   | virtual mailboxes | `"/var/vmail" = "/var/spool/mail"` |
   | what PostgreSQL's `archive_command` writes | `"/var/backup/wal" = "/var/lib/pgsql/backups"` |
   | homes elsewhere (else sshd may not read their `authorized_keys`) | `"/data/home" = "/home"` |
+  | docker's `data-root` | `"/data/docker" = "/var/lib/docker"` |
+  | podman's storage, also below a service user's home in `/var/lib` | `"/data/containers" = "/var/lib/containers"` |
 - **Samba and rsync shares:** `security.selinux.booleans.samba_export_all_rw = true;` or
   `rsync_export_all_ro`, as on Fedora.
 - **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
-  `/srv/app:/data:Z`. Not `/home`, `/var/lib` or another one the host's services use. A
-  container that talks to `docker.sock`, `podman.sock` or the host's Nix daemon, or runs
+  `/srv/app:/data:Z`. Not `/home`, `/var/lib` or another one the host's services use.
+  Where a tmpfiles rule makes the directory, take one below `/srv/containers`, without
+  `:Z`: the rule resets the label at a switch, and there it is the right one (for all
+  containers, which are then not kept apart). A container that talks to `docker.sock`, `podman.sock` or the host's Nix daemon, or runs
   programs from the host's store, needs `--security-opt label=disable`.
 - **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
   anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
@@ -394,7 +398,7 @@ A service that Fedora's policy does not know runs unconfined, as on Fedora. syst
 hardening options (`ProtectSystem=`, `NoNewPrivileges=` ...) work as ever. Its program has
 to come from the configuration: systemd may not start one from `/home`, `/srv` or
 `/var/lib`. For what you have just built, a shell in between helps:
-`sudo systemd-run env ./result/bin/myapp`.
+`sudo systemd-run -d env ./result/bin/myapp`.
 
 To confine it, copy [`examples/myapp`](examples/myapp) (two short files), put your
 program's name for `myapp`, and add:
@@ -678,7 +682,10 @@ unmodified, whether the service is enabled or not (`policy.packageModules`).
 
 They are kept apart as on Fedora. The containers of podman (also rootless) and of the
 system's docker run in `container_t`, libvirt's guests in `svirt_t`, each with categories
-of its own. A volume given with `:Z` is labelled for its container alone. Not confined:
+of its own. A volume given with `:Z` is labelled for its container alone. **Containers
+made before SELinux was on stay unconfined** until you make them anew
+(`docker compose up -d --force-recreate`): `ps -eZ | grep spc_t` lists them, and those
+that run with `--privileged`. Not confined:
 the containers of rootless docker, the pods of k3s and NixOS containers (`containers.<name>`).
 
 With SELinux enabled, the module turns on docker's SELinux support (`selinux-enabled`)

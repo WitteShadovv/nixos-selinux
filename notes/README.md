@@ -28,8 +28,8 @@ compared in `01-prior-art.md`.
 ## Reproducing the research
 
 Needs Nix with flakes on x86_64-linux and about 4 GB of free RAM. KVM is optional: the
-timings in the notes were measured without it. Each automated test then takes about 10
-minutes of test time, on top of building the policy and the VM.
+timings in the notes were measured without it. A small test then takes about 10 minutes,
+`enforcing` about an hour, on top of building the policy and the VM.
 
 ```sh
 # the policy: Fedora's selinux-policy, unmodified, plus the NixOS add-on module

@@ -1,7 +1,7 @@
 # SELinux on NixOS: proposed design
 
 This is the design the research converged on. It is backed by a working prototype
-(the root flake; until 2026-12-22 `prototype/`), two automated VM tests, and experiments whose raw logs are in
+(the root flake; until 2026-12-22 `prototype/`), automated VM tests, and experiments whose raw logs are in
 `experiments/results/`. Section 7 says exactly what was verified and section 8 what was
 not. The chronological record, including dead ends and my own bugs, is
 `00-research-log.md` (sections are cited as "log §n").
@@ -554,8 +554,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   what the targeted policy controls on Fedora does not happen; and sudo with
   `--with-selinux` (`security.sudo.package`), so that a confined administrator's sudo
   changes role (`Defaults:<user> role=sysadm_r, type=sysadm_t`, as Fedora documents);
-- still missing: SELinux-enabled coreutils/procps in the system path (`ls -Z`, `id -Z`,
-  `ps -Z`; both evaluate with the right overrides, neither was built), `shadow` and
+- still missing: `shadow` and
   `util-linux` flags (login contexts come from pam_selinux either way), and a cron that
   sets a job's context (vixie cron cannot: a user's crontab runs as system_cronjob_t,
   unconfined). A confined login cannot make one: its `crontab` runs as `crontab_t`, which

@@ -660,7 +660,7 @@ for t in ("var_lib_t", "user_home_t"):
             contexts=[("/var/lib/containers(/.*)?", None, "container_file_t")],
         ),
         FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
-        ["the host directory of a volume needs `:Z`", "!pathAliases"],
+        ["the host directory of a volume needs `:Z`", "below /srv/containers", "!pathAliases"],
         [["volume"]],
     )
 

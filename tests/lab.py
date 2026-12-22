@@ -1320,7 +1320,7 @@ def checks_core():
                 assert (pending in out) == shown, (user, out)
                 assert ("relabel-gave-up" in out) == shown, (user, out)
                 # what the full pass it asks for resets
-                assert ("container volume labels (:z/:Z)" in out) == shown, (user, out)
+                assert ("A full relabel resets labels set by hand" in out) == shown, (user, out)
                 assert "/.autorelabel" not in out, (user, out)
                 assert "not active" not in out, (user, out)
         finally:

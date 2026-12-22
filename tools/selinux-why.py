@@ -1258,6 +1258,10 @@ def render(r):
             " (several): /srv/app:/data:Z. It relabels the directory: not for /home, /var/lib"
             " or another one that the host's services use too"
         )
+        lines.append(
+            "     If it has that: a tmpfiles rule for the directory resets it; use one below"
+            " /srv/containers. If it is docker's data-root or podman's storage, see the README"
+        )
     if "path" in r["verdict"]:
         where = directory(dict(r, resolved=r["path"], tclass=r["class"])) or "<directory>"
         lines.append(
