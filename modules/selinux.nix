@@ -348,19 +348,23 @@ let
       # home directory, where selinuxuser_execmod (on by default) lets user_t
       # and staff_t do this (user_home_type); on NixOS what a login installs is
       # in the store. The same boolean, for the store's types.
+      # Libraries are lib_t in the store only under faithful labelling;
+      # uniform labelling gives them store.defaultType.
       gen_require(`
-      	type user_t, staff_t, bin_t, lib_t;
+      	type user_t, staff_t, bin_t${lib.optionalString (cfg.store.labeling == "faithful") ", lib_t"};
       	bool selinuxuser_execmod;
       ')
       tunable_policy(`selinuxuser_execmod',`
       	allow { user_t staff_t } { ${
          lib.concatStringsSep " " (
-           lib.unique [
-             "bin_t"
-             "lib_t"
-             "nix_store_t"
-             storeType
-           ]
+           lib.unique (
+             [
+               "bin_t"
+               "nix_store_t"
+               storeType
+             ]
+             ++ lib.optional (cfg.store.labeling == "faithful") "lib_t"
+           )
          )
        } }:file execmod;
       ')
@@ -433,22 +437,15 @@ let
       # login starts it and hands it its environment), so a secure exec
       # protects the login from nothing. Unconfined logins have this already
       # (unconfined_domain_type).
-      ${lib.concatMapStrings
-        (role: ''
-          optional_policy(`
-          	gen_require(`
-          		type ${role}_t, ${role}_dbusd_t;
-          	')
-          	allow ${role}_dbusd_t ${role}_t:process noatsecure;
-          ')
-        '')
-        [
-          "user"
-          "staff"
-          "sysadm"
-          "xguest"
-        ]
-      }
+      # Fedora's interface names every login domain, but a session bus
+      # enters only its own role's login domain (<role>_dbusd_t to <role>_t),
+      # so this allows what the rule per role did.
+      optional_policy(`
+      	gen_require(`
+      		attribute session_bus_type;
+      	')
+      	userdom_noatsecure_login_userdomain(session_bus_type)
+      ')
       # NixOS puts ~/.nix-profile/share in XDG_DATA_DIRS, where a session bus
       # looks for services. The link is user_home_t: a session bus may follow
       # the links of the XDG directories (gnome_home_type: ~/.local, ~/.config)
@@ -458,9 +455,8 @@ let
       optional_policy(`
       	gen_require(`
       		attribute session_bus_type;
-      		type user_home_t;
       	')
-      	allow session_bus_type user_home_t:lnk_file read_lnk_file_perms;
+      	userdom_read_user_home_content_symlinks(session_bus_type)
       ')
     ''
     + lib.optionalString nixDomain ''
@@ -541,10 +537,25 @@ let
       allow nix_build_t nix_daemon_t:process sigchld;
 
       # Its own processes: anything but choosing labels or another domain.
-      allow nix_build_t self:process ~{ transition dyntransition setcurrent setexec setfscreate setkeycreate setsockcreate };
-      allow nix_build_t self:{ fifo_file sem shm msgq msg } *;
-      allow nix_build_t self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket icmp_socket netlink_route_socket } *;
-      allow nix_build_t self:{ cap_userns cap2_userns user_namespace key } *;
+      # Every permission is named, so that one a later kernel or policy adds
+      # to these classes is not granted without review.
+      allow nix_build_t self:process { execheap execmem execstack fork getattr getcap getpgid getrlimit getsched getsession noatsecure ptrace rlimitinh setcap setpgid setrlimit setsched share sigchld siginh sigkill signal signull sigstop };
+      allow nix_build_t self:fifo_file { append audit_access create execmod execute getattr ioctl link lock map mounton open quotaon read relabelfrom relabelto rename setattr swapon unlink watch watch_mount watch_mountns watch_reads watch_sb watch_with_perm write };
+      allow nix_build_t self:{ sem shm msgq } { associate create destroy getattr read setattr unix_read unix_write write };
+      allow nix_build_t self:shm lock;
+      allow nix_build_t self:msgq enqueue;
+      allow nix_build_t self:msg { receive send };
+      allow nix_build_t self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket icmp_socket netlink_route_socket } { accept append bind connect create getattr getopt ioctl listen lock map name_bind read recv_msg recvfrom relabelfrom relabelto send_msg sendto setattr setopt shutdown write };
+      allow nix_build_t self:{ unix_stream_socket tcp_socket } { acceptfrom connectto newconn };
+      allow nix_build_t self:tcp_socket name_connect;
+      allow nix_build_t self:{ tcp_socket udp_socket icmp_socket } node_bind;
+      allow nix_build_t self:netlink_route_socket { nlmsg nlmsg_read nlmsg_write };
+      # Capabilities in its own user namespaces only (the sandbox); none in
+      # the host's.
+      allow nix_build_t self:cap_userns { audit_control audit_write chown dac_override dac_read_search fowner fsetid ipc_lock ipc_owner kill lease linux_immutable mknod net_admin net_bind_service net_broadcast net_raw setfcap setgid setpcap setuid sys_admin sys_boot sys_chroot sys_module sys_nice sys_pacct sys_ptrace sys_rawio sys_resource sys_time sys_tty_config };
+      allow nix_build_t self:cap2_userns { audit_read block_suspend bpf checkpoint_restore mac_admin mac_override perfmon syslog wake_alarm };
+      allow nix_build_t self:user_namespace create;
+      allow nix_build_t self:key { create link read search setattr view write };
 
       # Read and run the store (its labels: 3.2 of the design); write in what
       # is born in the store (its output, the sandbox's chroot) and in its
@@ -588,8 +599,17 @@ let
       corenet_tcp_connect_all_ports(nix_build_t)
       corenet_tcp_bind_generic_node(nix_build_t)
       corenet_udp_bind_generic_node(nix_build_t)
-      corenet_tcp_bind_all_ports(nix_build_t)
-      corenet_udp_bind_all_ports(nix_build_t)
+      # Any port, as an unconfined user may (the build is one's request): not
+      # through corenet_*_bind_all_ports, which also grant the host's
+      # net_bind_service. For a confined login that may use Nix
+      # (nixForConfinedLogins) this is more than Fedora's user booleans give
+      # it (selinuxuser_tcp_server): a fixed-output build runs in the host's
+      # network namespace, so it can listen on a service's port while that
+      # service is down, and connect to any local port.
+      gen_require(`
+      	attribute port_type;
+      ')
+      allow nix_build_t port_type:{ tcp_socket udp_socket } name_bind;
       sysnet_dns_name_resolve(nix_build_t)
       auth_read_passwd(nix_build_t)
 
@@ -597,7 +617,8 @@ let
       # own as bubblewrap makes them (a tmpfs, /proc, bind mounts on the
       # build's own directories). Binding a port below 1024 needs a network
       # namespace of the build's own: in the host's (fixed-output builds,
-      # builds without the sandbox) the build has no capability for it.
+      # builds without the sandbox) the build has no capability for it, not
+      # even as root (cap_userns only, above).
       kernel_io_uring_use(nix_build_t)
       kernel_io_uring_use_inherited(nix_build_t)
       kernel_userfaultfd_use(nix_build_t)
@@ -2842,11 +2863,13 @@ in
               ''
                 # NixOS has NetworkManager drive openresolv (Fedora: NetworkManager
                 # writes resolv.conf itself), which takes a lock *directory* below
-                # /run/resolvconf.
+                # /run/resolvconf: it creates and removes directories there, and
+                # nothing more (no rename, reparent or setattr).
                 gen_require(`
                 	type NetworkManager_t, net_conf_t;
                 ')
-                allow NetworkManager_t net_conf_t:dir manage_dir_perms;
+                create_dirs_pattern(NetworkManager_t, net_conf_t, net_conf_t)
+                delete_dirs_pattern(NetworkManager_t, net_conf_t, net_conf_t)
               ''
               + lib.optionalString config.services.avahi.enable ''
                 # openresolv's avahi hook reads avahi's pid file
