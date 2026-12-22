@@ -74,7 +74,8 @@ jobs:
             ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.domain-templates" \
             ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions" \
             ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
-            ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers" 2>&1 | tee "$RUNNER_TEMP/build.log"
+            ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers" \
+            ".#checks.$SYSTEM.service-matrix" 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: What failed
         # the tail of a job's log is the Cachix daemon's (thousands of lines at
         # its end): the failures, short, here, in the step summary and for the

@@ -736,7 +736,7 @@ compared in `notes/01-prior-art.md`.
 | `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and bugs |
 | `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents (their claims carry their own verified/unverified marks; the ones the design rests on were re-checked) |
 | `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
-| `prototype/` | The research flake: lab VMs, the service matrix, the real-machine configurations |
+| `prototype/` | The research flake: lab VMs and the real-machine configurations |
 | `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
 | `upstream-proposals/` | The one change this design would ask of Nix (a sketch, untested) |
 
@@ -785,8 +785,9 @@ experiments/lab/wait-ready /tmp/selinux-lab
 LAB=/tmp/selinux-lab experiments/lab/try-subtest "part of a subtest's name"
 ```
 
-The build-time domain check over ~75 service modules at once, without booting anything:
-`nix build .#service-matrix-domains` (report in `result/report.txt`).
+The build-time domain check over ~75 service modules at once, without booting
+anything (in CI): `nix build .#checks.x86_64-linux.service-matrix` in the top
+directory (report in `result/report.txt`).
 
 The real-machine tests used `nixosConfigurations.hetzner-*` (one per file system
 layout), installed with [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).

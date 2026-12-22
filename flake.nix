@@ -189,6 +189,22 @@
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
             '';
+          # The service matrix (roadmap C1, tests/service-matrix.nix): ~75
+          # service modules at once, never booted. The domain check over all of
+          # them fails the build when a service would run outside the domain
+          # upstream has for it.
+          service-matrix =
+            (lib.nixosSystem {
+              modules = [
+                module
+                ./tests/test-system.nix
+                ./tests/service-matrix.nix
+                {
+                  nixpkgs.hostPlatform = system;
+                  security.selinux.enable = true;
+                }
+              ];
+            }).config.security.selinux.domainReport;
           # A package that ships a program named passwd gets shadow's passwd_exec_t
           # by its name; the labels' collisions.tsv must name it next to shadow.
           collisions =

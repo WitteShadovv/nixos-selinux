@@ -1,11 +1,10 @@
 # Many nixpkgs service modules at once, with defaults wherever possible. Never
 # booted: built only to run the build-time domain prediction
-# (security.selinux.checks, tools/predict-domains.py) over all of them and find
-# the services that would silently run outside the domain upstream has for them.
+# (security.selinux.checks, tools/predict-domains.py) over all of them (check
+# service-matrix). With checks.domains = "error", the default, the build fails
+# when a service would silently run outside the domain upstream has for it.
 { lib, pkgs, ... }:
 {
-  security.selinux.checks.domains = "warn";
-
   services = {
     openssh.enable = true;
     nginx.enable = true;
