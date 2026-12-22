@@ -103,7 +103,7 @@ def hints(path):
 
 def read(root, path):
     try:
-        with open(os.path.join(root, path)) as f:
+        with open(os.path.join(root, path), errors="surrogateescape") as f:
             return f.read().strip()
     except OSError:
         return None
@@ -131,6 +131,8 @@ def label_state(root):
 
 def denied(why):
     """What to look at of the denials on record, or why that is not known"""
+    # (selinux-why looks for the files that are gone on the whole disk)
+    print("selinux-audit: reading the denials on record, which can take minutes", file=sys.stderr)
     try:
         r = subprocess.run([why, "--all", "--json"], capture_output=True, text=True)
         found = json.loads(r.stdout)
@@ -316,11 +318,12 @@ def kernel_programs(proc):
 
 def containers(proc):
     """A finding for each container whose processes run in spc_t, by the name
-    of its cgroup (docker-<id>.scope, libpod-<id>.scope/...)"""
+    of its cgroup (docker-<id>.scope, libpod-<id>.scope/..., docker/<id>,
+    <service>/libpod-payload-<id>: Quadlet)"""
     names = {}
     for pid in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
         if domain_of(proc, pid) == "spc_t":
-            m = re.search(r"(\w+-[0-9a-f]{12})[0-9a-f]*\.scope", read(proc, f"{pid}/cgroup") or "")
+            m = re.search(r"([\w-]*[0-9a-f]{12})[0-9a-f]{52}\b", read(proc, f"{pid}/cgroup") or "")
             names[m[1] if m else f"{pid} ({exe_of(proc, pid)})"] = None
     return [{"kind": "CONTAINER", "name": n, "domain": "spc_t"} for n in names]
 
@@ -412,6 +415,7 @@ def main():
             file=sys.stderr,
         )
     enforce = read(args.root, "sys/fs/selinux/enforce")
+    sys.stdout.flush()
     if not args.json and not unreadable and enforce == "0":
         kinds = [f["kind"] for f in findings] + [x.split()[0] for x in built.get("", [])]
         print(before_enforcing(args.root, kinds, args.why), end="")
