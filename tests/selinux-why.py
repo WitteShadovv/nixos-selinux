@@ -579,6 +579,16 @@ for t in ("default_t", "var_lib_t"):
         [["path"]],
     )
 
+for t in ("var_lib_t", "user_home_t"):
+    check(
+        f"a container's volume without :z ({t})",
+        [avc(743, "read", "container_t", t, "file", 'path="/data/x" ino=9')],
+        FakeFiles({"/data/x": (9, t, t, None)}),
+        FakePolicy([]),
+        ["the host directory of a volume needs `:Z`", "!pathAliases"],
+        [["volume"]],
+    )
+
 # ausearch exits 1 both when nothing matches and when it may not read the log
 with tempfile.TemporaryDirectory() as tmp:
     fake = os.path.join(tmp, "ausearch")

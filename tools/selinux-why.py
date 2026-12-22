@@ -75,6 +75,9 @@ VERDICT_POLICY = (
 # Types that say no more than where a file is: a service's data with one of
 # these is in a directory the policy knows nothing of.
 GENERIC = {"default_t", "mnt_t", "var_t", "var_lib_t"}
+# A container reaches the host's files only through volumes.
+CONTAINERS = {"container_t", "container_init_t", "container_userns_t"}
+HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
 
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
@@ -734,7 +737,9 @@ def explain(g, files, policy, values):
         )
         if near:
             r["verdict"].append("port")
-    if c in FILE_CLASSES and t in GENERIC and "relabel" not in r["verdict"]:
+    if c in FILE_CLASSES and s in CONTAINERS and t in GENERIC | HOMES:
+        r["verdict"].append("volume")
+    elif c in FILE_CLASSES and t in GENERIC and "relabel" not in r["verdict"]:
         r["verdict"].append("path")
     fixes = boolean_fixes(policy, s, t, c, perms, values)
     r["booleans"] = [{b: {"set": v, "now": values[b]} for b, v in f.items()} for f in fixes]
@@ -836,6 +841,12 @@ def render(r):
         lines.append(
             f"  => port {r['port']} is {r['target']}, another service's: use another port."
             " Labelling this one anew (security.selinux.ports) would take it from that service"
+        )
+    if "volume" in r["verdict"]:
+        lines.append(
+            "  => the host directory of a volume needs `:Z` (this container alone) or `:z`"
+            " (several): /srv/app:/data:Z. It relabels the directory: not for /home, /var/lib"
+            " or another one that the host's services use too"
         )
     if "path" in r["verdict"]:
         where = r["path"] or "<directory>"
