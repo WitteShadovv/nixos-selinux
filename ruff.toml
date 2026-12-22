@@ -1,4 +1,3 @@
-# Same rule set as the author's other projects.
 line-length = 100
 target-version = "py313"
 

@@ -56,6 +56,12 @@ import os
 import re
 import sys
 
+# the manifest's format (label_manifest.py, next to this file); no bytecode
+# cache, which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import label_manifest  # noqa: E402
+
 STORE = "/nix/store"
 STORE_REF = re.compile(r"/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-9+._@=,:-]+)*")
 # Domains that mean "not confined": what upstream gives a service it has no
@@ -160,14 +166,11 @@ def login_domain(user_contexts, seuser, source="init_t"):
 class Labels:
     def __init__(self, manifest, default_type):
         self.default = default_type
-        self.by_path = {}
-        with open(manifest) as f:
-            for line in f:
-                line = line.rstrip("\n")
-                if not line:
-                    continue
-                ctx, path = line.split("\t", 1)
-                self.by_path[path] = ctx.split(":")[2]
+        entries, bad = label_manifest.read(manifest)
+        if bad:
+            print("\n".join(bad), file=sys.stderr)
+            sys.exit(f"{manifest} is not a valid label manifest")
+        self.by_path = {path: ctx.split(":")[2] for path, ctx in entries.items()}
 
     def type_of(self, path):
         return self.by_path.get(path, self.default)

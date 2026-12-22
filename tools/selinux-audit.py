@@ -29,6 +29,9 @@ with the mode, the version and whether files are labelled, then:
       was started before the policy was loaded and never left it, and nothing
       confines it. The kernel's own threads run no program and are left out.
       Exit status 1 (Debian's check-selinux-installation looks for these too).
+      Not root, it cannot read /proc/<pid>/exe of other users' processes
+      (kernel threads included), so it says that it could not make this
+      check, and exits 1.
   BOOLEAN <name>: on, configured off
       changed at run time (setsebool), until the next boot.
 
@@ -161,13 +164,15 @@ def exe_of(proc, pid):
     except OSError:
         pass
     try:
-        with open(os.path.join(proc, str(pid), "comm"), errors="replace") as f:
+        with open(os.path.join(proc, str(pid), "comm"), errors="surrogateescape") as f:
             return f"[{f.read().strip()}]"
     except OSError:
         return "?"
 
 
 def audit(root, report_path):
+    """(findings, the number of kernel_t processes whose program cannot be
+    read)"""
     proc = os.path.join(root, "proc")
     predicted = read_report(report_path)
     findings = []
@@ -217,22 +222,39 @@ def audit(root, report_path):
                     "domain": "unconfined_service_t",
                 }
             )
-    return findings + kernel_programs(proc)
+    kernel, unreadable = kernel_programs(proc)
+    return findings + kernel, unreadable
 
 
 def kernel_programs(proc):
     """Processes in kernel_t that run a program. A kernel thread has none:
-    its /proc/<pid>/exe cannot be read."""
-    found = []
+    its /proc/<pid>/exe does not exist. ([finding], the number of those
+    whose exe this may not read)"""
+    found, unreadable = [], 0
     for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
         if domain_of(proc, name) != "kernel_t":
             continue
         try:
             exe = os.readlink(os.path.join(proc, name, "exe"))
+        except PermissionError:
+            unreadable += 1
+            continue
         except OSError:
             continue
         found.append({"kind": "KERNEL", "pid": int(name), "domain": "kernel_t", "exe": exe})
-    return found
+    return found, unreadable
+
+
+def shown(s):
+    """s with every character a terminal acts on or cannot show (a control or
+    format character, a byte that is not UTF-8) as \\xNN: a program's name is
+    chosen by whoever made it."""
+    return "".join(
+        c
+        if c.isprintable()
+        else "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
+        for c in s
+    )
 
 
 def booleans(root):
@@ -275,7 +297,8 @@ def main():
     args = ap.parse_args()
 
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
-    findings = audit(args.root, report) + booleans(args.root)
+    findings, unreadable = audit(args.root, report)
+    findings += booleans(args.root)
     if args.json:
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")
@@ -283,13 +306,19 @@ def main():
         print(status(args.root))
         why = hints(os.path.join(os.path.dirname(report), "report.txt"))
         for f in findings:
-            print("".join(c if c.isprintable() else ascii(c)[1:-1] for c in line(f)))
+            print(shown(line(f)))
             if f["kind"] == "UNCONFINED":
                 for hint in why.get(f["unit"], []):
                     print(f"    {hint}")
+    if unreadable:
+        print(
+            f"selinux-audit: cannot read the program of {unreadable} processes in kernel_t:"
+            " the KERNEL check was not made; run it with sudo",
+            file=sys.stderr,
+        )
     # (and when the system does not run in the mode it declares: for monitoring)
-    wrong = ("MISMATCH", "KERNEL")
-    return 1 if any(f["kind"] in wrong for f in findings) or not as_declared(args.root) else 0
+    wrong = unreadable or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)
+    return 1 if wrong or not as_declared(args.root) else 0
 
 
 if __name__ == "__main__":

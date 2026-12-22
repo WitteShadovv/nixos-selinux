@@ -163,7 +163,8 @@ Then decide what to keep:
   the policy already lets every domain read (`base_ro_file_type`); no hand-kept list;
 - everything else gets the default type, `bin_t`.
 
-Output: `manifest.tsv` (`context<TAB>path`, only the non-default entries) and
+Output: `manifest.tsv` (`context<TAB>path`, only the non-default entries; a path with a
+control character or a byte that is not UTF-8 is never one, see `tools/label_manifest.py`) and
 `trusted-paths` (the closure itself). For the base test system the manifest has about
 8,100 lines, 7,294 of them kernel modules; the rest are about 800 unit files and entrypoints.
 Computing it takes ~2 s.
@@ -847,7 +848,8 @@ the daemon may run the program there (`execute_no_trans`); only the constraint o
 makes the exec fail, without it the builder's `nix` would run in `nix_daemon_t`.
 Hooks given as store paths are labelled as the daemon's program (an equivalence) and
 run in `nix_hook_t` too. The assertion refuses `allow-new-privileges = true`, under
-which a builder could enter `nix_hook_t`. It checks `nix.settings` only: a trusted user
+which a builder could enter `nix_hook_t`, in `nix.settings` and in `nix.extraOptions`
+(the same holds for `filter-syscalls = false`). It cannot see the command line: a trusted user
 can pass `--option allow-new-privileges true` (or hooks of their own) for their own
 builds, which are then not confined. Trusted users are root-equivalent anyway.
 
@@ -1122,9 +1124,7 @@ Known defects and limits of the prototype:
   practice (an update gives a program a new store path); not tested. The optimiser's
   `selinux-relabel-store` after a `boot` resets the labels that only the system to be
   booted wants; that boot labels them again in the initrd.
-- **The store labeller's robustness** (found in review, log §56, not fixed): file names
-  with a newline or tab break the manifest format (no store path in the test systems has
-  one); a labeller killed between the two steps of making a file a link to its canonical
+- **The store labeller's robustness** (found in review, log §56, not fixed): a labeller killed between the two steps of making a file a link to its canonical
   copy leaves a `.tmp-selinux-link-<pid>` in that store path; it walks the store by path
   name, so with `--force` a build that swaps a directory of its own output for a symlink
   while the walk runs could redirect a label outside the store; and an I/O or permission
@@ -1286,7 +1286,7 @@ Not tested at all:
 - **aarch64 in CI**: CI is set up to boot only the `enforcing` test, under TCG
   (GitHub's arm runners have no `/dev/kvm`); it passes since 2026-12-18, and is not a merge
   gate (not in `ci-result`); the desktop, container, image and other layout tests run on
-  x86_64 only (log §55). aarch64 was also booted on a Hetzner CAX machine by hand
+  x86_64 only (log §55). aarch64 was also booted on an arm64 cloud machine by hand
   (log §29).
 
 And a caveat on every "no denials" above: it means none during those tests. 25 services

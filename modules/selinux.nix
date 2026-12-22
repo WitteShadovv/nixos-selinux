@@ -68,6 +68,20 @@ let
   );
   isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" path;
 
+  # A tool that reads or writes the label manifest, with the manifest's format
+  # (tools/label_manifest.py) next to it, and nothing else of tools/.
+  manifestTool =
+    name:
+    "${
+      lib.fileset.toSource {
+        root = ../tools;
+        fileset = lib.fileset.unions [
+          (../tools + "/${name}")
+          ../tools/label_manifest.py
+        ];
+      }
+    }/${name}";
+
   # login mappings that name a user
   userLogins = removeAttrs cfg.logins [ "__default__" ];
 
@@ -81,6 +95,40 @@ let
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
   # Those whose sudo takes them to the administrator role.
   staffLogins = lib.filter (n: seuserOf n == "staff_u") confinedLogins;
+  # The words of a nix.conf setting as the daemon reads them: nix.settings,
+  # then the lines of nix.extraOptions, which come after them (for a list the
+  # last line wins, extra- lines add; for a boolean the last word wins). Nix splits a line on blanks after cutting it
+  # at `#`, and a value into words the same way. Not seen here: files an
+  # `include` line names, and nix.conf set by other means.
+  nixConfWords =
+    key:
+    let
+      words = s: lib.filter (w: lib.isString w && w != "") (builtins.split "[ \t\r]+" s);
+      fromLine =
+        line:
+        let
+          w = words (lib.head (lib.splitString "#" line));
+        in
+        lib.optionals (lib.length w >= 2 && lib.head w == key && lib.elemAt w 1 == "=") (lib.drop 2 w);
+    in
+    lib.concatMap (v: words (if lib.isBool v then lib.boolToString v else toString v)) (
+      lib.toList (config.nix.settings.${key} or [ ])
+    )
+    ++ lib.concatMap fromLine (lib.splitString "\n" config.nix.extraOptions);
+  # A boolean nix.conf setting; Nix reads true, yes and 1 as true.
+  nixConfBool =
+    key: default:
+    let
+      w = nixConfWords key;
+    in
+    if w == [ ] then
+      default
+    else
+      lib.elem (lib.last w) [
+        "true"
+        "yes"
+        "1"
+      ];
 
   nixosFc = pkgs.writeText "nixos.fc" ''
     # NixOS specific file contexts. Only upstream types are used.
@@ -934,6 +982,15 @@ let
     "entry_type"
     "systemd_unit_file_type"
   ];
+  # Types that must come out of functionalAttributes: if one is missing,
+  # upstream renamed it or the attributes no longer mean what they did, and
+  # the build fails rather than run every daemon unconfined.
+  anchorTypes = [
+    "init_exec_t"
+    "sshd_exec_t"
+    "shell_exec_t"
+    "systemd_unit_file_t"
+  ];
 
   labels =
     pkgs.runCommand "selinux-labels"
@@ -969,19 +1026,13 @@ let
         cp $closure/store-paths $out/trusted-paths
         policy=$(echo ${policyRoot}/policy/policy.*)
 
-        types_of() { seinfo -a "$1" -x "$policy" | sed -n 's/^[[:space:]]\+\([A-Za-z0-9_]\+\)$/\1/p'; }
-        {
-          ${lib.concatMapStringsSep "\n" (a: "types_of ${a}") functionalAttributes}
-          # checked against the file's type when a module is loaded
-          echo modules_object_t
-        } | sort -u > functional
-        # Types the upstream policy already lets every domain read are plain
-        # content. Shells stay special: transitions are keyed on them.
-        types_of base_ro_file_type | grep -v -x -e shell_exec_t > generic
-        grep -v -x -F -f generic functional > $out/keep-types
-        echo "functional types kept: $(wc -l < $out/keep-types)"
+        # (modules_object_t: checked against the file's type when a module is loaded)
+        bash ${../tools/keep-types.sh} "$policy" $out/keep-types \
+          ${lib.concatMapStringsSep " " (a: "--attr ${a}") functionalAttributes} \
+          ${lib.concatMapStringsSep " " (t: "--anchor ${t}") anchorTypes} \
+          --extra modules_object_t --generic-attr base_ro_file_type
 
-        python3 -I ${../tools/compute-labels.py} \
+        python3 -I ${manifestTool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --store-paths $closure/store-paths \
@@ -1022,7 +1073,7 @@ let
       ''
         mkdir -p $out
         PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
-        python3 ${../tools/predict-domains.py} \
+        python3 ${manifestTool "predict-domains.py"} \
           --policy $(echo ${policyRoot}/policy/policy.*) \
           --manifest ${labels}/manifest.tsv \
           --default-type ${storeType} \
@@ -1112,7 +1163,7 @@ let
       echo "SELinux: waiting for another run of the store labeller to finish" >&2
       ${pkgs.util-linux}/bin/flock 9
     }
-    exec ${pkgs.python3}/bin/python3 -I ${../tools/apply-labels.py} "''${args[@]}" "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
   # The store is mounted read-only; work in a private mount namespace, like the
@@ -1178,7 +1229,7 @@ let
   imageFileContexts =
     pkgs.runCommand "selinux-image-file-contexts" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
-        python3 -I ${../tools/image-file-contexts.py} \
+        python3 -I ${manifestTool "image-file-contexts.py"} \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --manifest ${labels}/manifest.tsv \
           --default-context ${storeContext} \
@@ -1243,7 +1294,7 @@ let
   # (tools/selinux-why.py); setools from its own store path (-I ignores
   # PYTHONPATH), the tools by store path so that it works without them on PATH.
   whyTool = pkgs.writeShellScriptBin "selinux-why" ''
-    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-why.py} \
+    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-why.py"} \
       --setools ${pkgs.setools}/${pkgs.python3.sitePackages} \
       --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
       --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
@@ -2264,8 +2315,8 @@ in
               # The policy stops builds from labelling their output (nixBuilds above);
               # the sandbox's seccomp filter is the second guard for setxattr and the
               # only one against setuid files (design 6).
-              assertion = (config.nix.settings.filter-syscalls or true) != false;
-              message = "security.selinux needs nix.settings.filter-syscalls (the default): it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
+              assertion = nixConfBool "filter-syscalls" true;
+              message = "security.selinux needs nix.settings.filter-syscalls (the default), in nix.settings and nix.extraOptions: it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
             }
             {
               # Both evaluate, but the kernel runs one major LSM: with SELinux
@@ -2301,8 +2352,8 @@ in
               message = "security.selinux.pathAliases: the paths must be absolute, not /, and contain no spaces (file_contexts.subs cannot hold them).";
             }
             {
-              assertion = nixBuildDomain -> !(config.nix.settings.allow-new-privileges or false);
-              message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
+              assertion = nixBuildDomain -> !(nixConfBool "allow-new-privileges" false);
+              message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false, in nix.settings and nix.extraOptions: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
           ]
           ++ lib.mapAttrsToList (name: _: {

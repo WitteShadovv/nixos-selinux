@@ -70,10 +70,17 @@ import argparse
 import errno
 import hashlib
 import os
+import re
 import stat
 import struct
 import sys
 import time
+
+# the manifest's format (label_manifest.py, next to this file); no bytecode
+# cache, which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import label_manifest  # noqa: E402
 
 XATTR = "security.selinux"
 SELINUXFS = "/sys/fs/selinux"
@@ -180,36 +187,16 @@ def write_state(path, text):
         setcon(path, ctx)
 
 
-def read_manifest(path, store):
-    """ctx \\t path per line -> dict path -> ctx. Only of the store: whatever a
-    file name in a package does to the list, no other file is labelled by it."""
-    m = {}
-    with open(path, encoding="utf-8", errors="surrogateescape") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line or line.startswith("#"):
-                continue
-            ctx, p = line.split("\t", 1)
-            if p.startswith(store + "/") and os.path.normpath(p) == p:
-                m[p] = ctx
-    return m
+INODE = re.compile(r"[0-9]+")
 
 
-def read_record(path):
-    """(first field, path) per line of a file this tool keeps itself. A line
-    that is damaged is left out: a record is worth less than the labels of the
-    system about to start, and it is written anew at the end of the run."""
-    entries = []
-    try:
-        with open(path, encoding="utf-8", errors="surrogateescape") as f:
-            for line in f:
-                first, tab, p = line.rstrip("\n").partition("\t")
-                if tab and first and p and "\0" not in line:
-                    entries.append((first, p))
-                else:
-                    print(f"warning: {path}: a damaged line is ignored", file=sys.stderr)
-    except FileNotFoundError:
-        pass
+def read_record(path, store, key=label_manifest.CONTEXT):
+    """A record this tool keeps, in the manifest's format: a line that is not
+    well formed is dropped with a warning (a record written before the format
+    was checked may have one), so its path is never acted on."""
+    entries, bad = label_manifest.read(path, store, key)
+    for b in bad:
+        print(f"warning: {b}; dropped", file=sys.stderr)
     return entries
 
 
@@ -378,7 +365,14 @@ def main():
 
     t0 = time.time()
     default = args.default_context
-    manifest = read_manifest(args.manifest, args.store)
+    # Every line of the manifest must be well formed (label_manifest.py), or
+    # nothing is done: compute-labels.py writes no other.
+    manifest, bad = label_manifest.read(args.manifest, args.store)
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        sys.exit(
+            f"selinux-apply-labels: {args.manifest} is not a valid label manifest; nothing done"
+        )
     for a in args.alias:
         path, like = a.split("=", 1)
         if like in manifest:
@@ -505,7 +499,9 @@ def main():
             return None
 
     # labels applied by earlier runs (step 2)
-    old = {p: ctx for ctx, p in read_record(args.state)}
+    old = {}
+    if os.path.exists(args.state):
+        old = read_record(args.state, args.store)
     # Step 1 leaves alone what has a label of its own: the manifest's paths,
     # and with --add-only also those of the record that still carry the
     # recorded label (the running system's, which a raising or a repair would
@@ -713,7 +709,11 @@ def main():
     # 4. make the special files the optimiser's canonical copies
     if register:
         reg_state = args.state + ".links"
-        registered = {p: int(ino) for ino, p in read_record(reg_state) if ino.isdecimal()}
+        registered = {}
+        if os.path.exists(reg_state):
+            registered = {
+                p: int(ino) for p, ino in read_record(reg_state, args.store, INODE).items()
+            }
         now = {}
         if args.add_only:
             now = {p: ino for p, ino in registered.items() if p not in manifest}

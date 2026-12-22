@@ -17,8 +17,10 @@ plus explicit equivalences that the NixOS module system knows about, e.g.
 This needs no SELinux support in the running kernel and no privileges, so it can
 run inside a Nix build.
 
-Output: a manifest (file_contexts syntax, literal paths) of every file whose
-label differs from the store default, plus statistics on stdout.
+Output: a manifest (label_manifest.py) of every file whose label differs from
+the store default, plus statistics on stdout. A file whose name has a control
+character or a byte that is not UTF-8 keeps the store default: its name could
+not be written as one line of the manifest.
 """
 
 import argparse
@@ -30,6 +32,12 @@ import re
 import stat
 import sys
 import time
+
+# the manifest's format (label_manifest.py, next to this file); no bytecode
+# cache, which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import label_manifest  # noqa: E402
 
 SELABEL_CTX_FILE = 0
 SELABEL_OPT_PATH = 3
@@ -462,6 +470,7 @@ def main():
     # is labelled as a unit's script: from PID 1 no domain is entered through a
     # program of the default type.
     launchers = 0
+    unsafe = []  # paths left at the default: their names cannot be manifest lines
 
     for top in paths:
         try:
@@ -488,6 +497,10 @@ def main():
                     if path in started:
                         ctx = lab.lookup(args.unit_script_fhs, mode) or default_ctx
                     t = ctx_type(ctx)
+            if ctx != default_ctx and not label_manifest.safe_path(path, STORE):
+                unsafe.append(path)
+                ctx = default_ctx
+                t = args.default_type
             if (t in high or "shadow" in t) and equiv.lookup(top, path) is None:
                 # no module said what this file is: the type came from its name
                 named_high.append((t, pname(top), path))
@@ -510,6 +523,9 @@ def main():
     )
     print(f"entries with no fc match (got default): {nolabel}")
     print(f"launcher scripts left to their target's transition: {launchers}")
+    print(f"names that cannot be manifest lines (left at the default): {len(unsafe)}")
+    for path in unsafe[:20]:
+        print(f"warning: left at the default, name not writable: {path!r}", file=sys.stderr)
     print(
         f"entries needing a non-default label: {len(special)} "
         f"({100.0 * len(special) / max(nfiles, 1):.2f}%)"
@@ -573,11 +589,7 @@ def main():
     if args.manifest_tsv:
         with open(args.manifest_tsv, "w", encoding="utf-8", errors="surrogateescape") as f:
             for path, _mode, ctx in sorted(special):
-                # a line break in a name would begin a line of the package's own
-                if any(ord(c) < 32 or ord(c) == 127 for c in path):
-                    print(f"left with the default label: {path!r}", file=sys.stderr)
-                else:
-                    f.write(f"{ctx}\t{path}\n")
+                f.write(label_manifest.line(ctx, path, STORE))
 
 
 if __name__ == "__main__":

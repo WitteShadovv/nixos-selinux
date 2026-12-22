@@ -2,10 +2,10 @@
 """selinux-why: what the system can say for certain about an SELinux denial.
 
 Reads AVC and USER_AVC denials (default: this boot's, from
-`ausearch -m avc,user_avc -ts boot`; --all: every boot's; or audit records in `ausearch` output,
-interpreted (-i) or raw, or audit.log lines, from files or `-` for stdin),
-groups identical denials with a count, and prints for each only what it
-checked:
+`ausearch -m avc,user_avc,selinux_err,user_selinux_err -ts boot`; --all: every
+boot's; or audit records in `ausearch` output, interpreted (-i) or raw, or
+audit.log lines, from files or `-` for stdin), groups identical denials with a
+count, and prints for each only what it checked:
 
   label     for a denial on a file: the file (from the record's path=, an
             absolute name=, or the event's PATH and CWD records, accepted only
@@ -23,6 +23,14 @@ checked:
   verdict   when neither a label nor a boolean changes anything: the policy
             denies this on purpose, or it needs a policy change, which this
             module does not make.
+
+SELINUX_ERR and USER_SELINUX_ERR records are not denials: the policy refused
+a context or a transition (an invalid context, a login mapped to a role its
+SELinux user may not have, a bad SELinuxContext=, a bounded transition).
+They are printed as they were logged, with a count, and not checked.
+
+Not root, ausearch cannot read the audit log: it says so and exits 1, rather
+than report no denials.
 
 Nothing here is a heuristic: a line is printed only for what a lookup in the
 file contexts, on the file or in the policy confirmed. What it cannot check
@@ -45,6 +53,12 @@ import stat
 import subprocess
 import sys
 import time
+
+# the manifest's format (label_manifest.py, next to this file); no bytecode
+# cache, which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import label_manifest  # noqa: E402
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
 SELINUXFS = "/sys/fs/selinux"
@@ -102,7 +116,15 @@ SHARED = {"/", "/etc", "/home", "/media", "/mnt", "/root", "/run", "/usr", "/var
 EVENT = re.compile(r"(?:msg=)?audit\(([^)]*)\)")
 # (in the kernel log: "audit: type=1400 audit(...): avc: ...")
 TYPE = re.compile(r"(?:^(?:node=\S+\s+)?|\baudit: )type=(\w+)")
-KERNEL_TYPES = {"1400": "AVC", "1107": "USER_AVC", "1302": "PATH", "1307": "CWD"}
+KERNEL_TYPES = {"1400": "AVC", "1107": "USER_AVC", "1302": "PATH", "1307": "CWD"} | {
+    "1401": "SELINUX_ERR",
+    "1108": "USER_SELINUX_ERR",
+}
+HEADER = re.compile(r"^.*?type=\w+\s+(?:msg=)?audit\([^)]*\)\s*:\s*")
+# what the kernel and programs log when the policy refuses a context or a
+# transition (an invalid context, a login mapped to a role its SELinux user
+# may not have, a bad SELinuxContext=, a bounded transition): not denials
+ERRORS = ("SELINUX_ERR", "USER_SELINUX_ERR")
 
 
 def type_of(ctx):
@@ -123,6 +145,37 @@ def unhex(k, v):
             return bytes.fromhex(v).decode("utf-8", "surrogateescape")
         except ValueError:
             pass
+    return v
+
+
+def shown(s):
+    """s with every character a terminal acts on or cannot show (a control or
+    format character, a byte that is not UTF-8) as \\xNN: names in the log
+    are chosen by whoever made the file."""
+    return "".join(
+        c
+        if c.isprintable()
+        else "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
+        for c in s
+    )
+
+
+def quoted(path):
+    """path as one shell word, safe to paste: bash's $'...' when it has
+    characters shown() escapes."""
+    if path.isprintable():
+        return shlex.quote(path)
+    return "$'" + shown(path.replace("\\", "\\\\").replace("'", "\\'")) + "'"
+
+
+def safe(v):
+    """v (a result) with every string passed through shown()."""
+    if isinstance(v, str):
+        return shown(v)
+    if isinstance(v, dict):
+        return {k: safe(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [safe(x) for x in v]
     return v
 
 
@@ -206,6 +259,30 @@ def denials(lines):
                 }
             )
     return found
+
+
+def selinux_errors(lines):
+    """Every SELINUX_ERR and USER_SELINUX_ERR record, identical ones together
+    with a count: the record as it was logged, and the types it names."""
+    groups = collections.OrderedDict()
+    for records in events(lines):
+        for rtype, line in records:
+            if rtype in ERRORS:
+                text = HEADER.sub("", line)
+                if text not in groups:
+                    f = fields(text)
+                    groups[text] = {
+                        "source": type_of(f.get("scontext")),
+                        "target": type_of(f.get("tcontext")),
+                        "class": f.get("tclass"),
+                        "perms": [],
+                        "count": 0,
+                        "type": rtype,
+                        "record": text,
+                        "verdict": ["selinux-error"],
+                    }
+                groups[text]["count"] += 1
+    return list(groups.values())
 
 
 # --- the file a denial is about ---------------------------------------------
@@ -309,12 +386,12 @@ def label_facts(d, path, files, policy, values):
         new = files.restorecon(path)
         if new and type_of(new) != type_of(cur):
             out["relabel_to"] = new
-            out["fix"] = f"restorecon -v {shlex.quote(path)}"
+            out["fix"] = f"restorecon -v {quoted(path)}"
         elif want and type_of(want) != type_of(cur):
             # restorecon keeps a customizable type; -F resets it all the same
             out["relabel_to"] = want
             out["customizable"] = True
-            out["fix"] = f"restorecon -F -v {shlex.quote(path)}"
+            out["fix"] = f"restorecon -F -v {quoted(path)}"
     else:
         want = files.manifest(path)
         out["manifest"] = want
@@ -506,9 +583,17 @@ def boolean_fixes(policy, source, target, tclass, perms, values, limit=3):
 # --- the files ----------------------------------------------------------------
 
 
+def unescape(field):
+    """A mountinfo field (bytes) as a file name: the kernel writes space, tab,
+    newline and backslash as \\ooo, and every other byte as it is."""
+    return os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), field))
+
+
 class Files:
     """The questions this asks of the file system and the file contexts.
     Replaced by a fake in tests/selinux-why.py."""
+
+    mountinfo = "/proc/self/mountinfo"
 
     def __init__(self, matchpathcon="matchpathcon", restorecon="restorecon", manifest=MANIFEST):
         self.matchpathcon = matchpathcon
@@ -555,14 +640,11 @@ class Files:
         if self._manifest is None:
             self._manifest = {}
             try:
-                with open(self.manifest_path, encoding="utf-8", errors="surrogateescape") as f:
-                    for line in f:
-                        line = line.rstrip("\n")
-                        if line and not line.startswith("#") and "\t" in line:
-                            ctx, p = line.split("\t", 1)
-                            self._manifest[p] = ctx
+                self._manifest, bad = label_manifest.read(self.manifest_path)
             except OSError:
-                pass
+                bad = []
+            for b in bad:
+                print(f"warning: {b}; ignored", file=sys.stderr)
         return self._manifest.get(path)
 
     def mounts(self, dev):
@@ -578,17 +660,16 @@ class Files:
             pass
         found = {}
         try:
-            with open("/proc/self/mountinfo") as f:
+            with open(self.mountinfo, "rb") as f:
                 lines = f.read().splitlines()
         except OSError:
             return None
         for line in lines:
-            left, _, right = line.partition(" - ")
+            left, _, right = line.partition(b" - ")
             a, b = left.split(), right.split()
             if len(a) < 5 or len(b) < 2:
                 continue
-            fs, root, point = a[2], a[3], a[4].encode().decode("unicode_escape")
-            fstype, source = b[0], b[1]
+            fs, root, point, fstype, source = map(unescape, (a[2], a[3], a[4], b[0], b[1]))
             if majmin:
                 ours = fs == majmin or source == f"/dev/{dev}"
             else:
@@ -761,18 +842,14 @@ def onoff(v):
     return "on" if v else "off"
 
 
-def printable(x):
-    """x with the characters that are not to reach a terminal escaped, in every
-    string: names of files and programs are whatever somebody chose"""
-    if isinstance(x, str):
-        return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in x)
-    if isinstance(x, dict):
-        return {k: printable(v) for k, v in x.items()}
-    return [printable(v) for v in x] if isinstance(x, (list, tuple)) else x
-
-
 def render(r):
-    r = printable(r)
+    r = safe(r)
+    if r["verdict"] == ["selinux-error"]:
+        return (
+            f"SELinux error {r['count']}x ({r['type']}): not a denial; the policy refused"
+            " a context or a transition. As logged, not checked here:\n"
+            f"  {r['record']}"
+        )
     perms = " ".join(r["perms"])
     about = [f"by {', '.join(r['comms'])}"] if r["comms"] else []
     if r["last"]:
@@ -926,17 +1003,20 @@ def read_input(args):
         except OSError:
             pass  # not root
         # (--input-logs: not our standard input, where that is a pipe)
-        cmd = [args.ausearch, "--input-logs", "-m", "avc,user_avc", "--raw"]
+        types = "avc,user_avc,selinux_err,user_selinux_err"
+        cmd = [args.ausearch, "--input-logs", "-m", types, "--raw"]
         if not args.all:
             cmd += ["-ts", "boot"]
         r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
-        # ausearch exits 1 when nothing matches, but also when it may not read
-        # the log
-        err = r.stderr.strip()
-        if r.returncode and (r.returncode != 1 or err not in ("", "<no matches>")):
-            sys.exit(
-                f"selinux-why: {' '.join(cmd)} failed: {err}\n(run it as root: sudo selinux-why)"
-            )
+        err = shown(r.stderr.strip())
+        # ausearch exits 1 both when nothing matches and when it cannot read
+        # the log: only its stderr tells them apart
+        if r.returncode == 1 and err in ("", "<no matches>"):
+            return r.stdout.split("\n")
+        if r.returncode != 0 and "Permission denied" in err:
+            sys.exit(f"selinux-why: cannot read the audit log: run it with sudo ({err})")
+        if r.returncode != 0:
+            sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
         return r.stdout.split("\n")
     lines = []
     for name in args.files:
@@ -961,16 +1041,17 @@ def run(lines, files, policy, as_json=False, out=sys.stdout, one_boot=False):
     values = policy.booleans()
     groups = group(denials(lines), files)
     policy.prepare({g["tclass"] for g in groups})
-    results = [explain(g, files, policy, values) for g in groups]
+    results = [explain(g, files, policy, values) for g in groups] + selinux_errors(lines)
     if as_json:
         json.dump(results, out, indent=1)
         out.write("\n")
     elif not results:
         out.write(
             (
-                "no denials in this boot. In all boots on record: sudo selinux-why --all\n"
+                "no denials and no SELinux errors in this boot."
+                " In all boots on record: sudo selinux-why --all\n"
                 if one_boot
-                else "no denials.\n"
+                else "no denials and no SELinux errors.\n"
             )
             + "Denials that dontaudit rules hide are not logged:"
             " security.selinux.policy.disableDontaudit = true links the policy without them.\n"

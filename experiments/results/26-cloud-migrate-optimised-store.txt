@@ -1,8 +1,9 @@
-# hetzner-plain, store fully optimised with user copies of system programs,
-# then switched to hetzner-selinux and rebooted
+# cloud-plain, store fully optimised with user copies of system programs,
+# then switched to cloud-selinux and rebooted
 # 2026-12-08T09:26:00+00:00
 ### Done! ###
-  [wait_up 09:27:27 +0s rc=0 Warning: Permanently added '<target>' (ED25519) to the list of known hosts. ]
+  [wait_up 09:27:27 +0s rc=0 Warning: Permanently added '<target>' (ED25519) to the list of known hosts.
+ ]
 ## 1. plain system: bob adds byte-identical copies of five daemons' programs and an empty file
 sshd: /nix/store/r8ifq0dl070z8namhk6mirxschy9lc8a-openssh-10.6p2/bin/sshd -> bob's copy /nix/store/lizvkzl9kkpd3zpkpfk9rf9xzab67ifq-sshd
 nginx: /nix/store/br670kzy7a7c2p19ccr1hcjk1d21jrsv-nginx-1.30.8/bin/nginx -> bob's copy /nix/store/3vvnlg5ciyw4hib0s93ixdjm8v505hls-nginx
@@ -35,7 +36,7 @@ tr: read error: Invalid argument
 auditd   running in 
 empty file of bob: inode 5783502 links=74 (no label)
 store files with more than one link: 173137
-## 3. switch to hetzner-selinux (boot), reboot
+## 3. switch to cloud-selinux (boot), reboot
 copying 125 paths...
 copying path '/nix/store/04w6wjlpfcrvfqr8w3w3dig1l4mgdiss-systemd-262.2' to 'ssh://root@<target>'...
 copying path '/nix/store/2zcq30dii1s2z0amn17ybd4wvybh7w8k-python3.14-setuptools-83.0.0' to 'ssh://root@<target>'...
@@ -161,11 +162,12 @@ copying path '/nix/store/2wlj02ag0hrj5hjf5cqsiszrgpk6c7gf-etc' to 'ssh://root@<t
 copying path '/nix/store/0yw64jcjch7h4ag9zmhmqdfg9s3xgxz2-activation-script-references' to 'ssh://root@<target>'...
 copying path '/nix/store/csi6zaj4wiyinjynpyy671ckq5kkd9xs-selinux-labels' to 'ssh://root@<target>'...
 copying path '/nix/store/id84va32kqhjvmhrg15mhkmickhfw040-selinux-apply-labels' to 'ssh://root@<target>'...
-copying path '/nix/store/cvsn7hbsf0wx68miniskhaiiyb4f817p-nixos-system-selinux-hetzner-26.11.20261203.dd3cfca' to 'ssh://root@<target>'...
+copying path '/nix/store/…-nixos-system-…' to 'ssh://root@<target>'...
 Not checking switch inhibitors (action = boot)
 updating GRUB 2 menu...
 reboot at 09:28:17
-  [wait_up 09:29:02 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:29:02 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out
+ ]
   [wait_up 09:29:12 +20s rc=0 ]
   (rebooted: new boot id after 56s)
 ## 4. first boot with SELinux
@@ -227,8 +229,10 @@ store files with more than one link: 181726
 AVC denials (other than dhcpc_hook_t, which Fedora declares permissive):
 ## 7. reboot
 reboot at 09:29:55
-  [wait_up 09:30:40 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
-  [wait_up 09:31:00 +30s rc=255 ssh: connect to host <target> port 22: Connection timed out ]
+  [wait_up 09:30:40 +10s rc=255 ssh: connect to host <target> port 22: Connection timed out
+ ]
+  [wait_up 09:31:00 +30s rc=255 ssh: connect to host <target> port 22: Connection timed out
+ ]
   [wait_up 09:31:11 +41s rc=0 ]
   (rebooted: new boot id after 76s)
 getenforce: Enforcing

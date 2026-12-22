@@ -18,7 +18,7 @@ mapping), a gap in Fedora's policy (report it there), or the user's own setup
 
 Much of the code, the tests and the notes were written with an AI coding assistant. The
 notes name the test or experiment behind each claim, CI runs the VM tests on every
-change, and the author runs it on their own desktop. No part has had an independent
+change, and it runs on one desktop on bare metal. No part has had an independent
 line-by-line review yet. These change how the machine boots, labels its files and logs
 users in:
 

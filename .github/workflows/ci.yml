@@ -1,17 +1,27 @@
 # Build and test against nixos-unstable (the lock file) and nixos-26.11, and push
 # what was built (systemd, PAM, OpenSSH with SELinux, the policy) to the Cachix
 # cache named by the repository variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN).
+#
+# What runs when: every pull request (into development or main) and every push
+# to main or development runs lint, the builds for x86_64 and aarch64 and the
+# x86_64 VM tests; ci-result, the check branch rules require, waits for these.
+# Other branches are tested by their pull request, not by a push as well. The
+# aarch64 VM tests run under emulation for hours and are no merge gate: they run
+# only on the weekly schedule, on a manual start (workflow_dispatch, also how
+# the weekly policy update, policy-update.yml, runs all of CI on its branch)
+# and on pull requests into main, the release.
 name: CI
 on:
-  push: # every branch: a branch is tested before it is merged
-  pull_request: # pull requests from forks
-  # also how the weekly policy update (policy-update.yml) runs all of this on
-  # the branch of its pull request
+  push:
+    branches: [main, development]
+  pull_request:
   workflow_dispatch:
   schedule:
     # daily: catch nixpkgs changes that break the module, and fill the binary cache
     # for the nixpkgs revisions users have just updated to
     - cron: "17 4 * * *"
+    # weekly, on Saturdays: the same, plus the aarch64 VM tests
+    - cron: "47 5 * * 6"
 
 permissions:
   contents: read
@@ -76,25 +86,8 @@ jobs:
             ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
             ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers" 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: What failed
-        # the tail of a job's log is the Cachix daemon's (thousands of lines at
-        # its end): the failures, short, here, in the step summary and for the
-        # failures jobs below
         if: failure()
-        run: |
-          {
-            echo "## $GITHUB_JOB $NIXPKGS_BRANCH ${TEST:-}"
-            echo '```'
-            grep -aA60 'failed subtests:' "$RUNNER_TEMP/build.log" | cut -c1-3000 | head -n 300 || true
-            echo '--- errors, assertions and denials'
-            grep -aE '!!! Test|AssertionError|avc: +denied|(^|> )error:|[Tt]imed out' "$RUNNER_TEMP/build.log" \
-              | cut -c1-3000 | awk '!seen[$0]++' | head -n 200 || true
-            echo '--- the last subtests'
-            grep -a 'subtest: ' "$RUNNER_TEMP/build.log" | tail -n 5 || true
-            echo '--- the end of the build'
-            tail -n 80 "$RUNNER_TEMP/build.log" | cut -c1-3000
-            echo '```'
-          } > "$RUNNER_TEMP/failure.md"
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/failure.md"
+        run: .github/what-failed.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: failure()
         with:
@@ -124,6 +117,9 @@ jobs:
   # ci-result does not list it (notes/00-research-log.md §55).
   vm-tests-aarch64:
     needs: build-aarch64
+    if: >-
+      github.event.schedule == '47 5 * * 6' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main')
     strategy:
       fail-fast: false
       matrix:
@@ -156,25 +152,8 @@ jobs:
           set -o pipefail
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST" 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: What failed
-        # the tail of a job's log is the Cachix daemon's (thousands of lines at
-        # its end): the failures, short, here, in the step summary and for the
-        # failures jobs below
         if: failure()
-        run: |
-          {
-            echo "## $GITHUB_JOB $NIXPKGS_BRANCH ${TEST:-}"
-            echo '```'
-            grep -aA60 'failed subtests:' "$RUNNER_TEMP/build.log" | cut -c1-3000 | head -n 300 || true
-            echo '--- errors, assertions and denials'
-            grep -aE '!!! Test|AssertionError|avc: +denied|(^|> )error:|[Tt]imed out' "$RUNNER_TEMP/build.log" \
-              | cut -c1-3000 | awk '!seen[$0]++' | head -n 200 || true
-            echo '--- the last subtests'
-            grep -a 'subtest: ' "$RUNNER_TEMP/build.log" | tail -n 5 || true
-            echo '--- the end of the build'
-            tail -n 80 "$RUNNER_TEMP/build.log" | cut -c1-3000
-            echo '```'
-          } > "$RUNNER_TEMP/failure.md"
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/failure.md"
+        run: .github/what-failed.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: failure()
         with:
@@ -238,25 +217,8 @@ jobs:
           set -o pipefail
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST" 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: What failed
-        # the tail of a job's log is the Cachix daemon's (thousands of lines at
-        # its end): the failures, short, here, in the step summary and for the
-        # failures jobs below
         if: failure()
-        run: |
-          {
-            echo "## $GITHUB_JOB $NIXPKGS_BRANCH ${TEST:-}"
-            echo '```'
-            grep -aA60 'failed subtests:' "$RUNNER_TEMP/build.log" | cut -c1-3000 | head -n 300 || true
-            echo '--- errors, assertions and denials'
-            grep -aE '!!! Test|AssertionError|avc: +denied|(^|> )error:|[Tt]imed out' "$RUNNER_TEMP/build.log" \
-              | cut -c1-3000 | awk '!seen[$0]++' | head -n 200 || true
-            echo '--- the last subtests'
-            grep -a 'subtest: ' "$RUNNER_TEMP/build.log" | tail -n 5 || true
-            echo '--- the end of the build'
-            tail -n 80 "$RUNNER_TEMP/build.log" | cut -c1-3000
-            echo '```'
-          } > "$RUNNER_TEMP/failure.md"
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/failure.md"
+        run: .github/what-failed.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: failure()
         with:

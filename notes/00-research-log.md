@@ -798,7 +798,7 @@ It lasts until labels are next applied (boot, switch). Responses, in order of st
   the program*. If a copy is already canonical, the program is linked to it at once and the
   shared inode gets the label. Cost: hashing the special files once, 185 MB for the test
   system (823 programs and units, 7,294 kernel modules). Unit-tested without root
-  (`tests/applier-unit-test.sh`: a user namespace with a tmpfs accepts `security.*`
+  (a script, since removed: a user namespace with a tmpfs accepts `security.*`
   xattrs). VM test: see §20.
 - **Hook on `nix-optimise.service`** (`ExecStartPost=selinux-relabel-store`).
   **[verified]**: restores both labels in 2 s. Belt and braces now.
@@ -870,7 +870,6 @@ are skipped). Cost: hashing new system paths once at activation; nothing when
 `auto-optimise-store` is on, since Nix has linked every file already. `--deep` (used on
 switch and after the optimiser) additionally re-checks every entry of every trusted path.
 
-A run of all of this without a VM, printing the labels for inspection (no assertions): `prototype/tests/applier-unit-test.sh`.
 VM verification: §20.
 
 **A domain for the Nix daemon (`security.selinux.nixDaemonDomain`, default on).** Until
@@ -1152,14 +1151,14 @@ So a GNOME desktop added two new one-line fixes and one name, on top of what the
 server work had found. Not yet done: the same system **enforcing** (next), Flatpak,
 a browser, printing from an app, Bluetooth, KDE.
 
-### 24. Real machines (Hetzner Cloud), enforcing desktop, and two bugs VMs could not show
+### 24. Real machines (cloud VMs), enforcing desktop, and two bugs VMs could not show
 
-Machines: a 16-core builder (`cpx62`) that runs builds, VM tests and nixos-anywhere, and
-a small target (`cx23`, BIOS boot, 38 GB disk) installed and reinstalled from it.
-Configurations: `prototype/nixos/hetzner.nix` (keys only, no passwords; public IP).
+Machines: a 16-core builder that runs builds, VM tests and nixos-anywhere, and
+a small target (BIOS boot, about 40 GB disk) installed and reinstalled from it.
+Configurations: `prototype/nixos/cloud.nix` (keys only, no passwords; public IP).
 
 **Enabling SELinux on an existing installation** [verified]: plain NixOS installed,
-used (a user's file, a store path added), switched to `hetzner-selinux` (the running
+used (a user's file, a store path added), switched to `cloud-selinux` (the running
 kernel has no SELinux: the switch installs the policy and nothing else), rebooted: back
 in 42 s, enforcing, no failed units, first-boot labelling 21 s for 676 store paths /
 148,432 files, daemons in their upstream domains, nix-daemon in `nix_daemon_t`; only
@@ -1253,10 +1252,10 @@ Rootless podman as alice: `container_t` too.
 
 ## 26. File system matrix on a real machine (2026-12-07)
 
-Fresh installs with nixos-anywhere + disko on the Hetzner target, SELinux enforcing from
+Fresh installs with nixos-anywhere + disko on the target, SELinux enforcing from
 the first boot, each checked after the first boot and after a reboot
 (`experiments/lab/fs-test.sh` and `fs-check.sh`: state, failed units, denials, label
-audit, daemon domains; results `22-hetzner-fs-*`).
+audit, daemon domains; results `22-cloud-fs-*`).
 
 | Layout | Result |
 |---|---|
@@ -1299,7 +1298,7 @@ domain Fedora's own policy declares permissive: logged, never enforced.
 
 **Harness lessons.** Installing over a running system kexecs into the installer; from a
 tmpfs-root system on a 4 GB machine that never came back, so the matrix now goes
-through Hetzner's rescue system (with the builder's key added) after a failed or
+through the provider's rescue system (with the builder's key added) after a failed or
 tmpfs layout.
 
 ## 27. A critical review before publishing, and what it changed (2026-12-07)
@@ -1350,15 +1349,15 @@ Nix access, executing and mapping `bin_t`, name collisions in the closure, the
 
 ## 28. Migration of an optimised store, and an overhead benchmark (2026-12-08)
 
-Two questions from the Discourse thread, tested on Hetzner (builder cpx62, target
-ccx23 with 4 dedicated vCPUs). Scripts: `experiments/lab/migrate-optimised.sh`,
+Two questions from the Discourse thread, tested on cloud VMs (a 16-core builder, a
+target with 4 dedicated vCPUs). Scripts: `experiments/lab/migrate-optimised.sh`,
 `experiments/bench/`.
 
 **Enabling SELinux on a store that is already full of hard links** [verified], results
 `26`. Plain NixOS installed; bob (an ordinary user) adds byte-identical copies of the
 programs of sshd, nginx, chronyd, cron and auditd, and an empty file; a full
 `nix-store --optimise` links each program to his copy (one inode each, 3 links; the
-empty file shares an inode with 73 others). Then switched to `hetzner-selinux` and
+empty file shares an inode with 73 others). Then switched to `cloud-selinux` and
 rebooted (a new boot id is required, see below):
 
 - every program carries its Fedora entrypoint type, on the inode it shares with bob's
@@ -1393,7 +1392,7 @@ current state, not what the design can reach.
 
 ## 29. Importable flake: aarch64 on real hardware, deploy tools, desktops in CI (2026-12-08)
 
-**aarch64** [verified], results `28`. A Hetzner CAX31 (Ampere Altra, UEFI) installed from
+**aarch64** [verified], results `28`. An arm64 cloud VM (Ampere Altra, UEFI) installed from
 `experiments/user-flake`, the flake a user would write (`nixos-selinux` from GitHub,
 nixpkgs followed, one line to enable). The first install came up without SELinux and
 refused SSH logins. Two causes: arm64's defconfig lacks `CONFIG_SECURITY_SELINUX` (x86's
@@ -1465,8 +1464,8 @@ PID 1's descriptor store), is now `dontaudit`.
 **CI and cache.** GitHub Actions: lint, build on x86_64 and aarch64 for unstable and
 26.11, and the VM tests with KVM [verified: the first fully green run has all 16 jobs].
 GitHub's aarch64 runners have no `/dev/kvm`: there the build runs and the VM test is
-skipped; aarch64 is booted on the Hetzner machine instead. The job logs need a login,
-so failures were reproduced on an x86 Hetzner machine without KVM (slow, but with the
+skipped; aarch64 is booted on a cloud machine instead. The job logs need a login,
+so failures were reproduced on an x86 cloud machine without KVM (slow, but with the
 whole log). What CI builds goes to the binary cache `nixos-selinux.cachix.org`
 (signed by Cachix), which helps users whose nixpkgs revision CI has built; hence a
 daily run. Dependabot updates the Fedora policy inputs, which now follow branches.
@@ -1476,7 +1475,7 @@ shared config) until the module has users.
 
 ## 30. Who reads `~/.nix-profile` as `system_dbusd_t`, and the `jaq` denial (2026-12-12)
 
-**What was seen** [verified by the owner, gaming PC, GNOME, permissive]: `system_dbusd_t`
+**What was seen** [verified by the owner, a desktop, GNOME, permissive]: `system_dbusd_t`
 denied `read` on a user's `~/.nix-profile` (`user_home_t`, `lnk_file`), and `jaq` in
 `initrc_t` denied `map` on a pipe. Odd, because the session bus runs as
 `unconfined_dbusd_t` and the system bus never looks at homes.
@@ -1544,7 +1543,7 @@ same dbus-run-session and jaq calls):
 - jaq: harmless. A pipe cannot be mapped (`ENODEV` without the denial); jaq falls back to
   reading it. It also disappears with `startAsUserService`.
 
-**For the owner** [open]: on the gaming PC, to confirm it is the same,
+**For the owner** [open]: on that desktop, to confirm it is the same,
 `sudo ausearch -m avc,syscall -i -c dbus-daemon` and `sudo ausearch -m avc,syscall -i -c jaq`
 (the PROCTITLE should read `dbus-daemon --nofork --print-address 4 --session` and
 `jaq … --slurpfile … /dev/fd/63`), and `systemctl status home-manager-<user>.service`.
@@ -2717,8 +2716,8 @@ about 2 MB), so each read first checks that `audit.log.1` does not exist.
 GitHub's arm runners have no `/dev/kvm`, and a TCG run of an aarch64 VM on the x86
 builder would emulate another architecture (much slower than the x86 runs without KVM,
 which already take 40 minutes). What a booted test needs is an aarch64 machine with KVM:
-a dedicated Ampere server, or a self-hosted runner on one. Hetzner's CAX machines are
-virtual machines themselves; whether they offer nested KVM was not checked. The test
+a dedicated Ampere server, or a self-hosted runner on one. Rented arm64 cloud machines are
+usually virtual machines themselves; whether they offer nested KVM was not checked. The test
 script has no x86 assumption on that path (the libvirt guest, `arch='x86_64'`, is in the
 container test, which is x86-only). The aarch64 kernel is built with `SECURITY_SELINUX`
 (§29) and is not in the cache on most revisions: about an hour on the builder per

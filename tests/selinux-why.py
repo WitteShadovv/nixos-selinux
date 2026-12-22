@@ -7,6 +7,8 @@ import importlib.util
 import io
 import json
 import os
+import shlex
+import subprocess
 import sys
 import tempfile
 
@@ -736,3 +738,115 @@ assert why.denials([text])[0]["name"] == "2025"
 assert why.denials([text.replace("12/22/2026 07:00:00", "1765530000")])[0]["name"] == " %"
 print("ok   ausearch's input, odd names, one walk for all files that are gone")
 print("ok   --all: the denials of every boot")
+
+# A file name is chosen by whoever made the file. The command it suggests must
+# be one shell word for any name, and nothing a terminal acts on may reach it.
+for raw in (
+    b"/tmp/x; : $(exit 3) `true` 'q' \\b",
+    b"/tmp/a;b\n$(:)`:`\x1b]0;title\x07\x1b[2J\xff\xe2\x80\xae",
+):
+    name = raw.decode("utf-8", "surrogateescape")
+    files = FakeFiles({name: (13, "tmp_t", "var_t", "var_t")})
+    lines = [avc(800, "read", "user_t", "tmp_t", "file", f"path={raw.hex().upper()} ino=13")]
+    out = io.StringIO()
+    why.run(lines, files, FakePolicy([]), out=out)
+    text = out.getvalue()
+    assert all(line.isprintable() for line in text.split("\n")), text
+    cmd = [line for line in text.split("\n") if "=> relabel" in line]
+    assert len(cmd) == 1, text
+    word = cmd[0].split(": run restorecon -v ", 1)[1]
+    jout = io.StringIO()
+    why.run(lines, files, FakePolicy([]), as_json=True, out=jout)
+    assert json.loads(jout.getvalue())[0]["label"]["fix"] == f"restorecon -v {word}", jout
+    # bash reads the suggested word back as exactly the file's name
+    got = subprocess.run(["bash", "-c", f"printf %s {word}"], capture_output=True).stdout
+    assert got == raw, (got, raw, word)
+print("ok   a hostile file name: one quoted shell word, no control characters shown")
+
+# --- reading the audit log ----------------------------------------------------
+
+with tempfile.TemporaryDirectory() as tmp:
+
+    def fake_ausearch(stderr, status):
+        """An ausearch that records its arguments and prints only `stderr`."""
+        exe = os.path.join(tmp, "ausearch")
+        with open(exe, "w") as f:
+            f.write(
+                f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp}/argv\n'
+                f"printf '%s\\n' {shlex.quote(stderr)} >&2\nexit {status}\n"
+            )
+        os.chmod(exe, 0o755)
+        return argparse.Namespace(all=False, files=[], ausearch=exe)
+
+    # ausearch exits 1 both when nothing matches and when it cannot read the log
+    assert why.read_input(fake_ausearch("<no matches>", 1)) == [""]
+    print("ok   no matches: nothing to say")
+    try:
+        why.read_input(
+            fake_ausearch("Error opening /var/log/audit/audit.log (Permission denied)", 1)
+        )
+    except SystemExit as e:
+        msg = str(e.code)
+        assert isinstance(e.code, str) and "cannot read the audit log" in msg, msg
+        assert "sudo" in msg, msg
+    else:
+        raise AssertionError("an unreadable audit log was taken for no denials")
+    print("ok   an unreadable audit log: says to run it with sudo, exits non-zero")
+
+    # the mount points of a dev=: mountinfo escapes space, tab, newline and
+    # backslash as \ooo, and leaves every other byte (UTF-8 or not) as it is
+    mountinfo = os.path.join(tmp, "mountinfo")
+    with open(mountinfo, "wb") as f:
+        f.write(
+            b"22 1 0:21 / / rw - ext4 /dev/vda rw\n"
+            b"30 22 0:31 / /media/j\xc3\xbcrgen\\040stick rw - tmpfs tmpfs rw\n"
+            b"31 22 0:32 / /mnt/a\\134b\xff rw - tmpfs tmpfs rw\n"
+        )
+    files = why.Files()
+    files.mountinfo = mountinfo
+    got = files.mounts("tmpfs")
+    want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff")]
+    assert got == want, (got, want)
+    print("ok   mount points: \\ooo unescaped, non-ASCII and non-UTF-8 names kept")
+
+    with open(os.path.join(tmp, "argv")) as f:
+        argv = f.read().split()
+    types = argv[argv.index("-m") + 1].lower().split(",")
+    assert {"avc", "user_avc", "selinux_err", "user_selinux_err"} <= set(types), argv
+    print("ok   ausearch is asked for SELinux errors too")
+
+# --- SELinux errors that are not denials ----------------------------------------
+
+err = (
+    "type=SELINUX_ERR msg=audit(1765530000.100:900): op=security_compute_sid"
+    ' invalid_context="bob_u:staff_r:staff_t:s0" scontext=system_u:system_r:sshd_t:s0'
+    " tcontext=system_u:object_r:shell_exec_t:s0 tclass=process"
+)
+user_err = (
+    "type=USER_SELINUX_ERR msg=audit(1765530000.100:901): pid=1 uid=0 auid=4294967295"
+    " ses=4294967295 subj=system_u:system_r:init_t:s0 msg='op=setexeccon"
+    ' context=system_u:system_r:nope_t:s0 \x1b[2J exe="/nix/store/x-systemd/lib/systemd"'
+    " res=failed'"
+)
+# (the second as the kernel log has it, without auditd)
+kernel = "Dec 22 07:00:00 host kernel: audit: type=1401 " + err.split("msg=")[1]
+lines = [err, kernel.replace(":900)", ":902)"), user_err]
+lines += [avc(903, "read", "user_t", "etc_t", "file", 'path="/etc/x" ino=3')]
+files = FakeFiles({"/etc/x": (3, "etc_t", "etc_t", None)})
+out = io.StringIO()
+why.run(lines, files, FakePolicy([]), out=out)
+text = out.getvalue()
+assert "denied 1x: user_t -> etc_t file { read }" in text, text
+assert "no denials" not in text, text
+assert all(line.isprintable() for line in text.split("\n")), text
+assert "SELinux error 2x" in text and 'invalid_context="bob_u:staff_r:staff_t:s0"' in text, text
+assert "op=setexeccon" in text and "\\x1b[2J" in text, text
+assert "not a denial" in text, text
+jout = io.StringIO()
+why.run(lines, files, FakePolicy([]), as_json=True, out=jout)
+results = json.loads(jout.getvalue())
+errs = [r for r in results if r["verdict"] == ["selinux-error"]]
+assert [r["count"] for r in errs] == [2, 1], results
+assert errs[0]["source"] == "sshd_t" and errs[0]["class"] == "process", errs
+assert errs[1]["source"] is None and "\x1b[2J" in errs[1]["record"], errs
+print("ok   SELINUX_ERR and USER_SELINUX_ERR: shown as they are, counted, not judged")

@@ -45,12 +45,13 @@ What has been tested:
 - NixOS VM tests in CI, on x86_64, for nixos-unstable and nixos-26.11: a server system,
   two store-trust settings, GNOME, KDE Plasma and Xfce desktops (with printing and
   Bluetooth), containers, impermanence, the `/etc` overlay, image-based systems.
-- Fresh installs on cloud machines (Hetzner, x86_64 and aarch64) with ext4, XFS, btrfs,
+- Fresh installs on cloud machines (x86_64 and aarch64) with ext4, XFS, btrfs,
   ZFS, a separate `/nix` and a tmpfs root. Deploys with deploy-rs and colmena.
 - aarch64 in CI: the enforcing VM test, under emulation (GitHub's arm runners have no
-  KVM), for both nixpkgs versions. It has passed since 2026-12-18 (`notes/00-research-log.md`
-  §55, §62–§65); the other VM tests run on x86_64 only.
-- One desktop on bare metal (the author's: GDM and Niri, impermanence), since December
+  KVM), for both nixpkgs versions, weekly and before a release. It has passed since
+  2026-12-18 (`notes/00-research-log.md` §55, §62–§65); the other VM tests run on x86_64
+  only.
+- One desktop on bare metal (GDM and Niri, impermanence), since December
   2026. The system is enforcing; the login is mapped to `staff_u`, but `staff_t` is still
   permissive there: its denials are logged, not refused. A confined desktop login is
   enforced only in the GNOME VM test.
@@ -69,8 +70,8 @@ template, or say that
 [it works](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=works.yml):
 nothing else tells this project so.
 
-Much of this was written with an AI coding assistant (Claude Code), directed by the
-author, and nobody independent has reviewed it line by line yet. A review of the parts
+Much of this was written with an AI coding assistant (Claude Code), under human
+direction, and nobody independent has reviewed it line by line yet. A review of the parts
 that boot the machine and label its files is the most useful help:
 [what to review first](MAINTAINING.md#what-to-review-first).
 
@@ -306,6 +307,10 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
 stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
 says it could not check.
+
+It also prints SELinux errors that are no denials, as they were logged: the policy refused
+a context or a transition (a `logins` entry with a role its SELinux user may not have, a
+bad `SELinuxContext=`), and a login or a service fails with no denial in the log.
 
 Denials hidden by the policy's `dontaudit` rules are not logged at all.
 `security.selinux.policy.disableDontaudit = true` shows them. The enforcing tests switch
@@ -622,6 +627,15 @@ Store files get their type from their name. So any package that ships a program 
 `$toplevel/selinux/labels/collisions.tsv` lists every store file that got such a type
 (those programs' exec types and the `*shadow*` types). It marks `COLLISION` where
 packages of different names got the same one. It is a report; nothing fails on it.
+
+A file whose name has a control character (a line break, a tab), a Unicode line
+separator or a byte that is not UTF-8 never gets a type of its own: it keeps the store
+default. Such a name could not be written as one line of the label manifest. Every tool
+that reads the manifest takes a line only if it is one context and one path below the
+store. Any other line is refused: the build or the labelling run stops and labels
+nothing, and `selinux-why` ignores the line. The labeller drops such a line from its own
+record of earlier runs and leaves that path alone.
+The format is in `tools/label_manifest.py`.
 
 ### Fedora's per-package policy modules
 
