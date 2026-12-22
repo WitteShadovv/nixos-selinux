@@ -163,8 +163,9 @@ line. It moves once a month, and so do your security updates.
 
 Reboot into the generation step 2 built. The kernel needs SELinux enabled at boot. The first
 boot labels the store and all other files before anyone can log in. That takes from under
-a minute to several minutes, by the disk and the number of files. Do not power off. A
-splash screen may hide the progress, and a server does not answer SSH until it is done.
+a minute to several minutes, by the disk and the number of files. Do not power off. The
+console shows the progress (Plymouth's splash screen ends for it), and a server does not
+answer SSH until it is done.
 
 ### 4. Check it
 

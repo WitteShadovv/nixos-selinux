@@ -1147,6 +1147,20 @@
               && !(lib.hasInfix "/selinux/relabel" (lib.head parts))
               && !(lib.hasInfix "$state" (lib.head parts))
               && unit.serviceConfig.OOMPolicy == "continue";
+            # Plymouth's splash screen would hide what the one-off relabel says.
+            assert
+              let
+                script =
+                  extra:
+                  ((minimal system).extendModules { modules = [ extra ]; })
+                  .config.boot.initrd.systemd.services.selinux-relabel.script;
+                parts = lib.splitString "timeout 20 plymouth quit || true\n" (script {
+                  boot.plymouth.enable = true;
+                });
+              in
+              !(lib.hasInfix "plymouth" (script { }))
+              && lib.length parts == 2
+              && lib.hasInfix "relabelling all file systems" (lib.last parts);
             pkgs.runCommand "selinux-assertions" { } "touch $out";
           # nixpkgs' perlless profile, the usual base of an image-based system:
           # an /etc overlay, userborn, and a system build that fails if a

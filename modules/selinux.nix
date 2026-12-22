@@ -3539,6 +3539,11 @@ in
                   rm -f "$state/.relabelled"
                   # First boot with SELinux, or explicitly requested: everything, like
                   # other distributions' autorelabel.
+                  ${lib.optionalString config.boot.plymouth.enable ''
+                    # which quit the splash screen as well: it hides what follows
+                    # (20 s: plymouth-quit.service)
+                    timeout 20 plymouth quit || true
+                  ''}
                   echo "relabelling all file systems (one-off): this takes minutes, do not power off"
                   # Which file systems, what each walk leaves out (the store, also
                   # through the directory a bind mount of it comes from), immutable
