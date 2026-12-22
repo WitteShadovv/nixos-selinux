@@ -728,6 +728,19 @@
             };
             # packages set without their SELinux support
             assert fails { systemd.package = pkgs.systemd; };
+            assert fails { security.pam.package = pkgs.linux-pam; };
+            # a port range as the option's type allows it
+            assert
+              !(fails {
+                services.openssh.enable = true;
+                services.openssh.ports = [ 2222 ];
+                security.selinux.ports = [
+                  {
+                    port = "0800-0900";
+                    type = "http_port_t";
+                  }
+                ];
+              });
             assert
               let
                 staff = extra: {

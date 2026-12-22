@@ -68,6 +68,7 @@ MODES = [
     (stat.S_ISREG, "file"),
 ]
 
+AUDITD_PID = "/run/audit/auditd.pid"
 VERDICT_POLICY = (
     "no label or boolean allows this; the policy denies it on purpose, or has a gap:"
     ' report that. Until it is closed: security.selinux.permissiveDomains = [ "{}" ];'
@@ -906,6 +907,16 @@ def render(r):
 
 def read_input(args):
     if not args.files:
+        try:
+            os.stat(AUDITD_PID)
+        except FileNotFoundError:
+            print(
+                "auditd does not run: this boot's denials are only in the kernel log:"
+                " sudo journalctl -k -b | sudo selinux-why -",
+                file=sys.stderr,
+            )
+        except OSError:
+            pass  # not root
         cmd = [args.ausearch, "-m", "avc,user_avc", "--raw"]
         if not args.all:
             cmd += ["-ts", "boot"]

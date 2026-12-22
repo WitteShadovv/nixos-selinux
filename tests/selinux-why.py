@@ -2,6 +2,7 @@
 and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-applier)"""
 
 import argparse
+import contextlib
 import importlib.util
 import io
 import json
@@ -599,7 +600,12 @@ with tempfile.TemporaryDirectory() as tmp:
         os.chmod(fake, 0o755)
         return why.read_input(argparse.Namespace(all=False, files=[], ausearch=fake))
 
-    assert ausearch("<no matches>") == [""]
+    # nothing, and no auditd that would have written it down: say where to look
+    for pid_file, note in ((fake, False), (tmp + "/none", True)):
+        why.AUDITD_PID, err = pid_file, io.StringIO()
+        with contextlib.redirect_stderr(err):
+            assert ausearch("<no matches>") == [""]
+        assert ("journalctl -k -b" in err.getvalue()) == note, err.getvalue()
     try:
         ausearch("Error opening /var/log/audit/audit.log (Permission denied)")
     except SystemExit as e:

@@ -817,6 +817,8 @@ rec {
               in
               {
                 services.postgresql.enable = true;
+                # no /usr/bin
+                environment.usrbinenv = null;
                 systemd.services.loses-domain.serviceConfig.ExecStart = "${pkgs.hello}/bin/hello";
                 systemd.services.gains-domain.serviceConfig.ExecStart = "${pkgs.chrony}/bin/chronyd --version";
                 environment.systemPackages = [ pkgs.hello ];

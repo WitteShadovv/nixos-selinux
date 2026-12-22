@@ -656,7 +656,7 @@ let
   inRange =
     port: declared:
     let
-      ends = map lib.toInt (lib.splitString "-" (toString declared));
+      ends = map lib.toIntBase10 (lib.splitString "-" (toString declared));
     in
     port >= lib.head ends && port <= lib.last ends;
   declaredTcp = map (p: p.port) (lib.filter (p: p.protocol == "tcp") cfg.ports);
@@ -2305,6 +2305,10 @@ in
               message = "systemd.package is built without SELinux and would load no policy. Add to your package: .override { withSelinux = true; }";
             }
             {
+              assertion = !(lib.elem "-Dselinux=disabled" (config.security.pam.package.mesonFlags or [ ]));
+              message = "security.pam.package is built without SELinux: it has no pam_selinux.so, and nobody could log in, in permissive mode either. Add to your package: .override { withSelinux = true; }";
+            }
+            {
               assertion = cfg.nixForConfinedLogins -> cfg.nixDaemonDomain;
               message = "security.selinux.nixForConfinedLogins needs nixDaemonDomain: without it the policy does not know the Nix daemon, and confined logins cannot connect to it.";
             }
@@ -3572,6 +3576,9 @@ in
                     # named (etcMounts)
                     mapfile -t _selinux_etc_mounts < <(
                       ${etcMounts}
+                      # gone with environment.usrbinenv = null, and setfiles
+                      # fails for a path that does not exist
+                      [ ! -d /usr/bin ] || echo /usr/bin
                     )
                     # The same for the mode, set only when a switch had to change it
                     # and did not, so that a mode set at run time also survives a
@@ -3614,7 +3621,7 @@ in
                       # entries have their labels already: this labels the upper
                       # directory's files, through the overlay (which keeps their labels
                       # in memory), and copies nothing up.
-                      ${setfiles} -F -q ${fileContexts} /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || {
+                      ${setfiles} -F -q ${fileContexts} /etc /bin "''${_selinux_etc_mounts[@]}" || {
                         echo "SELinux: relabelling /etc failed" >&2
                         _selinux_failed=1
                       }
@@ -3677,7 +3684,7 @@ in
                       # the new ones do after a policy update brought types.
                       _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${policyType}/contexts/files/file_contexts
                       [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
-                      ${setfiles} -F -q "$_selinux_fc" /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || true
+                      ${setfiles} -F -q "$_selinux_fc" /etc /bin "''${_selinux_etc_mounts[@]}" || true
                       # The new closure too: switch-to-configuration goes on, and
                       # PID 1 may not execute a systemd that is not labelled as
                       # installed software. (What the loaded policy does not know is
