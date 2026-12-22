@@ -40,6 +40,8 @@ def run(top, fc, manifest, *extra):
             DEFAULT,
             "--out",
             out,
+            "--store",
+            os.path.join(os.path.dirname(manifest), "store"),
             *extra,
         ],
         capture_output=True,
@@ -64,7 +66,7 @@ with tempfile.TemporaryDirectory() as top:
     store = os.path.join(top, "store")
     sshd = os.path.join(store, "aaa-openssh", "bin", "sshd")
     empty = os.path.join(store, "bbb-pkg", "share", "empty")
-    spaced = os.path.join(store, "ccc-pkg", "share", "a file\twith blanks")
+    spaced = os.path.join(store, "ccc-pkg", "share", "a file  with blanks")
     odd = os.path.join(store, "ddd-pkg-1.0", "lib", "a.b+c[1](x){y}|z^$?*\\w")
     systemd = os.path.join(store, "eee-systemd", "lib", "systemd", "systemd")
     init = os.path.join(store, "fff-nixos-system", "init")
@@ -138,6 +140,12 @@ with tempfile.TemporaryDirectory() as top:
         ],
         str(copied),
     )
+
+    # a manifest line that is not well formed (a name with a line break)
+    bad = os.path.join(top, "bad.tsv")
+    write(bad, f"{CTX.format('usr_t')}\t{store}/x\n{CTX.format('shadow_t')}\t/etc/shadow\n")
+    p, _ = run(os.path.join(top, "third"), policy, bad)
+    check("a manifest line that is not well formed: an error", p.returncode != 0, p.stdout)
 
     write(policy, "/etc(/.*)?\t\tsystem_u:object_r:etc_t:s0\n")
     p, _ = run(os.path.join(top, "second"), policy, manifest)

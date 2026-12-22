@@ -44,6 +44,10 @@ import stat
 import subprocess
 import sys
 
+# the manifest's format (label_manifest.py, next to this file)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import label_manifest  # noqa: E402
+
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
 SELINUXFS = "/sys/fs/selinux"
 FILE_CLASSES = {
@@ -494,14 +498,11 @@ class Files:
         if self._manifest is None:
             self._manifest = {}
             try:
-                with open(self.manifest_path, encoding="utf-8", errors="surrogateescape") as f:
-                    for line in f:
-                        line = line.rstrip("\n")
-                        if line and not line.startswith("#") and "\t" in line:
-                            ctx, p = line.split("\t", 1)
-                            self._manifest[p] = ctx
+                self._manifest, bad = label_manifest.read(self.manifest_path)
             except OSError:
-                pass
+                bad = []
+            for b in bad:
+                print(f"warning: {b}; ignored", file=sys.stderr)
         return self._manifest.get(path)
 
     def mounts(self, dev):

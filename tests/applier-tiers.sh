@@ -304,4 +304,39 @@ if grep -q /g1-pg/ state; then
   echo "FAIL: still on record"
   exit 1
 fi
+echo "== a record line that is not well formed is dropped, its path left alone"
+# (as an earlier version may have written it: the file carries the label on record)
+SH=system_u:object_r:shadow_t:s0
+echo secret > outside
+setfattr -h -n security.selinux -v "$SH" outside
+{
+  printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres
+  printf '%s\t%s\n' "$SH" "$PWD"/outside "$SH" "$S"/g2-pg/../../outside "$SH" "$S/g2-pg/bin/x\r"
+} > state
+two --deep 2> err > /dev/null
+want outside shadow_t
+grep -q "rejected line" err || {
+  echo "FAIL: not reported"
+  exit 1
+}
+if grep -q outside state; then
+  echo "FAIL: kept on record"
+  exit 1
+fi
+
+echo "== a manifest line that is not well formed: nothing is done"
+{
+  printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres
+  printf '%s\t%s\n' "$SH" "$PWD"/outside
+} > manifest
+setfattr -h -n security.selinux -v "$T" "$S"/g2-pg/bin/postgres
+# (not run(): its pipe would hide the exit status)
+if python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
+  --manifest manifest --default-context "$T" 2> err > /dev/null; then
+  echo "FAIL: accepted"
+  exit 1
+fi
+grep -q "nothing done" err
+want outside shadow_t
+want "$S"/g2-pg/bin/postgres bin_t
 echo "OK"
