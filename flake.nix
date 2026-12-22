@@ -269,8 +269,12 @@
                 (strict.extendModules {
                   modules = [
                     {
-                      security.selinux.checks.domains = lib.mkForce "off";
-                      security.selinux.store.trust = "everything";
+                      security.selinux = {
+                        checks.domains = lib.mkForce "off";
+                        store.trust = "everything";
+                        # (that a policy with this links)
+                        logins.__default__ = "user_u";
+                      };
                     }
                   ];
                 }).config.system.build.toplevel;
@@ -536,8 +540,7 @@
                 !(builtins.tryEval
                   ((minimal system).extendModules { modules = [ extra ]; }).config.system.build.toplevel.drvPath
                 ).success;
-              # bob is confined by his own mapping, dave by his group's; alice
-              # and root are not
+              # bob and dave are confined; alice and root are not
               confined =
                 extra:
                 ((minimal system).extendModules {
@@ -556,13 +559,11 @@
                         dave = {
                           isNormalUser = true;
                           uid = 1003;
-                          extraGroups = [ "builders" ];
                         };
                       };
-                      users.groups.builders = { };
                       security.selinux.logins = {
                         bob = "user_u";
-                        "%builders" = "staff_u";
+                        dave = "staff_u";
                       };
                     }
                     extra
@@ -708,7 +709,7 @@
                     );
               in
               sudoFor {
-                "%wheel" = "staff_u";
+                bob = "staff_u";
                 alice = "unconfined_u";
               } == [ "Defaults:bob" ]
               &&
@@ -726,6 +727,9 @@
               };
               users.users.alice.isNormalUser = true;
             };
+            # a group (the policy build cannot link one), a name declared nowhere
+            assert fails { security.selinux.logins."%wheel" = "staff_u"; };
+            assert fails { security.selinux.logins.nobody-here = "staff_u"; };
             # packages set without their SELinux support
             assert fails { systemd.package = pkgs.systemd; };
             assert fails { security.pam.package = pkgs.linux-pam; };

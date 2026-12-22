@@ -68,39 +68,19 @@ let
   );
   isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" path;
 
-  # login mappings that name a user (not `__default__`, not a `%group`)
-  userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
+  # login mappings that name a user
+  userLogins = removeAttrs cfg.logins [ "__default__" ];
 
-  # The groups a declared user is in, as Nix's `@group` entries and seusers'
-  # `%group` mappings see them.
-  groupsOf =
-    name: user:
-    [ user.group ]
-    ++ user.extraGroups
-    ++ lib.attrNames (lib.filterAttrs (_: g: lib.elem name g.members) config.users.groups);
-  # The SELinux user pam_selinux gives a declared user: their own mapping, else
-  # that of a group of theirs (a confined one wins), else __default__.
-  seuserOf =
-    name: user:
-    let
-      byGroup = lib.filter (s: s != null) (map (g: cfg.logins."%${g}" or null) (groupsOf name user));
-    in
-    cfg.logins.${name} or (
-      if byGroup == [ ] then
-        cfg.logins.__default__ or "unconfined_u"
-      else
-        lib.findFirst (s: s != "unconfined_u") "unconfined_u" byGroup
-    );
+  # The SELinux user pam_selinux gives a user.
+  seuserOf = name: cfg.logins.${name} or cfg.logins.__default__ or "unconfined_u";
   # Whether that is a confined one. Only logins: system users run as what their
   # unit says, and root keeps Nix whatever it is mapped to (nixos-rebuild needs it).
   confinedLogin =
     name: user:
-    name != "root"
-    && (cfg.logins ? ${name} || user.isNormalUser)
-    && seuserOf name user != "unconfined_u";
+    name != "root" && (cfg.logins ? ${name} || user.isNormalUser) && seuserOf name != "unconfined_u";
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
   # Those whose sudo takes them to the administrator role.
-  staffLogins = lib.filter (n: seuserOf n config.users.users.${n} == "staff_u") confinedLogins;
+  staffLogins = lib.filter (n: seuserOf n == "staff_u") confinedLogins;
 
   nixosFc = pkgs.writeText "nixos.fc" ''
     # NixOS specific file contexts. Only upstream types are used.
@@ -1059,7 +1039,7 @@ let
               let
                 user = toString config.systemd.services.${name}.serviceConfig.User;
               in
-              "--login-unit ${lib.escapeShellArg "${name}.service=${seuserOf user config.users.users.${user}}"}"
+              "--login-unit ${lib.escapeShellArg "${name}.service=${seuserOf user}"}"
             ) loginContextUnits
           } \
           --report $out/report.txt --json $out/report.json
@@ -1987,10 +1967,9 @@ in
         alice = "staff_u";
       };
       description = ''
-        SELinux user for a Linux user, the members of a group (`"%wheel"`) or
-        everyone else (`__default__`): what `semanage login -a -s` records on
-        other distributions. A user's own entry goes before a group's. Who has
-        none gets the policy's default, `unconfined_u`.
+        SELinux user for a Linux user, or for everyone else (`__default__`):
+        what `semanage login -a -s` records on other distributions. Who has no
+        entry gets the policy's default, `unconfined_u`.
 
         Such a user needs a static {option}`users.users.<name>.uid`: the
         per-user file contexts (`file_contexts.homedirs`) that go with a
@@ -2323,7 +2302,13 @@ in
           ]
           ++ lib.mapAttrsToList (name: _: {
             assertion = (config.users.users ? ${name}) && config.users.users.${name}.uid != null;
-            message = "security.selinux.logins.${name}: users.users.${name}.uid must be set (the user's file contexts name /run/user/<uid>).";
+            message =
+              if lib.hasPrefix "%" name then
+                "security.selinux.logins.\"${name}\": groups cannot be mapped; name each user, or everyone with __default__."
+              else if !(config.users.users ? ${name}) then
+                "security.selinux.logins.${name}: users.users has no ${name} on this machine."
+              else
+                "security.selinux.logins.${name}: set users.users.${name}.uid to the uid ${name} has now (id -u ${name}): the user's file contexts name /run/user/<uid>.";
           }) userLogins;
 
           security.lsm = [ "selinux" ];

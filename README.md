@@ -215,6 +215,11 @@ shell open meanwhile, and the permissive generation in the boot menu.
 
 [CHANGELOG.md](CHANGELOG.md) says what a later update needs from you.
 
+**Several machines:** put `enable`, booleans, ports and aliases into the module they share,
+and only `mode = "permissive"` into each host. Remove that line where `selinux-audit`
+exits with 0 and `selinux-why --all` shows nothing you need. For monitoring, Prometheus'
+node_exporter has `node_selinux_current_mode` and `node_selinux_config_mode`.
+
 If something is denied, see [When something is denied](#when-something-is-denied), and
 please report it. It is a missing label in this module, or a known gap.
 
@@ -661,8 +666,12 @@ Logins are `unconfined_u` unless mapped otherwise, as on Fedora. What you run ru
 
 ```nix
 security.selinux.logins.alice = "staff_u";
-users.users.alice.uid = 1000;   # a mapped login needs a fixed uid
+users.users.alice.uid = 1000;   # the uid she has now: id -u alice
 ```
+
+Try it first: with `security.selinux.permissiveDomains = [ "staff_t" ];` nothing is
+refused her yet, and after some days `sudo selinux-why --all` says what would be. Then
+remove that line.
 
 It takes effect at her next login. If she has lingering units (`users.users.alice.linger`),
 reboot: they keep the old domain until then. Keep a root shell open during the switch:
@@ -671,19 +680,27 @@ reboot: they keep the old domain until then. Keep a root shell open during the s
 What changes for her:
 
 - Her logins, her desktop session, its applications and the units that run as her run
-  in `staff_t`. `staff_t` may not change the system or read other users' or services'
-  files.
+  in `staff_t`. `staff_t` may not change the system or read what the policy protects:
+  `/etc/shadow`, a database's files.
+- It does not separate users: all homes have the same labels, and file permissions keep
+  them apart (NixOS makes them 0700). Nor her programs from each other: her browser may
+  read her `~/.ssh`. And what the policy does not know below `/var/lib` she may read if
+  the permissions let her.
+- A server she starts on a port that belongs to some service in the policy (3000, 5000,
+  8080 and others) needs `security.selinux.booleans.selinuxuser_tcp_server = true;`.
 - `sudo` takes her to `sysadm_t`, `staff_u`'s administrator role. The module gives sudo
   `Defaults:alice role=sysadm_r, type=sysadm_t`.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step
   with sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test
   `enforcing` runs the first two the way they run as root.
 - What only works unconfined: `sudo -r unconfined_r -t unconfined_t <command>`.
-- `user_u` (`user_t`) is the same without `sudo`.
+- `user_u` (`user_t`) has no `sudo` and may listen on no port. Do not map someone to
+  `sysadm_u` who logs in over ssh: sshd refuses that role (`ssh_sysadm_login`).
 - `nixos-rebuild --target-host alice@host` fails at the copy, as she may not use the Nix
   daemon there. Deploy as root or with an unconfined user.
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
+  So does access to a running one (the group `docker`).
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
   `notes/02-design.md` §8).
 - Tested enforcing with GNOME (VM test `desktop-staff`), and with `staff_t` permissive on
@@ -721,8 +738,8 @@ What stays closed:
   (`nixForConfinedLogins = false`). Its builds run in `nix_build_t`, which may read the
   whole store and use the network, and the daemon itself is unconfined. Through it she
   would get more than `user_t` may do. Her `sudo` keeps Nix.
-- `nixForConfinedLogins = true` lets her use the daemon and undoes much of her
-  confinement. She needs it for a profile of her own (`nix-env`, `nix profile`), and so
+- `nixForConfinedLogins = true` lets every confined login use the daemon and undoes much
+  of their confinement. She needs it for a profile of her own (`nix-env`, `nix profile`), and so
   for Home Manager, which activates through that profile (the VM test `desktop-staff`
   sets it).
 - **`crontab`** refuses her: vixie cron would run her jobs unconfined. systemd user
@@ -743,7 +760,7 @@ alone, which takes the context from the policy. What they start gets the user's 
 (a session bus `unconfined_dbusd_t` or `staff_dbusd_t`). A unit of a login
 user that runs a program keeps the domain the policy gives the program
 (`unconfined_service_t` if none), as on Fedora. So **Home Manager as a NixOS module**
-needs nothing: `home-manager-<user>.service` runs as the user, as it would with
+needs nothing for an unconfined login (a confined one: `nixForConfinedLogins`, above): `home-manager-<user>.service` runs as the user, as it would with
 `home-manager.startAsUserService = true`. Details:
 `notes/00-research-log.md` §30, §36 and §37.
 
