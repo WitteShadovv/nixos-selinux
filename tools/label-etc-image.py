@@ -26,9 +26,11 @@ import os
 import re
 import sys
 
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from label_manifest import Labeler  # noqa: E402
+import selinux_lib  # noqa: E402
 
 XATTR = "security.selinux"
 
@@ -95,7 +97,7 @@ def main():
     p.add_argument("--libselinux", required=True)
     p.add_argument("--file-contexts", required=True)
     args = p.parse_args()
-    labeler = Labeler(args.libselinux, args.file_contexts)
+    labeler = selinux_lib.FileContexts(args.libselinux, args.file_contexts)
     lines = sys.stdin.buffer.read().split(b"\n")
     if lines and lines[-1] == b"":
         lines.pop()

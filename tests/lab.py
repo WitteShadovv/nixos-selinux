@@ -1619,8 +1619,9 @@ def checks_core():
                     expect(domain, "nix_var_run_t", "sock_file", "write", name="socket"),
                 )
                 assert "Permission denied" in out, out
-        # (started by its socket, which the refused logins do not reach)
-        machine.succeed("systemctl start nix-daemon.service")
+            # The daemon is socket-activated and nobody above got to it:
+            # alice's use starts it.
+            machine.succeed(f"{SSH} alice@localhost 'echo alices-data > f && nix-store --add f'")
         wait_unit_context("nix-daemon", "nix_daemon_t")
         # Something ordinary file permissions allow and only the policy forbids:
         # appending to a world-writable file of a system type. (Reading
@@ -3226,6 +3227,10 @@ def impermanence_checks():
     # which chronyd may not answer, so chronyc retried for a minute and the
     # dispatcher waited (modules/selinux.nix: etcMounts).
     hook_type = "system_u:object_r:NetworkManager_dispatcher_chronyc_script_t:s0"
+    # chronyd's answer to chronyc run by that hook with the older label
+    OLD_HOOK_ANSWER = expect(
+        "chronyd_t", "NetworkManager_dispatcher_custom_t", "unix_dgram_socket", "sendto"
+    )
 
     def chrony_hook_runs():
         """A network change runs chrony's hook; chronyc runs in chronyc_t (the
@@ -3283,8 +3288,23 @@ def impermanence_checks():
     with subtest("the next boot has nothing to relabel (a /.autorelabel is lost)"):
         # Fedora's trigger, on the tmpfs root: gone before the initrd looks
         machine.succeed("touch /.autorelabel")
+        # Going down, NetworkManager may run its dispatcher scripts once more,
+        # chrony's with the older label the step above gave it on purpose
+        # (NetworkManager_dispatcher_custom_t): chronyd may not answer it. Only
+        # when the dispatcher gets there before chronyd stops. Expected up to
+        # where auditd starts again: the boot relabels the script before
+        # NetworkManager starts, so not after that.
+        start = audit_offset()
         machine.shutdown()
         boot()
+        # (the byte offsets of all auditd's start records: tail | grep -m1
+        # would end tail with SIGPIPE, which pipefail makes a failure)
+        starts = machine.succeed(
+            "grep -ab 'type=DAEMON_START' /var/log/audit/audit.log | cut -d: -f1"
+        ).split()
+        restart = next((int(s) for s in starts if int(s) >= start), None)
+        assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
+        ACKNOWLEDGED.append((start, restart, (OLD_HOOK_ANSWER,)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log

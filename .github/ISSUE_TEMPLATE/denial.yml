@@ -1,34 +1,42 @@
 name: Denial report
-description: Something is denied (or broke) with SELinux enabled
+description: Something is denied or broke with SELinux enabled, or it just works
 labels: ["denial"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing. Every denial is either a label this module gets wrong
-        or a known gap; the output below is usually all it takes to tell which.
-        Issues are public: the output can hold file, user and host names.
+        Thanks for testing. Reports that it just works help too: say what you run,
+        and leave the denials empty if there are none.
+
+        Every denial is either a label this module gets wrong or a known gap; the
+        output of `sudo selinux-why` is usually all it takes to tell which. Please
+        leave out user names, host names and paths you would rather not share.
+        Issues are public.
   - type: textarea
     id: what
     attributes:
       label: What did you do, and what happened?
       description: "With the lines of your configuration that enable the service, and `systemctl status` of a unit that fails."
-      placeholder: "Enabled services.foo; it fails to start in enforcing mode."
+      placeholder: "Enabled services.foo; it fails to start in enforcing mode. Or: it just works."
     validations:
       required: true
   - type: textarea
     id: denials
     attributes:
       label: Denials
-      description: "Output of `sudo selinux-why`, and of `sudo ausearch -m avc,user_avc -ts boot`."
+      description: "Output of `sudo selinux-why`, and of `sudo ausearch -m avc,user_avc -ts boot`. Empty if there are none."
       render: text
-    validations:
-      required: true
   - type: textarea
     id: audit
     attributes:
       label: The system
       description: "Output of `sudo selinux-audit` (mode, versions, services)."
       render: text
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: "Desktop or none, file systems (ext4, btrfs, ZFS, ...), impermanence or a tmpfs root, bare metal or VM, x86_64 or aarch64."
+      placeholder: "GNOME, btrfs root with a separate /home, impermanence, bare metal, x86_64"
     validations:
       required: true

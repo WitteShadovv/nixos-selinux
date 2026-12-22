@@ -134,16 +134,16 @@ let
     + " '${pkgs.util-linux}/bin/mount --rbind /nix/store /nix/store"
     + " && ${pkgs.util-linux}/bin/mount -o remount,bind,rw /nix/store && exec ${command}'";
 
-  # A tool that reads or writes the label manifest, with the manifest's format
-  # (tools/label_manifest.py) next to it, and nothing else of tools/.
-  manifestTool =
+  # A tool of tools/, with the helpers it shares (tools/selinux_lib.py) next to
+  # it, and nothing else of tools/: an edit to one tool rebuilds only what runs it.
+  tool =
     name:
     "${
       lib.fileset.toSource {
         root = ../tools;
         fileset = lib.fileset.unions [
           (../tools + "/${name}")
-          ../tools/label_manifest.py
+          ../tools/selinux_lib.py
         ];
       }
     }/${name}";
@@ -1133,7 +1133,7 @@ let
           ${lib.concatMapStringsSep " " (t: "--anchor ${t}") anchorTypes} \
           --extra modules_object_t --generic-attr base_ro_file_type
 
-        python3 -I ${manifestTool "compute-labels.py"} \
+        python3 -I ${tool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --store-paths $closure/store-paths \
@@ -1150,9 +1150,7 @@ let
           --keep-types $out/keep-types \
           --manifest-tsv $out/manifest.tsv \
           --stats $out/stats.txt \
-          --collisions $out/collisions.tsv \
-          --top 400 > /dev/null
-        head -8 $out/stats.txt
+          --collisions $out/collisions.tsv
         # Every type of the manifest is one of this policy. The labeller relies
         # on it: a context that the loaded policy refuses is deferred until this
         # policy is loaded (tools/apply-labels.py).
@@ -1174,7 +1172,7 @@ let
       ''
         mkdir -p $out
         PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
-        python3 ${manifestTool "predict-domains.py"} \
+        python3 ${tool "predict-domains.py"} \
           --policy $(echo ${policyRoot}/policy/policy.*) \
           --manifest ${labels}/manifest.tsv \
           --default-type ${storeType} \
@@ -1194,35 +1192,8 @@ let
               "--login-unit ${lib.escapeShellArg "${name}.service=${seuserOf user}"}"
             ) loginContextUnits
           } \
-          --report $out/report.txt --json $out/report.json > /dev/null
-        # What the check is for; MISPLACED: a daemon Fedora confines, installed
-        # where nothing gives its program the label. UNRESOLVED (a unit
-        # naming a program that does not exist) cannot start at all.
-        # STATE: right domain, but its own directory has a label it may not write
-        # to. OUTSIDE: a program that systemd may not start where it is (or a link
-        # into the store, which it may). A switch says so; neither stops the build.
-        grep -E '^(UNCONFINED|DENIED|MISPLACED|STATE|OUTSIDE) ' $out/report.txt > $out/problems || true
-        # Information, not a problem: every service that runs unconfined, in
-        # the domain of a service the policy has nothing for or as an init
-        # script (unit, domain, type, program)
-        awk -F '\t' 'NF == 4 && ($2 == "unconfined_service_t" || $2 == "initrc_t")' \
-          $out/report.txt > $out/unconfined
-        ${lib.optionalString (cfg.checks.domains == "error") ''
-          # (each once, and the way on last: Nix shows the end of the log)
-          if grep -vE '^(STATE|OUTSIDE) ' $out/problems > stop; then
-            units=$(sed 's/^[A-Z]* \([^ ]*\): .*/"\1"/; s/\\/&&/g' stop | sort -u | tr '\n' ' ')
-            {
-              echo "SELinux: services that would be refused (DENIED), or run unconfined although Fedora confines them:"
-              echo
-              cat stop
-              echo
-              echo "Take the suggestion, if there is one. Or accept them as they are: a DENIED one may then not start (when enforcing), the others run without SELinux' protection:"
-              echo "  security.selinux.checks.ignoreUnits = [ $units];"
-            } >&2
-            exit 1
-          fi
-        ''}
-        echo "SELinux: $(wc -l < $out/unconfined) services run unconfined, as without it (most of them, Fedora has no policy for): $out/unconfined"
+          --report $out/report.txt --json $out/report.json \
+          ${lib.optionalString (cfg.checks.domains == "error") "--fail"}
       '';
 
   applyLabels = pkgs.writeShellScript "selinux-apply-labels" ''
@@ -1270,7 +1241,7 @@ let
       echo "SELinux: waiting for another run of the store labeller to finish" >&2
       ${pkgs.util-linux}/bin/flock 9
     }
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "apply-labels.py"} "''${args[@]}" "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
   relabelStore = pkgs.writeShellScriptBin "selinux-relabel-store" ''
@@ -1339,7 +1310,7 @@ let
   imageFileContexts =
     pkgs.runCommand "selinux-image-file-contexts" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
-        python3 -I ${manifestTool "image-file-contexts.py"} \
+        python3 -I ${tool "image-file-contexts.py"} \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --manifest ${labels}/manifest.tsv \
           --default-context ${storeContext} \
@@ -1396,9 +1367,9 @@ let
 
   # The domains services really run in, against domainReport's prediction
   # (tools/selinux-audit.py); a command for people, no service. Through
-  # manifestTool so that --help names it selinux-audit.py, not a store hash.
+  # `tool` so that --help names it selinux-audit.py, not a store hash.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-audit.py"} \
+    exec ${pkgs.python3}/bin/python3 -I ${tool "selinux-audit.py"} \
       --why ${whyTool}/bin/selinux-why "$@"
   '';
 
@@ -1406,11 +1377,10 @@ let
   # (tools/selinux-why.py); setools from its own store path (-I ignores
   # PYTHONPATH), the tools by store path so that it works without them on PATH.
   whyTool = pkgs.writeShellScriptBin "selinux-why" ''
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-why.py"} \
+    exec ${pkgs.python3}/bin/python3 -I ${tool "selinux-why.py"} \
       --setools ${pkgs.setools}/${pkgs.python3.sitePackages} \
       --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
-      --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
-      --restorecon ${pkgs.policycoreutils}/bin/restorecon \
+      --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
       --known ${../tools/known-denials.txt} \
       "$@"
   '';
@@ -1571,7 +1541,7 @@ let
   # The one-off relabel of everything outside the store, with this
   # generation's file contexts; reads the initrd's mountinfo on stdin.
   relabel = pkgs.writeShellScript "selinux-relabel" ''
-    exec ${pkgs.python3}/bin/python3 -I -u ${../tools/relabel.py} \
+    exec ${pkgs.python3}/bin/python3 -I -u ${tool "relabel.py"} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
       --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr \
@@ -1880,7 +1850,7 @@ let
           echo "selinux: NixOS builds its /etc image ($nixosImage) other than this module, which repeats its steps to add the labels (modules/selinux.nix: etcMetadataImage): nixpkgs' nixos/modules/system/etc/etc.nix has changed, and the module has to follow." >&2
           exit 1
         fi
-        python3 -I ${manifestTool "label-etc-image.py"} \
+        python3 -I ${tool "label-etc-image.py"} \
           --libselinux ${pkgs.buildPackages.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           < dump > labelled
@@ -1988,8 +1958,16 @@ in
       ];
       default = "enforcing";
       description = ''
-        Refuse what the policy does not allow (`enforcing`), or only log it
-        (`permissive`). Start with `permissive`, and see what `selinux-audit` says.
+        `permissive` logs what would be denied and blocks nothing; `enforcing`
+        blocks it. Start with `permissive`, use the machine for a while, and
+        switch to `enforcing` once `sudo selinux-why` shows only denials marked
+        known and harmless.
+
+        Written to /etc/selinux/config, so it holds from the next boot. A
+        switch also sets the running mode, but only when this value differs
+        from the one of the generation it replaces: after `setenforce 0` or a
+        boot with `enforcing=0`, the system stays permissive until the next
+        boot.
       '';
     };
 

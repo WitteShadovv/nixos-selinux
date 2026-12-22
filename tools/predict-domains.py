@@ -58,17 +58,29 @@ import os
 import re
 import sys
 
-# the manifest's format (label_manifest.py, next to this file); no bytecode
-# cache, which would be written into the tool's store path
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import label_manifest  # noqa: E402
+import selinux_lib  # noqa: E402
+from selinux_lib import STORE, UNCONFINED, ctx_type  # noqa: E402
 
-STORE = "/nix/store"
 STORE_REF = re.compile(r"/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-9+._@=,:-]+)*")
-# Domains that mean "not confined": what upstream gives a service it has no
-# policy for, the init script domain, and PID 1 itself.
-UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
+# The warnings that are problems (written to `problems`; a switch shows them),
+# and whether they stop the build (--fail). MISPLACED: a daemon Fedora
+# confines, installed where nothing gives its program the label. STATE: the
+# right domain, but its own directory has a label it may not write to. OUTSIDE:
+# a program that systemd may not start where it is (or a link into the store,
+# which it may). The rest (UNRESOLVED, UPSTREAM-POLICY) is only in the report.
+PROBLEMS = {
+    "UNCONFINED": True,
+    "DENIED": True,
+    "MISPLACED": True,
+    "STATE": False,
+    "OUTSIDE": False,
+}
+# the domains of services that run unconfined, listed in `unconfined`
+UNCONFINED_SERVICE = ("unconfined_service_t", "initrc_t")
 
 
 CLASSES = {"file", "dir", "process"}  # of the questions asked below
@@ -172,11 +184,11 @@ def login_domain(user_contexts, seuser, source="init_t"):
 class Labels:
     def __init__(self, manifest, default_type):
         self.default = default_type
-        entries, bad = label_manifest.read(manifest)
+        entries, bad = selinux_lib.read_manifest(manifest)
         if bad:
             print("\n".join(bad), file=sys.stderr)
             sys.exit(f"{manifest} is not a valid label manifest")
-        self.by_path = {path: ctx.split(":")[2] for path, ctx in entries.items()}
+        self.by_path = {path: ctx_type(ctx) for path, ctx in entries.items()}
 
     def type_of(self, path):
         return self.by_path.get(path, self.default)
@@ -530,21 +542,17 @@ class NameLookup:
     file_contexts, through the real libselinux (as compute-labels does)."""
 
     def __init__(self, libselinux, file_contexts):
-        self.labeler = label_manifest.Labeler(libselinux, file_contexts)
+        self.fc = selinux_lib.FileContexts(libselinux, file_contexts)
 
     def type_of(self, path, mode=0o100000):
-        ctx = self.labeler.lookup(path, mode)
-        return ctx and ctx.split(":")[2]
+        return ctx_type(self.fc.lookup(path, mode))
 
     @staticmethod
     def candidates(prog):
         base = os.path.basename(prog)
         # <hash>-name-1.2.3 -> name
-        pkg = (
-            re.sub(r"-[0-9].*$", "", prog[len(STORE) + 1 :].split("/")[0].split("-", 1)[1])
-            if prog.startswith(STORE + "/")
-            else ""
-        )
+        in_store = prog.startswith(STORE + "/")
+        pkg = selinux_lib.pname(selinux_lib.store_top(prog, STORE)) if in_store else ""
         names = [base] + (
             [base[1 : -len("-wrapped")]]
             if base.startswith(".") and base.endswith("-wrapped")
@@ -584,55 +592,23 @@ def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=(), forced=Non
     return steps
 
 
-def main():
-    ap = argparse.ArgumentParser(prog="predict-domains")
-    ap.add_argument("--policy", required=True)
-    ap.add_argument("--manifest", required=True)
-    ap.add_argument("--default-type", required=True)
-    ap.add_argument("--units", required=True, help="directory of system units (etc/systemd/system)")
-    ap.add_argument("--sw", default=None, help="store path of /run/current-system/sw")
-    ap.add_argument(
-        "--search",
-        action="append",
-        default=[],
-        help="directory systemd searches for programs named without a path",
-    )
-    ap.add_argument("--report", required=True)
-    ap.add_argument("--json", default=None)
-    ap.add_argument(
-        "--ignore", action="append", default=[], help="unit names whose warnings are expected"
-    )
-    ap.add_argument("--libselinux", help="for the name lookup of unconfined programs")
-    ap.add_argument("--file-contexts", help="for the name lookup of unconfined programs")
-    ap.add_argument(
-        "--login-unit",
-        action="append",
-        default=[],
-        help="NAME.service=SEUSER: a unit that runs as a login of that SELinux user (pam_selinux)",
-    )
-    ap.add_argument("--user-contexts", help="the policy's contexts/users directory")
-    args = ap.parse_args()
-    login_units = dict(u.split("=", 1) for u in args.login_unit)
-
-    SEARCH.extend(args.search + ([args.sw + "/bin"] if args.sw else []))
-    pol = Policy(args.policy)
-    labels = Labels(args.manifest, args.default_type)
-    names = (
-        NameLookup(args.libselinux, args.file_contexts)
-        if args.libselinux and args.file_contexts
-        else None
-    )
-
+def predict(
+    pol, labels, units_dir, sw=None, names=None, ignore=(), login_units=(), user_contexts=""
+):
+    """(results, warnings) for every service of units_dir: results {unit:
+    {program, type, domain, chain, intended, problems[, login]}}, warnings
+    ["KIND unit: why"]. login_units: {unit: SELinux user}."""
+    login_units = dict(login_units)
     units = {}
-    for name in sorted(os.listdir(args.units)):
+    for name in sorted(os.listdir(units_dir)):
         if not name.endswith(".service") or "@" in name:
             continue
-        unit = load(args.units, name)
+        unit = load(units_dir, name)
         if unit:
             units[name] = unit[1]
     # Template units, through their instances, each under the name systemd
     # (and selinux-audit) shows; a template alone is never started.
-    units = dict(sorted({**units, **instances(args.units)}.items()))
+    units = dict(sorted({**units, **instances(units_dir)}.items()))
 
     results = {}
     warnings = []
@@ -652,9 +628,9 @@ def main():
         # A unit that runs as a login (the module's loginContextUnits): its
         # commands enter the domain the policy gives that login from init_t.
         seuser = login_units.get(name)
-        forced = login_domain(args.user_contexts, seuser) if seuser else asked
+        forced = login_domain(user_contexts, seuser) if seuser else asked
         want = None if privileged(execs["ExecStart"][0]) and not seuser else forced
-        steps = chain(pol, labels, "init_t", main_prog, args.sw, unit_path=upath, forced=want)
+        steps = chain(pol, labels, "init_t", main_prog, sw, unit_path=upath, forced=want)
         # the daemon domain: the last confined domain reached, else the first
         # step's; a login's own domain, whatever it runs
         confined = [s for s in steps if s[0] not in UNCONFINED]
@@ -680,7 +656,7 @@ def main():
             for line in lines[key == "ExecStart" :]:
                 p = program_of(line)
                 want = None if privileged(line) and not seuser else forced
-                st = chain(pol, labels, "init_t", p, args.sw, unit_path=upath, forced=want)
+                st = chain(pol, labels, "init_t", p, sw, unit_path=upath, forced=want)
                 problems += [f"{key}: {x}" for x in st[0][1]]
         results[name] = {
             "program": steps[0][2],
@@ -692,7 +668,7 @@ def main():
         }
         if seuser:
             results[name]["login"] = seuser
-        if name in args.ignore or template_of(name) in args.ignore:
+        if name in ignore or template_of(name) in ignore:
             continue
         before = len(warnings)
         for dom, upstream in missed.items():
@@ -765,6 +741,60 @@ def main():
                             " does not recognise it"
                         )
                         break
+    return results, warnings
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="predict-domains")
+    ap.add_argument("--policy", required=True)
+    ap.add_argument("--manifest", required=True)
+    ap.add_argument("--default-type", required=True)
+    ap.add_argument("--units", required=True, help="directory of system units (etc/systemd/system)")
+    ap.add_argument("--sw", default=None, help="store path of /run/current-system/sw")
+    ap.add_argument(
+        "--search",
+        action="append",
+        default=[],
+        help="directory systemd searches for programs named without a path",
+    )
+    ap.add_argument(
+        "--report",
+        required=True,
+        help="the text report; `problems` (PROBLEMS) and `unconfined` (the services that run"
+        " unconfined) are written next to it",
+    )
+    ap.add_argument("--json", default=None)
+    ap.add_argument("--fail", action="store_true", help="exit 1 when a problem stops the build")
+    ap.add_argument(
+        "--ignore", action="append", default=[], help="unit names whose warnings are expected"
+    )
+    ap.add_argument("--libselinux", help="for the name lookup of unconfined programs")
+    ap.add_argument("--file-contexts", help="for the name lookup of unconfined programs")
+    ap.add_argument(
+        "--login-unit",
+        action="append",
+        default=[],
+        help="NAME.service=SEUSER: a unit that runs as a login of that SELinux user (pam_selinux)",
+    )
+    ap.add_argument("--user-contexts", help="the policy's contexts/users directory")
+    args = ap.parse_args()
+
+    SEARCH.extend(args.search + ([args.sw + "/bin"] if args.sw else []))
+    names = (
+        NameLookup(args.libselinux, args.file_contexts)
+        if args.libselinux and args.file_contexts
+        else None
+    )
+    results, warnings = predict(
+        Policy(args.policy),
+        Labels(args.manifest, args.default_type),
+        args.units,
+        sw=args.sw,
+        names=names,
+        ignore=args.ignore,
+        login_units=[u.split("=", 1) for u in args.login_unit],
+        user_contexts=args.user_contexts,
+    )
 
     by_domain = collections.Counter(r["domain"] for r in results.values())
     with open(args.report, "w") as f:
@@ -783,7 +813,41 @@ def main():
     if args.json:
         with open(args.json, "w") as f:
             json.dump(results, f, indent=1, sort_keys=True)
-    sys.stdout.write("".join(open(args.report).readlines()[: len(by_domain) + 3 + len(warnings)]))
+    out = os.path.dirname(args.report)
+    problems = [w for w in warnings if w.split(" ", 1)[0] in PROBLEMS]
+    with open(os.path.join(out, "problems"), "w") as f:
+        f.writelines(w + "\n" for w in problems)
+    # Information, not a problem: every service that runs unconfined, in the
+    # domain of a service the policy has nothing for or as an init script
+    unconfined = [
+        f"{name}\t{r['domain']}\t{r['type']}\t{r['program']}\n"
+        for name, r in sorted(results.items())
+        if r["domain"] in UNCONFINED_SERVICE
+    ]
+    with open(os.path.join(out, "unconfined"), "w") as f:
+        f.writelines(unconfined)
+    stop = [w for w in problems if PROBLEMS[w.split(" ", 1)[0]]]
+    if args.fail and stop:
+        # (the way on last: Nix shows the end of the log)
+        units = sorted({w.split(" ", 2)[1].removesuffix(":") for w in stop})
+        quoted = " ".join('"' + u.replace("\\", "\\\\") + '"' for u in units)
+        print(
+            "SELinux: services that would be refused (DENIED), or run unconfined although"
+            " Fedora confines them:",
+            "",
+            *stop,
+            "",
+            "Take the suggestion, if there is one. Or accept them as they are: a DENIED one may"
+            " then not start (when enforcing), the others run without SELinux' protection:",
+            f"  security.selinux.checks.ignoreUnits = [ {quoted} ];",
+            sep="\n",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"SELinux: {len(unconfined)} services run unconfined, as without it (most of them, Fedora"
+        f" has no policy for): {out}/unconfined"
+    )
     return 0
 
 

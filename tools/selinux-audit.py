@@ -70,13 +70,17 @@ import subprocess
 import sys
 import time
 
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from selinux_lib import UNCONFINED, ctx_type, shown  # noqa: E402
+
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
 LABELLED = "files labelled"
-# Domains that mean "not confined"; the same set as tools/predict-domains.py.
 FREE = "Not confined, as without SELinux; normal for what Fedora has no policy for"
 NORMAL = {"INITRC", "UNCONFINED"}  # findings that are nothing to act on
-UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
 
 
 def read_report(path):
@@ -235,8 +239,7 @@ def domain_of(proc, pid):
             ctx = f.read().strip("\0\n ")
     except OSError:
         return None
-    parts = ctx.split(":")
-    return parts[2] if len(parts) >= 3 else ctx
+    return ctx_type(ctx) or ctx
 
 
 def exe_of(proc, pid):
@@ -338,18 +341,6 @@ def containers(proc):
             m = re.search(r"([\w-]*[0-9a-f]{12})[0-9a-f]{52}\b", read(proc, f"{pid}/cgroup") or "")
             names[m[1] if m else f"{pid} ({exe_of(proc, pid)})"] = None
     return [{"kind": "CONTAINER", "name": n, "domain": "spc_t"} for n in names]
-
-
-def shown(s):
-    """s with every character a terminal acts on or cannot show (a control or
-    format character, a byte that is not UTF-8) as \\xNN: a program's name is
-    chosen by whoever made it."""
-    return "".join(
-        c
-        if c.isprintable()
-        else "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
-        for c in s
-    )
 
 
 def booleans(root):

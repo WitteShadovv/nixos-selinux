@@ -327,6 +327,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert chattr_calls() == [b"-i " + t + b"/bad\xff", b"+i " + t + b"/bad\xff"]
     assert read(state, "relabel-failures") == f"{tree}/odd\\nname: Operation not permitted\n"
     assert not has(state, ".relabel-immutable"), os.listdir(state)
+    # what it prints names them with \xNN, not as a terminal would take them (F1b)
+    assert f"{tree}/bad\\xff: immutable" in r.stdout, r.stdout
+    assert f"{tree}/odd\\x0aname:  Operation not permitted" in r.stderr, r.stderr
+    assert all(c.isprintable() for c in (r.stdout + r.stderr).replace("\n", "")), (
+        r.stdout,
+        r.stderr,
+    )
     print("ok   an immutable file not UTF-8 in its name is labelled, one with a newline listed")
 
     # a run that died with the flag lifted: the next sets it again, on the

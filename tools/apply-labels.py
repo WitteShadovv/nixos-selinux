@@ -76,11 +76,12 @@ import struct
 import sys
 import time
 
-# the manifest's format (label_manifest.py, next to this file); no bytecode
-# cache, which would be written into the tool's store path
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import label_manifest  # noqa: E402
+import selinux_lib  # noqa: E402
+from selinux_lib import ctx_type as type_of  # noqa: E402
 
 XATTR = "security.selinux"
 SELINUXFS = "/sys/fs/selinux"
@@ -103,11 +104,6 @@ def getcon(path):
     if len(parts) > 2 and parts[2] in UNLABELED_TYPES:
         return None
     return ctx
-
-
-def type_of(ctx):
-    parts = ctx.split(":") if ctx else []
-    return parts[2] if len(parts) > 2 else None
 
 
 def setcon(path, ctx):
@@ -176,12 +172,8 @@ def write_state(path, text):
     except FileNotFoundError:
         pass
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())  # or a crash can leave the new name with no contents
-    os.replace(tmp, path)
+    # (synced, or a crash can leave the new name with no contents)
+    selinux_lib.write_state(path, text, sync=True)
     ctx = getcon(os.path.dirname(path))
     if ctx is not None and getcon(path) != ctx:
         setcon(path, ctx)
@@ -191,11 +183,11 @@ TMP_LINK = ".tmp-selinux-link-"
 INODE = re.compile(r"[0-9]+")
 
 
-def read_record(path, store, key=label_manifest.CONTEXT):
+def read_record(path, store, key=selinux_lib.CONTEXT):
     """The manifest, or a record this tool keeps in its format: a line that is
     not well formed is dropped with a warning (one written before the format
     was checked may have one), so its path is never acted on."""
-    entries, bad = label_manifest.read(path, store, key)
+    entries, bad = selinux_lib.read_manifest(path, store, key)
     for b in bad:
         print(f"warning: {b}; dropped", file=sys.stderr)
     return entries
@@ -364,18 +356,14 @@ def main():
 
     t0 = time.time()
     default = args.default_context
-    # A line that is not well formed (label_manifest.py) is dropped with a
+    # A line that is not well formed (selinux_lib.py) is dropped with a
     # warning and the rest is applied. compute-labels.py writes no such line
     # now, but one from before it checked names may (selinux-pre-switch runs
     # this labeller on the manifest of the system switched to, which can be
     # an old generation). Dropping a line is no less safe than refusing the
     # manifest: its path keeps the store default. Refusing would block the
     # switch, or a boot's labelling.
-    manifest = read_record(args.manifest, args.store)
-    for a in args.alias:
-        path, like = a.split("=", 1)
-        if like in manifest:
-            manifest[path] = manifest[like]
+    manifest = selinux_lib.with_aliases(read_record(args.manifest, args.store), args.alias)
 
     two_tier = args.untrusted_context is not None
     untrusted = args.untrusted_context

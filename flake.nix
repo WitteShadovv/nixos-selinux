@@ -1,9 +1,9 @@
 {
   description = "SELinux for NixOS: Fedora's targeted policy, unmodified, with labels computed at build time";
 
-  # The binary cache CI fills (systemd, PAM, OpenSSH, coreutils with SELinux, the
-  # aarch64 kernel). Used for builds of this flake itself; machines that import the
-  # module set it in nix.settings (README).
+  # The binary cache CI fills (systemd, PAM, OpenSSH, coreutils, sudo and D-Bus
+  # with SELinux, the aarch64 kernel). Used for builds of this flake itself;
+  # machines that import the module set it in nix.settings (README).
   nixConfig = {
     extra-substituters = [ "https://nixos-selinux.cachix.org" ];
     extra-trusted-public-keys = [
@@ -138,6 +138,9 @@
     {
       # imports = [ nixos-selinux.nixosModules.default ];
       # security.selinux.enable = true;
+      # security.selinux.mode = "permissive";  # first boots: log, block nothing
+      # Once `sudo selinux-why` shows only known harmless denials, remove the
+      # mode line (the default is enforcing). README: "Try it".
       # The revision (for selinux-audit) only here: in the systems of the
       # tests it would make every commit run all of them again.
       nixosModules.default = {
@@ -174,11 +177,21 @@
         policy-diff = pkgs.writeShellApplication {
           name = "policy-diff";
           runtimeInputs = [ pkgs.python3 ];
-          # the whole tools directory: policy-diff.py loads relabel.py next to it
-          text = ''
-            PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
-              exec python3 ${./tools}/policy-diff.py "$@"
-          '';
+          # policy-diff.py with the helpers it shares (tools/selinux_lib.py)
+          text =
+            let
+              tools = pkgs.lib.fileset.toSource {
+                root = ./tools;
+                fileset = pkgs.lib.fileset.unions [
+                  ./tools/policy-diff.py
+                  ./tools/selinux_lib.py
+                ];
+              };
+            in
+            ''
+              PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
+                exec python3 ${tools}/policy-diff.py "$@"
+            '';
         };
       });
 
@@ -1459,6 +1472,8 @@
             actionlint
             zizmor
           ];
+          # tests/selinux-lib.py and tests/selinux-why.py look up file contexts with it
+          LIBSELINUX = "${pkgs.libselinux.out}/lib/libselinux.so.1";
           # A fresh clone has no git hooks: install them on first entry.
           shellHook = ''
             if git rev-parse --git-dir >/dev/null 2>&1; then

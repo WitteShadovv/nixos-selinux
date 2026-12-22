@@ -150,9 +150,10 @@ nix.settings = {
 The setting takes effect after the first rebuild. For that one, pass it on the command
 line. Run it with `dry-build` in place of `boot` first: what it lists as "will be built"
 your machine compiles (`systemd-` 10-30 minutes, on aarch64 `linux-` about an hour).
+Leave out `--flake` if your system has none.
 
 ```sh
-sudo nixos-rebuild boot \
+sudo nixos-rebuild boot --flake .#myhost \
   --option extra-substituters https://nixos-selinux.cachix.org \
   --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
 ```
@@ -321,7 +322,8 @@ or `NH_NO_SYSTEMD_RUN` set): do not switch live to a generation without this mod
 stays enforcing, and nobody may be able to log in.
 
 What stays does no harm: the labels, `/var/lib/selinux`, `/nix/var/nix/selinux` and
-`/var/log/audit` (up to 40 MB).
+`/var/log/audit` (up to 40 MB). The first boot after you turn it on again labels
+everything, as the first time.
 
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything
@@ -367,7 +369,7 @@ service runs in that service's domain: a backup's `rsync` may not read home dire
 (`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is
 still logged; `selinux-audit` names those domains. Please report it with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-template: the `ausearch` output is usually enough to tell a wrong label from a known gap.
+template: the output of `sudo selinux-why` is usually enough to tell a wrong label from a known gap.
 
 ### What servers usually need
 
@@ -715,7 +717,7 @@ activation and before a switch, and `selinux-why`) such a line is dropped with a
 and its path keeps the store default; the rest is applied. So a switch back to a
 generation built before names were checked still works. The labeller also drops such a
 line from its own record of earlier runs and leaves that path alone.
-The format is in `tools/label_manifest.py`.
+The format is in `tools/selinux_lib.py`.
 
 ### Fedora's per-package policy modules
 

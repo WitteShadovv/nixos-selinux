@@ -25,13 +25,13 @@ import shutil
 import stat
 import sys
 
-# the manifest's format (label_manifest.py, next to this file); no bytecode
-# cache, which would be written into the tool's store path
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import label_manifest  # noqa: E402
+import selinux_lib  # noqa: E402
+from selinux_lib import STORE  # noqa: E402
 
-STORE = "/nix/store"
 # the store's line in the policy (the NixOS add-on module's file contexts)
 STORE_LINE = re.compile(r"/nix/store/\.\+\s+<<none>>\s*")
 SIBLINGS = ("homedirs", "local", "subs", "subs_dist")
@@ -77,14 +77,11 @@ def main():
     ap.add_argument("--store", default=STORE, help="the store's directory (tests use another)")
     args = ap.parse_args()
 
-    manifest, bad = label_manifest.read(args.manifest, args.store)
+    manifest, bad = selinux_lib.read_manifest(args.manifest, args.store)
     if bad:
         print("\n".join(bad), file=sys.stderr)
         sys.exit(f"{args.manifest} is not a valid label manifest")
-    for a in args.alias:
-        path, like = a.split("=", 1)
-        if like in manifest:
-            manifest[path] = manifest[like]
+    selinux_lib.with_aliases(manifest, args.alias)
     specials = {p: ctx for p, ctx in manifest.items() if not empty_file(p)}
 
     os.makedirs(args.out, exist_ok=True)

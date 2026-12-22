@@ -204,7 +204,7 @@ class FakeLabeler:
 
 
 pd = load("predict-domains")
-lm = pd.label_manifest
+lm = pd.selinux_lib
 
 tmp = tempfile.TemporaryDirectory()
 top = os.path.realpath(tmp.name)
@@ -212,7 +212,12 @@ S = os.path.join(top, "store")
 MANIFEST = {}
 pd.STORE = S
 pd.STORE_REF = re.compile(pd.STORE_REF.pattern.replace("/nix/store", re.escape(S)))
-pd.label_manifest = types.SimpleNamespace(read=lambda m: lm.read(m, S), Labeler=FakeLabeler)
+pd.selinux_lib = types.SimpleNamespace(
+    read_manifest=lambda m: lm.read_manifest(m, S),
+    FileContexts=FakeLabeler,
+    pname=lm.pname,
+    store_top=lm.store_top,
+)
 
 
 # -- the store -----------------------------------------------------------------
@@ -260,6 +265,9 @@ def script(body, label="shell_exec_t", shell=None, name="unit-script"):
 # -- one system per case -------------------------------------------------------
 
 
+GATE = {}  # main()'s exit status, what it printed, and the files next to the report
+
+
 def predict(units, args=()):
     """({service: [domain, type, program]}, {service: JSON}, [warnings])"""
     with tempfile.TemporaryDirectory(dir=top) as d:
@@ -273,7 +281,7 @@ def predict(units, args=()):
                     f.write(text)
         manifest = os.path.join(d, "manifest.tsv")
         with open(manifest, "w") as f:
-            f.writelines(lm.line(c, p, S) for p, c in MANIFEST.items())
+            f.writelines(lm.manifest_line(c, p, S) for p, c in MANIFEST.items())
         contexts = os.path.join(d, "contexts")
         os.makedirs(os.path.join(contexts, "users"))
         with open(os.path.join(contexts, "users", "unconfined_u"), "w") as f:
@@ -305,8 +313,13 @@ def predict(units, args=()):
             f"--json={out}",
             *args,
         ]
-        with contextlib.redirect_stdout(io.StringIO()):
-            pd.main()
+        said, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(err):
+            GATE["status"] = pd.main()
+        GATE["said"] = said.getvalue() + err.getvalue()
+        for name in ("problems", "unconfined"):
+            with open(os.path.join(d, name)) as f:
+                GATE[name] = f.read().splitlines()
         with open(report) as f:
             head, _, rows = f.read().partition("\n\n")
         with open(out) as f:
@@ -710,6 +723,27 @@ case(
         *(f"UNRESOLVED {c}.service: " for c in "bcdefgh"),
     ],
 )
+
+# -- the gate -------------------------------------------------------------------
+
+units = {
+    "a\\x2db.service": start(SECRET),
+    "b.service": start("/srv/app/nginx --x"),
+    "c.service": start("no-such-program"),
+    "d.service": start(SLEEP),
+}
+for fail in (True, False):
+    _, _, warnings = predict(units, ["--fail"] if fail else [])
+    stops = 'security.selinux.checks.ignoreUnits = [ "a\\\\x2db.service" ];' in GATE["said"]
+    check(
+        f"what is a problem, and what stops the build ({'' if fail else 'not '}asked to)",
+        [w.split(":")[0] for w in GATE["problems"]]
+        == ["DENIED a\\x2db.service", "OUTSIDE b.service"]
+        and GATE["unconfined"] == [f"d.service\tunconfined_service_t\tbin_t\t{SLEEP}"]
+        and (GATE["status"], stops) == ((1, True) if fail else (0, False))
+        and (fail or "1 services run unconfined" in GATE["said"]),
+        f"{GATE}\n{warnings}",
+    )
 
 # -- the directories of a service ----------------------------------------------
 
