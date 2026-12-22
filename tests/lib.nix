@@ -1105,8 +1105,21 @@ rec {
             enable = true;
             # the host's architecture only, as a guest without KVM needs
             qemu.package = pkgs.qemu_test;
+            qemu.swtpm.enable = true;
           };
           memorySize = lib.mkForce 2560;
+        };
+        # a NixOS container with services that Fedora confines on a host
+        containers.web = {
+          autoStart = true;
+          config = {
+            services.postgresql.enable = true;
+            services.openssh = {
+              enable = true;
+              ports = [ 2022 ];
+            };
+            system.stateVersion = lib.trivial.release;
+          };
         };
         environment.etc."containers-probe.tar".source = pkgs.dockerTools.buildImage {
           name = "probe";

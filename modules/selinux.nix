@@ -814,7 +814,14 @@ let
   #   pages into /var/cache/man (rsync_t may not write there), mandb reads the
   #   configuration the script writes to /run/mandb (mandb_t may not). Fedora
   #   runs mandb alone, from cron.
-  programScripts = [ "mandb" ];
+  # - container@ (NixOS containers, systemd-nspawn): from initrc_t, the domain
+  #   of an init script, the guest's services would enter the host's domains,
+  #   which may not use the guest's files (var_lib_t) or its /run (tmpfs_t).
+  #   In the service domain the whole guest runs unconfined, as on Fedora.
+  programScripts = [
+    "mandb"
+  ]
+  ++ lib.filter (lib.hasPrefix "container@") (lib.attrNames config.systemd.services);
 
   # Services that run as a login user (User= an account with isNormalUser):
   # their script is that user's own program, not an init script. As an init
@@ -912,6 +919,15 @@ let
         }) (lib.toList (svc.jobScripts or [ ]))
       ) (lib.filterAttrs (_: svc: svc.enable or true) config.systemd.services)
     )
+    # A guest's emulated TPM: libvirt starts swtpm with the guest's own label,
+    # and svirt_t may be entered through qemu's type alone.
+    ++
+      lib.optional
+        (config.virtualisation.libvirtd.enable && config.virtualisation.libvirtd.qemu.swtpm.enable)
+        {
+          path = "${config.virtualisation.libvirtd.qemu.swtpm.package}/bin/swtpm";
+          fhs = "/usr/bin/qemu-kvm";
+        }
     ++ cfg.fhsEquivalents;
 
   # Everything the booted system refers to, except what would make the manifest

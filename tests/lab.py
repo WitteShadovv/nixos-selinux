@@ -3919,6 +3919,20 @@ def container_checks():
                 expect("container_t", host_type, "file", "read", name=f"ctr-probe-{engine}")
             )
 
+    with subtest("a NixOS container: its services run, and not in the host's domains"):
+        machine.wait_for_unit("container@web.service")
+        inside = "nixos-container run web -- "
+        status, _ = machine.execute(
+            f"for i in $(seq 60); do {inside}systemctl is-active postgresql sshd systemd-journald"
+            " && exit 0; sleep 5; done; exit 1"
+        )
+        print(machine.execute(f"{inside}systemctl --failed --no-legend")[1])
+        print(machine.succeed("ps -eo label,args | grep -E '[p]ostgres|[n]spawn|2022' || true"))
+        print(explain(denials(**KNOWN)))
+        assert status == 0, "the container's services do not run"
+        pid = machine.succeed("pgrep -f 'bin/postgres' | head -1").strip()
+        assert ":unconfined_service_t:" in context_of(pid), context_of(pid)
+
     with subtest("libvirt: a guest in svirt_t, with categories of its own"):
         machine.wait_for_unit("libvirtd.service")
         # virsh as an administrator runs it: from root's login (unconfined_t),
@@ -3927,13 +3941,15 @@ def container_checks():
         # the guest's architecture is the host's (qemu's machine for it differs)
         arch = machine.succeed("uname -m").strip()
         qemu_machine = {"x86_64": "pc", "aarch64": "virt"}[arch]
+        tpm = {"x86_64": "tpm-tis", "aarch64": "tpm-tis-device"}[arch]
         machine.succeed(
             "cat > /tmp/probe.xml <<'EOF'\n"
             "<domain type='qemu'>\n"
             "  <name>probe</name>\n"
             "  <memory unit='MiB'>32</memory>\n"
             f"  <os><type arch='{arch}' machine='{qemu_machine}'>hvm</type></os>\n"
-            "  <devices><graphics type='vnc' autoport='yes' listen='127.0.0.1'/></devices>\n"
+            "  <devices><graphics type='vnc' autoport='yes' listen='127.0.0.1'/>\n"
+            f"    <tpm model='{tpm}'><backend type='emulator' version='2.0'/></tpm></devices>\n"
             "</domain>\n"
             "EOF"
         )
@@ -3953,6 +3969,9 @@ def container_checks():
         ctx = context_of(pid)
         m = MCS.match(ctx)
         assert m and m.group(1) in ("svirt_t", "svirt_tcg_t"), ctx
+        # its emulated TPM is a process of its own, with the guest's label
+        swtpm = context_of(machine.succeed("pgrep -f 'swtpm socket' | head -1").strip())
+        assert swtpm == ctx, (swtpm, ctx)
         print(machine.succeed(f"{root} 'virsh dumpxml probe' | grep -A3 seclabel"))
         machine.succeed(f"{root} 'virsh destroy probe && virsh undefine probe'")
         # Fedora's policy lets machined look into a guest's /proc directory
