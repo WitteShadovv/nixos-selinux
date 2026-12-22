@@ -231,10 +231,14 @@ def wait_unit_context(unit, domain):
     raise AssertionError(f"{unit} runs as {ctx}, expected {domain}")
 
 
-def label(path):
-    return machine.succeed(
-        f"getfattr -h --only-values -n security.selinux {path} 2>/dev/null | tr -d '\\0'"
-    ).strip()
+def label(path, missing=None):
+    """The label of `path` (not followed if a link). A path without one (or
+    none at all) fails, unless `missing` is given: that is returned instead."""
+    status, out = machine.execute(f"getfattr -h --only-values -n security.selinux {path}")
+    if status != 0 and missing is not None:
+        return missing
+    assert status == 0, f"{path}: no label"
+    return out.replace("\0", "").strip()
 
 
 def label_audit(paths):
@@ -404,20 +408,33 @@ def relabel_failures():
 # hex-encoded when it holds a space or other unusual bytes. A D-Bus denial
 # (USER_AVC) has the same fields inside msg='...'.
 AVC = re.compile(r"avc:  denied  \{ ([^}]*)\} for (.*)")
+# What the policy refused without an AVC: a context that is not valid (a
+# transition into it, a login's), a bounded transition (SELINUX_ERR, from
+# the kernel; USER_SELINUX_ERR, from a program such as systemd or sshd)
+SELINUX_ERR = re.compile(r"type=(?:USER_)?SELINUX_ERR msg=audit\([^)]*\): (.*)")
 AVC_FIELD = re.compile(r"(\w+)=(\"[^\"]*\"|[^ '\x1d]+)")
 HEX = re.compile(r"(?:[0-9A-F]{2})+")
+# what denials() reads: AVC and USER_AVC lines, SELINUX_ERR and USER_SELINUX_ERR
+RECORDS = r"avc:  denied|type=(USER_)?SELINUX_ERR "
 
 
 def parse_avc(line):
     """An AVC line as a dict: the permissions asked for (a set), the types of
     the source and target contexts, the class, and the record's other fields
-    (comm, name, path, exe, ...), unquoted and decoded. None for other lines."""
+    (comm, name, path, exe, ...), unquoted and decoded. A SELINUX_ERR or
+    USER_SELINUX_ERR line the same way, its permission "selinux_err". None
+    for other lines."""
     m = AVC.search(line)
-    if not m:
-        return None
+    if m:
+        perms, rest = m.group(1).split(), m.group(2)
+    else:
+        err = SELINUX_ERR.search(line)
+        if not err:
+            return None
+        perms, rest = ["selinux_err"], err.group(1)
     fields = {}
     # auditd appends its enriched fields (UID="root", ...) after a 0x1d byte
-    for key, value in AVC_FIELD.findall(m.group(2).split("\x1d")[0]):
+    for key, value in AVC_FIELD.findall(rest.split("\x1d")[0]):
         if value.startswith('"'):
             value = value[1:-1]
         elif key in ("comm", "name", "path", "exe") and HEX.fullmatch(value):
@@ -429,9 +446,11 @@ def parse_avc(line):
         return parts[2] if len(parts) > 2 else "?"
 
     return dict(
-        perms=frozenset(m.group(1).split()),
-        source=type_of("scontext"),
-        target=type_of("tcontext"),
+        perms=frozenset(perms),
+        # a USER_SELINUX_ERR names the program's context subj, a refused
+        # transition's SELINUX_ERR oldcontext and newcontext
+        source=type_of(next((k for k in ("scontext", "subj", "oldcontext") if k in fields), "")),
+        target=type_of("tcontext" if "tcontext" in fields else "newcontext"),
         tclass=fields.get("tclass", "?"),
         fields=fields,
     )
@@ -448,6 +467,14 @@ def expect(source, target, tclass, perms, **fields):
     transition checks in HIDDEN, a probe of a reused process ID)."""
     return dict(
         source=source, target=target, tclass=tclass, perms=frozenset(perms.split()), fields=fields
+    )
+
+
+def describe(e):
+    """An entry of expect() as one line."""
+    fields = " ".join(f"{k}={v}" for k, v in e["fields"].items())
+    return (
+        f"{e['source']} {e['target']}:{e['tclass']} {{ {' '.join(sorted(e['perms']))} }} {fields}"
     )
 
 
@@ -469,16 +496,21 @@ def expected_by(avc, entries):
 # time the system ran with the policy linked without dontaudit rules, whose
 # denials the subtest that switched to it has checked against a list of its own.
 SKIP = []
+# Denials a step provoked on purpose, each expected in that step's stretch of
+# the audit log only (audit_window): (start, end, entries of expect())
+ACKNOWLEDGED = []
 
 
-def denials(exclude, expected=(), since=0):
-    """AVC denials in the audit log whose source type is not in `exclude` and
-    that match no entry of `expected` (expect()): a denial the test provokes
-    on purpose, or one upstream's policy makes on purpose. With `since`, only
-    those logged after that byte offset (audit_offset)."""
+def records(since=0):
+    """The denials (parse_avc) in the audit log after byte offset `since`, as
+    (offset, line, parsed). A log that is missing or empty fails: no denials
+    would then prove nothing."""
     audit_not_rotated()
+    log = "/var/log/audit/audit.log"
+    # grep exits 1 when nothing matches, 2 on an error
     out = machine.succeed(
-        f"tail -c +{since + 1} /var/log/audit/audit.log | grep -ab 'avc:  denied' || true"
+        f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}'"
+        " || test $? -le 1; }"
     )
     found = []
     # split on newlines only: auditd appends its enriched fields after a 0x1d
@@ -486,14 +518,88 @@ def denials(exclude, expected=(), since=0):
     for entry in out.split("\n"):
         offset, _, line = entry.partition(":")
         avc = parse_avc(line)
-        if avc is None:
-            continue
-        at = since + int(offset)
+        if avc is not None:
+            found.append((since + int(offset), line, avc))
+    return found
+
+
+def denials(exclude, expected=(), since=0):
+    """Denials in the audit log (AVC, USER_AVC, SELINUX_ERR and
+    USER_SELINUX_ERR) whose source type is not in `exclude` and that match no
+    entry of `expected` (expect()), nor one a step acknowledged in its own
+    stretch of the log (audit_window): a denial the test provokes on purpose,
+    or one upstream's policy makes on purpose. With `since`, only those logged
+    after that byte offset (audit_offset)."""
+    found = []
+    for at, line, avc in records(since):
         if any(start <= at < end for start, end in SKIP):
+            continue
+        if any(s <= at < e and expected_by(avc, exp) for s, e, exp in ACKNOWLEDGED):
             continue
         if avc["source"] not in exclude and expected_by(avc, expected) is None:
             found.append(line)
     return found
+
+
+class Window:
+    """A step's stretch of the audit log: from where the log ended when the
+    step began (audit_window) to where it ends once its denials are in."""
+
+    def __init__(self):
+        self.start = audit_offset()
+
+    def expect(self, *entries, wait=30):
+        """Each of `entries` (expect()) was logged in this window: the step was
+        refused by SELinux, not by something else. auditd writes a record
+        some time after the event: wait for it. They are then expected here,
+        and here only (a denial of the kind outside a window fails)."""
+        assert entries, "a refusal needs the denial that refuses it"
+        deadline = time.monotonic() + wait
+        while True:
+            seen = [avc for _, _, avc in records(self.start)]
+            missing = [e for e in entries if not any(expected_by(a, [e]) for a in seen)]
+            if not missing or time.monotonic() > deadline:
+                break
+            time.sleep(1)
+        assert not missing, (
+            f"no denial {[describe(e) for e in missing]} in this step:"
+            " refused, but not by SELinux?"
+            f" It logged:\n{summary([line for _, line, _ in records(self.start)])}"
+        )
+        self.may(*entries)
+
+    def may(self, *entries):
+        """Each of `entries` (expect()) is expected in this window, up to now,
+        whether or not it was logged."""
+        ACKNOWLEDGED.append((self.start, audit_offset(), entries))
+
+    def clean(self):
+        """Nothing but the known denials (KNOWN) in this window."""
+        unexpected = denials(**KNOWN, since=self.start)
+        assert not unexpected, explain(unexpected)
+
+
+def audit_window():
+    """Where the audit log ends now: what the step that follows logs (Window)."""
+    return Window()
+
+
+def refused(cmd, *entries):
+    """Runs `cmd`, which must fail, and fail because SELinux refused it: each
+    of `entries` (expect()) logged meanwhile. Returns its output."""
+    w = audit_window()
+    out = machine.fail(cmd)
+    w.expect(*entries)
+    return out
+
+
+def allowed(cmd):
+    """Runs `cmd`, which must succeed without a denial (but KNOWN's). Returns
+    its output."""
+    w = audit_window()
+    out = machine.succeed(cmd)
+    w.clean()
+    return out
 
 
 def summary(lines):
@@ -656,29 +762,16 @@ USER_TOOL = "whoami-selinux"
 KNOWN = dict(
     exclude=["dhcpc_hook_t"],
     expected=[
-        # bob appending to the world-writable probe file of a system type
-        # (the confined-user subtest)
-        expect("user_t", "etc_t", "file", "append", name=PROBE),
-        # Two tiers: PostgreSQL (COPY ... FROM PROGRAM) and PID 1 (systemd-run)
-        # refusing to run the program a user built (nix_store_t), and PID 1
-        # refusing to start the switch-to-configuration of a generation never
-        # activated (the switch subtest asserts that refusal; the process is
-        # named "(switch-to-con)" at that point)
-        expect("postgresql_t", "nix_store_t", "file", "execute", name=USER_TOOL),
-        expect("init_t", "nix_store_t", "file", "execute", name=USER_TOOL),
-        expect("init_t", "nix_store_t", "file", "execute", comm="(switch-to-con)"),
-        # bob's D-Bus message to systemd-importd (the D-Bus subtest)
-        expect("user_t", "systemd_importd_t", "dbus", "send_msg"),
+        # (The refusals the test provokes are expected in their own step only:
+        # refused() and audit_window. Those still here are expected all along.)
+        # TODO: the four below in their steps too (audit_window).
         # the build that tries to label its own output: the creation context
         # (/proc/self/attr/fscreate) and setxattrat; the builder is python3, in
         # nix_build_t, which may not change the label of its output at all
         expect("nix_build_t", "nix_build_t", "process", "setfscreate", comm="python3"),
         expect("nix_build_t", NEW_PATH_TYPE, "file", "relabelfrom", name="by-setxattrat"),
-        # the confined build (its subtest): a builder that executes nix, whose
-        # domain would be the unconfined nix_hook_t, under no_new_privs; and a
-        # build without the sandbox reading a file in alice's home and in /root
-        expect("nix_daemon_t", "nix_hook_t", "process2", "nnp_transition"),
-        expect("nix_daemon_t", "nix_daemon_exec_t", "file", "execute_no_trans", comm="nix-daemon"),
+        # the confined build (its subtest): a build without the sandbox
+        # reading a file in alice's home and in /root
         expect("nix_build_t", "user_home_dir_t", "dir", "search", name="alice"),
         expect("nix_build_t", "admin_home_t", "file", "read", name="confined-secret"),
         # Erlang's JIT (asmjit) asks once, at start, for a writable and
@@ -721,11 +814,35 @@ KNOWN = dict(
         # directory is set up anew, so not in every run (seen 2026-12-16).
         expect("staff_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
         expect("user_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
-        # A confined login's crontab (crontab_t) may not read vixie cron's
-        # files (var_t), which keeps it from having a crontab, which vixie
-        # cron would run unconfined (the crontab subtest provokes it)
-        expect("crontab_t", "var_t", "file", "read", name="cron.deny"),
+        # Fedora's policy lets machined look into a guest's /proc directory when
+        # it is svirt_t (KVM), not when it is svirt_tcg_t (no KVM, as in the
+        # containers test): Fedora logs the same denial for such a guest.
+        expect("systemd_machined_t", "svirt_tcg_t", "dir", "search", comm="systemd-machine"),
     ],
+)
+
+# The refusals the test provokes, each expected in the step that provokes it
+# (refused()):
+# bob appending to the world-writable probe file of a system type
+BOB_APPEND = expect("user_t", "etc_t", "file", "append", name=PROBE)
+# bob's D-Bus message to systemd-importd
+BOB_DBUS = expect("user_t", "systemd_importd_t", "dbus", "send_msg")
+# A confined login's crontab (crontab_t) may not read vixie cron's files
+# (var_t), which keeps it from having a crontab, which vixie cron would run
+# unconfined
+NO_CRONTAB = expect("crontab_t", "var_t", "file", "read", name="cron.deny")
+# Two tiers: PostgreSQL (COPY ... FROM PROGRAM) and PID 1 (systemd-run)
+# refusing to run the program a user built (nix_store_t), and PID 1 refusing
+# to start the switch-to-configuration of a generation never activated (the
+# process is named "(switch-to-con)" at that point)
+POSTGRES_USER_TOOL = expect("postgresql_t", "nix_store_t", "file", "execute", name=USER_TOOL)
+INIT_USER_TOOL = expect("init_t", "nix_store_t", "file", "execute", name=USER_TOOL)
+INIT_NEW_STC = expect("init_t", "nix_store_t", "file", "execute", comm="(switch-to-con)")
+# a builder that executes nix, whose domain would be the unconfined
+# nix_hook_t, under no_new_privs
+BUILD_HOOK_NNP = expect("nix_daemon_t", "nix_hook_t", "process2", "nnp_transition")
+BUILD_HOOK_NO_TRANS = expect(
+    "nix_daemon_t", "nix_daemon_exec_t", "file", "execute_no_trans", comm="nix-daemon"
 )
 
 # What the policy linked without dontaudit rules logs on top of KNOWN (the
@@ -1035,11 +1152,12 @@ def bob_refused():
     appending to a world-writable file of a system type, and messaging
     systemd-importd over the system bus."""
     machine.succeed(f"echo > /etc/{PROBE} && chmod 666 /etc/{PROBE} && restorecon /etc/{PROBE}")
-    machine.fail(f"{SSH} bob@localhost 'echo bob >> /etc/{PROBE}'")
+    refused(f"{SSH} bob@localhost 'echo bob >> /etc/{PROBE}'", BOB_APPEND)
     machine.succeed("systemctl start systemd-importd.service")
-    machine.fail(
+    refused(
         f"{SSH} bob@localhost 'busctl --system call org.freedesktop.import1"
-        " /org/freedesktop/import1 org.freedesktop.DBus.Peer Ping'"
+        " /org/freedesktop/import1 org.freedesktop.DBus.Peer Ping'",
+        BOB_DBUS,
     )
 
 
@@ -1167,12 +1285,12 @@ def exercise_again():
         " org.freedesktop.DBus.Peer Ping"
     )
     machine.succeed(f"{SSH} alice@localhost '{ping}'")
-    machine.fail(f"{SSH} bob@localhost '{ping}'")
+    refused(f"{SSH} bob@localhost '{ping}'", BOB_DBUS)
     crontab = "echo '0 0 1 1 * true' | crontab - 2>&1"
     machine.succeed(f'{SSH} alice@localhost "{crontab}"')
     machine.succeed("crontab -r -u alice")
     for user in ("bob", "carol"):
-        machine.fail(f'{SSH} {user}@localhost "{crontab}"')
+        refused(f'{SSH} {user}@localhost "{crontab}"', NO_CRONTAB)
     console_login()
     for unit in sorted(TIMER_ALLOW):
         machine.execute(f"timeout 1800 systemctl start --wait {unit}")
@@ -1482,21 +1600,19 @@ def checks_core():
                 )
                 assert status != 0, f"{user} added to the store: {out}"
                 assert "Permission denied" in out, out
-                refused = [
+                seen = [
                     d for d in denials(exclude=[]) if f":{domain}:" in d and "nix_var_run_t" in d
                 ]
-                assert refused, f"{user} was refused, but not by SELinux: {out}"
+                assert seen, f"{user} was refused, but not by SELinux: {out}"
         wait_unit_context("nix-daemon", "nix_daemon_t")
         # Something ordinary file permissions allow and only the policy forbids:
         # appending to a world-writable file of a system type. (Reading
         # /etc/shadow would prove nothing: Unix permissions refuse it anyway.)
         machine.succeed(f"echo > /etc/{PROBE} && chmod 666 /etc/{PROBE} && restorecon /etc/{PROBE}")
         assert label(f"/etc/{PROBE}") == "system_u:object_r:etc_t:s0", label(f"/etc/{PROBE}")
-        machine.succeed(f"{SSH} alice@localhost 'echo alice >> /etc/{PROBE}'")
-        machine.fail(f"{SSH} bob@localhost 'echo bob >> /etc/{PROBE}'")
+        allowed(f"{SSH} alice@localhost 'echo alice >> /etc/{PROBE}'")
+        refused(f"{SSH} bob@localhost 'echo bob >> /etc/{PROBE}'", BOB_APPEND)
         assert "bob" not in machine.succeed(f"cat /etc/{PROBE}")
-        refused = [d for d in denials(exclude=[]) if ":user_t:" in d and PROBE in d]
-        assert refused, "bob was refused, but not by SELinux"
         # His own service manager and session bus. These need the per-user file
         # contexts that belong to a login mapping (file_contexts.homedirs names
         # user_u for /home/bob and /run/user/1001); with the generic unconfined_u
@@ -1538,9 +1654,9 @@ def checks_core():
             )
             print(f"{user}: a sandboxed user unit -> {status}: {out.strip()}")
             results[user] = status
-        refused = [expect("user_t", "tmp_t", "dir", "relabelto", comm="systemd", name="tmp")]
+        relabel_tmp = [expect("user_t", "tmp_t", "dir", "relabelto", comm="systemd", name="tmp")]
         unexpected = denials(
-            exclude=KNOWN["exclude"], expected=KNOWN["expected"] + refused, since=since
+            exclude=KNOWN["exclude"], expected=KNOWN["expected"] + relabel_tmp, since=since
         )
         bobs = denials(exclude=[], since=since)
         SKIP.append((since, audit_offset()))
@@ -1604,16 +1720,9 @@ def checks_core():
         machine.succeed(f'{SSH} alice@localhost "{crontab}"')
         machine.succeed("crontab -r -u alice")
         for user in ("bob", "carol"):
-            status, out = machine.execute(f'{SSH} {user}@localhost "{crontab}"')
-            assert status != 0, f"{user} got a crontab: {out}"
+            # refused by the policy, not by vixie cron's own files
+            out = refused(f'{SSH} {user}@localhost "{crontab}"', NO_CRONTAB)
             assert "not allowed" in out.lower(), out
-        # refused by the policy, not by vixie cron's own files
-        machine.wait_until_succeeds(
-            "grep 'avc:  denied  { read }' /var/log/audit/audit.log"
-            " | grep 'scontext=user_u:user_r:crontab_t'"
-            " | grep -q 'name=\"\\?cron.deny'",
-            timeout=30,
-        )
 
     with subtest("a confined administrator's sudo changes the role"):
         carol = machine.succeed(
@@ -1738,15 +1847,9 @@ def checks_core():
             " org.freedesktop.DBus.Peer Ping"
         )
         # alice (unconfined): through the same bus configuration, allowed
-        machine.succeed(f"{SSH} alice@localhost '{ping}'")
-        out = machine.fail(f"{SSH} bob@localhost '{ping} 2>&1'")
+        allowed(f"{SSH} alice@localhost '{ping}'")
+        out = refused(f"{SSH} bob@localhost '{ping} 2>&1'", BOB_DBUS)
         assert "denied" in out.lower(), out
-        machine.wait_until_succeeds(
-            "grep 'avc:  denied  { send_msg }' /var/log/audit/audit.log"
-            " | grep 'scontext=user_u:user_r:user_t'"
-            " | grep -q 'tcontext=system_u:system_r:systemd_importd_t'",
-            timeout=30,
-        )
 
     with subtest("what a user builds: who may run it"):
         # a program that prints the context it runs in
@@ -1763,7 +1866,7 @@ def checks_core():
             # may then run it. (So a system program that lost its label fails
             # to start instead of starting unconfined.)
             # (--collect: the unit that failed is not left behind as failed)
-            machine.fail(f"{run} --collect {tool}")
+            refused(f"{run} --collect {tool}", INIT_USER_TOOL)
         else:
             machine.succeed(f"{run} {tool}")
             out = machine.succeed("cat /run/whoami.out")
@@ -1967,9 +2070,11 @@ def checks_core():
         assert result(build("--argstr mode net")) == "unreached"
         # A builder that executes nix, to have the unconfined domain of the
         # build hook run what it likes: refused (no_new_privs).
-        out = machine.fail(
+        out = refused(
             f"{SSH} alice@localhost 'nix-build /tmp/confined.nix --no-out-link"
-            " --argstr mode hook --argstr builder nix 2>&1'"
+            " --argstr mode hook --argstr builder nix 2>&1'",
+            BUILD_HOOK_NNP,
+            BUILD_HOOK_NO_TRANS,
         )
         assert "executing" in out, out
         # What real builds do, with the sandbox (alice) and without it (root):
@@ -2138,7 +2243,7 @@ def checks_switches():
         # name gets no such help.
         if TWO_TIER:
             other = rebuild.replace("--unit=nixos-rebuild-", "--unit=other-")
-            machine.fail(f"{other} {stc}")
+            refused(f"{other} {stc}", INIT_NEW_STC)
         # gen2's policy defines a type the running one does not, and a program
         # of gen2 is labelled with it. selinux-pre-switch labels gen2 while the
         # running policy is loaded, which refuses that context: the program is
@@ -2204,7 +2309,7 @@ def checks_switches():
         assert out.strip() == "installed", out
         if TWO_TIER:
             # What a user built: no.
-            machine.fail(psql_run_program(tool))
+            refused(psql_run_program(tool), POSTGRES_USER_TOOL)
         else:
             # With one tier every store path is installed software, so this
             # works, in the daemon's domain (the cost described in the notes).
@@ -3210,10 +3315,10 @@ def relabel_mounts_checks():
     def wrong():
         out = {}
         for f in files:
-            got = label(f)
+            got = label(f, missing="no label")
             want = machine.succeed(f"matchpathcon -n {f}").strip()
             if got != want:
-                out[f] = (got or "no label", want)
+                out[f] = (got, want)
         return out
 
     def relabel_log():
@@ -3961,11 +4066,6 @@ def image_checks():
         assert bob.strip() == "user_u:user_r:user_t:s0", bob
         machine.succeed(f"{SSH} bob@localhost 'ls /nix/store >/dev/null && bash -c true'")
 
-    with subtest("services run in the domains the build predicted (selinux-audit)"):
-        status, out = machine.execute("selinux-audit")
-        print(out)
-        assert status == 0 and "MISMATCH" not in out, out
-
     with subtest("what timers start runs, and is denied nothing"):
         exercise_timers()
 
@@ -4015,8 +4115,6 @@ def container_checks():
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
-    provoked = []
-
     for engine in ("podman", "docker"):
         with subtest(f"{engine}: a container in container_t, with categories of its own"):
             machine.succeed(f"{engine} load -i /etc/containers-probe.tar")
@@ -4041,19 +4139,11 @@ def container_checks():
             probe = f"/srv/{engine}-host/ctr-probe-{engine}"
             machine.succeed(f"mkdir -p {os.path.dirname(probe)} && echo secret > {probe}")
             host_type = label(probe).split(":")[2]
-            out = machine.fail(
-                f"{run} -v {os.path.dirname(probe)}:/h probe:latest cat /h/ctr-probe-{engine} 2>&1"
+            out = refused(
+                f"{run} -v {os.path.dirname(probe)}:/h probe:latest cat /h/ctr-probe-{engine} 2>&1",
+                expect("container_t", host_type, "file", "read", name=f"ctr-probe-{engine}"),
             )
             assert "Permission denied" in out, out
-            machine.wait_until_succeeds(
-                "grep -a 'avc:  denied' /var/log/audit/audit.log"
-                " | grep 'scontext=system_u:system_r:container_t'"
-                f" | grep -q 'name=\"ctr-probe-{engine}\"'",
-                timeout=30,
-            )
-            provoked.append(
-                expect("container_t", host_type, "file", "read", name=f"ctr-probe-{engine}")
-            )
 
     with subtest("a NixOS container: its services run, and not in the host's domains"):
         machine.succeed("systemctl start container@web.service", timeout=1300)
@@ -4111,22 +4201,11 @@ def container_checks():
         assert swtpm == ctx, (swtpm, ctx)
         print(machine.succeed(f"{root} 'virsh dumpxml probe' | grep -A3 seclabel"))
         machine.succeed(f"{root} 'virsh destroy probe && virsh undefine probe'")
-        # Fedora's policy lets machined look into a guest's /proc directory
-        # when it is svirt_t (KVM), not when it is svirt_tcg_t (no KVM, as in
-        # this test): Fedora logs the same denial for such a guest.
-        provoked.append(
-            expect("systemd_machined_t", "svirt_tcg_t", "dir", "search", comm="systemd-machine")
-        )
 
     with subtest("no denials but those provoked, no failed units"):
-        unexpected = denials(exclude=KNOWN["exclude"], expected=KNOWN["expected"] + provoked)
+        unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
-
-    with subtest("services run in the domains the build predicted (selinux-audit)"):
-        status, out = machine.execute("selinux-audit")
-        print(out)
-        assert status == 0 and "MISMATCH" not in out, out
 
 
 def package_module_checks():
@@ -4207,10 +4286,71 @@ def package_module_checks():
         assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
-    with subtest("services run in the domains the build predicted (selinux-audit)"):
+
+# A denial provoked at the end of every suite (end_of_suite): it must reach the
+# audit log, or "no denials" would prove nothing. runcon asks for chronyd_t (a
+# confined daemon's domain) for true(1), which is no entry point of it: the
+# kernel refuses the exec, and nothing runs. (true in the store: a file
+# system mounted nosuid, as /run and /tmp are, refuses the change of domain
+# itself, with a denial of another kind.)
+CANARY = "/run/current-system/sw/bin/true"
+# Domains that confine something, none of which may be permissive (where
+# every denial is logged and nothing is refused): the daemons', the logins',
+# builds' and containers'
+CONFINED = sorted(
+    set(DAEMONS.values())
+    | {
+        "init_t",
+        "user_t",
+        "staff_t",
+        "sysadm_t",
+        "crontab_t",
+        "passwd_t",
+        "nix_build_t",
+        "nix_daemon_t",
+        "container_t",
+        "svirt_t",
+        "svirt_tcg_t",
+    }
+)
+
+
+def end_of_suite():
+    """What every suite ends with (run() calls it, the suite does not): the
+    system enforcing, denials reaching the audit log and none of them lost,
+    no confined domain permissive, the domains the build predicted, and no
+    denial the test did not expect."""
+    with subtest("end of suite: enforcing"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+
+    with subtest("end of suite: a denial reaches the audit log (canary)"):
+        true = machine.succeed(f"readlink -f {CANARY}").strip()
+        entrypoint = expect("chronyd_t", label(true).split(":")[2], "file", "entrypoint", path=true)
+        refused(f"runcon system_u:system_r:chronyd_t:s0 {true}", entrypoint)
+
+    with subtest("end of suite: no audit record lost"):
+        status = machine.succeed("auditctl -s")
+        lost = re.search(r"^lost (\d+)$", status, re.M)
+        assert lost and lost.group(1) == "0", status
+        kernel = machine.succeed(
+            "journalctl -k -b -o cat"
+            " | grep -E 'audit: (backlog limit exceeded|audit_lost=|kauditd hold queue overflow)'"
+            " || test $? -le 1"
+        )
+        assert kernel.strip() == "", kernel[:2000]
+
+    with subtest("end of suite: no confined domain is permissive"):
+        permissive = set(machine.succeed("seinfo --permissive").split())
+        assert not permissive & set(CONFINED), sorted(permissive & set(CONFINED))
+
+    with subtest("end of suite: services run in the domains the build predicted"):
         status, out = machine.execute("selinux-audit")
         print(out)
-        assert status == 0 and "MISMATCH" not in out, out
+        assert status == 0, out
+
+    with subtest("end of suite: no denials but the expected ones"):
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
 
 
 prepare_disk()
@@ -4235,6 +4375,7 @@ if LAB:
     serve(LAB)
 else:
     SUITES[DESKTOP]()
+    end_of_suite()
     assert not FAILED, "failed subtests:\n" + "\n".join(FAILED)
 
 machine.shutdown()
