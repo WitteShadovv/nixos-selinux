@@ -314,6 +314,11 @@ with tempfile.TemporaryDirectory() as root:
         put("sys/fs/selinux/enforce", mode or "")
         out = run(root, "--why", why)[1]
         assert "enforcing. What" not in out and "Before you enforce" not in out, out
+    # but one that enforces does not pass over what it refused
+    put("sys/fs/selinux/enforce", "1")
+    got = answer(json.dumps([*gone, denial()]))
+    assert got.startswith("On record: 1 kind(s) of denials (httpd_t), "), got
+    assert answer(json.dumps(gone)) == "", answer(json.dumps(gone))
 print("ok   what speaks against enforcing, and no promise when nothing does")
 
 check(

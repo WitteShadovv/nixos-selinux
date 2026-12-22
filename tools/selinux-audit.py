@@ -45,8 +45,8 @@ enforces: the labels, the findings above but INITRC and UNCONFINED, and the
 denials of all boots on record (selinux-why --all --json) that are neither a
 permissive domain's, nor fixed since, nor known to be harmless. With none of
 them it says so, and never that enforcing is safe: what has not run was not
-denied, and dontaudit rules hide some denials. This changes neither the exit
-status nor --json.
+denied, and dontaudit rules hide some denials. While it enforces, it names
+those denials alone. This changes neither the exit status nor --json.
 
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
@@ -385,9 +385,14 @@ def main():
             " run it with sudo",
             file=sys.stderr,
         )
-    if not args.json and not unreadable and read(args.root, "sys/fs/selinux/enforce") == "0":
+    enforce = read(args.root, "sys/fs/selinux/enforce")
+    if not args.json and not unreadable and enforce == "0":
         kinds = [f["kind"] for f in findings] + [x.split()[0] for x in built.get("", [])]
         print(before_enforcing(args.root, kinds, args.why), end="")
+    elif not args.json and not unreadable and enforce == "1":
+        # (silence would pass for "nothing was refused")
+        for x in denied(args.why):
+            print(f"On record: {x}")
     # (and when the system does not run in the mode it declares: for monitoring)
     wrong = unreadable or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)
     return 1 if wrong or not as_declared(args.root) else 0
