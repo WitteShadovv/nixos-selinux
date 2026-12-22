@@ -330,3 +330,28 @@ with tempfile.TemporaryDirectory() as top:
         f"every reader refuses what is bad, takes what is good ({rejected} bad, {accepted} good)",
         rejected > 20 and accepted > 20,
     )
+
+# -- the tools leave their own directory alone ----------------------------------
+
+# In the store, label_manifest.py lies next to each tool. A bytecode cache
+# written there (as root, with the store writable) would change a store path.
+with tempfile.TemporaryDirectory() as top:
+    copy = os.path.join(top, "tools")
+    os.makedirs(copy)
+    for name in ("label_manifest.py", "apply-labels.py", "image-file-contexts.py"):
+        with open(os.path.join(TOOLS, name)) as src, open(os.path.join(copy, name), "w") as dst:
+            dst.write(src.read())
+    S = os.path.join(top, "store")
+    os.makedirs(S)
+    m = os.path.join(top, "manifest.tsv")
+    open(m, "w").close()
+    p = subprocess.run(
+        [sys.executable, "-I", os.path.join(copy, "apply-labels.py"), "--dry-run"]
+        + [f"--store={S}", f"--manifest={m}", f"--default-context={DEFAULT}"]
+        + [f"--state={top}/state", f"--tiers-state={top}/tiers"],
+        capture_output=True,
+        text=True,
+    )
+    check("apply-labels runs from a copy", p.returncode == 0, p.stdout + p.stderr)
+    left = sorted(os.listdir(copy))
+    check("... and writes nothing next to itself", "__pycache__" not in left, str(left))

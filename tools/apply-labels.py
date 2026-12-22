@@ -76,7 +76,9 @@ import struct
 import sys
 import time
 
-# the manifest's format (label_manifest.py, next to this file)
+# the manifest's format (label_manifest.py, next to this file); no bytecode
+# cache, which would be written into the tool's store path
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import label_manifest  # noqa: E402
 
