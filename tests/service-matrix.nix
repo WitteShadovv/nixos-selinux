@@ -59,7 +59,7 @@
     usbguard.enable = true;
     lldpd.enable = true;
     irqbalance.enable = true;
-    thermald.enable = true;
+    thermald.enable = pkgs.stdenv.hostPlatform.isx86; # x86 only
     upower.enable = true;
     power-profiles-daemon.enable = true;
     geoclue2.enable = true;
