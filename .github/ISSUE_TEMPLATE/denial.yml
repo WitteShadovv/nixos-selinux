@@ -32,11 +32,11 @@ body:
       label: The system
       description: "Output of `sudo selinux-audit` (mode, versions, services)."
       render: text
+    validations:
+      required: true
   - type: textarea
     id: setup
     attributes:
       label: Setup
       description: "Desktop or none, file systems (ext4, btrfs, ZFS, ...), impermanence or a tmpfs root, bare metal or VM, x86_64 or aarch64."
       placeholder: "GNOME, btrfs root with a separate /home, impermanence, bare metal, x86_64"
-    validations:
-      required: true
