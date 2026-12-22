@@ -340,18 +340,28 @@
                       lab.enable = true;
                     };
                     security.selinux.checks.ignoreUnits = lib.mkForce [ ];
-                    # a script that runs a confined tool and is no daemon of its domain
-                    systemd.services.keygen-first = {
-                      wantedBy = [ "multi-user.target" ];
-                      serviceConfig.StateDirectory = "keygen-first";
-                      script = "${pkgs.openssh}/bin/ssh-keygen -A; exec ${pkgs.coreutils}/bin/sleep inf";
-                    };
-                    # a daemon the policy knows, where it does not look for it
-                    systemd.services.odd-nginx = {
-                      wantedBy = [ "multi-user.target" ];
-                      serviceConfig.ExecStart = "${
-                        pkgs.runCommand "odd-nginx" { } "install -D ${pkgs.nginx}/bin/nginx $out/share/odd/nginx"
-                      }/share/odd/nginx";
+                    systemd.services = {
+                      # a script that runs a confined tool and is no daemon of its domain
+                      keygen-first = {
+                        wantedBy = [ "multi-user.target" ];
+                        serviceConfig.StateDirectory = "keygen-first";
+                        script = "${pkgs.openssh}/bin/ssh-keygen -A; exec ${pkgs.coreutils}/bin/sleep inf";
+                      };
+                      # a context that the program may not be started in
+                      wrong-context = {
+                        wantedBy = [ "multi-user.target" ];
+                        serviceConfig = {
+                          ExecStart = "${pkgs.coreutils}/bin/sleep inf";
+                          SELinuxContext = "system_u:system_r:httpd_t:s0";
+                        };
+                      };
+                      # a daemon the policy knows, where it does not look for it
+                      odd-nginx = {
+                        wantedBy = [ "multi-user.target" ];
+                        serviceConfig.ExecStart = "${
+                          pkgs.runCommand "odd-nginx" { } "install -D ${pkgs.nginx}/bin/nginx $out/share/odd/nginx"
+                        }/share/odd/nginx";
+                      };
                     };
                   }
                 ];
@@ -467,6 +477,7 @@
               grep -q 'ports: httpd_t is not a port type' ${typo}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
+              grep -q '^DENIED wrong-context.service: bin_t is not an entrypoint of httpd_t' ${failed}/testBuildFailure.log
               grep -q '^MISPLACED odd-nginx.service: .*security.selinux.fhsEquivalents = .*/share/odd/nginx"' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
               grep -q 'selinux/domains/problems' ${warned}/activate

@@ -444,8 +444,9 @@ def instances(units_dir):
 
 def parse_unit(files, spec=None):
     """ExecStart= and the other Exec*= lines of a unit, drop-ins applied in
-    order, and the directories of its PATH= (under the key "PATH");
-    specifiers expanded by `spec`."""
+    order, the directories of its PATH= (under the key "PATH") and the type
+    of its SELinuxContext= (under "CONTEXT", if it has one); specifiers
+    expanded by `spec`."""
     execs = collections.defaultdict(list)
     for fn in files:
         with open(fn, errors="replace") as f:
@@ -455,6 +456,10 @@ def parse_unit(files, spec=None):
                 m = re.match(r'\s*Environment\s*=\s*"?PATH=([^"\s]*)', line)
                 if m:
                     execs["PATH"] = [d for d in m.group(1).split(":") if d]
+                    continue
+                m = re.match(r"\s*SELinuxContext\s*=\s*-?(\S*)", line)
+                if m:
+                    execs["CONTEXT"] = m.group(1).split(":")[2:3]
                     continue
                 m = re.match(r"\s*(Exec(?:Start|StartPre|StartPost|Stop|Reload))\s*=\s*(.*)", line)
                 if not m:
@@ -677,10 +682,12 @@ def main():
             continue
         main_prog = program_of(execs["ExecStart"][0])
         upath = execs.pop("PATH", [])
+        # SELinuxContext= is asked for as a login's context is
+        asked = (execs.pop("CONTEXT", None) or [None])[0]
         # A unit that runs as a login (the module's loginContextUnits): its
         # commands enter the domain the policy gives that login from init_t.
         seuser = login_units.get(name)
-        forced = login_domain(args.user_contexts, seuser) if seuser else None
+        forced = login_domain(args.user_contexts, seuser) if seuser else asked
         steps = chain(pol, labels, "init_t", main_prog, args.sw, unit_path=upath, forced=forced)
         # the daemon domain: the last confined domain reached, else the first
         # step's; a login's own domain, whatever it runs
@@ -701,7 +708,9 @@ def main():
                 continue
             for line in lines:
                 p = program_of(line)
-                st = chain(pol, labels, "init_t", p, args.sw, unit_path=upath, forced=forced)
+                # (systemd gives a line with + no context)
+                want = None if "+" in line[: line.find("/")] and not seuser else forced
+                st = chain(pol, labels, "init_t", p, args.sw, unit_path=upath, forced=want)
                 problems += [f"{key}: {x}" for x in st[0][1]]
         results[name] = {
             "program": steps[0][2],
