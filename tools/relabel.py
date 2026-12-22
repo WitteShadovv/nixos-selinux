@@ -996,12 +996,6 @@ def main():
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
     ap.add_argument("--plan", action="store_true", help="print the plan and stop")
     ap.add_argument(
-        "--memory-stat-fd",
-        type=int,
-        help="an open descriptor of the unit's cgroup memory.stat (the chroot has no /sys)",
-    )
-    ap.add_argument("--memory-peak-fd", type=int, help="... and of its memory.peak")
-    ap.add_argument(
         "--since",
         action="store_true",
         help="relabel only what changed since the contexts the last pass applied",
@@ -1164,7 +1158,6 @@ def report(args, runs, cpus, went_through, attempt, t0):
     walks = {}
     for (path, _, _, _), _, _, _ in runs:
         walks[path] = walks.get(path, 0) + 1
-    m = memory(args)
     rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss << 10
     data = {
         "seconds": round(time.time() - t0, 1),
@@ -1175,9 +1168,8 @@ def report(args, runs, cpus, went_through, attempt, t0):
         "runs": len(runs),
         "walks": walks,
         "largest_setfiles_rss": rss,
-        "cgroup_memory": m,
     }
-    print(f"relabel: largest setfiles {rss >> 20} MiB; cgroup {mib(m)}")
+    print(f"relabel: largest setfiles {rss >> 20} MiB")
     keep(write, os.path.join(args.state, "relabel-report.json"), json.dumps(data, indent=1) + "\n")
 
 
@@ -1237,33 +1229,6 @@ def make(path, directory):
         os.close(fd)
 
 
-def memory(args):
-    """{name: bytes} of the relabel's cgroup: memory.stat's anon, file and
-    slab, and memory.peak, read through the descriptors the unit opened
-    before the chroot (which has no /sys); {} without them."""
-    out = {}
-    for fd, names in ((args.memory_stat_fd, ("anon", "file", "slab")), (args.memory_peak_fd, None)):
-        if fd is None:
-            continue
-        try:
-            text = os.pread(fd, 65536, 0).decode()
-        except OSError:
-            continue
-        if names is None:
-            if text.strip().isdigit():
-                out["peak"] = int(text)
-            continue
-        for line in text.splitlines():
-            k, _, v = line.partition(" ")
-            if k in names and v.strip().isdigit():
-                out[k] = int(v)
-    return out
-
-
-def mib(m):
-    return " ".join(f"{k}={v >> 20} MiB" for k, v in m.items())
-
-
 def execute(args, runs, cpus, full=True, problems=()):
     """Run setfiles for each (walk, directory, excludes, force), side by
     side; list the files it could not label, and the problems (lines of
@@ -1296,7 +1261,7 @@ def execute(args, runs, cpus, full=True, problems=()):
                 n = done[0]
             print(
                 f"relabel: {n}/{len(runs)} runs done, {time.time() - t0:.0f} s,"
-                f" still running {' '.join(oldest)} {mib(memory(args))}",
+                f" still running {' '.join(oldest)}",
                 flush=True,
             )
 

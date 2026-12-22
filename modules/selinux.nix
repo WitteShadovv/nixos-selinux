@@ -99,6 +99,41 @@ let
     nixConfWords "substituters" ++ nixConfWords "extra-substituters"
   );
 
+  # The mount of `mounts` deepest at or above `path`, or null; `at` names the
+  # attribute with the mount point.
+  deepestCovering =
+    at: mounts: path:
+    lib.foldl' (
+      a: b: if a == null || lib.stringLength b.${at} > lib.stringLength a.${at} then b else a
+    ) null (lib.filter (m: covers m.${at} path) mounts);
+  covers =
+    mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
+
+  # File systems that keep labels across a reboot, of the kinds the one-off
+  # relabel walks (the same list as LABELLED in tools/relabel.py).
+  labelledFsTypes = [
+    "ext2"
+    "ext3"
+    "ext4"
+    "xfs"
+    "btrfs"
+    "f2fs"
+    "bcachefs"
+    "zfs"
+    "jfs"
+  ];
+
+  # Shell text that runs `command` (shell text in single quotes, whose
+  # arguments follow it as "$0" "$@") with the store writable, in a private
+  # mount namespace, as the Nix daemon does. On a bind mount of its own: the
+  # store need not be a mount point (boot.nixStoreMountOpts = [ ]), and without
+  # `bind` the remount is one of the file system, which an overlay refuses.
+  withWritableStore =
+    command:
+    "${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c"
+    + " '${pkgs.util-linux}/bin/mount --rbind /nix/store /nix/store"
+    + " && ${pkgs.util-linux}/bin/mount -o remount,bind,rw /nix/store && exec ${command}'";
+
   # A tool that reads or writes the label manifest, with the manifest's format
   # (tools/label_manifest.py) next to it, and nothing else of tools/.
   manifestTool =
@@ -827,7 +862,7 @@ let
   # --- labels ---------------------------------------------------------------
 
   etcEntries = lib.filter (e: e.enable) (lib.attrValues config.environment.etc);
-  inStore = p: lib.hasPrefix "${builtins.storeDir}/" "${p}";
+  inStore = p: isStorePath "${p}";
 
   # Literal paths below /var, /run and /etc that a setup script names (whatever
   # it does with them: it is a shell script, its commands are not worth
@@ -1231,11 +1266,6 @@ let
     exec ${pkgs.python3}/bin/python3 -I ${manifestTool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
-  # The store is mounted read-only; work in a private mount namespace, like the
-  # Nix daemon does. On a bind mount of its own: the store need not be a mount
-  # point (boot.nixStoreMountOpts = [ ]), and without `bind` the remount is one of
-  # the file system, which an overlay refuses.
-  writableStore = "${pkgs.util-linux}/bin/mount --rbind /nix/store /nix/store && ${pkgs.util-linux}/bin/mount -o remount,bind,rw /nix/store";
   relabelStore = pkgs.writeShellScriptBin "selinux-relabel-store" ''
     # usage: selinux-relabel-store [toplevel [apply-labels options]]
     # Re-applies the label manifest of a system generation (default: the
@@ -1265,9 +1295,7 @@ let
     esac
     toplevel=''${1:-/run/current-system}
     [ $# -eq 0 ] || shift
-    exec ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-      '${writableStore} && exec "$0/selinux/apply-labels" "$0" "$@"' \
-      "$toplevel" "$@"
+    exec ${withWritableStore ''"$0/selinux/apply-labels" "$0" "$@"''} "$toplevel" "$@"
   '';
 
   # --- a read-only store image ----------------------------------------------
@@ -1280,10 +1308,7 @@ let
       on =
         depth: path:
         let
-          over = lib.filter (fs: covers fs.mountPoint path) (lib.attrValues config.fileSystems);
-          fs = lib.foldl' (
-            a: b: if a == null || lib.stringLength b.mountPoint > lib.stringLength a.mountPoint then b else a
-          ) null over;
+          fs = deepestCovering "mountPoint" (lib.attrValues config.fileSystems) path;
           source = toString fs.device;
         in
         if
@@ -1295,23 +1320,11 @@ let
     in
     on 0 builtins.storeDir;
 
-  # A file system that keeps labels across a reboot, of the kinds the one-off
-  # relabel walks (tools/relabel.py, LABELLED); "auto" might be one.
-  keptLabels = lib.any (
-    fs:
-    lib.elem fs.fsType [
-      "auto"
-      "ext2"
-      "ext3"
-      "ext4"
-      "xfs"
-      "btrfs"
-      "f2fs"
-      "bcachefs"
-      "zfs"
-      "jfs"
-    ]
-  ) (lib.attrValues config.fileSystems);
+  # A file system that keeps labels across a reboot (labelledFsTypes); "auto"
+  # might be one.
+  keptLabels = lib.any (fs: lib.elem fs.fsType ([ "auto" ] ++ labelledFsTypes)) (
+    lib.attrValues config.fileSystems
+  );
 
   # What an image writer labels a store image with: the policy's file
   # contexts, with the manifest for the store (tools/image-file-contexts.py).
@@ -1506,8 +1519,7 @@ let
         ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths"
       fi
       echo "SELinux: labelling $toplevel before switching to it"
-      SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-        '${writableStore} && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel" ||
+      SELINUX_LABELS=$labels ${withWritableStore ''/run/current-system/selinux/apply-labels "$0" --deep --add-only''} "$toplevel" ||
       # the activation labels again, and has the switch fail
       echo "SELinux: labelling $toplevel failed (see above); switching all the same" >&2
     ''}
@@ -1657,18 +1669,13 @@ let
       lib.filterAttrs (from: _: from != where && covers where from) aliases
     )
   ) bindAliases;
-  covers =
-    mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
   # Where the module's state directory is while the initrd runs: the source
   # of the bind mount that will cover it, if there is one (impermanence
   # persisting /var/lib/selinux). The initrd reads and writes the record of
   # the one-off relabel there, so that it is the one the system sees.
   stateDir =
     let
-      over = lib.filter (b: covers b.where "/var/lib/selinux") laterBinds;
-      deepest = lib.foldl' (
-        a: b: if a == null || lib.stringLength b.where > lib.stringLength a.where then b else a
-      ) null over;
+      deepest = deepestCovering "where" laterBinds "/var/lib/selinux";
     in
     if deepest == null then
       "/var/lib/selinux"
@@ -1804,14 +1811,14 @@ let
   # the script's own), and keeps it, as the next boot's initrd does not see
   # it (impermanence mounts the directory after the initrd). This prints
   # those mount points, to be walked each on its own: those that are writable
-  # and of a file system that keeps labels (tools/relabel.py's LABELLED, and
-  # tmpfs). One whose name /proc/mounts had to escape (a space) is left out.
+  # and of a file system that keeps labels (labelledFsTypes, and tmpfs). One
+  # whose name /proc/mounts had to escape (a space) is left out.
   etcMounts = ''
     while read -r _ _target _fstype _opts _; do
       case "$_target" in /etc/*) ;; *) continue ;; esac
       case "$_target" in *\\*) continue ;; esac
       case ",$_opts," in *,ro,*) continue ;; esac
-      case " ext2 ext3 ext4 xfs btrfs f2fs bcachefs zfs jfs tmpfs " in
+      case " ${lib.concatStringsSep " " labelledFsTypes} tmpfs " in
         *" $_fstype "*) echo "$_target" ;;
       esac
     done < /proc/mounts
@@ -3758,19 +3765,7 @@ in
                   # files, and when the pass counts as done: tools/relabel.py.
                   # (A failure does not stop the boot: what is not labelled shows up
                   # as denials.)
-                  # its cgroup's memory, for the log (the chroot has no /sys)
-                  mem=()
-                  IFS=: read -r _ _ cg < /proc/self/cgroup
-                  if [ -r "/sys/fs/cgroup$cg/memory.stat" ]; then
-                    exec 3< "/sys/fs/cgroup$cg/memory.stat"
-                    mem+=(--memory-stat-fd 3)
-                  fi
-                  if [ -r "/sys/fs/cgroup$cg/memory.peak" ]; then
-                    exec 4< "/sys/fs/cgroup$cg/memory.peak"
-                    mem+=(--memory-peak-fd 4)
-                  fi
-                  chroot /sysroot "$closure/selinux/relabel" "''${mem[@]}" < /proc/self/mountinfo || true
-                  exec 3<&- 4<&-
+                  chroot /sysroot "$closure/selinux/relabel" < /proc/self/mountinfo || true
                 else
                   # Every boot: what activation (re)writes. It does so here, in the
                   # initrd, so whatever it creates has no label at all. /bin/sh and

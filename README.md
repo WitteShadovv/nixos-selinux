@@ -260,8 +260,7 @@ fails at every boot. Then:
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
   subvolumes it could not find;
-- `/var/lib/selinux/relabel-report.json` has how long it took and how much memory it
-  used.
+- `/var/lib/selinux/relabel-report.json` has how long it took.
 
 ### Moving to another disk, or labelling everything again
 

@@ -1325,7 +1325,7 @@ def checks_core():
         machine.succeed(f"touch {state}/relabel-pending {state}/relabel-gave-up")
         machine.succeed("echo \"bash -ic 'bash -ic true'\" > /tmp/two-shells")
         try:
-            # alice is in wheel, bob is not
+            # alice is in wheel, bob is not; on a terminal (script)
             for user, shown in (("root", True), ("alice", True), ("bob", False)):
                 # (on a terminal: nothing for `ssh host command`; once: not in
                 # a shell started in another)
@@ -1341,6 +1341,9 @@ def checks_core():
                 assert ("A full relabel resets labels set by hand" in out) == shown, (user, out)
                 assert "/.autorelabel" not in out, (user, out)
                 assert "not active" not in out, (user, out)
+            # not without a terminal (`ssh host command`, scripts)
+            out = machine.succeed("su - alice -c true 2>&1")
+            assert "SELinux" not in out, out
         finally:
             machine.succeed(f"rm -f {state}/relabel-pending {state}/relabel-gave-up")
 
