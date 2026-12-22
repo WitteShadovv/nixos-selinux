@@ -465,6 +465,8 @@ USER_AVC = re.compile(r"(?:(.*)\s)?(scontext=\S+ tcontext=\S+ tclass=.*)")
 # libselinux' buffer for all of that (AVC_AUDIT_BUFSIZE, with a final 0): in a
 # record that fills it, the contexts can be cut off, and others be the last
 USER_AVC_MAX = 1024 - 1
+# The kernel log has as much of a whole record (printk), from "audit: type=" on
+KERNEL_LOG = re.compile(r"\baudit: type=")
 # fields auditd writes quoted, or in hex when the value holds characters that
 # would break the record (a space, a quote); other values are written as they are
 UNTRUSTED = {"name", "path", "cwd", "comm", "exe"}
@@ -538,7 +540,12 @@ def denials(lines):
             if rtype == "USER_AVC":
                 said = line[m.start() :].rpartition(" exe=")[0] or line[m.start() :]
                 last = USER_AVC.match(text)
-                if len(os.fsencode(said)) >= USER_AVC_MAX or not last:
+                # (ausearch -i has put names for numbers, and left out quotes)
+                size = len(os.fsencode(said)) + (64 if interpreted else 0)
+                logged = KERNEL_LOG.search(line)
+                if logged and not line.startswith(("type=", "node=")):
+                    size = max(size, len(os.fsencode(line[logged.start() :])))
+                if size >= USER_AVC_MAX or not last:
                     who = f"audit({EVENT.search(line).group(1)})"
                     print(f"warning: {who}: cut off, does not say who was denied", file=sys.stderr)
                     continue

@@ -172,6 +172,13 @@ check(
     [x["scontext"] for x in d] == ["u:r:a_t:s0"] and d[0]["tclass"] == "dbus",
     repr(d),
 )
+# ... also by ausearch -i, which writes some of it shorter, and in the kernel log
+# (no auditd), which has 1024 bytes of a record
+short = from_systemd(f"{fill} {FORGED}").replace("uid=9", "uid=a").replace(fill, fill[3:])
+logged = "Dec 22 10:00:00 host kernel: audit: type=1107 audit(2.0:8): pid=1 uid=0 msg='" + start
+logged += "x" * (1024 - len(logged) + logged.index("audit: ") - len(FORGED) - 1) + " " + FORGED
+d = lib.denials([short.replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)"), logged])
+check("denials: such a record in ausearch -i and in the kernel log", d == [], repr(d))
 for date in ("12/22/2026", "22.12.2026", "2026-12-22", "2026年12月22日"):
     text = AVC.replace("1.5:7", f"{date} 07:00:00.100:7").replace("2F612062", "2025")
     d = lib.denials([text])[0]
