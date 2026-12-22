@@ -48,14 +48,14 @@ What has been tested:
 - NixOS VM tests in CI, on x86_64, for nixos-unstable and nixos-26.11: a server system,
   two store-trust settings, GNOME, KDE Plasma and Xfce desktops (with printing and
   Bluetooth), docker and podman (rootless podman once, by hand), Flatpak's system helper,
+  flatnix with a confined login (once, by hand: all but `network = "no-lan"`),
   the activation steps of Home Manager as a NixOS module, impermanence, the `/etc` overlay,
   image-based systems.
 - Fresh installs on cloud machines (x86_64 and aarch64) with ext4, XFS, btrfs,
   ZFS, a separate `/nix` and a tmpfs root. Deploys with deploy-rs and colmena.
 - aarch64 in CI: the enforcing VM test, under emulation (GitHub's arm runners have no
-  KVM), for both nixpkgs versions, weekly and before a release. It has passed since
-  2026-12-18 (`notes/00-research-log.md` §55, §62–§65); the other VM tests run on x86_64
-  only.
+  KVM), for both nixpkgs versions, weekly and before a release; the other VM tests run on
+  x86_64 only.
 - One desktop on bare metal (GDM and Niri, impermanence), since December
   2026. The system is enforcing; the login is mapped to `staff_u`, but `staff_t` is still
   permissive there: its denials are logged, not refused. A confined desktop login is
@@ -65,7 +65,7 @@ What has not:
 
 - Bare metal beyond that one machine. Large stores. Use by many people over weeks.
 - aarch64 outside cloud machines: no boards, laptops or servers of our own.
-- Desktops other than GNOME, Plasma, Xfce and Niri; NVIDIA drivers; Steam; flatnix.
+- Desktops other than GNOME, Plasma, Xfce and Niri; NVIDIA drivers; Steam.
 
 **Testers wanted.** Especially: laptops and desktops on bare metal (any vendor), aarch64
 hardware (Raspberry Pi, Apple silicon with Asahi, ARM servers), ZFS and btrfs root
@@ -258,38 +258,32 @@ with step 3.
    `nixos-enter`, set `security.selinux.mode = "permissive";`, `nixos-rebuild boot`.
 3. `sudo selinux-why --all` explains what was denied, in the boot that failed too. If that
    one died early: `sudo journalctl -k -b -1 | sudo selinux-why -`.
-   Common causes and their fixes: [docs/recipes.md](docs/recipes.md).
-4. Fix the configuration, and `nixos-rebuild switch`. If you cannot find the cause, set
+   What keeps sshd or a login from working:
+   [A machine you only reach over ssh](docs/recipes.md#a-machine-you-only-reach-over-ssh).
+   Everything else: [docs/recipes.md](docs/recipes.md).
+4. Fix the configuration, and `nixos-rebuild switch`. After `enforcing=0` or `setenforce 0`
+   the system stays permissive until the next boot. If you cannot find the cause, set
    `security.selinux.mode = "permissive";`, rebuild, and
    [report it](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml).
 5. Files you write from a rescue system may lack labels. `nixos-enter` has the next boot
    relabel everything. Without it, run `touch /mnt/.autorelabel`.
-
-### Why a fix stays permissive until the next boot
-
-A switch changes the mode only if the new generation declares another one than the last.
-After `enforcing=0` or `setenforce 0`, a switch that fixes the problem therefore keeps the
-system permissive, and the next boot enforces again.
 
 ### A switch fails
 
 A switch whose SELinux steps fail (the policy does not load, booleans or labels cannot
 be set) still does what it can. It says what failed and exits non-zero, so
 `nixos-rebuild` reports the failure. It does not go from permissive to enforcing then,
-nor while the relabel of the first boot is not done. The next boot of that system does
-enforce, so repair that first. `nh` and deploy-rs go back to the old system when a switch
-fails: repair, and switch again.
+nor while the relabel of the first boot is not done (`stays permissive for now`). The next
+boot of that system does enforce (`systemctl soft-reboot` too, which labels nothing), so
+repair that first. After a failed switch `nh` adds no boot entry, so the next boot starts
+the old system; deploy-rs goes back to it at once. Repair, and switch again.
 
 ### The relabel gave up
 
-A full relabel that fails or never finishes (out of memory, power loss) is counted.
-After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, new terminals of
-root and `wheel` members warn, `selinux-audit` exits with 1, and `selinux-relabel-mounts`
-fails at every boot. Then:
-
-- `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
-  subvolumes it could not find;
-- `/var/lib/selinux/relabel-report.json` has how long it took.
+A full relabel that fails or never finishes (out of memory, power loss) is tried three
+times. Then new terminals of root and `wheel` members warn, `selinux-audit` exits with 1, and
+`selinux-relabel-mounts` fails at every boot. `/var/lib/selinux/relabel-failures` lists what
+it could not label. To try again: `sudo touch /var/lib/selinux/autorelabel`, and reboot.
 
 ### Moving to another disk, or labelling everything again
 
@@ -315,11 +309,7 @@ runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SEL
 on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
 it). Nothing is enforced or labelled until that is fixed.
 
-The evaluation refuses what it can see in the configuration: `selinux=0` or an `lsm=`
-without selinux in `boot.kernelParams`, and a systemd, PAM or D-Bus package built without
-SELinux (a PAM without `pam_selinux.so` would stop every login). It warns about
-`enforcing=0` in `boot.kernelParams` while `security.selinux.mode = "enforcing"` (set the
-mode instead), and about sudo or OpenSSH built without SELinux. Each message names the
+What can be seen in the configuration stops the build or gives a warning, which names the
 option to fix.
 
 ### Turning it off
@@ -355,20 +345,13 @@ backups, SSH keys.
 
 `selinux-why` checks the file's label, `pathAliases`, `ports` and the booleans, and prints
 the line that would allow the access, that none does, or that the denial is known and
-harmless (`tools/known-denials.txt`). Its last resort is to stop confining that one
-service (`permissiveDomains`). Reading this boot's log, it first shows the mode, a pending
-or failed relabel, and booleans set at run time. The last line counts the denials by fix.
-It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
-stdin; a name that is a service's is the service, `./name` the file); `--json` prints the
-same as JSON. It makes no guesses: what it cannot check, it says it could not check.
-
-It also prints SELinux errors that are no denials, as they were logged: the policy refused
-a context or a transition (a `logins` entry with a role its SELinux user may not have, a
-bad `SELinuxContext=`), and a login or a service fails with no denial in the log.
+harmless. Its last resort is to stop confining that one service (`permissiveDomains`). It
+also shows a pending or failed relabel, and contexts and logins the policy refused without a
+denial (a bad `SELinuxContext=`, a `logins` entry with a role its SELinux user may not have).
+It reads a file too (`selinux-why FILE`, or `-` for stdin), and `--json` prints JSON.
 
 Denials hidden by the policy's `dontaudit` rules are not logged at all.
-`security.selinux.policy.disableDontaudit = true` shows them. The enforcing tests switch
-to such a policy and check that it logs only denials reviewed as harmless (log §48).
+`security.selinux.policy.disableDontaudit = true` shows them.
 
 **Your own scripts** (a unit's `script`): a program in them that Fedora confines as a
 service runs in that service's domain: a backup's `rsync` may not read home directories
@@ -395,7 +378,7 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
 | nginx or Caddy in front of an application's port; PHP that uses the network (Nextcloud's apps, mail) | `booleans.httpd_can_network_connect = true;` |
 | Caddy, for its admin port | `ports = [ { port = 2019; type = "http_port_t"; } ];` |
 | HAProxy in front of an application's port | `booleans.haproxy_connect_any = true;` |
-| Redis with a name (`services.redis.servers.<name>`, as Nextcloud, Immich and Paperless make one) | the two `pathAliases` that the build prints (`STATE`) |
+| Redis with a name (`services.redis.servers.<name>`, as Nextcloud, Immich and Paperless make one) | the two `pathAliases` that `sudo selinux-audit` prints (`STATE`) |
 | MongoDB | `pathAliases."/var/db/mongodb" = "/var/lib/mongodb";` |
 | Samba shares | `booleans.samba_export_all_rw = true;` |
 | rsync shares | `booleans.rsync_export_all_ro = true;` |
@@ -463,8 +446,8 @@ security.selinux.permissiveDomains = [ "myapp_t" ];   # until the rules are comp
 
 The file contexts name `/usr/bin/myapp`, not the store path: the module applies them to
 `bin/myapp` of a package. Use the service, add the rules that `sudo selinux-why --all`
-shows to be missing (`audit2allow -R` writes them), and remove the second line. The build
-says in which domain the service will run.
+shows to be missing (`audit2allow -R` writes them), and remove the second line. The switch
+names the service as confined from now on.
 
 A program that happens to have the name of a daemon Fedora knows (`router`, `motion`) gets
 that daemon's domain. `security.selinux.fhsEquivalents = [ { path =
@@ -488,7 +471,7 @@ installed policy do not work. Declare under `security.selinux` what they would r
 | `semanage login -a -s staff_u alice` | `logins.alice = "staff_u";` |
 | `semanage port -a -t http_port_t -p tcp 8900` | `ports = [ { port = 8900; type = "http_port_t"; } ];` |
 | `semanage permissive -a httpd_t` | `permissiveDomains = [ "httpd_t" ];` |
-| `semanage fcontext -a -e /var/www /srv/www` | `pathAliases."/srv/www" = "/var/www";` |
+| `semanage fcontext -a -e /var/www /data/www` | `pathAliases."/data/www" = "/var/www";` |
 | `semanage fcontext -a -t <type> '<path>'` | `policy.extraFileContexts` (`<path> gen_context(system_u:object_r:<type>,s0)`) |
 | `semodule -i local.pp` | `policy.extraModules = [ ./local.pp ];`, or the rules in `policy.extraRules` |
 | `dnf install mysql-selinux` (a policy module in source form) | `policy.packageModules.foo = ./dir;` (`./dir/foo.te`, and `foo.if`, `foo.fc` if it has them) |
@@ -516,7 +499,6 @@ sudo sepolicy interface -l                 # the interfaces audit2allow -R can c
 
 - `semanage`'s commands that would change the store (`-a`, `-m`, `-d`, `import`,
   `module --remove`, ...) stop with a message that points to the options above.
-- Where audit2why advises `setsebool -P`, set the boolean in `security.selinux.booleans`.
 - Also as usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`,
   `sestatus -v`, `restorecon -n -v <path>`.
 - `restorecon` and `matchpathcon` work outside the store only. `/nix/store` is
@@ -526,16 +508,9 @@ sudo sepolicy interface -l                 # the interfaces audit2allow -R can c
   `sudo selinux-relabel-store /run/current-system --deep` also checks every entry of the
   system's paths, not only their top-level label.
 
-Not available here:
-
-- `audit2allow -R -M` (a module made of interface calls): it needs Fedora's
-  `/usr/share/selinux/devel/Makefile`, which is not installed. Put what
-  `audit2allow -R` prints in `policy.extraRules` instead.
-- Building what `sepolgen` (`sepolicy generate`) writes, for the same reason. It also
-  leaves out the library calls it would find with `nm` (binutils), which is not
-  installed either.
-- Fedora's prebuilt man pages for each domain (`sepolicy manpage -a`). Make one with the
-  command above.
+Not available here: Fedora's prebuilt man pages (make one as above), and what needs its
+`/usr/share/selinux/devel/Makefile` (`audit2allow -R -M`, building what `sepolicy generate`
+writes). Put what `audit2allow -R` prints in `policy.extraRules` instead.
 
 ## Known gaps
 
@@ -543,19 +518,15 @@ Not available here:
   `/var/lib/postfix`, where the policy does not expect it, and part of that is not even
   logged. On a mail server, or one that sends its alerts through Postfix, stay permissive.
 - **Some domains are permissive in Fedora's policy itself** (`seinfo --permissive` lists
-  them). The one most machines have is `dhcpc_hook_t`, the scripts dhcpcd runs.
+  them). Most machines have two kinds: systemd's generators, which run at boot, and
+  `dhcpc_hook_t`, the scripts dhcpcd runs.
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
   lays out its files differently, and mapping that would need upkeep. `selinux-audit`
   names it.
-- **Untested:** Plasma with a `staff_u` login; systemd-sysusers in place of userborn; and
-  what [Status and limits](#status-and-limits) lists.
-- **The protection against the store optimiser is a stopgap.** `nix-store --optimise`
-  hard-links identical files, and a hard link has one label. Any user could add a copy
-  of a daemon's program to the store and strip its confinement that way. The labeller
-  prevents it by putting the system's files into `/nix/store/.links` itself. That relies
-  on the layout of `.links`, an internal of Nix. It stays until Nix itself keeps files
-  with different labels apart (`upstream-proposals/`). A Nix that changed that layout
-  would keep the labels right but lose the protection.
+- **The protection against the store optimiser is a stopgap.** `nix-store --optimise` turns
+  identical files into one file with one label; any user could strip a daemon of its
+  confinement that way. The labeller prevents it by means of an internal of Nix
+  (`/nix/store/.links`). If Nix changes that, labels stay right but the protection is lost.
 - **Waydroid does not work in enforcing mode.** Android's programs talk through `binder`,
   which the policy allows nobody. Fedora allows it in a package of its own
   (`waydroid-selinux`), which is not included here.
@@ -664,11 +635,10 @@ The first boot with SELinux does the same pass.
 - File systems mounted only after the initrd (a `/home` that is not `neededForBoot`,
   ZFS datasets that `zfs-mount.service` mounts) are labelled by
   `selinux-relabel-mounts.service` in the same boot, after `local-fs.target` and before
-  `sysinit.target`. It walks each one once after every full pass (and once on systems
-  upgraded from a version without it). `/var/lib/selinux/relabelled-mounts` records what
-  has been walked. If a walk fails, it is not retried, and logins are told until a
-  full pass goes through. A file system first mounted later is walked at the next boot
-  that has it mounted by then.
+  `sysinit.target`: each one once after every full pass, and one directly below `/` again
+  when it was made anew. If that fails, it is not retried, and logins are told until a full
+  pass goes through. A file system first mounted later is labelled at the next boot that has
+  it mounted by then.
 
 ### Impermanence
 
@@ -677,9 +647,6 @@ The first boot with SELinux does the same pass.
   finds them in `fileSystems` and `systemd.mounts`, and labels each persisted directory
   at the path where it is used (`/var/lib/NetworkManager`, not
   `/persistent/var/lib/NetworkManager`).
-- What a switch writes into a persisted directory below `/etc` (NetworkManager's
-  dispatcher scripts in `/etc/NetworkManager`) is labelled after activation, as the rest of `/etc` is, and again
-  on every boot, once those directories are mounted.
 - The source of every bind mount is an alias of its mount point
   (`file_contexts.subs`). Whatever labels it by the source's path gives it the label of
   the place it is used: a tmpfiles `z /persistent/home/<user> ...` rule, or a
@@ -718,16 +685,9 @@ Store files get their type from their name. So any package that ships a program 
 (those programs' exec types and the `*shadow*` types). It marks `COLLISION` where
 packages of different names got the same one. It is a report; nothing fails on it.
 
-A file whose name has a control character (a line break, a tab), a Unicode line
-separator or a byte that is not UTF-8 never gets a type of its own: it keeps the store
-default. Such a name could not be written as one line of the label manifest. Every tool
-that reads the manifest takes a line only if it is one context and one path below the
-store. At build time any other line stops the build. On a machine (the labeller at boot,
-activation and before a switch, and `selinux-why`) such a line is dropped with a warning
-and its path keeps the store default; the rest is applied. So a switch back to a
-generation built before names were checked still works. The labeller also drops such a
-line from its own record of earlier runs and leaves that path alone.
-The format is in `tools/selinux_lib.py`.
+A file whose name has a line break, another control character or a byte that is not UTF-8
+keeps the store default: such a name does not fit on one line of the label manifest
+(`tools/selinux_lib.py`).
 
 ### Fedora's per-package policy modules
 
@@ -739,8 +699,6 @@ unmodified, whether the service is enabled or not (`policy.packageModules`).
 - These services run in Fedora's domains: MariaDB in `mysqld_t` (VM test `enforcing`);
   fail2ban, grafana, cockpit, frr, usbguard and flatpak's system helper in theirs (VM
   test `package-modules`).
-- MariaDB's server and usbguard's rule files each need a path equivalence in the
-  module, as NixOS puts them elsewhere.
 - Left out: `tpm2-abrmd-selinux` (nixpkgs' tpm2-abrmd is a wrapper script its domain may
   not run) and `passt-selinux` (nixpkgs' `pasta` is a symlink to `passt`, so it would
   get passt's label). See `notes/02-design.md` §8.
@@ -827,7 +785,8 @@ What changes for her:
   with sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test
   `enforcing` runs the first two the way they run as root.
 - What only works unconfined: `sudo -r unconfined_r -t unconfined_t <command>`.
-- `user_u` (`user_t`) has no `sudo` and may listen on no port. Do not map someone to
+- `user_u` (`user_t`) has no `sudo` and may listen on TCP ports only with
+  `booleans.selinuxuser_tcp_server`. Do not map someone to
   `sysadm_u` who logs in over ssh: sshd refuses that role (`ssh_sysadm_login`).
 - `nixos-rebuild --target-host alice@host` fails at the copy, as she may not use the Nix
   daemon there. Deploy as root or with an unconfined user.
@@ -846,8 +805,7 @@ What changes for her:
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
   `notes/02-design.md` §8).
 - Tested enforcing with GNOME (VM test `desktop-staff`), and with `staff_t` permissive on
-  one Niri desktop. Plasma
-  as `staff_u` is not tested.
+  one Niri desktop; not with Plasma.
 
 Beyond Fedora, the module lets her use the D-Bus services of her profile, watch files in
 the store, run programs there that change their own code pages (`execmod`;
@@ -869,23 +827,19 @@ What stays closed:
   timers run in her domain.
 
 **Which logins get their context.** A login gets its context from `pam_selinux` in the
-PAM service it goes through: here `login`, `sshd`, systemd's user manager, `run0` and
-GDM (through `login`). A session opened through another service (cockpit, xrdp, a
-display manager that does not use `login`'s rules) does not. The build warns of each
-such service while `logins` confines anyone. `security.selinux.pamServices = [ "cockpit"
-]` gives it `pam_selinux` as Fedora does.
+PAM service it goes through: here `login`, `sshd`, systemd's user manager, `run0`, and
+GDM, SDDM, LightDM and greetd (through `login`). A session opened through another service
+does not. The build warns of each such service while `logins` confines anyone. For cockpit,
+`security.selinux.pamServices = [ "cockpit" ];` adds `pam_selinux`, as on Fedora. ly, lemurs
+and xrdp have no domain in the policy: with them a confined login is not confined, or cannot
+log in.
 
 **Units that run as a login user** (`User=` an account with `isNormalUser`) and run only
-their own scripts (`script =`, or a script of their own in the store) run as that user's
-login would: `unconfined_t` for an unconfined user, `staff_t` or `user_t` for a confined
-one, as `systemd --user` does. The module gives them a PAM session with `pam_selinux`
-alone, which takes the context from the policy. What they start gets the user's domains
-(a session bus `unconfined_dbusd_t` or `staff_dbusd_t`). A unit of a login
-user that runs a program keeps the domain the policy gives the program
-(`unconfined_service_t` if none), as on Fedora. So **Home Manager as a NixOS module**
-needs nothing for an unconfined login (a confined one: `nixForConfinedLogins`, above): `home-manager-<user>.service` runs as the user, as it would with
-`home-manager.startAsUserService = true`. Details:
-`notes/00-research-log.md` §30, §36 and §37.
+their own scripts run as that user's login would: `unconfined_t` for an unconfined user,
+`staff_t` or `user_t` for a confined one. A unit that runs a program keeps the domain the
+policy gives the program (`unconfined_service_t` if none), as on Fedora. So **Home Manager as
+a NixOS module** needs nothing for an unconfined login (a confined one:
+`nixForConfinedLogins`, above). Details: `notes/00-research-log.md` §30, §36 and §37.
 
 ### Image-based systems
 
@@ -895,9 +849,8 @@ details: [`notes/image-based-systems.md`](notes/image-based-systems.md).
 
 ## The research behind it
 
-`notes/` has the design (`02-design.md`), the status (`03-roadmap.md`), the earlier
-attempts compared (`01-prior-art.md`) and the log of everything tried; start with
-[`notes/README.md`](notes/README.md). The closest earlier work is
-[nix-selinux](https://github.com/alisonjenkins/nix-selinux) (exact store paths, labels
-written from the initrd). [SENix](https://github.com/Naxdy/SENix) takes a different route
-(labels in a FUSE layer, policy written for NixOS).
+[`notes/README.md`](notes/README.md) leads to the design, the status, the earlier attempts
+and the log of everything tried. The closest earlier work is
+[nix-selinux](https://github.com/alisonjenkins/nix-selinux);
+[SENix](https://github.com/Naxdy/SENix) takes a different route (labels in a FUSE layer,
+policy written for NixOS).

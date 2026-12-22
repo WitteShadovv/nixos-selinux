@@ -21,7 +21,7 @@ KVM nor a VM:
 
 | What to change | Where | What shows it works |
 |---|---|---|
-| A service runs unconfined, its program lies where Fedora does not have it (`MISPLACED` in the build's warnings) | `security.selinux.fhsEquivalents` in `modules/selinux.nix`; the warning has the line. Try it in your own configuration first | the service in `tests/service-matrix.nix`, then `nix build .#service-matrix-domains`: `result/report.txt` names it with its domain |
+| A service runs unconfined, its program lies where Fedora does not have it (the build stops with `MISPLACED`) | `security.selinux.fhsEquivalents` in `modules/selinux.nix`; the message has the line. Try it in your own configuration first | the service in `tests/service-matrix.nix`, then `nix build .#service-matrix-domains`: `result/report.txt` names it with its domain |
 | A message or a decision of a tool | `tools/<tool>.py` | its test in `tests/`: `just test-applier` runs them all in about a minute, without root |
 | An option, a warning, a refusal | `modules/selinux.nix` | `nix build .#checks.x86_64-linux.assertions` |
 | What a running system does | anywhere | `tests/lab.py`: `just test enforcing` (minutes with KVM, about an hour without). A single subtest in seconds: the lab in `notes/README.md` |

@@ -77,8 +77,8 @@ security.selinux.pathAliases."/data/pg" = "/var/lib/postgresql";
 | what PostgreSQL's `archive_command` writes | `/var/lib/pgsql/backups` |
 | `.snapshots` of a subvolume that snapper keeps, other than `/`, `/home` and `/var` (make it first) | `/.snapshots` |
 
-`selinux-why` names the line for a directory it sees refused, and the build for one in a
-unit's `ReadWritePaths=` (`STATE`), as nixpkgs has it for databases.
+`selinux-why` names the line for a directory it sees refused, and `selinux-audit` for one in
+a unit's `ReadWritePaths=` (`STATE`), as nixpkgs has it for databases.
 
 The right-hand sides come from Fedora's file contexts. The VM tests cover the default
 paths, not these moves.
@@ -193,11 +193,8 @@ For an `AuthorizedKeysFile` elsewhere, alias its directory to
 `/etc/ssh/authorized_keys.d` (untested). For a home outside `/home`, see the table in
 [Data in another place](#data-in-another-place).
 
-**Before you enforce on a remote machine:** boot it permissive once, and check
-`sudo ausearch -m avc -ts boot -c sshd` is empty.
-
-**Check:** `ls -Z /persist/etc/ssh` shows `sshd_key_t` on the keys, and
-`systemctl status sshd` is running.
+**Check:** `ls -Z /persist/etc/ssh` shows `sshd_key_t` on the keys. Before you enforce,
+`sudo systemctl restart sshd`: `sudo selinux-why sshd` shows no new denial.
 
 ## A program you built, run from a unit
 
@@ -225,7 +222,10 @@ other store programs itself. The same program works from a unit's `script =`.
 **What can cost you the login** once it enforces:
 
 - sshd's host keys outside `/etc/ssh`, and homes outside `/home`: see
-  [above](#ssh-keys-in-another-place).
+  [above](#ssh-keys-in-another-place). The build warns of a host key sshd may not read.
+- Homes on NFS, SMB or sshfs: sshd reads the keys there only with
+  `security.selinux.booleans.use_nfs_home_dirs = true;` (`use_samba_home_dirs`,
+  `use_fusefs_home_dirs`). The build warns of these too.
 - `services.openssh.authorizedKeysCommand` with a program that asks a server (Google's OS
   Login does). It runs in sshd's domain, which may not connect.
   `security.selinux.booleans.authlogin_yubikey = true;` opens ports 80 and 443 to it, and to

@@ -33,9 +33,10 @@ the git history.
 - Each new terminal of root and `wheel` says so while the configuration is permissive.
 - With Lix, the Nix daemon runs in `nix_daemon_t`. Until now it ran unconfined, and nothing
   said so: builds could choose the labels of their output.
-- New warnings: `audit=0` on the kernel command line (it hides every denial), homes on NFS,
-  CIFS or sshfs (sshd needs a boolean to read the keys there), ly, lemurs and xrdp with
-  confined logins, Determinate Nix, and a store on a file system without labels.
+- New warnings: ssh host keys that sshd may not read (it would not start), `audit=0` on the
+  kernel command line (it hides every denial), homes on NFS, CIFS or sshfs (sshd needs a
+  boolean to read the keys there), ly, lemurs and xrdp with confined logins, Determinate
+  Nix, and a store on a file system without labels.
 - HAProxy and PHP-FPM run their regular expressions without PCRE's JIT, as on Fedora: the
   policy refuses it, and HAProxy did not start. HAProxy is built for this (a minute, if no
   cache has it); `services.haproxy.package = pkgs.haproxy;` has nixpkgs' own again.

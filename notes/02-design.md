@@ -537,8 +537,9 @@ cannot be assessed without SMART devices, plus console login and scripted networ
 - `pam_selinux` in the `login`, `sshd`, `systemd-user` and `systemd-run0` stacks, as on
   Fedora (without it `systemd --user` stays in `init_t`); GDM's take it from `login`.
   `security.selinux.pamServices` adds it to others; while a login is confined, the build
-  warns of every PAM service that starts sessions without it (cockpit, xrdp: their
-  sessions would not get the login's context; log §40).
+  warns of every PAM service that starts sessions without it (cockpit: its sessions would
+  not get the login's context; log §40), and of ly, lemurs and xrdp, which have no domain
+  in the policy, so that `pam_selinux` does not help there.
 - `security.selinux.logins.<name> = "user_u"` is what `semanage login -a -s` records
   elsewhere, and has the same effect: libsemanage regenerates
   `file_contexts.homedirs` with entries for that user's home directory and
@@ -572,8 +573,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   warning: sudo and OpenSSH without SELinux (a confined administrator's sudo stays in their own role;
   logins depend on pam_selinux alone), and `enforcing=0` with mode `"enforcing"`, which
   may be deliberate for a while but should be `mode = "permissive"`;
-- coreutils with SELinux in the system path (`ls -Z`, `id -Z`; `selinuxCoreutils`, on
-  by default, VM test `enforcing`);
+- coreutils with SELinux in the system path (`ls -Z`, `id -Z`; VM test `enforcing`);
 - still missing: procps with SELinux (`ps -Z`), `shadow` and
   `util-linux` flags (login contexts come from pam_selinux either way), and a cron that
   sets a job's context (vixie cron cannot: a user's crontab runs as system_cronjob_t,
@@ -943,7 +943,9 @@ constraints.
   executes without `no_new_privs`: the policy cannot tell them from a build, and the
   helpers need what a build may not (mounts, the store's database; read in the sources of
   Lix 2.95.4, not run). `nixBuildDomain` is off by default with Lix (`nix.package` not
-  named `nix`); Determinate Nix was not looked at.
+  named `nix`); the daemon itself runs in `nix_daemon_t` there too (`nix-daemon@`).
+- **Determinate Nix.** `determinate-nixd` may not enter `nix_daemon_t`, so there would be no
+  daemon: the module warns, and names `nixDaemonDomain = false`.
 - **Root's builds without the daemon** (NixOS points only other users at it; `sudo` too)
   run in root's domain: `unconfined_t`, or `sysadm_t` for a confined administrator.
 - **The daemon's other programs.** Everything the daemon executes but its own program and
@@ -1095,7 +1097,8 @@ host: top-level check of 580 store paths 2-6 ms; steady-state manifest check ~0.
 Known defects and limits of the prototype:
 
 - **Builds in `nix_build_t`** were tested with Python, bash, `make` and `gcc` builders and
-  probes of what test suites use (6); real nixpkgs packages, NixOS VM tests run as builds
+  probes of what test suites use (6), and with one real package (`hello` from source, all
+  phases; VM test `build-and-soft-reboot`); larger packages, NixOS VM tests run as builds
   (`kvm`), binfmt-emulated builds, `uid-range` builds, remote builds and `sandbox-paths`
   were not.
 - **Two tiers and confined users' cron jobs**: `cronjob_t` may not execute `nix_store_t`.
@@ -1151,8 +1154,8 @@ Known defects and limits of the prototype:
   `selinux-relabel-store` after a `boot` resets the labels that only the system to be
   booted wants; that boot labels them again in the initrd.
 - **The store labeller's robustness** (found in review, log §56, not fixed): it walks the
-  store by path name, so with `--force` a build that swaps a directory of its own output
-  for a symlink while the walk runs could redirect a label outside the store.
+  store by path name, so a directory that is swapped for a symlink while the walk runs
+  could redirect a label outside the store.
 - **Inner store labels are re-checked only in part.** Every run of the labeller looks
   at each store path's top-level label (the "done" marker) and at every manifest entry;
   the entries inside a path whose top-level label is right are looked at only with two
@@ -1223,8 +1226,9 @@ Not tested at all:
   the first boot that has it mounted by then; until then its files keep the labels they
   have. One with `x-systemd.automount` is never walked (at that point only its autofs
   mount point is there): `restorecon -R <mount point>` by hand. A file system whose fsid
-  changes is walked again, once. One made anew on the same device at the same path is
-  not, where the fsid is the device number (XFS, f2fs; ext4's comes from the UUID,
+  changes is walked again, once, and so is one directly below `/` whose root has no label.
+  Any other made anew on the same device at the same path is not,
+  where the fsid is the device number (XFS, f2fs; ext4's comes from the UUID,
   btrfs' from the subvolume): restored from a backup without labels, it keeps
   `unlabeled_t` until `touch /.autorelabel` or `restorecon -R`. Non-legacy ZFS datasets
   are covered by reasoning only, not by a test: `zfs-mount.service` is ordered before
