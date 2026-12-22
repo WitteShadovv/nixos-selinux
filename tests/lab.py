@@ -394,7 +394,8 @@ def unlabeled_scan():
     machine.succeed("rm /tmp/unlabeled-scan.py")
     print(out)
     m = re.search(r"scanned (\d+) files, 0 without a label", out)
-    assert m and int(m.group(1)) > 1000 and "UNLABELED" not in out, out
+    # (some 300 on an image-based system; a scan that walked nothing is no proof)
+    assert m and int(m.group(1)) > 100 and "UNLABELED" not in out, out
 
 
 def relabel_failures():
