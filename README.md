@@ -366,6 +366,7 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
 | Caddy, for its admin port | `ports = [ { port = 2019; type = "http_port_t"; } ];` |
 | HAProxy in front of an application's port | `booleans.haproxy_connect_any = true;` |
 | Redis with a name (`services.redis.servers.<name>`, as Nextcloud, Immich and Paperless make one) | the two `pathAliases` that the build prints (`STATE`) |
+| MongoDB | `pathAliases."/var/db/mongodb" = "/var/lib/mongodb";` |
 | Samba shares | `booleans.samba_export_all_rw = true;` |
 | rsync shares | `booleans.rsync_export_all_ro = true;` |
 | Grafana with Prometheus | `booleans.grafana_can_tcp_connect_prometheus_port = true;` |
