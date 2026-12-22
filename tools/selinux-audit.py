@@ -174,6 +174,18 @@ def kernel_programs(proc):
     return found
 
 
+def shown(s):
+    """s with every character a terminal acts on or cannot show (a control or
+    format character, a byte that is not UTF-8) as \\xNN: a program's name is
+    chosen by whoever made it."""
+    return "".join(
+        c
+        if c.isprintable()
+        else "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
+        for c in s
+    )
+
+
 def line(f):
     if f["kind"] == "MISMATCH":
         return (
@@ -202,7 +214,7 @@ def main():
         sys.stdout.write("\n")
     else:
         for f in findings:
-            print(line(f))
+            print(shown(line(f)))
     return 1 if any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
 
 
