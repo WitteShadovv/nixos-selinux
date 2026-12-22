@@ -381,6 +381,13 @@
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
           assertions =
+            # nixos-rebuild switches in a transient unit of this name, and the
+            # module adds the relabelling to it by that name. The VM tests start
+            # the unit with a copy of the command, so a new name in nixpkgs would
+            # pass them and break every switch.
+            assert lib.hasInfix "--unit=nixos-rebuild-switch-to-configuration" (
+              builtins.readFile "${nixpkgs}/pkgs/by-name/ni/nixos-rebuild-ng/src/nixos_rebuild/nix.py"
+            );
             let
               fails =
                 extra:

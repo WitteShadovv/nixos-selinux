@@ -2353,7 +2353,12 @@ in
           services.dbus.dbusPackage = lib.mkDefault (
             pkgs.dbus.overrideAttrs (old: {
               buildInputs = old.buildInputs ++ [ pkgs.libselinux ];
-              mesonFlags = map (f: if f == "-Dselinux=disabled" then "-Dselinux=enabled" else f) old.mesonFlags;
+              # (without the check, a change of that flag in nixpkgs would leave
+              # the bus without its SELinux checks, and nothing would say so)
+              mesonFlags =
+                assert lib.assertMsg (lib.elem "-Dselinux=disabled" old.mesonFlags)
+                  "nixos-selinux: nixpkgs' dbus no longer passes -Dselinux=disabled; the module has to turn SELinux on in another way.";
+                map (f: if f == "-Dselinux=disabled" then "-Dselinux=enabled" else f) old.mesonFlags;
             })
           );
 
@@ -2760,20 +2765,10 @@ in
           # program, they run as the build hook does (nix_hook_t), not as a
           # build (nixBuildDomain).
           ++ lib.optionals nixBuildDomain (
-            map
-              (hook: {
-                path = toString hook;
-                fhs = "/usr/bin/nix-daemon";
-              })
-              (
-                lib.filter (hook: lib.hasPrefix "${builtins.storeDir}/" (toString hook)) (
-                  map (key: config.nix.settings.${key} or "") [
-                    "pre-build-hook"
-                    "post-build-hook"
-                    "diff-hook"
-                  ]
-                )
-              )
+            map (hook: {
+              path = hook;
+              fhs = "/usr/bin/nix-daemon";
+            }) (lib.filter isStorePath nixHooks)
           );
         }
         {
