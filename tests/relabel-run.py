@@ -740,6 +740,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go() == [f"-F {tree}"]
     assert late() == [f"-F {home}"], late
     assert late() == []
+    # a tmpfs is new at every boot (not /run, one mounted with context= or
+    # read-only, nor the one that holds the upper directory of an overlay)
+    tmpfs = "".join(
+        f"{i} 1 0:{i} / {path} {o} - tmpfs tmpfs {o}{more}\n"
+        for i, (path, o, more) in enumerate(
+            [
+                (f"{home}/x", "rw", ""),
+                ("/run/x", "rw", ""),
+                ("/srv/c", "rw", ",context=system_u:object_r:etc_t:s0"),
+                ("/srv/r", "ro", ""),
+                ("/srv/rw", "rw", ""),
+            ],
+            50,
+        )
+    )
+    tmpfs += "60 1 0:60 / /srv/o rw - overlay overlay rw,lowerdir=/x,upperdir=/srv/rw/u\n"
+    for _ in range(2):
+        assert go("--late", "--sysroot", "/", mounts=system + tmpfs) == [f"-F {home}/x"]
     # a full pass asked for: /home again, at the next --late
     os.unlink(os.path.join(state, ".relabelled"))
     assert go() == [f"-F {tree}"]

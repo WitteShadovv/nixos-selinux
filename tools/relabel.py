@@ -1253,6 +1253,23 @@ def labelled(args, paths):
         say(f"SELinux: cannot run setfiles: {e}", file=sys.stderr)
 
 
+def new_tmpfs(mounts):
+    """The tmpfs mounts whose top has no label but tmpfs_t, whatever they are
+    mounted on (/home/alice, /var/cache): empty at every boot, so no record. Not /
+    (plan), what systemd labels (/run), nor one that holds an overlay's directories
+    (the store's in a live image: the overlay shows their labels)."""
+    storage = [d for o in mounts for _, d in o.storage]
+    return [
+        m.path
+        for m in mounts
+        if m.fstype == "tmpfs"
+        and m.path != "/"
+        and not (m.ro or m.fixed)
+        and not any(under(m.path, e) for e in BASE_EXCLUDES)
+        and not any(under(d, m.path) for d in storage)
+    ]
+
+
 def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
     """After ATTEMPTS passes that failed or never finished: stop trying (each
     holds up a boot for minutes), and say so until a full pass is asked for:
@@ -1682,6 +1699,9 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     boot while one has given up (relabel-gave-up): the unit fails, and the system
     shows it."""
     problems = [] if problems is None else problems
+    # (what is put there next has the label of its directory: sshd reads no key in
+    # a home directory that is tmpfs_t)
+    labelled(args, new_tmpfs(mounts))
     done_file = os.path.join(args.state, "relabelled-mounts")
     roots_file = os.path.join(args.state, "relabel-late-roots")
     if not os.path.exists(os.path.join(args.state, ".relabelled")):
