@@ -1254,6 +1254,12 @@ def checks_core():
             # nor one of root's that the service could have moved there
             machine.fail(f"{paths} /var/lib/pt-probe/own/moved/cache")
             assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
+            # a name that setfiles would expand (to .. and .x) is only a name
+            odd = "/var/lib/pt-probe/own/.{.,x}"
+            machine.succeed(f"mkdir '{odd}' && chcon -t user_home_t '{odd}' && {paths} '{odd}'")
+            got = machine.succeed(f"stat -c %C '{odd}'")
+            assert ":user_home_t:" not in got, got
+            assert ":user_home_t:" in label("/var/lib/pt-probe/x"), label("/var/lib/pt-probe/x")
             # one that root owns in a directory of root's (as /var/run) is followed
             machine.succeed(f"{paths} /var/lib/pt-alias/x")
             assert ":user_home_t:" not in label("/var/lib/pt-probe/x"), label("/var/lib/pt-probe/x")

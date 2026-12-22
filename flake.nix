@@ -393,12 +393,6 @@
                 bash -eu f aaaa
                 echo cccc > root/etc/machine-id
                 bash -eu f ""
-                # A service names the files in its directory, and setfiles expands
-                # what it is given: .{.,x} would be .. to it.
-                paths=$(grep -oh '/nix/store/[^ ]*-selinux-relabel-setup' -r ${c.system.build.toplevel}/etc/systemd/system/ | head -1)
-                paths=$(grep -o '/nix/store/[^ ]*-selinux-relabel-paths' "$paths")
-                sed "s#^exec .* \"#printf '%s\\\\n' \"#" "$paths" > f
-                [ "$(bash f '/srv/x/.{.,x}' /srv/a)" = '/srv/x/.\{.,x\}'$'\n'/srv/a ] || { bash f '/srv/x/.{.,x}' /srv/a; exit 1; }
                 # a relabel that has given up fails selinux-relabel-mounts at every
                 # boot; the mounts below /etc are labelled all the same
                 sed "s#/run/current-system/selinux/relabel#false#; s#/proc/mounts#$PWD/mounts#; s#[^ ]*/bin/setfiles#echo walked#" \
