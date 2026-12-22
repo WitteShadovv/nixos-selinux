@@ -528,6 +528,15 @@ def state_problems(pol, names, domain, dirs, unit=""):
         )
 
 
+def packaged(prog):
+    """A program as one writes it in a configuration: a store path's hash changes with
+    every update, and a switch would take the finding for a new one"""
+    if not prog.startswith(STORE + "/"):
+        return prog
+    _, slash, inside = prog.removeprefix(STORE + "/").partition("/")
+    return "${pkgs.<package>}" + slash + inside
+
+
 def program_of(cmdline):
     # strip systemd's special prefixes: @ - : + ! !!, and quotes
     cmd = cmdline.lstrip("@-:+!")
@@ -641,7 +650,8 @@ def predict(
         domain = confined[-1][0] if confined and not seuser else steps[0][0]
         problems = [p for s in steps[:1] for p in s[1]]
         if problems and not want and not pol.allowed("init_t", steps[0][3], "file", ["execute"]):
-            problems[0] += f'; have the unit\'s script start it: script = "exec {steps[0][2]} ...";'
+            problems[0] += "; have the unit's script start it:"
+            problems[0] += f' script = "exec {packaged(steps[0][2])} ...";'
         if unknown and not optional and not seuser:
             problems.append(f"SELinuxContext=: the policy has no type {unknown}")
         if seuser and not forced:
@@ -704,13 +714,11 @@ def predict(
                 ctype = names.type_of(cand)
                 want = pol.daemon_entry.get(ctype, set()) - UNCONFINED
                 if want:
-                    # (without the hash, which changes with every update)
-                    inside = "/" + prog.removeprefix(STORE + "/").partition("/")[2]
                     warnings.append(
                         f"MISPLACED {name}: runs unconfined, though Fedora confines"
                         f" {os.path.basename(cand)} ({', '.join(sorted(want))}): the policy does"
-                        f" not know it at {prog}; suggested: security.selinux.fhsEquivalents ="
-                        f' [ {{ path = "${{pkgs.<package>}}{inside}"; fhs = "{cand}"; }} ];'
+                        " not know it where it is; suggested: security.selinux.fhsEquivalents ="
+                        f' [ {{ path = "{packaged(prog)}"; fhs = "{cand}"; }} ];'
                     )
                     break
         # Nothing above fired. Two more things a reader must not mistake for

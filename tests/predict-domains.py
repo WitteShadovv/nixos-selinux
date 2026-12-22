@@ -539,7 +539,7 @@ case(
     [
         # one line for one cause, with the way around it
         "DENIED a.service: init_t may not execute secret_t; have the unit's script start it:"
-        f' script = "exec {SECRET} ...";',
+        ' script = "exec ${pkgs.<package>}/bin/secret ...";',
         "DENIED b.service: init_t may not transition to stuck_t",
         "DENIED c.service: noentry_exec_t is not an entrypoint of noentry_t",
         "DENIED d.service: init_t may not execute odd_exec_t without a transition",
@@ -665,7 +665,7 @@ case(
     },
     [
         "MISPLACED a.service: runs unconfined, though Fedora confines nginx (httpd_t): the policy"
-        f" does not know it at {ODD}; suggested: security.selinux.fhsEquivalents ="
+        " does not know it where it is; suggested: security.selinux.fhsEquivalents ="
         ' [ { path = "${pkgs.<package>}/share/odd/nginx"; fhs = "/usr/sbin/nginx"; } ];',
         '/bin/.redis-server-wrapped"; fhs = "/usr/bin/redis-server"',
         '/lib/ntpd"; fhs = "/usr/libexec/ntpd"',
@@ -751,7 +751,9 @@ for fail in (True, False):
         and [x.split("\t")[0] for x in GATE["unconfined"]]
         == ["d.service", "e.service", "f.service"]
         and (GATE["status"], stops) == ((1, True) if fail else (0, False))
-        and (fail or "3 services run unconfined" in GATE["said"]),
+        and (fail or "3 services run unconfined" in GATE["said"])
+        # (a switch says each once: by the text, which an update must not change)
+        and not any(re.search("[0-9a-z]{32}-", w) for w in GATE["problems"]),
         f"{GATE}\n{warnings}",
     )
 
