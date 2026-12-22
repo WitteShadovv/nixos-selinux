@@ -283,6 +283,10 @@ let
   semanageConf = writeText "semanage.conf" ''
     module-store = direct
     expand-check = 0
+    # The newest version that every kernel in nixpkgs loads (6.12 and older know no
+    # newer). A newer kernel loads it too; for an older one there would be no file, and
+    # PID 1 cannot convert this one: libselinux finds no libsepol on NixOS.
+    policy-version = 33
     # The next three as in Red Hat's semanage.conf. ignoredirs: a login mapping
     # for a user whose home is one of these (root, system users) must not turn
     # that directory into a "home directory" in file_contexts.homedirs.

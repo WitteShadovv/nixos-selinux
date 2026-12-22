@@ -525,6 +525,8 @@
             in
             pkgs.runCommand "selinux-domain-check" { nativeBuildInputs = [ pkgs.setools ]; } ''
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
+              # the version that the oldest kernel in nixpkgs loads
+              [ "''${p##*.}" = 33 ]
               keep() { bash ${./tools/keep-types.sh} "$p" kept --generic-attr base_ro_file_type "$@"; }
               anchors="--anchor init_exec_t --anchor sshd_exec_t --anchor shell_exec_t --anchor systemd_unit_file_t"
               # the attributes and anchors the module uses: fine
