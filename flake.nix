@@ -142,6 +142,47 @@
         let
           system = pkgs.stdenv.hostPlatform.system;
           tests = import ./tests/lib.nix { inherit pkgs nixpkgs module; };
+          # A script that links a system's policy again with neverallow
+          # checking on, and fails on a rule broken by the module's own policy.
+          checkNeverallow =
+            config:
+            let
+              inherit (config.security.selinux) policy type;
+            in
+            pkgs.writeShellScript "check-neverallow" ''
+              set -eu
+              export PATH=${
+                lib.makeBinPath (
+                  with pkgs;
+                  [
+                    coreutils
+                    gnugrep
+                    gnused
+                    policycoreutils
+                    fakeroot
+                    libselinux.bin
+                    libsepol.bin
+                  ]
+                )
+              }:$PATH
+              cd "$(mktemp -d)"
+              mkdir -p root/var/lib root/etc
+              cp -r ${policy.package}/var/lib/selinux root/var/lib/
+              cp -r ${policy.package}/etc/selinux root/etc/
+              chmod -R u+w root
+              sed 's/^expand-check = 0$/expand-check = 1/' ${policy.package.semanageConf} > semanage.conf
+              grep -qx 'expand-check = 1' semanage.conf
+              # -v: every rule broken, and where the allow rules that break it are
+              fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${type} -v -B > out.txt 2>&1 || true
+              echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
+              if grep -E 'allow at .*/modules/[0-9]+/(nixos|nixos_builds)/' out.txt; then
+                echo "the module's own policy breaks a neverallow rule:" >&2
+                cat out.txt >&2
+                exit 1
+              fi
+              # the check did run: it names container-selinux's rules
+              grep -Eq 'allow at .*/modules/[0-9]+/container/' out.txt
+            '';
         in
         {
           # evaluates and builds a whole system with SELinux (no VM)
@@ -327,38 +368,31 @@
           # (expand-check = 0, as on Fedora): the module's own policy (nixos,
           # nixos_builds) must break none of them. Fedora's policy as it is
           # breaks 13 of base's, all through container-selinux's module.
-          neverallow =
+          neverallow = pkgs.runCommand "selinux-neverallow" { } ''
+            ${checkNeverallow (minimal system).config}
+            touch $out
+          '';
+          # The check itself: a rule that breaks a neverallow rule, in a module
+          # of the user's (policy.extraModules), fails it.
+          neverallow-catches =
             let
-              policy = (minimal system).config.security.selinux.policy.package;
-            in
-            pkgs.runCommand "selinux-neverallow"
-              {
-                nativeBuildInputs = with pkgs; [
-                  policycoreutils
-                  fakeroot
-                  libselinux.bin
-                  libsepol.bin
-                ];
-              }
-              ''
-                mkdir -p root/var/lib root/etc
-                cp -r ${policy}/var/lib/selinux root/var/lib/
-                cp -r ${policy}/etc/selinux root/etc/
-                chmod -R u+w root
-                sed 's/^expand-check = 0$/expand-check = 1/' ${policy.semanageConf} > semanage.conf
-                grep -qx 'expand-check = 1' semanage.conf
-                # -v: every rule broken, and where the allow rules that break it are
-                fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${(minimal system).config.security.selinux.type} -v -B > out.txt 2>&1 || true
-                echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
-                if grep -E 'allow at .*/modules/[0-9]+/(nixos|nixos_builds)/' out.txt; then
-                  echo "the module's own policy breaks a neverallow rule:" >&2
-                  cat out.txt >&2
-                  exit 1
-                fi
-                # the check did run: it names container-selinux's rules
-                grep -Eq 'allow at .*/modules/[0-9]+/container/' out.txt
-                touch $out
+              bad = pkgs.writeTextDir "site_local.cil" ''
+                (allow login_userdomain shadow_t (file (read write)))
               '';
+              withBad =
+                ((minimal system).extendModules {
+                  modules = [ { security.selinux.policy.extraModules = [ "${bad}/site_local.cil" ]; } ];
+                }).config;
+            in
+            pkgs.runCommand "selinux-neverallow-catches" { } ''
+              if ${checkNeverallow withBad} > out.txt 2>&1; then
+                cat out.txt
+                echo "the neverallow check missed a rule of site_local that breaks one" >&2
+                exit 1
+              fi
+              grep -F 'site_local' out.txt | grep -F '(allow login_userdomain shadow_t (file (read write)))'
+              touch $out
+            '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
           assertions =
