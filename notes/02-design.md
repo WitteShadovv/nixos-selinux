@@ -451,100 +451,23 @@ that PID 1 executes its `switch-to-configuration`. The drop-in sets
 (systemd's default 90 s; nixos-rebuild and nh set none), and labelling a large update, or
 waiting for another labeller, can take longer.
 
-### 3.7 The NixOS add-on policy, in full
+### 3.7 The NixOS add-on policy
 
-For the Fedora flavour, uniform labelling, one tier:
+The rules are in `modules/selinux.nix`, each with the reason it is there: `nixosTe` (the
+module, about 40 rules and the domains of Nix and its builds), `nixosFc` (the file
+contexts) and `nixos_builds.cil` (constraints: no `relabelto` and no `setfscreate` for the
+Nix domains, no transition out of them but the daemon's into `nix_build_t` and
+`nix_hook_t`). A copy here would be out of date with the next change; the compiled policy
+answers every question (`sesearch`, `seinfo`, also through `nix build .#policy`).
 
-```
-# NixOS units set NoNewPrivileges= far more often than upstream's
-# (policy.nnpTransitions = "services"; login users' domains excluded)
-allow { domain -userdomain } domain:process2 nnp_transition;
-# uniform labelling: libraries carry the store type
-allow domain bin_t:file { execute map };
-allow domain bin_t:dir watch;
-# NixOS marks /var/empty immutable from tmpfiles
-allow systemd_tmpfiles_t self:capability linux_immutable;
-# NixOS sets PrivateTmp= on far more units; systemd removes the private /tmp at stop
-delete_dirs_pattern(init_t, tmpfile, tmpfile)        # and files, links, fifos, sockets
-# a login's own bus (dbus-run-session; Fedora's dbus-broker has systemd start services)
-# starts services in the login's domain; in a secure exec GLib ignores the bus address
-allow staff_dbusd_t staff_t:process noatsecure;      # and user, sysadm, xguest
-# NixOS puts ~/.nix-profile/share in XDG_DATA_DIRS; the link is user_home_t
-allow session_bus_type user_home_t:lnk_file read_lnk_file_perms;
-# nixpkgs' SQLite syncs directories (Red Hat's does not); pam_lastlog2 uses SQLite
-allow login_pgm lastlog_t:dir read;
-# NixOS' auditd unit lets systemd create /var/log/audit        (from the auditd module)
-allow init_t auditd_log_t:dir { create getattr setattr };
-
-# the Nix daemon: unconfined, but in a domain of its own, which only its unit enters
-# (SELinuxContext=): init_daemon_domain() without its transition, since the daemon's
-# program is also `nix`, which other services run as any program (unconfined_service_t)
-type nix_daemon_t;  type nix_daemon_exec_t;  type nix_var_run_t;
-typeattribute nix_daemon_t daemon;  typeattribute nix_daemon_exec_t direct_init_entry;
-domain_type(nix_daemon_t)  domain_entry_file(nix_daemon_t, nix_daemon_exec_t)
-unconfined_domain(nix_daemon_t)
-domain_entry_file(unconfined_service_t, nix_daemon_exec_t)
-type_transition init_t nix_daemon_exec_t:process unconfined_service_t;
-files_pid_file(nix_var_run_t)
-can_exec(userdomain, nix_daemon_exec_t)
-stream_connect_pattern({ user_usertype staff_usertype sysadm_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
-
-# builds (nixBuildDomain): what the daemon executes leaves its domain; its own
-# program (the build hook, hooks given as store paths) for nix_hook_t, unconfined
-type nix_hook_t;  domain_entry_file(nix_hook_t, nix_daemon_exec_t)  unconfined_domain(nix_hook_t)
-type_transition nix_daemon_t nix_daemon_exec_t:process nix_hook_t;
-# anything else for nix_build_t (two types with a transition from unconfined_domain left out)
-type nix_build_t;  allow nix_build_t { entry_type nix_store_t }:file entrypoint;
-type_transition nix_daemon_t { entry_type nix_store_t -nix_daemon_exec_t ... }:process nix_build_t;
-allow nix_daemon_t nix_build_t:process2 nnp_transition;
-allow nix_build_t nix_daemon_t:fd use;  ...fifo_file, sigchld
-allow nix_build_t self:process ~{ transition dyntransition setcurrent setexec set*create };
-allow nix_build_t self:{ sockets, IPC, cap_userns, cap2_userns, user_namespace, key } *;
-corecmd_exec_all_executables  domain_read_all_entry_files  systemd_read_unit_files
-files_read_kernel_modules     can_exec(nix_store_t)          (the store, 3.2)
-manage_*_pattern(nix_build_t, <new path type>)               (its output, chroot, build dir)
-dev_rw_null  dev_rw_zero  dev_read_rand  dev_read_urand  dev_rw_kvm  dev_read_sysfs
-term_use_controlling_term  term_use_generic_ptys  term_use_ptmx
-fs_manage_tmpfs_dirs/files  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
-kernel_read_system_state  kernel_read_all_sysctls
-corenet_tcp_connect_all_ports  corenet_{tcp,udp}_bind_{generic_node,all_ports}
-sysnet_dns_name_resolve  auth_read_passwd
-kernel_io_uring_use(_inherited)  kernel_userfaultfd_use(_inherited)   (test suites)
-fs_mount_tmpfs  fs_unmount_tmpfs  fs_mounton_tmpfs  kernel_mount_proc  kernel_unmount_proc
-allow nix_build_t <new path type>:dir mounton;               (nested sandboxes)
-```
-
-`nixos_builds.cil` (constraints, 6.): no `relabelto` and no `setfscreate` for the three
-Nix domains; no transition out of them (the daemon: into `nix_build_t` and `nix_hook_t`);
-`nnp_transition` from the daemon only into `nix_build_t`; no `execute_no_trans` for the
-daemon. File contexts: `/nix/var/nix/builds(/.*)?` (or the `build-dir` set) gets a new
-store path's type.
-
-With two tiers, in addition:
-
-```
-type nix_store_t;
-files_type(nix_store_t)
-allow domain nix_store_t:dir list_dir_perms;
-allow domain nix_store_t:file { read_file_perms map };
-allow domain nix_store_t:lnk_file read_lnk_file_perms;
-tunable_policy(`user_exec_content', `can_exec(user_usertype, nix_store_t)')   # and staff, sysadm, guest, xguest
-```
-
-File contexts: `/nix`, `/nix/store`, `/nix/store/.+` (`<<none>>`), `/nix/var` and four
-subtrees, `/usr/bin/nix-daemon`, `/run/current-system`, `/run/booted-system`,
-`/run/wrappers`, `/run/resolvconf`, `/run/nixos/network`; plus the `/etc` symlink line.
-
-The first rule and the store mount deserve a word:
+Two of them, `nnp_transition` and what replaces `nosuid_transition`, deserve a word:
 
 - NixOS mounts the store `nosuid`, and every program lives there, so a transition on
   exec would need `nosuid_transition` everywhere. Instead the store is mounted without
   `nosuid`: the initrd clears that one flag once
   NixOS has mounted the store, leaving the other options as they are, and the unit
   `selinux-store-suid` fails if the store is nosuid all the same. Nix registers no store
-  file setuid, setgid or with capabilities, so the flag protected nothing there. Turning
-  the option off brings back `allow domain domain:process2 nosuid_transition;`, which
-  then holds for every nosuid mount.
+  file setuid, setgid or with capabilities, so the flag protected nothing there.
 - `nnp_transition` needs the ordinary transition rule too. NoNewPrivileges is inherited
   by everything below a unit; without this, a helper started by a hardened unit stays in
   the daemon's domain (observed: dhcpcd's hook; the refusal is logged). The Reference
