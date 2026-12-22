@@ -30,7 +30,7 @@ def fake(root, procs, prediction, others=()):
             f.write(ctx(dom) + "\0")
         if exe:
             os.symlink(exe, os.path.join(p, "exe"))
-        with open(os.path.join(p, "comm"), "w") as f:
+        with open(os.path.join(p, "comm"), "w", errors="surrogateescape") as f:
             f.write(os.path.basename(exe or "zombie") + "\n")
     rep = os.path.join(root, "run/current-system/selinux/domains")
     os.makedirs(rep)
@@ -154,3 +154,11 @@ with tempfile.TemporaryDirectory() as root:
     status, out = run(root)
     assert (status, out) == (0, "UNCONFINED a.service\n"), (status, out)
     print("ok   no report: units are audited without a prediction")
+
+check(
+    "a program name with control characters and bytes that are not UTF-8",
+    {"x.service": [(10, "init_t", b"/tmp/a\n\x1b[2J\xff".decode("utf-8", "surrogateescape"))]},
+    {"x.service": "httpd_t"},
+    ["MISMATCH x.service: predicted httpd_t, runs as init_t (/tmp/a\\x0a\\x1b[2J\\xff)"],
+    1,
+)
