@@ -2887,6 +2887,8 @@ in
           # unconfined there and virsh inherits that. Same behaviour, not a loss.
           security.selinux.checks.ignoreUnits =
             lib.optional config.virtualisation.libvirtd.enable "libvirt-guests.service"
+            # has systemd make /var/cache/colord, which it never opens
+            ++ lib.optional config.services.colord.enable "colord.service"
             # unconfined on purpose (programScripts)
             ++ map (n: "${n}.service") (lib.filter (n: config.systemd.services ? ${n}) programScripts);
 

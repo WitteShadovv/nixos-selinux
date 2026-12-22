@@ -3778,6 +3778,10 @@ def desktop_checks():
             assert label(target) == "system_u:object_r:xdm_unit_file_t:s0", label(target)
 
     with subtest("desktop services run in the domains Fedora's policy has for them"):
+        # no warning that a user would read at each boot and switch (but for
+        # the guest agent of this VM, whose /run/qemu-ga has no label)
+        problems = machine.succeed("cat /run/current-system/selinux/domains/problems")
+        assert all("qemu-guest-agent" in p for p in problems.splitlines()), problems
         domains = {
             "display-manager.service": "xdm_t",
             "polkit.service": "policykit_t",
