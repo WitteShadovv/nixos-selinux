@@ -530,11 +530,7 @@ case(
         "x.service": start(REDIS, f"ExecStop={SECRET}", "ExecStop="),
     },
     {**{f"{i}.service": "redis_t" for i in range(len(STEPS))}, "x.service": "redis_t"},
-    [
-        f"DENIED {i}.service: Exec{step}: {NOT}{more}"
-        for i, step in enumerate(STEPS)
-        for more in ("", " without a transition")
-    ],
+    [f"DENIED {i}.service: Exec{step}: {NOT}" for i, step in enumerate(STEPS)],
 )
 
 # -- a domain that is asked for ------------------------------------------------
