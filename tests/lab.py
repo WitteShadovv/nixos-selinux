@@ -203,6 +203,13 @@ def run_python(code):
     return status, buf.getvalue()
 
 
+def has_part(name):
+    """Whether this run of the enforcing test includes the part (PART: "" for
+    all; split, as the driver's type check sees the string as a constant)."""
+    parts = PART.split()
+    return not parts or name in parts
+
+
 def context_of(pid):
     return machine.succeed(f"tr -d '\\0' < /proc/{pid}/attr/current").strip()
 
@@ -1967,7 +1974,7 @@ def checks_core():
     with subtest("a console login goes through login(1) into the user's context"):
         console_login()
 
-    if PART and "switches" not in PART:
+    if not has_part("switches"):
         # (with the switches it is checked once, there)
         with subtest("no denials other than the known ones"):
             no_unknown_denials()
@@ -2902,11 +2909,11 @@ def checks():
     """The enforcing test: all three parts in order, or the one PART names (tests/lib.nix:
     CI runs the parts side by side where the VM is emulated). Each part starts from a
     fresh boot and does not rely on what an earlier one left."""
-    if not PART or "core" in PART:
+    if has_part("core"):
         checks_core()
-    if not PART or "switches" in PART:
+    if has_part("switches"):
         checks_switches()
-    if not PART or "boots" in PART:
+    if has_part("boots"):
         checks_boots()
 
 
