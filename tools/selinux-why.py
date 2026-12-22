@@ -1282,6 +1282,11 @@ def render(r, first_port=True):
     comms = ["systemd" if c[0] == "(" and r["source"] == "init_t" else c for c in r["comms"]]
     who = f"{', '.join(dict.fromkeys(comms))} ({r['source']})" if comms else r["source"]
     how = "logged, not refused," if r["permissive"] else "refused"
+    if r.get("known"):  # (short: a healthy machine has these at every boot)
+        return (
+            f"{how} {r['count']}x: {who} may not {attempt(r)}\n"
+            f"  {last}known and harmless, nothing to do: {r['known']}"
+        )
     lines = [
         f"{how} {r['count']}x: {who} may not {attempt(r)}",
         # (for a search, and a report)
@@ -1292,10 +1297,6 @@ def render(r, first_port=True):
             f"  {r['source']} is a permissive domain of the policy: not refused until an update of"
             " the policy ends that (the switch says so)"
         )
-    if r.get("known"):
-        lines.append(f"  known and harmless: {r['known']}")
-        lines.append("  => nothing to do (reviewed: known-denials.txt)")
-        return "\n".join(lines)
     if r["class"] in FILE_CLASSES:
         if not r["path"]:
             lines.append(f"  which one is not known: {r.get('path_note', '')}")
@@ -2101,8 +2102,10 @@ def run(
             )
         )
     else:
-        first = next((r for r in results if r.get("ports")), None)
-        texts = [render(r, first_port=r is first) for r in results]
+        # (the known ones first: the end is what a terminal shows)
+        shown_as = sorted(results, key=lambda r: "known" not in r)
+        first = next((r for r in results if r.get("ports") and "known" not in r), None)
+        texts = [render(r, first_port=r is first) for r in shown_as]
         out.write("\n\n".join(texts) + "\n\n" + stopgap(results))
         out.write(shown(summary(results)) + "\n")
     return results

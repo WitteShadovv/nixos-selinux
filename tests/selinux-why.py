@@ -1611,7 +1611,15 @@ assert [r.get("known") for r in res] == [
     None,
     None,
 ], res
-assert "known and harmless: the JIT probes" in text and "=> nothing to do" in text, text
+assert (
+    "  last at 2025-12-1" in text and "known and harmless, nothing to do: the JIT probes" in text
+), text
+# in two lines each, above what somebody has to look at, wherever they were logged
+out = io.StringIO()
+why.run(lines[::-1], FakeFiles(), FakePolicy([]), out=out, known=known)
+parts = out.getvalue().split("\n\n")
+assert ["known and harmless" in x for x in parts[:4]] == [True, True, False, False], parts
+assert [x.count("\n") for x in parts[:2]] == [1, 1], parts
 assert "stopgap" not in res[0] and "instead" in res[3], res
 assert "=> allowed now" in text, text
 assert text.rstrip().split("\n")[-1] == (
