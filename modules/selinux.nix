@@ -3356,6 +3356,30 @@ in
               + " security.selinux.ports = [ { port = ${toString p}; type = \"ssh_port_t\"; } ];"
               + " (services that connect to port ${toString p} of other hosts may then be refused)."
             ) (lib.filter (p: !lib.any (inRange p) declaredTcp) (lib.intersectLists webPorts allSshPorts))
+            # sshd reads them once, when it starts: `setenforce 1` on a running
+            # system does not show it, the first enforcing boot does.
+            ++
+              map
+                (
+                  key:
+                  "security.selinux: sshd may not read its host key ${key} in enforcing mode, and does not start with none."
+                  + " Label the directory as /etc/ssh:"
+                  + " security.selinux.pathAliases.\"${dirOf key}\" = \"/etc/ssh\";"
+                )
+                (
+                  lib.optionals config.services.openssh.enable (
+                    lib.filter (
+                      key:
+                      !lib.any (from: covers from key) (
+                        [
+                          "/etc"
+                          builtins.storeDir
+                        ]
+                        ++ lib.attrNames (bindAliases // aliases)
+                      )
+                    ) (map (k: toString k.path) config.services.openssh.hostKeys)
+                  )
+                )
             ++
               # None for vixie cron, which cannot set a job's context (a crontab runs as
               # system_cronjob_t): a confined login cannot make one, the policy
@@ -4113,13 +4137,15 @@ in
                       # run time (setenforce, enforcing=0 on the kernel command line)
                       # lasts until the next boot, as on Fedora.
                       # Never from permissive to enforcing where files may lack
-                      # their labels: that locks everyone out.
+                      # their labels: that locks everyone out. (A soft reboot
+                      # does: systemd loads the policy again and sets the mode of
+                      # /etc/selinux/config, and no initrd relabels.)
                       _selinux_mode=$(cat /sys/fs/selinux/enforce)
                       if [ "$_selinux_prev_mode" != ${cfg.mode} ]; then
                         if [ "$_selinux_mode-${modeBit}" = 0-1 ] && {
                           [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
                         }; then
-                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. To have everything labelled first: sudo touch /var/lib/selinux/autorelabel, and reboot" >&2
+                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. To have everything labelled first: sudo touch /var/lib/selinux/autorelabel, and reboot (not systemctl soft-reboot: it enforces and labels nothing)" >&2
                           : > "$_selinux_mode_unapplied"
                           _selinux_failed=1
                         elif echo ${modeBit} > /sys/fs/selinux/enforce; then

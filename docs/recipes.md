@@ -12,6 +12,7 @@ Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Container volumes](#container-volumes) · [Backups with rsync](#backups-with-rsync) ·
 [SSH keys in another place](#ssh-keys-in-another-place) ·
 [A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
+[A machine you only reach over ssh](#a-machine-you-only-reach-over-ssh) ·
 [A machine nobody watches](#a-machine-nobody-watches).
 Nobody can log in: the README's
 [Recovery](../README.md#the-machine-does-not-boot-or-nobody-can-log-in).
@@ -219,6 +220,60 @@ other store programs itself. The same program works from a unit's `script =`.
 
 **Check:** `systemctl status <unit>` is running.
 
+## A machine you only reach over ssh
+
+**What can cost you the login** once it enforces:
+
+- sshd's host keys outside `/etc/ssh`, and homes outside `/home`: see
+  [above](#ssh-keys-in-another-place).
+- `services.openssh.authorizedKeysCommand` with a program that asks a server (Google's OS
+  Login does). It runs in sshd's domain, which may not connect.
+  `security.selinux.booleans.authlogin_yubikey = true;` opens ports 80 and 443 to it, and to
+  the other programs that log people in (from the policy's rules, not tested).
+- A WireGuard tunnel of systemd-networkd whose `PrivateKeyFile=` is below `/run` or
+  `/var/lib`: networkd may not read it there, but below `/etc`.
+  `networking.wireguard.interfaces` is not affected.
+
+**Boot enforcing once.** While the configuration still says `mode = "permissive"`, and after
+the README's step 5 has gone well, start the same system with `enforcing=1`, past the boot
+loader. If it does not come back, reset it from the provider's panel: the boot loader knows
+nothing of this, and starts it permissive. As root:
+
+```sh
+p=$(readlink -f /run/current-system)
+umask 077
+cp --no-preserve=mode $p/initrd /run/trial-initrd
+# the initrd's own ssh host keys and other secrets, if it has any
+[ ! -e $p/append-initrd-secrets ] || $p/append-initrd-secrets /run/trial-initrd
+kexec --load $p/kernel --initrd=/run/trial-initrd \
+  --append="init=$p/init $(cat $p/kernel-params) enforcing=1"
+rm /run/trial-initrd
+systemctl kexec
+```
+
+After a reset, `sudo selinux-why --all` says what was refused. If all went well, remove the
+`mode` line and switch. (Not with `security.protectKernelImage`, which forbids kexec.)
+
+**Deploying:** `nixos-rebuild --target-host`, `system.autoUpgrade`, colmena, deploy-rs and
+comin need nothing. deploy-rs' `magicRollback` (on by default) is a net of its own: it goes
+back unless a new ssh login works after the switch (over a `ControlMaster` connection it is not
+a new one), also from enforcing to permissive.
+
+**Updates nobody attends:** with systemd-boot, NixOS can leave a generation that does not
+boot well (its own feature, not tested here):
+
+```nix
+boot.loader.systemd-boot.bootCounting.enable = true;
+# a boot is good once sshd runs
+systemd.services.sshd = {
+  requiredBy = [ "boot-complete.target" ];
+  before = [ "boot-complete.target" ];
+};
+```
+
+After three boots without sshd the one before is started. Nothing resets the machine for
+you, and sshd running does not mean that a login works.
+
 ## A machine nobody watches
 
 **What you see:** nothing. New terminals of root and `wheel` say when files lack labels or
@@ -237,7 +292,25 @@ systemd.services.selinux-audit = {
 ```
 
 - `systemctl --failed` lists it, and `journalctl -u selinux-audit` has the reason. Denials
-  are listed there too, but alone they do not make it fail.
+  are listed there too, but alone they do not make it fail. This one fails when something was
+  refused in the last 24 hours that is not known to be harmless, and says what:
+
+  ```nix
+  systemd.services.selinux-denials = {
+    startAt = "daily";
+    path = [ pkgs.jq ];
+    script = ''
+      set -o pipefail
+      new=$(/run/current-system/sw/bin/selinux-why --all --json | jq -r '.[]
+        | select(.last > now - 86400 and (.permissive or .known | not))
+        | "\(.source) to \(.target): \(.class) { \(.perms | join(" ")) }, \(.count) times"')
+      [ -z "$new" ] || { echo "refused, see sudo selinux-why --all:"; echo "$new"; exit 1; }
+    '';
+  };
+  ```
+
+- **Logs in one place** (Loki, Elasticsearch): denials are in the journal too. Look for
+  `avc:  denied` (two spaces) with `permissive=0`.
 - **Prometheus:** `services.prometheus.exporters.node.enabledCollectors = [ "systemd" ];`,
   and an alert on `node_systemd_unit_state{state="failed"} == 1`. For the mode alone:
   `node_selinux_enabled == 0 or node_selinux_current_mode != node_selinux_config_mode`

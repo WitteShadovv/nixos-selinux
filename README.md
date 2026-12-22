@@ -161,6 +161,9 @@ sudo nixos-rebuild boot --flake .#myhost \
 Using the cache means trusting this project's key as you trust NixOS' own: Nix cannot
 limit a key to certain packages, and what it signs may be installed as root. With the
 command line alone you trust it for one rebuild. Without it, your machine builds them.
+What counts is the machine that builds: if that is your laptop (`--target-host`, colmena,
+deploy-rs, nixos-anywhere), the setting belongs there. From a user who is not in its
+`trusted-users`, Nix ignores the two options with a warning.
 
 The build stops if a service runs a program that Fedora confines, and would run it
 unconfined. `security.selinux.checks.domains = "warn"` turns that into a warning.
@@ -182,8 +185,9 @@ Reboot into the generation step 2 built. The kernel needs SELinux enabled at boo
 first boot labels the store and all other files before anyone can log in. That takes from
 under a minute to several minutes, by the disk and the number of files; the console shows
 the progress (Plymouth's splash screen ends for it), and a server does not answer SSH until
-it is done. If it is cut off, the next boot starts over (three times at most); the
-generation from before still boots.
+it is done: do not reset it before. `df -i` counts the files beforehand; a cloud machine
+labelled 10,000 a second, a spinning disk is slower. If it is cut off, the next boot starts
+over (three times at most); the generation from before still boots.
 
 ### 4. Check it
 
@@ -211,9 +215,15 @@ lock yourself out:
 ```sh
 sudo systemd-run --on-active=15min --unit=undo-enforcing setenforce 0
 sudo setenforce 1
+sudo systemctl restart sshd   # it reads its host keys only when it starts; open logins stay
 # once a new login and sudo work:
 sudo systemctl stop undo-enforcing.timer
 ```
+
+If sshd does not start, `sudo setenforce 0` and start it again from the login that is still
+open; `sudo selinux-why sshd` has the reason. What only a boot shows (the network, a tunnel),
+you can try in one that a reset undoes:
+[A machine you only reach over ssh](docs/recipes.md#a-machine-you-only-reach-over-ssh).
 
 Then remove the `mode` line (the default is enforcing) and run `sudo nixos-rebuild
 switch`. The switch itself starts enforcing, and so does every boot after it. Keep a root

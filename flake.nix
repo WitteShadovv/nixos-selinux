@@ -1093,6 +1093,27 @@
                 "@${pkgs.hello}/bin/determinate-nixd determinate-nixd"
               ];
             };
+            # host keys where sshd may not read them, unless their place has a label
+            assert
+              let
+                keys = {
+                  services.openssh.enable = true;
+                  services.openssh.hostKeys = [
+                    {
+                      path = "/persist/etc/ssh/ssh_host_ed25519_key";
+                      type = "ed25519";
+                    }
+                  ];
+                };
+                alias = ''security.selinux.pathAliases."/persist/etc/ssh" = "/etc/ssh";'';
+              in
+              warns alias keys
+              && !(warns alias (
+                lib.recursiveUpdate keys {
+                  security.selinux.pathAliases."/persist/etc/ssh" = "/etc/ssh";
+                }
+              ))
+              && !(warns "may not read its host key" sshd);
             # homes on a network file system need a boolean
             assert
               let
