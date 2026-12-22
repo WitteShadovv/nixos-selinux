@@ -1260,23 +1260,31 @@ def checks_core():
         cond = machine.succeed("systemctl show -p ConditionResult --value selinux-inactive")
         assert cond.strip() == "no", cond
 
-    with subtest("the relabel notices reach the logins of root and wheel, no one else's"):
+    with subtest("the relabel notices reach the terminal logins of root and wheel, no one else's"):
         state = "/var/lib/selinux"
-        machine.succeed(f"touch {state}/relabel-pending {state}/relabel-gave-up")
+        machine.succeed(
+            f"touch {state}/relabel-pending {state}/relabel-gave-up {state}/relabel-failures"
+        )
         try:
-            # alice is in wheel, bob is not
+            # alice is in wheel, bob is not; on a terminal (script)
             for user, shown in (("root", True), ("alice", True), ("bob", False)):
-                out = machine.succeed(f"su - {user} -c true 2>&1")
+                out = machine.succeed(f"script -qec 'su - {user} -c true' /dev/null")
                 print(user, out)
                 pending = "To apply them: sudo touch /var/lib/selinux/autorelabel and reboot"
                 assert (pending in out) == shown, (user, out)
                 assert ("relabel-gave-up" in out) == shown, (user, out)
+                assert ("listed in /var/lib/selinux/relabel-failures" in out) == shown, (user, out)
                 # what the full pass it asks for resets
                 assert ("container volume labels (:z/:Z)" in out) == shown, (user, out)
                 assert "/.autorelabel" not in out, (user, out)
                 assert "not active" not in out, (user, out)
+            # not without a terminal (`ssh host command`, scripts)
+            out = machine.succeed("su - alice -c true 2>&1")
+            assert "SELinux" not in out, out
         finally:
-            machine.succeed(f"rm -f {state}/relabel-pending {state}/relabel-gave-up")
+            machine.succeed(
+                f"rm -f {state}/relabel-pending {state}/relabel-gave-up {state}/relabel-failures"
+            )
 
     with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
         out = machine.succeed("ls -Z /etc/passwd")
@@ -2706,7 +2714,7 @@ def checks_boots():
         machine.fail("selinuxenabled")
         # booted a generation with SELinux, without it: a warning, not the
         # note of the first switch (tests/lib.nix: firstSwitch)
-        out = machine.succeed("su - alice -c true 2>&1")
+        out = machine.succeed("script -qec 'su - alice -c true' /dev/null")
         assert "WARNING: SELinux is configured but not active" in out, out
         machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
         # What a real home holds, unlabelled: names with a newline and with
