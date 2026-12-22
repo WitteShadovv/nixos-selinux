@@ -107,12 +107,13 @@ let
       || e == name
       || (lib.hasPrefix "@" e && lib.elem (lib.removePrefix "@" e) (groupsOf name user))
     ) entries;
-  # Such a list as the daemon reads it from nix.conf: nix.settings, then the
-  # lines of nix.extraOptions, which come after them (the last allowed-users or
-  # trusted-users line wins, extra- lines add). Nix splits a line on blanks
-  # after cutting it at `#`, and a value into names the same way. Not seen
-  # here: files an `include` line names, and nix.conf set by other means.
-  nixUserList =
+  # The words of a nix.conf setting as the daemon reads them: nix.settings,
+  # then the lines of nix.extraOptions, which come after them (for a list the
+  # last allowed-users or trusted-users line wins, extra- lines add; for a
+  # boolean the last word wins). Nix splits a line on blanks after cutting it
+  # at `#`, and a value into words the same way. Not seen here: files an
+  # `include` line names, and nix.conf set by other means.
+  nixConfWords =
     key:
     let
       words = s: lib.filter (w: lib.isString w && w != "") (builtins.split "[ \t\r]+" s);
@@ -123,8 +124,24 @@ let
         in
         lib.optionals (lib.length w >= 2 && lib.head w == key && lib.elemAt w 1 == "=") (lib.drop 2 w);
     in
-    lib.concatMap (v: words (toString v)) (lib.toList (config.nix.settings.${key} or [ ]))
+    lib.concatMap (v: words (if lib.isBool v then lib.boolToString v else toString v)) (
+      lib.toList (config.nix.settings.${key} or [ ])
+    )
     ++ lib.concatMap fromLine (lib.splitString "\n" config.nix.extraOptions);
+  # A boolean nix.conf setting; Nix reads true, yes and 1 as true.
+  nixConfBool =
+    key: default:
+    let
+      w = nixConfWords key;
+    in
+    if w == [ ] then
+      default
+    else
+      lib.elem (lib.last w) [
+        "true"
+        "yes"
+        "1"
+      ];
 
   nixosFc = pkgs.writeText "nixos.fc" ''
     # NixOS specific file contexts. Only upstream types are used.
@@ -2276,8 +2293,8 @@ in
               # The policy stops builds from labelling their output (nixBuilds above);
               # the sandbox's seccomp filter is the second guard for setxattr and the
               # only one against setuid files (design 6).
-              assertion = (config.nix.settings.filter-syscalls or true) != false;
-              message = "security.selinux needs nix.settings.filter-syscalls (the default): it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
+              assertion = nixConfBool "filter-syscalls" true;
+              message = "security.selinux needs nix.settings.filter-syscalls (the default), in nix.settings and nix.extraOptions: it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
             }
             {
               # Both evaluate, but the kernel runs one major LSM: with SELinux
@@ -2299,8 +2316,8 @@ in
               message = "security.selinux.store.trust = \"system\" is only implemented for the Fedora policy with uniform labelling.";
             }
             {
-              assertion = nixBuildDomain -> !(config.nix.settings.allow-new-privileges or false);
-              message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
+              assertion = nixBuildDomain -> !(nixConfBool "allow-new-privileges" false);
+              message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false, in nix.settings and nix.extraOptions: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
           ]
           ++ lib.mapAttrsToList (name: _: {
@@ -2397,7 +2414,7 @@ in
             assertion =
               let
                 user = config.users.users.${name};
-                lists = map nixUserList [
+                lists = map nixConfWords [
                   "allowed-users"
                   "extra-allowed-users"
                   "trusted-users"
