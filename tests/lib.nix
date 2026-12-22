@@ -50,7 +50,8 @@ rec {
 
   mkLab = mkLabPart "";
 
-  # PART: one part of the enforcing test (tests/lab.py: checks), "" for all.
+  # PART: the parts of the enforcing test to run (tests/lab.py: checks), such
+  # as "core" or "core boots"; "" for all.
   mkLabPart =
     part: name: extraConfig:
     pkgs.testers.runNixOSTest {
@@ -599,16 +600,9 @@ rec {
         ];
         security.selinux = {
           mode = "enforcing";
-          # What `semanage port -a -t ssh_port_t -p tcp 2222` and `semanage
-          # permissive -a tftpd_t` record on Fedora: sshd_t may bind 2222
-          # (services.openssh.ports) only with that label; tftpd_t is a domain
-          # nothing here runs in.
-          ports = [
-            {
-              port = 2222;
-              type = "ssh_port_t";
-            }
-          ];
+          # What `semanage permissive -a tftpd_t` records on Fedora; a domain
+          # nothing here runs in. (Port 2222 of services.openssh.ports, which
+          # sshd_t may bind only with its label, gets that by itself.)
           permissiveDomains = [ "tftpd_t" ];
         };
         # A hook the Nix daemon runs itself after each build: like the build

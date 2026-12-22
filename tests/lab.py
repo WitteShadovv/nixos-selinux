@@ -1210,7 +1210,7 @@ def checks_core():
         assert "system_u:object_r:mysqld_db_t:s0" in machine.succeed("ls -dZ /var/lib/mysql")
 
     with subtest("port labels and permissive domains, as semanage records them"):
-        # sshd_t binds 2222 because security.selinux.ports labels it ssh_port_t
+        # sshd_t binds 2222 because the module labels services.openssh.ports
         machine.wait_for_open_port(2222, timeout=60)
         assert "ssh_port_t" in machine.succeed("seinfo --portcon 2222")
         # the loaded policy: the module's permissive domain, and Fedora's own
@@ -1961,8 +1961,8 @@ def checks_core():
     with subtest("a console login goes through login(1) into the user's context"):
         console_login()
 
-    if PART == "core":
-        # (the whole test checks this once, later)
+    if PART and "switches" not in PART:
+        # (with the switches it is checked once, there)
         with subtest("no denials other than the known ones"):
             no_unknown_denials()
 
@@ -2876,11 +2876,11 @@ def checks():
     """The enforcing test: all three parts in order, or the one PART names (tests/lib.nix:
     CI runs the parts side by side where the VM is emulated). Each part starts from a
     fresh boot and does not rely on what an earlier one left."""
-    if PART in ("", "core"):
+    if not PART or "core" in PART:
         checks_core()
-    if PART in ("", "switches"):
+    if not PART or "switches" in PART:
         checks_switches()
-    if PART in ("", "boots"):
+    if not PART or "boots" in PART:
         checks_boots()
 
 

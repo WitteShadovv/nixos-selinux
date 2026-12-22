@@ -731,7 +731,8 @@
         // lib.optionalAttrs (system == "x86_64-linux") {
           # the looser settings: one tier of store trust, and Nix for logins
           # mapped to confined SELinux users
-          enforcing-trust-everything = tests.mkEnforcing "enforcing-trust-everything" {
+          # (not the switches: they do not depend on it)
+          enforcing-trust-everything = tests.mkEnforcingPart "core boots" "enforcing-trust-everything" {
             security.selinux = {
               store.trust = "everything";
               nixForConfinedLogins = true;
