@@ -222,7 +222,15 @@
                   shellcheck -s bash -S warning -e SC2043,SC2194,SC1007 ${pkgs.writeText n (builtins.unsafeDiscardStringContext text)}
                 '') scripts
               )
-              + "touch $out"
+              # and the scripts that a switch and a boot run from the store
+              + ''
+                for f in ${lib.removePrefix "+" (lib.head c.systemd.services.nixos-rebuild-switch-to-configuration.serviceConfig.ExecStartPre)} \
+                  ${c.system.build.toplevel}/selinux/{apply-labels,relabel}; do
+                  echo "$f"
+                  shellcheck -s bash -S warning -e SC2043,SC2194,SC1007 "$f"
+                done
+                touch $out
+              ''
             );
           # The build-time domain check fails the build when a service would
           # run outside the domain upstream has for it. libvirt-guests is one
@@ -851,7 +859,8 @@
         // lib.optionalAttrs (system == "x86_64-linux") {
           # the looser settings: one tier of store trust, and Nix for logins
           # mapped to confined SELinux users
-          # (not the switches: they do not depend on it)
+          # (not the switches: only the pre-switch depends on it, whose unit
+          # domain-check looks for)
           enforcing-trust-everything = tests.mkEnforcingPart "core boots" "enforcing-trust-everything" {
             security.selinux = {
               store.trust = "everything";

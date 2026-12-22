@@ -2073,6 +2073,15 @@ def checks_switches():
             assert after == before, f"running system's labels changed: {after}"
         # one that has never heard of the module cannot stop enforcing itself
         other = machine.succeed("readlink -f /etc/selinux-lab-no-module").strip()
+        if TWO_TIER:
+            # a labeller that fails does not keep the switch from running
+            machine.succeed(f"{REBUILD} {other}/bin/switch-to-configuration dry-activate")
+            al = machine.succeed("readlink -f /run/current-system/selinux/apply-labels").strip()
+            machine.succeed(f"mount --bind /run/current-system/sw/bin/false {al}")
+            try:
+                machine.succeed(f"{REBUILD} {other}/bin/switch-to-configuration dry-activate")
+            finally:
+                machine.succeed(f"umount {al}")
         for action, mode in (("dry-activate", "Enforcing"), ("test", "Permissive")):
             machine.succeed(f"{REBUILD} {other}/bin/switch-to-configuration {action}")
             assert machine.succeed("getenforce").strip() == mode, action
@@ -2766,7 +2775,11 @@ def checks_boots():
         machine.fail("selinuxenabled")
         # it says so: a failed unit, and a line at every login
         machine.wait_until_succeeds("systemctl is-failed selinux-inactive", timeout=600)
-        out = machine.succeed("bash -lc true 2>&1")
+        # (on a terminal, and not in the driver's shell, which has the
+        # variable that says the environment is set up)
+        out = machine.succeed(
+            "script -qec 'env -u __NIXOS_SET_ENVIRONMENT_DONE bash -lc true' /dev/null"
+        )
         assert "SELinux is configured but not active" in out, out
         # and the marker unit does ask for a relabel: under another name, as
         # it is masked (undone: this boot is to be noticed without it)

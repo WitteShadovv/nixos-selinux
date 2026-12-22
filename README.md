@@ -253,8 +253,9 @@ system permissive, and the next boot enforces again.
 A switch whose SELinux steps fail (the policy does not load, booleans or labels cannot
 be set) still does what it can. It says what failed and exits non-zero, so
 `nixos-rebuild` reports the failure. It does not go from permissive to enforcing then,
-nor while the relabel of the first boot is not done. The next boot does enforce, so
-repair that first.
+nor while the relabel of the first boot is not done. The next boot of that system does
+enforce, so repair that first. `nh` and deploy-rs go back to the old system when a switch
+fails: repair, and switch again.
 
 ### The relabel gave up
 
@@ -287,7 +288,7 @@ it). Nothing is enforced or labelled until that is fixed.
 Rebuild with `security.selinux.enable = false` (`nixos-rebuild boot`, not `switch`) and
 reboot. Or boot a generation without SELinux. A live `switch` leaves the kernel running
 SELinux, in permissive mode, until you reboot. deploy-rs, colmena and others that do not
-use `nixos-rebuild` or `nh` (or with `NIXOS_REBUILD_NO_SYSTEMD_RUN` set): do not switch live to a generation from before this module
+use `nixos-rebuild` or `nh` (or with `NIXOS_REBUILD_NO_SYSTEMD_RUN` or `NH_NO_SYSTEMD_RUN` set): do not switch live to a generation from before this module
 was added; it stays enforcing, and nobody may be able to log in.
 
 After that reboot you can remove the module and its options. What stays does no harm: the

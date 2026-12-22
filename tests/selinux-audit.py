@@ -83,6 +83,14 @@ check(
 )
 
 check(
+    "the name of a program is printed harmlessly",
+    {"a.service": [(10, "initrc_t", "/tmp/a\x1b[2J")]},
+    {"a.service": "initrc_t"},
+    ["INITRC a.service: /tmp/a\\x1b[2J in initrc_t"],
+    0,
+)
+
+check(
     "a confined daemon that lost its label",
     {
         "nginx.service": [(10, "unconfined_service_t", NGINX), (11, "unconfined_service_t", NGINX)],
@@ -208,6 +216,11 @@ with tempfile.TemporaryDirectory() as root:
     assert "BOOLEAN a_bool: on, configured off" in out and "b_bool" not in out, out
     put("sys/fs/selinux/enforce", "1")
     assert run(root)[0] == 0
+    # permissive as configured is no alarm
+    put("sys/fs/selinux/enforce", "0")
+    put("run/current-system/selinux/mode", "permissive\n")
+    assert run(root)[0] == 0
+    put("run/current-system/selinux/mode", "enforcing\n")
     put("sys/fs/selinux/enforce", "0")
     put("var/lib/selinux/relabel-gave-up")
     assert "relabel gave up (journalctl -u selinux-relabel)" in run(root)[1]

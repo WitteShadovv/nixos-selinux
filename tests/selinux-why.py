@@ -264,6 +264,15 @@ check(
 )
 
 check(
+    "a command to paste as root holds the file name as one word",
+    [avc(221, "write", "user_t", "tmp_t", "file", 'path="/var/x;y" dev="vda" ino=9')],
+    FakeFiles({"/var/x;y": (9, "tmp_t", "var_t", "var_t")}),
+    FakePolicy([]),
+    ["run restorecon -v '/var/x;y'"],
+    [["relabel"]],
+)
+
+check(
     "a relabel that does not help: the policy denies the new type too",
     [avc(220, "write", "user_t", "tmp_t", "file", 'path="/var/x" dev="vda" ino=9')],
     FakeFiles({"/var/x": (9, "tmp_t", "var_t", "var_t")}),
@@ -647,6 +656,8 @@ r = {
 text = why.render(r)
 text.encode()
 assert "\x1b" not in text and text.count("\n") == 1 and "\\x1b[2J" in text, text
+text = why.render(dict(r, comms=[], verdict=["policy"]))
+assert 'permissiveDomains = [ "httpd_t" ]' in text, text
 print("ok   names from an audit record are printed harmlessly")
 
 # a laptop is shut down every evening: "none" is about this boot, and says so

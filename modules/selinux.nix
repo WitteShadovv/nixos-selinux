@@ -1362,7 +1362,9 @@ let
       fi
       echo "SELinux: labelling $toplevel before switching to it"
       SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-        '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel" || exit
+        '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel" ||
+      # the activation labels again, and has the switch fail
+      echo "SELinux: labelling $toplevel failed (see above); switching all the same" >&2
     ''}
     # A system from before this module (one with `enable = false` still has
     # the module's activation) would go on enforcing, with PAM and labels that
@@ -3642,7 +3644,7 @@ in
                         if [ "$_selinux_mode-${modeBit}" = 0-1 ] && {
                           [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
                         }; then
-                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). The next boot enforces. Have it label everything first: rm /var/lib/selinux/.relabelled" >&2
+                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. Have it label everything first: rm /var/lib/selinux/.relabelled" >&2
                           : > "$_selinux_mode_unapplied"
                           _selinux_failed=1
                         elif echo ${modeBit} > /sys/fs/selinux/enforce; then
