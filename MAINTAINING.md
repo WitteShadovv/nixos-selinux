@@ -1,0 +1,46 @@
+# Maintaining nixos-selinux
+
+What a second maintainer needs and the code does not say.
+
+## The one idea to understand first
+
+Fedora's policy names files by their paths (`/usr/sbin/nginx`). On NixOS the same file
+is `/nix/store/<hash>-nginx/bin/nginx`. The build works out which Fedora path each store
+file stands for and writes a list, store path to label. Four moments apply it: the build
+of an image, before a switch, the switch itself, and the boot (initrd). Everything else
+follows from that; `notes/02-design.md` has the details, `modules/selinux.nix` the code.
+
+Rules for one application are not added here. A denial is a wrong label (fix the general
+mapping), a gap in Fedora's policy (report it there), or the user's own setup
+(`security.selinux.policy.extraRules`).
+
+## The calendar
+
+| When | What |
+|---|---|
+| Mondays | The policy pull request (`policy-update.yml`), see below |
+| Monthly | Dependabot: nixpkgs, GitHub Actions, hooks |
+| May, November | A new NixOS release: add its branch to the matrices in `ci.yml` and to the README. Once the old one is out of support, tag the last commit tested with it and drop it |
+| Spring, autumn | A new Fedora release: a large policy pull request |
+
+GitHub turns off scheduled workflows in a repository without activity for 60 days. The
+cache is then no longer filled for new nixpkgs revisions, and nobody is told.
+
+## Reading a policy pull request
+
+A green CI says that machines boot and the tested services work, not that a new rule
+grants nothing it should not. Look at:
+
+- new `*_exec_t` file contexts: these services become confined on users' machines;
+- domains that became permissive, or are no longer;
+- removed types and booleans: they stop the build of whoever names them;
+- "Too broad to relabel at a switch": users must ask for a full pass.
+
+## What is not in the repository
+
+- The Cachix account and its token (`CACHIX_AUTH_TOKEN`). If the account is lost, every
+  user has to change a key in their configuration: a second person should have access.
+- The ruleset of `main` (requires `ci-result`; no direct pushes).
+- Actions settings: "Allow GitHub Actions to create and approve pull requests", without
+  which the policy update pushes its branch and then fails.
+- Private vulnerability reporting (`SECURITY.md`).

@@ -7,10 +7,12 @@ body:
       value: |
         Thanks for testing. Every denial is either a label this module gets wrong
         or a known gap; the output below is usually all it takes to tell which.
+        Issues are public: the output can hold file, user and host names.
   - type: textarea
     id: what
     attributes:
       label: What did you do, and what happened?
+      description: "With the lines of your configuration that enable the service, and `systemctl status` of a unit that fails."
       placeholder: "Enabled services.foo; it fails to start in enforcing mode."
     validations:
       required: true
@@ -26,7 +28,7 @@ body:
     id: audit
     attributes:
       label: The system
-      description: "Output of `sudo selinux-audit` (mode, version, services), and the nixos-selinux revision from your flake.lock."
+      description: "Output of `sudo selinux-audit` (mode, versions, services)."
       render: text
     validations:
       required: true

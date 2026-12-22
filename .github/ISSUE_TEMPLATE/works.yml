@@ -1,0 +1,23 @@
+name: It works
+description: You run it and nothing is wrong (this is the only way the project learns of it)
+labels: ["works"]
+body:
+  - type: textarea
+    id: machine
+    attributes:
+      label: The machine
+      description: "Hardware or cloud, file systems, desktop or main services, and for how long. Issues are public."
+      placeholder: "ThinkPad T14, btrfs, Plasma; enforcing for three weeks."
+    validations:
+      required: true
+  - type: textarea
+    id: audit
+    attributes:
+      label: The first line of `sudo selinux-audit`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: What was harder than it had to be?
