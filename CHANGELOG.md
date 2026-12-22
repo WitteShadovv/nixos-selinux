@@ -36,9 +36,9 @@ the git history.
   `sudo selinux-audit` says that it gave up: update, `sudo touch
   /var/lib/selinux/autorelabel`, and reboot.
 - **Bind mounts of `/home`, `/var/www` and the like into another place** (NFS'
-  `/export/home`, a chroot in `/srv`): the files got the labels of the second place. Every
-  service may read `/export`, and sshd reads no key labelled as `/srv`. After the update:
-  `sudo restorecon -RF /home` (or what you had bound elsewhere).
+  `/export/home`, a chroot in `/srv`): since 2026-12-18 the files got the labels of the
+  second place. SELinux lets every service read `/export`, and sshd reads no key labelled as
+  `/srv`. After the update: `sudo restorecon -RF /home` (or what you had bound elsewhere).
 - `selinux-audit` names the services that are confined. Docker, libvirtd, cron and a few more,
   to which Fedora's policy allows everything, are no longer among them. Nothing changed for
   them.
