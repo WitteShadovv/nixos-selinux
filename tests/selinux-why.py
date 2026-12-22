@@ -277,6 +277,19 @@ check(
     [["no-boolean"], ["no-boolean"]],
 )
 
+# a service that makes temporary files, each under a new name and gone since
+results = check(
+    "many files that are gone are one finding",
+    [
+        avc(1000 + n, "write", "user_t", "var_lib_t", "file", f'name="tmp.{n}" dev="vda" ino={n}')
+        for n in range(500, 700)
+    ],
+    FakeFiles({}),
+    FakePolicy([]),
+    ["denied 200x: ", "200 files, such as tmp.500, tmp.501, tmp.502"],
+    [["path"]],
+)
+
 check(
     "a command to paste as root holds the file name as one word",
     [avc(221, "write", "user_t", "tmp_t", "file", 'path="/var/x;y" dev="vda" ino=9')],
@@ -660,7 +673,10 @@ for t in ("var_lib_t", "user_home_t"):
             contexts=[("/var/lib/containers(/.*)?", None, "container_file_t")],
         ),
         FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
-        ["the host directory of a volume needs `:Z`", "below /srv/containers", "!pathAliases"],
+        [
+            "the host directory of a volume needs `:Z`",
+            f'pathAliases."{"/data" if t == "var_lib_t" else "<directory>"}" = "/srv/containers";',
+        ],
         [["volume"]],
     )
 
@@ -915,7 +931,7 @@ results = check(
     FakePolicy(PG_ALLOW),
     [
         'security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";',
-        'security.selinux.pathAliases."/data/pg" = "/var/log/postgresql";',
+        '!"/var/log/postgresql"',
         'stopgap: security.selinux.permissiveDomains = [ "postgresql_t" ];',
     ],
     [["alias"], ["policy"]],
@@ -938,7 +954,7 @@ results = check(
     FakeFiles(
         {"/srv/site/index.html": (43, "var_t", "var_t", None)},
         contexts=[
-            ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+            ("/var/lib/rt(/.*)?", None, "httpd_sys_rw_content_t"),
             ("/var/www(/.*)?", None, "httpd_sys_content_t"),
             ("/var/www/html(/.*)?", None, "httpd_sys_content_t"),
             ("/srv(/.*)?", None, "var_t"),
@@ -954,7 +970,57 @@ results = check(
     ['security.selinux.pathAliases."/srv/site" = "/var/www";'],
     [["alias"]],
 )
-assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/etc/rt"], results
+assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/var/lib/rt"], results
+
+# on a second disk, as nixpkgs' services keep their data there
+FC = [
+    ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/lib/dav(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/lib/nextcloud(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/log/glpi(/.*)?", None, "httpd_log_t"),
+    ("/var/lib/mysql(-files|-keyring)?(/.*)?", None, "mysqld_db_t"),
+    ("/run/mysql(/.*)?", None, "mysqld_var_run_t"),
+    ("/run/samba(/.*)?", None, "smbd_var_run_t"),
+]
+for title, s, path, t, fc, want, verdict in (
+    (
+        "Nextcloud",
+        "httpd_t",
+        "/tank/nextcloud/data",
+        "default_t",
+        "default_t",
+        "nextcloud",
+        "alias",
+    ),
+    ("MariaDB", "mysqld_t", "/tank/mysql", "default_t", "default_t", "mysql", "alias"),
+    ("no label below /mnt/x", "mysqld_t", "/mnt/x/mysql", "unlabeled_t", None, "mysql", "alias"),
+    ("nothing fits", "smbd_t", "/tank/media", "default_t", "default_t", None, "path"),
+):
+    types = {x for _, _, x in FC}
+    check(
+        f"data on another disk: {title}",
+        [avc(1004, "write", "", t, "dir", f'path="{path}" ino=44', ctx(s, role="system_r"))],
+        FakeFiles({path: (44, t, fc, None)}, contexts=FC),
+        FakePolicy([(s, x, "dir", "write", None) for x in types]),
+        [f'pathAliases."{path}" = "' + (f'/var/lib/{want}";' if want else "<such as")]
+        + ["!/var/log", "!/run/", "!/etc/rt"],
+        [[verdict]],
+    )
+
+check(
+    "a proxy and the socket of a service without a policy",
+    [
+        avc(1005, "write", "", "var_run_t", "sock_file", 'path="/run/hedgedoc/s" ino=45', http),
+        avc(1006, "connectto", "", "unconfined_service_t", "unix_stream_socket", "", http),
+    ],
+    FakeFiles(
+        {"/run/hedgedoc/s": (45, "var_run_t", "var_run_t", None)},
+        contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
+    ),
+    FakePolicy([("httpd_t", "httpd_var_run_t", "sock_file", "write", None)]),
+    ["have it listen on a port", "!pathAliases", "!report that"],
+    [["socket"], ["socket"]],
+)
 
 # the path is chosen by whoever made it: a Nix string that holds it as it is
 for raw, want in (

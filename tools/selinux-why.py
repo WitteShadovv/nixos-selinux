@@ -22,8 +22,11 @@ count, and prints for each only what it checked:
             (default_t, var_t, ...): up to 3 security.selinux.pathAliases lines
             that label its directory like a directory tree of the file
             contexts whose type is named after the domain and that the policy
-            lets the domain use this way. One per type, its shortest path; the
-            type that gives the domain the least it did not ask for first.
+            lets the domain use this way. One per type: a path of the same
+            name (mysql), else its shortest; the type that gives the domain the
+            least it did not ask for first. Logs, sockets and configuration are
+            no example for a directory elsewhere.
+  socket    for the socket of a service that runs unconfined: only a port helps.
   port      for name_bind or name_connect on a port no service has
             (unreserved_port_t, ...): a security.selinux.ports line for it,
             with a port type the policy lets the domain bind or connect to
@@ -129,7 +132,7 @@ VERDICT_POLICY = (
 )
 # Types that say no more than where a file is: a service's data with one of
 # these is in a directory the policy knows nothing of.
-UNKNOWN = {"default_t", "mnt_t", "var_t", "var_lib_t"}
+UNKNOWN = {"default_t", "mnt_t", "var_t", "var_lib_t", "unlabeled_t"}
 # A container reaches the host's files only through volumes.
 CONTAINERS = {"container_t", "container_init_t", "container_userns_t"}
 HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
@@ -176,8 +179,12 @@ PROTOCOLS = {
 MORE = ("write", "append", "create", "unlink", "rename", "setattr", "execute")
 FILE_CONTEXTS = "/etc/selinux/{}/contexts/files/file_contexts"
 # a file contexts entry for a directory and everything below it, its path
-# without regular expression characters (an escaped dot aside)
-TREE = re.compile(r"((?:/(?:[A-Za-z0-9_+,@-]|\\\.)+)+)\(/\.\*\)\?")
+# without regular expression characters (an escaped dot and an optional suffix,
+# /var/lib/mysql(-files)?, aside)
+TREE = re.compile(r"((?:/(?:[A-Za-z0-9_+,@-]|\\\.)+)+)(?:\([^()]*\)\?)?\(/\.\*\)\?")
+# what is below one of these is like nothing elsewhere: a directory for logs or
+# sockets is no example for one with data
+APART = ("/etc/", "/run/", "/var/cache/", "/var/log/")
 
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
@@ -764,11 +771,20 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
         or not path
         or label.get("relabel_to")
         or label.get("changed_since")
-        or type_of(label.get("expected")) != target
+        # (below /mnt/<name> and /media/<name> the file contexts give no label)
+        or type_of(label.get("expected")) not in (target, None)
     ):
         return []
     where = directory(g)
     key = nix_string(where)
+    names = where.split("/")
+
+    def apart(p):
+        return next((a for a in APART if p.startswith(a)), None)
+
+    def like(p):  # /var/lib/nextcloud for /tank/nextcloud/data, else the shortest
+        return os.path.basename(p) not in names, len(p), p
+
     entries = files.contexts()
     literal = set()
     trees = []
@@ -781,11 +797,11 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
     # a directory the file contexts name (/etc, /var/lib) is not one to alias
     if key is None or where in literal | SHARED:
         return []
-    # one path per type, its shortest
+    # one path per type
     best = {}
-    for like, t in sorted(set(trees), key=lambda x: (len(x[0]), x[0])):
-        if t not in GENERIC and t.startswith(stem(source) + "_") and t not in best:
-            best[t] = like
+    for p, t in sorted(set(trees), key=lambda x: like(x[0])):
+        if t not in GENERIC and t.startswith(stem(source) + "_") and apart(p) == apart(where):
+            best.setdefault(t, p)
     found = [
         t
         for t in best
@@ -797,7 +813,8 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
         extra = [p for p in MORE if p not in g["perms"]]
         return sum(policy.allows(source, t, g["tclass"], [p], values) for p in extra)
 
-    found.sort(key=lambda t: (more(t), len(best[t]), best[t]))
+    found = [t for t in found if not like(best[t])[0]] or found
+    found.sort(key=lambda t: (more(t), like(best[t])))
     return [
         {
             "path": where,
@@ -1083,7 +1100,29 @@ def group(found, files):
             g["comms"].append(d["comm"])
         if d["permissive"] is not None and d["permissive"] not in g["permissive_values"]:
             g["permissive_values"].append(d["permissive"])
-    return list(groups.values())
+    return merge_gone(groups)
+
+
+def merge_gone(groups):
+    """The groups, but more than three files that cannot be found, with all
+    else the same, as one: a service makes temporary files under a new name
+    each, and a week of permissive mode had a page of advice for every one."""
+    gone, merged = {}, set()
+    for key, g in groups.items():
+        if g["resolved"] is None and g["tclass"] in ("file", "dir", "lnk_file"):
+            gone.setdefault((*key[:4], os.path.dirname(g["path"] or "")), []).append(g)
+    for first, *others in gone.values():
+        if len(others) < 3:
+            continue
+        names = [str(g["path"] or g["name"]) for g in (first, *others[:2])]
+        first["path_note"] = f"{len(others) + 1} files, such as {', '.join(names)}"
+        for g in others:
+            first["count"] += g["count"]
+            first["last"] = max(first["last"], g["last"])
+            for k in ("comms", "permissive_values"):
+                first[k] += [x for x in g[k] if x not in first[k]]
+            merged.add(id(g))
+    return [g for g in groups.values() if id(g) not in merged]
 
 
 def foreign_categories(scontext, tcontext):
@@ -1169,12 +1208,19 @@ def explain(g, files, policy, values):
                 r["verdict"].append("start")
         elif s in CONTAINERS and t in UNKNOWN | HOMES:
             r["verdict"].append("volume")
+        elif c == "sock_file" and t == "var_run_t" and s not in CONTAINERS and not fixes:
+            r["verdict"].append("socket")
         elif s not in CONTAINERS and "relabel" not in r["verdict"]:
             r["path_aliases"] = alias_fixes(g, s, t, label, files, policy, values)
             if r["path_aliases"]:
                 r["verdict"].append("alias")
-            elif t in UNKNOWN and s != "nix_build_t" and nix_string(directory(g) or ""):
+            elif (
+                t in UNKNOWN and s != "nix_build_t" and not fixes and nix_string(directory(g) or "")
+            ):
                 r["verdict"].append("path")
+    if c == "unix_stream_socket" and t in ("unconfined_service_t", "initrc_t") and not fixes:
+        if s not in CONTAINERS:
+            r["verdict"].append("socket")
     r["booleans"] = []
     for f in fixes:
         broad = breadth(policy, s, t, c, perms, values, f)
@@ -1303,9 +1349,25 @@ def render(r):
             " (several): ./project:/data:Z. It relabels the directory: not for the whole home,"
             " /var/lib or another one that the host's services use too"
         )
+        where = directory(dict(r, resolved=r["path"], tclass=r["class"])) or "<directory>"
+        where = nix_string("<directory>" if where in SHARED or r["target"] in HOMES else where)
+        where = where or '"<directory>"'
         lines.append(
-            "     If it has that: a tmpfiles rule for the directory resets it; use one below"
-            " /srv/containers. If it is docker's data-root or podman's storage, see the README"
+            "     Media that Samba and the like share with containers, or a directory of a tmpfiles"
+            " rule (which resets `:Z`): without either,"
+            f'\n     security.selinux.pathAliases.{where} = "/srv/containers";'
+            "\n     Docker's data-root and podman's storage: see the README"
+        )
+    if "socket" in r["verdict"]:
+        lines.append(
+            "  => "
+            + (
+                "if the service behind this socket runs unconfined"
+                " (/run/current-system/selinux/domains/unconfined), no"
+                if r["class"] == "sock_file"
+                else f"{r['target']}: a service the policy does not know. No"
+            )
+            + f" label or boolean lets {r['source']} connect to it: have it listen on a port"
         )
     if "path" in r["verdict"]:
         where = directory(dict(r, resolved=r["path"], tclass=r["class"])) or "<directory>"
@@ -1326,7 +1388,7 @@ def render(r):
     aliases = r.get("path_aliases")
     if aliases:
         lines.append(
-            f"  => {r['target']} is the type the file contexts give paths they have no entry for."
+            "  => the file contexts have no entry of its own for this path."
             f" If {aliases[0]['path']} holds the service's data, label it like a path whose type"
             f" {r['source']} may {' '.join(r['perms'])} (pick the one that fits), then switch:"
         )

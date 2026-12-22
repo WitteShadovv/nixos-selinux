@@ -457,8 +457,10 @@ DIRECTORIES = {
 
 
 def directories(files, spec):
-    """The directories systemd makes for a unit (StateDirectory= and the like)"""
-    found = {key: [] for key in DIRECTORIES}
+    """The directories systemd makes for a unit (StateDirectory= and the like),
+    and those it may write to (ReadWritePaths=, where nixpkgs' modules name a
+    database's directory on another disk)"""
+    found = {key: [] for key in [*DIRECTORIES, "ReadWritePaths"]}
     private = ""
     for fn in files:
         with open(fn, errors="replace") as f:
@@ -471,18 +473,23 @@ def directories(files, spec):
                     # (NAME or NAME:SYMLINK; an empty value resets)
                     names = [v.strip("'\"").split(":")[0] for v in val.split()]
                     found[key] = found[key] + names if names else []
-    return [f"{DIRECTORIES[k]}{private}/{n}" for k, names in found.items() for n in names]
+    others = [p.lstrip("-+").rstrip("/") for p in found.pop("ReadWritePaths")]
+    return [f"{DIRECTORIES[k]}{private}/{n}" for k, names in found.items() for n in names] + [
+        p for p in others if p.startswith("/") and not p.startswith(("/dev/", "/proc/", "/sys/"))
+    ]
 
 
 # the types of directories nobody in particular owns
-NOBODYS = {"var_lib_t", "var_t", "var_run_t", "var_log_t", "default_t"}
+NOBODYS = {"var_lib_t", "var_t", "var_run_t", "var_log_t", "default_t", "mnt_t"}
 
 
-def state_problems(pol, names, domain, dirs):
+def state_problems(pol, names, domain, dirs, unit=""):
     """What a service in `domain` may not write to of its own directories"""
 
     def writes(path):
+        # (the file contexts leave out what is mounted below /mnt and /media)
         ftype = names.type_of(path, 0o040000)
+        ftype = ftype or ("mnt_t" if path.startswith(("/mnt/", "/media/")) else None)
         return ftype, not ftype or pol.allowed(domain, ftype, "dir", ["write", "add_name"])
 
     for path in dirs:
@@ -500,7 +507,9 @@ def state_problems(pol, names, domain, dirs):
         general = os.path.join(
             os.path.dirname(public), re.split("[-@.]", os.path.basename(public))[0]
         )
-        known = next((p for p in (public, general) if p != path and writes(p)[1]), None)
+        # a database on another disk (/tank/db of mysql.service)
+        usual = f"/var/lib/{re.split('[-@.]', unit)[0]}"
+        known = next((p for p in (public, general, usual) if p != path and writes(p)[1]), None)
         yield f"{domain} may not write to {path} ({ftype}); " + (
             f'suggested: security.selinux.pathAliases."{path}" = "{known}";'
             if known
@@ -701,7 +710,7 @@ def main():
             warnings.append(f"DENIED {name}: {p}")
         # (the unit's own program: a tool its script runs has its own files)
         if names and not seuser and steps[0][0] not in UNCONFINED | {"unresolved"}:
-            for p in state_problems(pol, names, domain, directories(files, specifiers(name))):
+            for p in state_problems(pol, names, domain, directories(files, specifiers(name)), name):
                 warnings.append(f"STATE {name}: {p}")
         # Unconfined, and the label gives no hint: would upstream have
         # confined a program of this name, installed where it installs them?

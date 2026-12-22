@@ -171,7 +171,7 @@ FILE_CONTEXTS = [
     (r"/usr/lib/rabbitmq/server", "rabbitmq_exec_t"),
     (r"/var/lib/.*", "var_lib_t"),
     (r"/var/cache/.*", "var_t"),
-    (r"/var/cache/lab", "default_t"),
+    (r"/var/cache/lab|/tank/.*", "default_t"),
     (r"/var/log/.*", "var_log_t"),
     (r"/run/.*", "var_run_t"),
     (r"/run/wrappers/.*", None),
@@ -188,9 +188,9 @@ class FakeLabeler:
 
     def lookup(self, path, mode):
         # (a directory's context is not that of a file of the same name)
-        assert stat.S_ISDIR(mode) == path.startswith(("/var/", "/run/")) or path.startswith(
-            "/run/wrappers"
-        )
+        assert stat.S_ISDIR(mode) == path.startswith(
+            ("/var/", "/run/", "/tank/", "/mnt/")
+        ) or path.startswith("/run/wrappers")
         found = [t for pattern, t in FILE_CONTEXTS if re.fullmatch(pattern, path)]
         return CTX.format(found[-1]) if found and found[-1] else None
 
@@ -726,6 +726,8 @@ case(
         "i.service": start(SLEEP, "StateDirectory=other"),
         # what it holds has a label of its own (usbguard)
         "hh.service": start(REDIS, "StateDirectory=holds holds/redis-conf"),
+        # its data on another disk, by the unit's name
+        "redis-x.service": start(REDIS, "ReadWritePaths=-/tank/db /mnt/x/db /proc/sys /"),
         "j@.service": start(REDIS, " StateDirectory = redis-%i"),
         "j@lab.service": ("j@.service",),
     },
@@ -736,6 +738,7 @@ case(
         "hh.service": "redis_t",
         "i.service": UNCONFINED,
         "j@lab.service": "redis_t",
+        "redis-x.service": "redis_t",
     },
     [
         "STATE b.service: redis_t may not write to /var/lib/redis-lab (var_lib_t); suggested:"
@@ -750,6 +753,9 @@ case(
         'pathAliases."/var/log/redis-lab" = "/var/log/redis"',
         *['pathAliases."/var/lib/private/redis" = "/var/lib/redis"'] * 4,
         "STATE j@lab.service: redis_t may not write to /var/lib/redis-lab (var_lib_t); ",
+        "STATE redis-x.service: redis_t may not write to /tank/db (default_t); suggested:"
+        ' security.selinux.pathAliases."/tank/db" = "/var/lib/redis";',
+        'may not write to /mnt/x/db (mnt_t); suggested: security.selinux.pathAliases."/mnt/x/db"',
     ],
 )
 
