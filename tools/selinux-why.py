@@ -126,7 +126,16 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selinux_lib  # noqa: E402
-from selinux_lib import HEADER, denials, events, fields, quoted, read_below, shown  # noqa: E402
+from selinux_lib import (  # noqa: E402
+    HEADER,
+    SECONDS,
+    denials,
+    events,
+    fields,
+    quoted,
+    read_below,
+    shown,
+)
 from selinux_lib import ctx_type as type_of  # noqa: E402
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
@@ -314,11 +323,14 @@ def selinux_errors(lines):
                         "class": f.get("tclass"),
                         "perms": [],
                         "count": 0,
+                        "last": 0,
                         "type": rtype,
                         "record": text,
                         "verdict": ["selinux-error"],
                     }
                 groups[key]["count"] += 1
+                at = SECONDS.search(line)
+                groups[key]["last"] = max(groups[key]["last"], int(at[1]) if at else 0)
     return list(groups.values())
 
 
@@ -1259,9 +1271,10 @@ def attempt(r):
 def render(r, first_port=True):
     """first_port: no denial before this one named a port to label"""
     r = safe(r)
+    last = time.strftime("last at %Y-%m-%d %H:%M; ", time.localtime(r["last"])) if r["last"] else ""
     if r["verdict"] == ["selinux-error"]:
         return (
-            f"SELinux error {r['count']}x ({r['type']}): not a denial; the policy refused"
+            f"SELinux error {r['count']}x ({r['type']}): {last}not a denial; the policy refused"
             " a context or a transition. As logged, not checked here:\n"
             f"  {r['record']}"
         )
@@ -1269,7 +1282,6 @@ def render(r, first_port=True):
     comms = ["systemd" if c[0] == "(" and r["source"] == "init_t" else c for c in r["comms"]]
     who = f"{', '.join(dict.fromkeys(comms))} ({r['source']})" if comms else r["source"]
     how = "logged, not refused," if r["permissive"] else "refused"
-    last = time.strftime("last at %Y-%m-%d %H:%M; ", time.localtime(r["last"])) if r["last"] else ""
     lines = [
         f"{how} {r['count']}x: {who} may not {attempt(r)}",
         # (for a search, and a report)

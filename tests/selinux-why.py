@@ -1527,9 +1527,13 @@ user_err2 = (
     ' res=failed\'\x1dUID="alice" AUID="alice"'
 )
 errs = why.selinux_errors(
-    [user_err2, user_err2.replace(":910)", ":911)").replace("pid=77 uid=1000", "pid=78 uid=0")]
+    [
+        user_err2,
+        user_err2.replace("0.100:910)", "9.1:911)").replace("pid=77 uid=1000", "pid=78 uid=0"),
+    ]
 )
-assert [e["count"] for e in errs] == [2], errs
+assert [(e["count"], e["last"]) for e in errs] == [(2, 1765530009)], errs
+assert "SELinux error 2x (USER_SELINUX_ERR): last at 2025-12-1" in why.render(errs[0]), errs
 assert "pid=77" in errs[0]["record"] and "\x1d" not in errs[0]["record"], errs
 assert "alice" not in errs[0]["record"], errs
 print("ok   USER_SELINUX_ERR from other processes and sessions: one group")
