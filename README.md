@@ -189,39 +189,15 @@ sudo selinux-why --all    # what enforcing mode would have refused, and why
 You can enforce when the first shows no `MISMATCH` or `KERNEL` line, and the second
 nothing that you need.
 
-What servers usually need:
-
-- **nginx as a reverse proxy:** `security.selinux.booleans.httpd_can_network_connect =
-  true;`. Without it, as on Fedora, nginx may not connect to an application's port. An
-  application that runs unconfined behind a unix socket is refused either way; use a port
-  (PHP-FPM runs in nginx's domain and is not affected).
-- **Caddy** needs the same, and `security.selinux.ports = [ { port = 2019; type =
-  "http_port_t"; } ];` for its admin port.
-- **Redis with a name** (`services.redis.servers.<name>`, as Nextcloud, Immich and
-  Paperless make one): the build prints the two `pathAliases` it needs (`STATE`).
-- **Data outside the usual directories:** `security.selinux.pathAliases` gives a
-  directory the labels of the one the service knows. Often needed:
-
-  | For | Alias |
-  |---|---|
-  | a PHP application that writes to its `/var/lib/<name>` | `"/var/lib/<name>" = "/var/lib/nextcloud"` |
-  | virtual mailboxes | `"/var/vmail" = "/var/spool/mail"` |
-  | what PostgreSQL's `archive_command` writes | `"/var/backup/wal" = "/var/lib/pgsql/backups"` |
-  | homes elsewhere (else sshd may not read their `authorized_keys`) | `"/data/home" = "/home"` |
-- **Samba and rsync shares:** `security.selinux.booleans.samba_export_all_rw = true;` or
-  `rsync_export_all_ro`, as on Fedora.
-- **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
-  `/srv/app:/data:Z`. Not `/home`, `/var/lib` or another one the host's services use. A
-  container that talks to `docker.sock`, `podman.sock` or the host's Nix daemon, or runs
-  programs from the host's store, needs `--security-opt label=disable`.
-- **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
-  anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
-  Look for them in `selinux-why` before you enforce.
-- **OpenVPN** reads its configuration and keys from `/etc/openvpn`, not from `/root`.
-- **extra-container, microvm.nix** and other tools that have systemd start what is not
-  part of the system configuration: `security.selinux.store.trust = "everything";`.
+On a server, see [What servers usually need](#what-servers-usually-need) first.
 
 ### 5. Enforce
+
+If nothing you use is denied, try it before you declare it. A reboot undoes both steps:
+
+1. `sudo setenforce 1`, and use the machine: a new login, `sudo`, your services.
+2. Reboot, and add `enforcing=1` to the kernel command line in the boot menu. That boot
+   enforces from the start.
 
 On a machine you only reach over the network, have step 1 undone by itself, in case you
 lock yourself out:
@@ -232,12 +208,6 @@ sudo setenforce 1
 # once a new login and sudo work:
 sudo systemctl stop undo-enforcing.timer
 ```
-
-If nothing you use is denied, try it before you declare it. A reboot undoes both steps:
-
-1. `sudo setenforce 1`, and use the machine: a new login, `sudo`, your services.
-2. Reboot, and add `enforcing=1` to the kernel command line in the boot menu. That boot
-   enforces from the start.
 
 Then remove the `mode` line (the default is enforcing) and run `sudo nixos-rebuild
 switch`. The switch itself starts enforcing, and so does every boot after it. Keep a root
@@ -254,9 +224,11 @@ please report it. It is a missing label in this module, or a known gap.
 
 1. Choose the previous generation in the boot menu. After [Try it](#try-it), that is the
    permissive one.
-2. Or edit the entry (`e` in systemd-boot and GRUB) and add `enforcing=0` to the kernel
-   command line. That boot is permissive. This is not possible where the editor is turned
-   off or the command line is signed.
+2. Or edit the entry (`e` in systemd-boot and GRUB) and add `enforcing=0 autorelabel` to
+   the kernel command line. That boot is permissive and labels every file again, which
+   takes minutes. If the next normal boot works, labels were missing, and you are done.
+   Where the editor is turned off or the command line is signed: boot a rescue system,
+   `nixos-enter`, set `security.selinux.mode = "permissive";`, `nixos-rebuild boot`.
 3. `sudo selinux-why --all` explains what was denied, in the boot that failed too. If that
    one died early: `sudo journalctl -k -b -1 | sudo selinux-why -`.
 4. Fix the configuration, and `nixos-rebuild switch`. If you cannot find the cause, set
@@ -267,19 +239,9 @@ please report it. It is a missing label in this module, or a known gap.
 
 ### Why a fix stays permissive until the next boot
 
-A switch sets the mode only when the new generation declares a **different** mode than
-the one it replaces. So:
-
-- After booting with `enforcing=0`, a `nixos-rebuild switch` that fixes the problem
-  keeps the system permissive. The next boot enforces again.
-- The same holds after `setenforce 0`.
-
-A switch does set the mode in these cases:
-
-- the first switch from a generation built before the mode was recorded;
-- a switch or rollback *to* such a generation;
-- the switch after one that tried to change the mode and failed (because the policy did
-  not load).
+A switch changes the mode only if the new generation declares another one than the last.
+After `enforcing=0` or `setenforce 0`, a switch that fixes the problem therefore keeps the
+system permissive, and the next boot enforces again.
 
 ### A switch fails
 
@@ -329,6 +291,139 @@ labels, `/var/lib/selinux`, `/var/log/audit` and `/.autorelabel`.
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything
 again. Turn it on in the configuration you boot, in permissive mode.
+
+## When something is denied
+
+```sh
+sudo selinux-audit                         # mode, labels, services not in the domain the build predicted
+sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
+sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
+ps -eZ | grep <service>                    # the domain the service runs in
+ls -Z <file>                               # the label of the file it touched
+sudo setenforce 0                          # permissive until reboot (see Recovery)
+```
+
+`selinux-why` groups identical denials. For each, it prints only what it checked:
+
+- the file's label against the one the file contexts (in the store: the label manifest)
+  give it, with the `restorecon` that would fix it;
+- for a port, the types the service may use, and the `ports` line for it;
+- for data in a directory the policy does not know, the `pathAliases` line;
+- the booleans that would allow that access, with their values now and how much else they
+  open;
+- otherwise, that no label or boolean allows it.
+
+It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
+stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
+says it could not check.
+
+Denials hidden by the policy's `dontaudit` rules are not logged at all.
+`security.selinux.policy.disableDontaudit = true` shows them. The enforcing tests switch
+to such a policy and check that it logs only denials reviewed as harmless (log §48).
+
+**Your own scripts** (a unit's `script`): a program in them that Fedora confines as a
+service runs in that service's domain. The usual case is a backup with `rsync`, which may
+not read home directories as `rsync_t`; `security.selinux.booleans.rsync_full_access =
+true` lets it.
+
+**A lasting workaround:** make the refused domain permissive
+(`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
+(`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is
+still logged. Please report it with the
+[denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
+template: the `ausearch` output is usually enough to tell a wrong label from a known gap.
+
+### What servers usually need
+
+- **nginx as a reverse proxy:** `security.selinux.booleans.httpd_can_network_connect =
+  true;`. Without it, as on Fedora, nginx may not connect to an application's port. An
+  application that runs unconfined behind a unix socket is refused either way; use a port
+  (PHP-FPM runs in nginx's domain and is not affected).
+- **Caddy** needs the same, and `security.selinux.ports = [ { port = 2019; type =
+  "http_port_t"; } ];` for its admin port.
+- **Redis with a name** (`services.redis.servers.<name>`, as Nextcloud, Immich and
+  Paperless make one): the build prints the two `pathAliases` it needs (`STATE`).
+- **Data outside the usual directories:** `security.selinux.pathAliases` gives a
+  directory the labels of the one the service knows. Often needed:
+
+  | For | Alias |
+  |---|---|
+  | a PHP application that writes to its `/var/lib/<name>` | `"/var/lib/<name>" = "/var/lib/nextcloud"` |
+  | virtual mailboxes | `"/var/vmail" = "/var/spool/mail"` |
+  | what PostgreSQL's `archive_command` writes | `"/var/backup/wal" = "/var/lib/pgsql/backups"` |
+  | homes elsewhere (else sshd may not read their `authorized_keys`) | `"/data/home" = "/home"` |
+- **Samba and rsync shares:** `security.selinux.booleans.samba_export_all_rw = true;` or
+  `rsync_export_all_ro`, as on Fedora.
+- **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
+  `/srv/app:/data:Z`. Not `/home`, `/var/lib` or another one the host's services use. A
+  container that talks to `docker.sock`, `podman.sock` or the host's Nix daemon, or runs
+  programs from the host's store, needs `--security-opt label=disable`.
+- **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
+  anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
+  Look for them in `selinux-why` before you enforce.
+- **OpenVPN** reads its configuration and keys from `/etc/openvpn`, not from `/root`.
+- **extra-container, microvm.nix** and other tools that have systemd start what is not
+  part of the system configuration: `security.selinux.store.trust = "everything";`.
+
+### Fedora's commands and their options here
+
+`/etc/selinux` is part of the system generation and read-only. The tools that change the
+installed policy do not work. Declare under `security.selinux` what they would record:
+
+| On Fedora | Here |
+|---|---|
+| `setsebool -P httpd_can_network_connect 1` | `booleans.httpd_can_network_connect = true;` |
+| `semanage login -a -s staff_u alice` | `logins.alice = "staff_u";` |
+| `semanage port -a -t http_port_t -p tcp 8900` | `ports = [ { port = 8900; type = "http_port_t"; } ];` |
+| `semanage permissive -a httpd_t` | `permissiveDomains = [ "httpd_t" ];` |
+| `semanage fcontext -a -e /var/www /srv/www` | `pathAliases."/srv/www" = "/var/www";` |
+| `semanage fcontext -a -t <type> '<path>'` | `policy.extraFileContexts` (`<path> gen_context(system_u:object_r:<type>,s0)`) |
+| `semodule -i local.pp` | `policy.extraModules = [ ./local.pp ];`, or the rules in `policy.extraRules` |
+| `dnf install mysql-selinux` (a policy module in source form) | `policy.packageModules.foo = ./dir;` (`./dir/foo.te`, and `foo.if`, `foo.fc` if it has them) |
+| `semodule -DB` | `policy.disableDontaudit = true;` |
+| `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
+| `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value or its default in the policy |
+
+`extraRules` takes policy text as `audit2allow` prints it. Keep it to what you
+understand.
+
+Fedora's tools for looking are installed. They read this system's policy and store:
+
+```sh
+sudo audit2why -a                          # each denial: missing rule, boolean, or constraint
+sudo audit2allow -a                        # the rules that would allow them
+sudo audit2allow -a -M local               # ... as local.pp, for policy.extraModules
+sudo audit2allow -a -R                     # ... as calls of the policy's interfaces
+sudo semanage boolean -l                   # booleans, their values and descriptions
+sudo semanage port -l -C                   # what security.selinux.ports declares
+sudo semodule -l                           # the modules linked into the policy
+sudo sepolicy booleans -b httpd_can_network_connect
+sudo sepolicy manpage -d httpd_t -p /tmp   # /tmp/httpd_selinux.8, made on demand
+sudo sepolicy interface -l                 # the interfaces audit2allow -R can call
+```
+
+- `semanage`'s commands that would change the store (`-a`, `-m`, `-d`, `import`,
+  `module --remove`, ...) stop with a message that points to the options above.
+- Where audit2why advises `setsebool -P`, set the boolean in `security.selinux.booleans`.
+- Also as usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`,
+  `sestatus -v`, `restorecon -n -v <path>`.
+- `restorecon` and `matchpathcon` work outside the store only. `/nix/store` is
+  `<<none>>` in the file contexts: its labels come from the label manifest each
+  generation carries.
+- `sudo selinux-relabel-store` applies the running generation's manifest again. With two
+  tiers, `sudo selinux-relabel-store /run/current-system --deep` also checks every entry
+  of the system's paths, not only their top-level label.
+
+Not available here:
+
+- `audit2allow -R -M` (a module made of interface calls): it needs Fedora's
+  `/usr/share/selinux/devel/Makefile`, which is not installed. Put what
+  `audit2allow -R` prints in `policy.extraRules` instead.
+- Building what `sepolgen` (`sepolicy generate`) writes, for the same reason. It also
+  leaves out the library calls it would find with `nm` (binutils), which is not
+  installed either.
+- Fedora's prebuilt man pages for each domain (`sepolicy manpage -a`). Make one with the
+  command above.
 
 ## Known gaps
 
@@ -657,107 +752,6 @@ needs nothing: `home-manager-<user>.service` runs as the user, as it would with
 An image built with nixpkgs' `image.repart`, whose store is an erofs partition (alone or
 as a dm-verity `/usr`), gets its labels while it is built, by itself. An example and the
 details: [`notes/image-based-systems.md`](notes/image-based-systems.md).
-
-## When something is denied
-
-```sh
-sudo selinux-audit                         # mode, labels, services not in the domain the build predicted
-sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
-sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
-ps -eZ | grep <service>                    # the domain the service runs in
-ls -Z <file>                               # the label of the file it touched
-sudo setenforce 0                          # permissive until reboot (see Recovery)
-```
-
-`selinux-why` groups identical denials. For each, it prints only what it checked:
-
-- the file's label against the one the file contexts (in the store: the label manifest)
-  give it, with the `restorecon` that would fix it;
-- for a port, the types the service may use, and the `ports` line for it;
-- for data in a directory the policy does not know, the `pathAliases` line;
-- the booleans that would allow that access, with their values now and how much else they
-  open;
-- otherwise, that no label or boolean allows it.
-
-It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
-stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
-says it could not check.
-
-Denials hidden by the policy's `dontaudit` rules are not logged at all.
-`security.selinux.policy.disableDontaudit = true` shows them. The enforcing tests switch
-to such a policy and check that it logs only denials reviewed as harmless (log §48).
-
-**Your own scripts** (a unit's `script`): a program in them that Fedora confines as a
-service runs in that service's domain. The usual case is a backup with `rsync`, which may
-not read home directories as `rsync_t`; `security.selinux.booleans.rsync_full_access =
-true` lets it.
-
-**A lasting workaround:** make the refused domain permissive
-(`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
-(`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is
-still logged. Please report it with the
-[denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-template: the `ausearch` output is usually enough to tell a wrong label from a known gap.
-
-### Fedora's commands and their options here
-
-`/etc/selinux` is part of the system generation and read-only. The tools that change the
-installed policy do not work. Declare under `security.selinux` what they would record:
-
-| On Fedora | Here |
-|---|---|
-| `setsebool -P httpd_can_network_connect 1` | `booleans.httpd_can_network_connect = true;` |
-| `semanage login -a -s staff_u alice` | `logins.alice = "staff_u";` |
-| `semanage port -a -t http_port_t -p tcp 8900` | `ports = [ { port = 8900; type = "http_port_t"; } ];` |
-| `semanage permissive -a httpd_t` | `permissiveDomains = [ "httpd_t" ];` |
-| `semanage fcontext -a -e /var/www /srv/www` | `pathAliases."/srv/www" = "/var/www";` |
-| `semanage fcontext -a -t <type> '<path>'` | `policy.extraFileContexts` (`<path> gen_context(system_u:object_r:<type>,s0)`) |
-| `semodule -i local.pp` | `policy.extraModules = [ ./local.pp ];`, or the rules in `policy.extraRules` |
-| `dnf install mysql-selinux` (a policy module in source form) | `policy.packageModules.foo = ./dir;` (`./dir/foo.te`, and `foo.if`, `foo.fc` if it has them) |
-| `semodule -DB` | `policy.disableDontaudit = true;` |
-| `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
-| `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value or its default in the policy |
-
-`extraRules` takes policy text as `audit2allow` prints it. Keep it to what you
-understand.
-
-Fedora's tools for looking are installed. They read this system's policy and store:
-
-```sh
-sudo audit2why -a                          # each denial: missing rule, boolean, or constraint
-sudo audit2allow -a                        # the rules that would allow them
-sudo audit2allow -a -M local               # ... as local.pp, for policy.extraModules
-sudo audit2allow -a -R                     # ... as calls of the policy's interfaces
-sudo semanage boolean -l                   # booleans, their values and descriptions
-sudo semanage port -l -C                   # what security.selinux.ports declares
-sudo semodule -l                           # the modules linked into the policy
-sudo sepolicy booleans -b httpd_can_network_connect
-sudo sepolicy manpage -d httpd_t -p /tmp   # /tmp/httpd_selinux.8, made on demand
-sudo sepolicy interface -l                 # the interfaces audit2allow -R can call
-```
-
-- `semanage`'s commands that would change the store (`-a`, `-m`, `-d`, `import`,
-  `module --remove`, ...) stop with a message that points to the options above.
-- Where audit2why advises `setsebool -P`, set the boolean in `security.selinux.booleans`.
-- Also as usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`,
-  `sestatus -v`, `restorecon -n -v <path>`.
-- `restorecon` and `matchpathcon` work outside the store only. `/nix/store` is
-  `<<none>>` in the file contexts: its labels come from the label manifest each
-  generation carries.
-- `sudo selinux-relabel-store` applies the running generation's manifest again. With two
-  tiers, `sudo selinux-relabel-store /run/current-system --deep` also checks every entry
-  of the system's paths, not only their top-level label.
-
-Not available here:
-
-- `audit2allow -R -M` (a module made of interface calls): it needs Fedora's
-  `/usr/share/selinux/devel/Makefile`, which is not installed. Put what
-  `audit2allow -R` prints in `policy.extraRules` instead.
-- Building what `sepolgen` (`sepolicy generate`) writes, for the same reason. It also
-  leaves out the library calls it would find with `nm` (binutils), which is not
-  installed either.
-- Fedora's prebuilt man pages for each domain (`sepolicy manpage -a`). Make one with the
-  command above.
 
 ## The research behind it
 
