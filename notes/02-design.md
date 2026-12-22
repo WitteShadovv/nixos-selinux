@@ -42,7 +42,7 @@ not. The chronological record, including dead ends and my own bugs, is
   15 needed nothing, 3 only a generic mechanism, 6 a line or two, one (postfix, which
   relocates everything) about ten, and one (fail2ban) has its policy in a package of
   its own, built in as Fedora's package would install it.
-- Optionally (`store.trust = "system"`), only what an activated system generation
+- By default (`store.trust = "system"`), only what an activated system generation
   contains counts as installed software; what users build is a type of its own that
   confined daemons cannot execute (3.3, 6).
 
