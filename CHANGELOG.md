@@ -14,7 +14,8 @@ the git history.
   nothing labels it (`MISPLACED` in the report). It names the `fhsEquivalents` entry that
   fixes it.
 - Options that did nothing useful are gone; the build names each one that you still set,
-  and what replaces it.
+  and what replaces it. So are `audit2allow -R`, `sepolicy interface` and `sepolgen`: use
+  `audit2allow -r`.
 - Wrong settings stop the build instead of being ignored: unknown booleans and port
   types, `checks.ignoreUnits` without `.service`, `nixForConfinedLogins` without
   `nixDaemonDomain`, a systemd, PAM or D-Bus package without SELinux support (sudo's too

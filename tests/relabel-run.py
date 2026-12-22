@@ -8,8 +8,7 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 - a pass that went through: the record, the copy of the contexts, the report
 - an immutable file whose name holds bytes that are not UTF-8 is labelled
   with the flag lifted; not one whose name holds a newline, nor one reached
-  through a symbolic link (listed in relabel-failures); a flag a run that died
-  left lifted is set again by the next, on the same file only
+  through a symbolic link (listed in relabel-failures)
 - setfiles' messages: a name made to look like the end of one neither fails
   the pass nor names another file; every file it names goes to
   relabel-failures; a run whose own directory cannot be opened has not gone
@@ -394,7 +393,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.stdout.count("immutable, labelled with the flag lifted") == 1, r.stdout
     assert chattr_calls() == [b"-i " + t + b"/bad\xff", b"+i " + t + b"/bad\xff"]
     assert read(state, "relabel-failures") == f"{tree}/odd\\nname: Operation not permitted\n"
-    assert not has(state, ".relabel-immutable"), os.listdir(state)
     # what it prints names them with \xNN, not as a terminal would take them (F1b)
     assert f"{tree}/bad\\xff: immutable" in r.stdout, r.stdout
     assert f"{tree}/odd\\x0aname:  Operation not permitted" in r.stderr, r.stderr
@@ -404,24 +402,8 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     print("ok   an immutable file not UTF-8 in its name is labelled, one with a newline listed")
 
-    # a run that died with the flag lifted: the next sets it again, on the
-    # same file only (not on one a user has put there since)
     for name in (b"odd\nname", b"bad\xff"):
         os.unlink(t + b"/" + name)
-    f1 = os.path.join(tree, "lifted")
-    open(f1, "w").close()
-    st = os.lstat(f1)
-    with open(os.path.join(state, ".relabel-immutable"), "w") as f:
-        f.write(f"{st.st_dev} {st.st_ino} {f1}\n")
-    assert run(state, "ok", odd=True, since=True).returncode == 0
-    assert chattr_calls() == [b"+i " + os.fsencode(f1)]
-    assert not has(state, ".relabel-immutable")
-    with open(os.path.join(state, ".relabel-immutable"), "w") as f:
-        f.write(f"{st.st_dev} {st.st_ino + 1} {f1}\n")
-    assert run(state, "ok", odd=True, since=True).returncode == 0
-    assert chattr_calls() == [] and not has(state, ".relabel-immutable")
-    os.unlink(f1)
-    print("ok   a flag a run that died left lifted is set again, on the same file only")
 
     # setfiles' messages, made with file names: a name with a newline and what
     # looks like a reason, a directory it cannot read, and an immutable file

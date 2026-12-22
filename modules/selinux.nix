@@ -874,7 +874,7 @@ let
 
   policy = pkgs.callPackage ../pkgs/selinux-policy {
     src = fedoraPolicySrc;
-    inherit containerSelinuxSrc selinuxPython;
+    inherit containerSelinuxSrc;
     packageModules = lib.filterAttrs (_: dir: dir != null) cfg.policy.packageModules;
     name = policyType;
     version = policyVersion;
@@ -1496,17 +1496,6 @@ let
       substituteInPlace sepolgen/src/sepolgen/module.py \
         --replace-fail /usr/bin/checkmodule ${pkgs.checkpolicy}/bin/checkmodule \
         --replace-fail /usr/bin/semodule_package ${pkgs.semodule-utils}/bin/semodule_package
-      # perm_map where nixpkgs installs it; the index of the policy's
-      # interfaces (audit2allow -R) where the running system links it
-      # (policy.interfaceInfo, systemBuilderCommands)
-      substituteInPlace sepolgen/src/sepolgen/defaults.py \
-        --replace-fail 'return "/var/lib/sepolgen"' 'return "${placeholder "out"}/var/lib/sepolgen"' \
-        --replace-fail 'return data_dir() + "/interface_info"' 'return "/run/current-system/selinux/interface_info"'
-      # sepolicy (interface -l, generate) would rebuild that index when the
-      # headers are newer, and finds none (no /usr/share/selinux/default);
-      # it is built with the policy, so there is nothing to do
-      substituteInPlace sepolicy/sepolicy/__init__.py \
-        --replace-fail '    ifile = defaults.interface_info()' '    return'
       substituteInPlace sepolicy/sepolicy/{__init__,manpage,interface}.py \
         --replace-fail /usr/share/selinux/devel/policy.xml /run/current-system/sw/share/selinux/devel/policy.xml
     '';
@@ -1531,12 +1520,11 @@ let
       fi
       EOF
       sed -i '1r guard' $out/bin/semanage
-      # audit2why and sepolgen are links that the programs tell apart by the
-      # name they are run as, which the wrapper replaces with its own
+      # audit2why is a link that audit2allow tells apart by the name it is run
+      # as, which the wrapper replaces with its own
       rm $out/bin/audit2why $out/bin/sepolgen
       printf '#!%s\nexec %s "$@"\n' ${pkgs.runtimeShell} "$out/bin/audit2allow -w" > $out/bin/audit2why
-      printf '#!%s\nexec %s "$@"\n' ${pkgs.runtimeShell} "$out/bin/sepolicy generate" > $out/bin/sepolgen
-      chmod +x $out/bin/audit2why $out/bin/sepolgen
+      chmod +x $out/bin/audit2why
     '';
   });
   # The policy's documentation of its modules and booleans (doc/policy.xml,
@@ -3702,10 +3690,6 @@ in
             ln -s ${applyLabels} $out/selinux/apply-labels
             ln -s ${relabel} $out/selinux/relabel
             ln -s ${policy} $out/selinux/policy
-            # what audit2allow -R reads (selinuxPython). Not in the system
-            # profile: the policy looks at every /etc entry, dbus' included,
-            # whose configuration names the profile; a cycle.
-            ln -s ${policy.interfaceInfo} $out/selinux/interface_info
             # the mode this generation declares: a switch compares it with the
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode

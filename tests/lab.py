@@ -469,7 +469,7 @@ def parse_avc(line):
     )
 
 
-ANY = None
+ANY = "*"
 
 
 def expect(source, target, tclass, perms, **fields):
@@ -777,64 +777,50 @@ make
 ./hello > "$out"
 """
 
-# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Every
-# other expected denial is one entry of `expected`, matched on its fields
-# exactly (expect()): source and target type, class, permissions, and the
-# file or process name where the type pair alone would say too little. Any
-# other denial fails the test.
 PROBE = "selinux-lab-probe"
 USER_TOOL = "whoami-selinux"
+
+
+def reviewed(text):
+    """The denials (expect()) that lines of tools/known-denials.txt name"""
+    found = []
+    for line in text.split("\n"):
+        spec, sep, _why = line.partition(" : ")
+        if sep and not line.startswith("#"):
+            source, target, tclass, perms, *fields = spec.split()
+            named = dict(f.split("=", 1) for f in fields)
+            found.append(expect(source, target, tclass, perms.replace(",", " "), **named))
+    return found
+
+
+# The denials reviewed as harmless, with the reasons: selinux-why's list
+# (tools/known-denials.txt), so that a user hears of what a test found. Each is
+# matched on its fields exactly (expect()); any other denial fails the test, but
+# for the refusals a step provokes, which are expected in that step only
+# (refused() and audit_window). The second part of the list is what the policy
+# linked without dontaudit rules logs on top (the nodontaudit subtest, log §48).
+with open(KNOWN_DENIALS) as known_denials:
+    LOGGED, _, UNHIDDEN = known_denials.read().partition("\n# Logged only with ")
+assert UNHIDDEN, KNOWN_DENIALS
 KNOWN = dict(
+    # permissive in Fedora's own policy, so never enforced
     exclude=["dhcpc_hook_t"],
     expected=[
-        # (The refusals the test provokes are expected in their own step only:
-        # refused() and audit_window. Those still here are expected all along.)
-        # Erlang's JIT (asmjit) asks once, at start, for a writable and
-        # executable page to learn whether it may have one. Fedora's rabbitmq_t
-        # may not (no execmem); the JIT then maps its code twice through shared
-        # memory, rabbitmq_tmpfs_t, which the policy provides for. Fedora logs
-        # the same denial.
-        expect("rabbitmq_t", "rabbitmq_t", "process", "execmem", comm="beam.smp"),
-        # nixpkgs builds MariaDB with liburing and without libaio, Fedora with
-        # libaio and without liburing (log §51). At start nixpkgs' asks for an
-        # io_uring, which neither mysql-selinux nor selinux-policy grants
-        # mysqld_t, and InnoDB goes on without native AIO
-        # (innodb_use_native_aio=OFF, checked below). The program is mariadbd,
-        # named mysqld when started through that link.
-        expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mariadbd"),
-        expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mysqld"),
-        # The programs of a GNOME session (GTK applications, GNOME Shell,
-        # libcamera's camera manager) open /dev/udmabuf, which the seat's user
-        # may open, and work without it. Fedora's policy does not let a
-        # confined login (staff_t) use it and logs the refusal (log §38).
-        expect("staff_t", "dma_device_t", "chr_file", "read write", name="udmabuf"),
-        # After the reboot, ibus in a confined session probes (signal 0) the
-        # process ID it recorded for its daemon before, by then another
-        # process's (sshd's in the run that found it), and starts a daemon of
-        # its own. Fedora's policy refuses staff_t that signal to most domains.
-        # The target is whoever holds that PID, so it is left open; the
-        # permission (signull: no signal is delivered) and comm stay exact.
+        *reviewed(LOGGED),
+        # After a reboot, ibus in a confined session probes (signal 0: none is
+        # delivered) the process ID that its daemon had before, by then another
+        # process's, and starts a daemon of its own. The target is whoever has
+        # that ID, so this is no line for a user's list.
         expect("staff_t", ANY, "process", "signull", comm=".ibus-daemon-wr"),
-        # A confined login's user manager (systemd, staff_t) checks with signal
-        # 0 whether a process of its session is still there; when that is a
-        # FUSE helper, fusermount (which runs in mount_t), Fedora's policy lets
-        # staff_t send mount_t signal and sigkill but not signull, and logs it.
-        # Whether the check falls into the helper's lifetime is a matter of
-        # timing (seen in CI under KVM, 2026-12-16).
-        expect("staff_t", "mount_t", "process", "signull", comm="systemd"),
-        # A confined login's user manager makes its placeholder device node
-        # (/run/user/<uid>/systemd/inaccessible/chr, user_tmp_t) and then sets
-        # its mode; Fedora's policy lets confined logins create such nodes and
-        # read their attributes, not set them, and logs it. Only when that
-        # directory is set up anew, so not in every run (seen 2026-12-16).
-        expect("staff_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
-        expect("user_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
-        # Fedora's policy lets machined look into a guest's /proc directory when
-        # it is svirt_t (KVM), not when it is svirt_tcg_t (no KVM, as in the
-        # containers test): Fedora logs the same denial for such a guest.
-        expect("systemd_machined_t", "svirt_tcg_t", "dir", "search", comm="systemd-machine"),
     ],
 )
+HIDDEN = [
+    *reviewed(UNHIDDEN),
+    # without nixForConfinedLogins, they may not connect to the Nix daemon
+    # (provoked by the test)
+    expect("user_t", "nix_var_run_t", "sock_file", "write", comm="nix-store", name="socket"),
+    expect("staff_t", "nix_var_run_t", "sock_file", "write", comm="nix-store", name="socket"),
+]
 
 # The refusals the test provokes, each expected in the step that provokes it
 # (refused()):
@@ -865,117 +851,6 @@ BUILD_HOOK_BOUNDED = expect(
 BUILD_HOOK_NO_TRANS = expect(
     "nix_daemon_t", "nix_daemon_exec_t", "file", "execute_no_trans", comm="nix-daemon"
 )
-
-# What the policy linked without dontaudit rules logs on top of KNOWN (the
-# nodontaudit subtest, log §48), reviewed: each is a probe or a check whose
-# refusal changes nothing, as its comment says. Most are what Fedora's rules
-# hide on Fedora too; Nix's /dev/kvm probe and nscd on the test's console are
-# particular to NixOS or to the test.
-HIDDEN = [
-    # The kernel asks these two at every change of domain and, when the
-    # policy does not grant them, resets the resource limits and the pending
-    # signals of the new program. Fedora grants them only where a domain needs
-    # to inherit them and does not log the rest. The one entry for any pair of
-    # types: neither depends on a path or label, NixOS' or Fedora's.
-    expect(ANY, ANY, "process", "rlimitinh siginh"),
-    # The third, noatsecure, is listed pair by pair: refused, the new program
-    # runs with AT_SECURE, and glibc ignores the variables it does not trust
-    # (LD_*, TZDIR, LOCPATH, ...; nixpkgs' glibc reads LOCALE_ARCHIVE with
-    # secure_getenv too), which on NixOS is not obviously harmless. The
-    # dontaudit subtest checks that a login shell entered this way still has
-    # its locale (glibc falls back to /run/current-system/sw/lib/locale,
-    # which is also NixOS' LOCALE_ARCHIVE) and that its programs resolve
-    # time zones (the shell sets TZDIR again from /etc/set-environment), and
-    # that without TZDIR glibc finds them in its own /usr/share/zoneinfo.
-    # sshd starting a login shell, and unix_chkpwd checking a password:
-    expect("sshd_t", "unconfined_t", "process", "noatsecure"),
-    expect("sshd_t", "user_t", "process", "noatsecure"),
-    expect("sshd_t", "staff_t", "process", "noatsecure"),
-    expect("sshd_t", "chkpwd_t", "process", "noatsecure"),
-    # the same from the process of the connection (OpenSSH 10's sshd-session)
-    expect("sshd_t", "sshd_session_t", "process", "noatsecure"),
-    expect("sshd_session_t", "sshd_auth_t", "process", "noatsecure"),
-    expect("sshd_session_t", "unconfined_t", "process", "noatsecure"),
-    expect("sshd_session_t", "user_t", "process", "noatsecure"),
-    expect("sshd_session_t", "staff_t", "process", "noatsecure"),
-    expect("sshd_session_t", "chkpwd_t", "process", "noatsecure"),
-    expect("sshd_session_t", "shadow_t", "file", "read", name="shadow"),
-    expect("staff_t", "chkpwd_t", "process", "noatsecure"),
-    # the console: agetty starting login(1), which starts the login shell
-    # (with an environment login(1) has cleared) and unix_chkpwd
-    expect("getty_t", "local_login_t", "process", "noatsecure"),
-    expect("local_login_t", "unconfined_t", "process", "noatsecure"),
-    expect("local_login_t", "chkpwd_t", "process", "noatsecure"),
-    # crontab, a setuid wrapper on NixOS (so AT_SECURE regardless)
-    expect("user_t", "crontab_t", "process", "noatsecure"),
-    expect("staff_t", "crontab_t", "process", "noatsecure"),
-    # sudo (setuid, so AT_SECURE regardless), and what sudo runs: sesh into
-    # sysadm_t, unix_chkpwd back into staff_t; sudo resets the environment
-    # for its command anyway
-    expect("staff_t", "staff_sudo_t", "process", "noatsecure"),
-    expect("staff_sudo_t", "sysadm_t", "process", "noatsecure"),
-    expect("staff_sudo_t", "staff_t", "process", "noatsecure"),
-    # dhcpcd running its hook script (dhcpc_hook_t, permissive upstream);
-    # dhcpcd passes what the script needs in variables glibc keeps
-    expect("dhcpc_t", "dhcpc_hook_t", "process", "noatsecure"),
-    # pam_unix reading /etc/shadow, before it falls back to its helper
-    # unix_chkpwd (chkpwd_t): PID 1 opening a user manager's PAM session, sshd
-    # and login(1) a login's
-    expect("init_t", "shadow_t", "file", "read", name="shadow"),
-    expect("sshd_t", "shadow_t", "file", "read", name="shadow"),
-    expect("local_login_t", "shadow_t", "file", "read", name="shadow"),
-    # unix_chkpwd, started by login(1) on the console, inherits the terminal,
-    # which it does not use (the password comes through a pipe)
-    expect("chkpwd_t", "tty_device_t", "chr_file", "read write", comm="unix_chkpwd"),
-    # agetty asks for CAP_CHECKPOINT_RESTORE, which it does without
-    expect("getty_t", "getty_t", "capability2", "checkpoint_restore", comm="agetty"),
-    # journald and importd ask for memory pressure notifications on their
-    # cgroup; without them they do not trim their caches early
-    expect("syslogd_t", "cgroup_t", "file", "write", name="memory.pressure"),
-    expect("systemd_importd_t", "cgroup_t", "file", "write", name="memory.pressure"),
-    # systemd's programs try SO_RCVBUFFORCE (CAP_NET_ADMIN) for a larger
-    # socket buffer, then the ordinary SO_RCVBUF
-    expect("systemd_tmpfiles_t", "systemd_tmpfiles_t", "capability", "net_admin"),
-    expect("systemd_user_runtimedir_t", "systemd_user_runtimedir_t", "capability", "net_admin"),
-    # a confined login's user manager (carol, staff_t; bob, user_t, when his
-    # starts in this stretch, as in the switches part run alone) looks at the
-    # programs of systemd's user units for machined and importd, which it may
-    # not run
-    expect("staff_t", "systemd_machined_exec_t", "file", "getattr", comm="systemd"),
-    expect("staff_t", "systemd_importd_exec_t", "file", "getattr", comm="systemd"),
-    expect("user_t", "systemd_machined_exec_t", "file", "getattr", comm="systemd"),
-    expect("user_t", "systemd_importd_exec_t", "file", "getattr", comm="systemd"),
-    # bob's user manager (user_t) looking into /proc/<pid> of a process of
-    # another domain (the unit systemd-run starts, unconfined_service_t). The
-    # target is whatever process runs at that moment: should another domain
-    # show up here, the same reasoning holds and the entry may name it too.
-    expect("user_t", "unconfined_service_t", "dir", "search", comm="systemd"),
-    # The user managers of confined logins (bob, user_t; carol, staff_t) look
-    # at the attributes of every device node they get to know, the flash
-    # memory of QEMU's aarch64 machine (virt: /dev/mtd0, fixed_disk_device_t)
-    # among them; a confined login may not, and needs nothing from it. Only on
-    # aarch64 (x86_64's machine has no such device; seen in CI, log §62).
-    expect(
-        "user_t", "fixed_disk_device_t", "chr_file", "getattr", comm="systemd", path="/dev/mtd0"
-    ),
-    expect(
-        "staff_t", "fixed_disk_device_t", "chr_file", "getattr", comm="systemd", path="/dev/mtd0"
-    ),
-    # Nix's client checks whether it may open /dev/kvm (the "kvm" system
-    # feature); a confined login (bob, nixForConfinedLogins) may not, and
-    # builds through the daemon all the same
-    expect("user_t", "kvm_device_t", "chr_file", "read write", comm="nix-store", name="kvm"),
-    expect("user_t", "kvm_device_t", "chr_file", "read write", comm="nix-build", name="kvm"),
-    # and without nixForConfinedLogins, they may not connect to the Nix daemon
-    # (provoked by the test)
-    expect("user_t", "nix_var_run_t", "sock_file", "write", comm="nix-store", name="socket"),
-    expect("staff_t", "nix_var_run_t", "sock_file", "write", comm="nix-store", name="socket"),
-    # NixOS' activation runs glibc's `nscd --invalidate` (update-users-groups.pl),
-    # which enters nscd_t; the switch the test runs from its serial console
-    # hands it the console as stdin and stdout, which nscd_t may not use and
-    # does not need (the kernel hands it /dev/null in their place)
-    expect("nscd_t", "tty_device_t", "chr_file", "read write", comm="nscd"),
-]
 
 
 # What timers start on a real machine hours after boot, which a test that lasts
@@ -2662,15 +2537,6 @@ def checks_switches():
             " | audit2allow -M probe && test -s probe.pp"
         )
         assert "allow user_t etc_t:file" in machine.succeed("cat /tmp/probe.te")
-        # -R: the same as calls of the policy's interfaces, from the index the
-        # build made of them (policy.interfaceInfo), which has container-selinux's
-        # and the per-package modules' (grafana's is not in selinux-policy)
-        out = machine.succeed("audit2allow -R -a")
-        print(out)
-        assert re.search(r"^files_\w*etc_files\(user_t\)$", out, re.M), out
-        index = "/run/current-system/selinux/interface_info"
-        machine.succeed(f"grep -q '^\\[InterfaceVector container_runtime_domtrans ' {index}")
-        machine.succeed(f"grep -q '^\\[InterfaceVector grafana_' {index}")
         # audit2why, against the loaded policy: no rule for bob's access; the
         # boolean selinux-why found for nginx's (/tmp/why.log, written above)
         out = machine.succeed(
@@ -2708,18 +2574,6 @@ def checks_switches():
         machine.succeed("sepolicy manpage -d httpd_t -p /tmp/man")
         out = machine.succeed("cat /tmp/man/httpd_selinux.8")
         assert "httpd_can_network_connect_db" in out, out[:2000]
-        # sepolgen (sepolicy generate) writes a policy skeleton; building it
-        # needs Fedora's devel Makefile, which is not installed (README)
-        true_bin = machine.succeed("readlink -f /run/current-system/sw/bin/true").strip()
-        out = machine.succeed(
-            f"mkdir /tmp/gen && sepolgen --init -n probe -p /tmp/gen {true_bin} 2>&1"
-        )
-        print(out)
-        machine.succeed("test -s /tmp/gen/probe.te && test -s /tmp/gen/probe.fc")
-        # sepolicy's own reader of the interface index (sepolicy generate's
-        # corenet_* lookups use it too): it does not try to rebuild it
-        out = machine.succeed("sepolicy interface -l 2>&1")
-        assert re.search(r"^files_rw_etc_files$", out, re.M), out[:2000]
         # as the README runs them: a confined administrator through sudo
         # (sysadm_t, and semanage_t for semanage and semodule)
         since = audit_offset()
@@ -2730,8 +2584,6 @@ def checks_switches():
         # password comes through one here
         out = machine.succeed(f"{sudo} sh -c 'audit2allow -a </dev/null'\"")
         assert "allow user_t etc_t:file" in out, out
-        out = machine.succeed(f"{sudo} sh -c 'audit2allow -R -a </dev/null'\"")
-        assert re.search(r"^files_\w*etc_files\(user_t\)$", out, re.M), out
         out = machine.succeed(f"{sudo} sh -c 'audit2why -a </dev/null'\"")
         assert "Missing type enforcement (TE) allow rule" in out, out
         out = machine.succeed(f'{sudo} semodule -l"')

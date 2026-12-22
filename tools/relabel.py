@@ -56,8 +56,7 @@ it sees the mounts as they are below /sysroot.
    (chattr +i: NixOS' /var/empty, also a stray copy below a persistent volume)
    gets the flag lifted for the moment: not one whose name holds a control
    character (setfiles' messages about it cannot be read for sure), nor one
-   reached through a symbolic link. Which file that is, is noted first, and
-   the next run sets the flag again if this one died before it could.
+   reached through a symbolic link.
 3. Mark the pass done (/var/lib/selinux/.relabelled) when setfiles went
    through: files and directories it could still not label are listed in
    /var/lib/selinux/relabel-failures and show up as denials, which is far
@@ -138,8 +137,6 @@ ATTEMPTS = 3
 NO_LOGIN = (
     "If nobody can log in: add enforcing=0 autorelabel to the kernel command line in the boot menu"
 )
-# the file whose immutable flag is lifted for the moment (in the state directory)
-IMMUTABLE = ".relabel-immutable"
 # seconds between progress lines of a long pass
 PROGRESS = 15
 # the split: how deep, how many runs (CPUs times RUNS_PER_CPU; a cap), and a
@@ -938,7 +935,6 @@ def main():
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
     binds = [tuple(b.split("=", 1)) for b in args.bind]
     mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
-    restore_immutable(args)
     if full and attempts >= ATTEMPTS:
         return give_up(args, mounts, binds, attempts, attempts_file, gave_up)
     overlays = [m for m in mounts if m.storage]
@@ -1288,41 +1284,14 @@ def immutable(args, real, top):
 
 def lifted(args, real, p, excludes, detach, bind, force):
     """Lift real's immutable flag, label it (p, in the run's mounts), set
-    the flag again; whether it is labelled. Noted first in IMMUTABLE: a run
-    that dies in between leaves it, and the next sets the flag again."""
-    note = os.path.join(args.state, IMMUTABLE)
-    st = os.lstat(real)
-    if not keep(write, note, f"{st.st_dev} {st.st_ino} {real}\n", sync=True):
+    the flag again; whether it is labelled"""
+    if subprocess.run([args.chattr, "-i", real]).returncode != 0:
         return False
     try:
-        if subprocess.run([args.chattr, "-i", real]).returncode != 0:
-            return False
-        try:
-            code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
-        finally:
-            subprocess.run([args.chattr, "+i", real])
-        return code == 0
+        code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
     finally:
-        keep(os.unlink, note)
-
-
-def restore_immutable(args):
-    """A run that died with an immutable flag lifted: set it again, on the
-    same file (not on another a user has put at its path)."""
-    note = os.path.join(args.state, IMMUTABLE)
-    try:
-        with open(note, encoding="utf-8", errors="surrogateescape") as f:
-            dev, ino, real = f.read().rstrip("\n").split(" ", 2)
-    except (OSError, ValueError):
-        return
-    try:
-        st = os.lstat(real)
-        if (st.st_dev, st.st_ino) == (int(dev), int(ino)) and os.path.realpath(real) == real:
-            say(f"  {real}: immutable again (a run before died with the flag lifted)")
-            subprocess.run([args.chattr, "+i", real])
-    except (OSError, ValueError):
-        pass
-    keep(os.unlink, note)
+        subprocess.run([args.chattr, "+i", real])
+    return code == 0
 
 
 def label_state(args):

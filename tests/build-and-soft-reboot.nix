@@ -50,6 +50,7 @@ pkgs.testers.runNixOSTest {
         if nodes.machine.security.selinux.store.trust == "system" then "nix_store_t" else "bin_t"
       }"
       STORE_TYPE = "bin_t"
+      KNOWN_DENIALS = "${../tools/known-denials.txt}"
       CONFINED_NIX = False
       ALICE_SEUSER = "unconfined_u"
       ALICE_KEY = ""

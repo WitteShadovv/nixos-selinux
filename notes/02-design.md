@@ -285,8 +285,7 @@ Stock tools and the unmodified contexts:
   of the same file system come from, which are labelled at the path where they are
   used. A file that refuses its label because it is immutable gets the flag lifted for
   the moment (not one whose name holds a control character, which setfiles' messages
-  cannot name for sure, nor one reached through a symbolic link; the file is noted
-  first, and the next run sets the flag again if this one died). Files and directories
+  cannot name for sure, nor one reached through a symbolic link). Files and directories
   that still cannot be labelled are listed in
   `/var/lib/selinux/relabel-failures` and do not make the pass count as failed; a
   failure of setfiles itself, or a directory to walk that it cannot open, is retried on
@@ -587,11 +586,7 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   the running system's module store, read-only, next to the lock files libsemanage
   writes even to read; semanage's commands that would change it stop and name the
   options to set instead. The policy's `policy.xml` (descriptions of booleans) is in
-  the system profile, where the patched sepolicy looks for it. The index of the
-  policy's interfaces (`audit2allow -R`, `sepolicy interface`) is built with the
-  policy by `sepolgen-ifgen`, from the headers plus the per-package modules' `.if`,
-  and linked at `/run/current-system/selinux/interface_info`; it is not in the label
-  manifest, so it keeps `nix_store_t` (log §52).
+  the system profile, where the patched sepolicy looks for it.
 
 ### 3.11 Build-time check: which domain each service will run in
 

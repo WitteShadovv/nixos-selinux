@@ -1,6 +1,6 @@
 # Denials reviewed as harmless: selinux-why marks a denial that matches a line
-# "known and harmless". Copied from the reviewed lists of the VM tests
-# (tests/lab.py: KNOWN and HIDDEN), without the denials those tests provoke on
+# "known and harmless". The VM tests read this list too (tests/lab.py: KNOWN
+# and HIDDEN) and fail on any other denial, but for those they provoke on
 # purpose. A line: source type, target type, class, permissions (comma
 # separated; the denial's must all be among them), then optional comm=, name=
 # or path= that must match exactly, then ": " and why it is harmless.
@@ -21,6 +21,7 @@ mysqld_t io_uring_t anon_inode create comm=mysqld : nixpkgs' MariaDB asks for an
 staff_t dma_device_t chr_file read,write name=udmabuf : GNOME programs open /dev/udmabuf and work without it; Fedora logs it too
 user_t dma_device_t chr_file read,write name=udmabuf : GNOME programs open /dev/udmabuf and work without it; Fedora logs it too
 init_t init_t process setcurrent comm=systemd : after a soft reboot systemd sets the context it already has, and goes on without
+systemd_machined_t svirt_tcg_t dir search comm=systemd-machine : machined may look into /proc of a guest with KVM, not of one without; Fedora logs it too
 svirt_t virtd_t fifo_file write comm=swtpm : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
 svirt_tcg_t virtd_t fifo_file write comm=swtpm : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
 svirt_t init_var_run_t sock_file write comm=swtpm name=notify : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
@@ -35,6 +36,12 @@ sshd_t unconfined_t process noatsecure : the login shell runs with AT_SECURE; gl
 sshd_t user_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
 sshd_t staff_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
 sshd_t chkpwd_t process noatsecure : unix_chkpwd runs with AT_SECURE
+sshd_t sshd_session_t process noatsecure : the process of a connection runs with AT_SECURE
+sshd_session_t sshd_auth_t process noatsecure : the process that checks a login runs with AT_SECURE
+sshd_session_t unconfined_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
+sshd_session_t user_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
+sshd_session_t staff_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
+sshd_session_t chkpwd_t process noatsecure : unix_chkpwd runs with AT_SECURE
 staff_t chkpwd_t process noatsecure : unix_chkpwd runs with AT_SECURE
 getty_t local_login_t process noatsecure : login(1) runs with AT_SECURE and clears the environment anyway
 local_login_t unconfined_t process noatsecure : the login shell runs with AT_SECURE; glibc ignores variables it does not trust
@@ -46,6 +53,7 @@ staff_sudo_t sysadm_t process noatsecure : sudo resets the environment of its co
 staff_sudo_t staff_t process noatsecure : sudo resets the environment of its command anyway
 dhcpc_t dhcpc_hook_t process noatsecure : dhcpcd passes its hook what it needs in variables glibc keeps
 init_t shadow_t file read name=shadow : pam_unix tries /etc/shadow, then asks its helper unix_chkpwd
+sshd_session_t shadow_t file read name=shadow : pam_unix tries /etc/shadow, then asks its helper unix_chkpwd
 sshd_t shadow_t file read name=shadow : pam_unix tries /etc/shadow, then asks its helper unix_chkpwd
 local_login_t shadow_t file read name=shadow : pam_unix tries /etc/shadow, then asks its helper unix_chkpwd
 chkpwd_t tty_device_t chr_file read,write comm=unix_chkpwd : unix_chkpwd inherits the terminal and does not use it

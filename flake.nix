@@ -1065,56 +1065,48 @@
               builtins.readFile "${nixpkgs}/pkgs/by-name/ni/nixos-rebuild-ng/src/nixos_rebuild/nix.py"
             );
             let
+              # the minimal system, and the same with one more module
+              base = (minimal system).config;
+              with' =
+                extra:
+                if extra == { } then base else ((minimal system).extendModules { modules = [ extra ]; }).config;
               # it stops for any reason: for what an option's type refuses
               # (an assertion: trips, which names it)
-              fails =
-                extra:
-                !(builtins.tryEval
-                  ((minimal system).extendModules { modules = [ extra ]; }).config.system.build.toplevel.drvPath
-                ).success;
+              fails = extra: !(builtins.tryEval (with' extra).system.build.toplevel.drvPath).success;
               # bob and dave are confined; alice and root are not
               confined =
                 extra:
-                ((minimal system).extendModules {
-                  modules = [
-                    {
-                      users.users = {
-                        alice = {
-                          isNormalUser = true;
-                          uid = 1000;
-                        };
-                        bob = {
-                          isNormalUser = true;
-                          uid = 1001;
-                          extraGroups = [ "wheel" ];
-                        };
-                        dave = {
-                          isNormalUser = true;
-                          uid = 1003;
-                        };
-                      };
-                      security.selinux.logins = {
-                        bob = "user_u";
-                        dave = "staff_u";
-                      };
-                    }
-                    extra
-                  ];
-                }).config;
+                with' {
+                  imports = [ extra ];
+                  users.users = {
+                    alice = {
+                      isNormalUser = true;
+                      uid = 1000;
+                    };
+                    bob = {
+                      isNormalUser = true;
+                      uid = 1001;
+                      extraGroups = [ "wheel" ];
+                    };
+                    dave = {
+                      isNormalUser = true;
+                      uid = 1003;
+                    };
+                  };
+                  security.selinux.logins = {
+                    bob = "user_u";
+                    dave = "staff_u";
+                  };
+                };
               # the assertion whose message has `infix` fails
               trips =
-                infix: extra:
-                lib.any (a: !a.assertion && lib.hasInfix infix a.message)
-                  ((minimal system).extendModules { modules = [ extra ]; }).config.assertions;
+                infix: extra: lib.any (a: !a.assertion && lib.hasInfix infix a.message) (with' extra).assertions;
               noNewPrivs = trips "needs nix.settings.allow-new-privileges = false";
               seccomp = trips "needs nix.settings.filter-syscalls";
               buildDir = trips "build-dir must be a directory of its own";
               sudoRs = trips "needs sudo, not sudo-rs";
               # a warning whose text has `infix`
-              warns =
-                infix: extra:
-                lib.any (lib.hasInfix infix)
-                  ((minimal system).extendModules { modules = [ extra ]; }).config.warnings;
+              warns = infix: extra: lib.any (lib.hasInfix infix) (with' extra).warnings;
               # Fall-open settings: they build, but the system runs with less
               # SELinux than it declares. Fatal ones stop the evaluation, the
               # others are named; the defaults trip neither.
@@ -1262,9 +1254,7 @@
                 };
                 named = config: lib.any (lib.hasInfix "no domain for ly") config.warnings;
               in
-              named (confined ly)
-              && !(named (confined { }))
-              && !(named ((minimal system).extendModules { modules = [ ly ]; }).config);
+              named (confined ly) && !(named (confined { })) && !(named (with' ly));
             # only the bus that runs (broker by default)
             assert !(fallOpen.dbus { services.dbus.dbusPackage = pkgs.dbus; });
             assert fallOpen.dbus {
@@ -1372,16 +1362,14 @@
             assert
               let
                 contextOf =
-                  extra: unit:
-                  ((minimal system).extendModules { modules = [ extra ]; })
-                  .config.systemd.services.${unit}.serviceConfig.SELinuxContext or null;
+                  extra: unit: (with' extra).systemd.services.${unit}.serviceConfig.SELinuxContext or null;
                 lix = {
                   nix.package = pkgs.lix;
                 };
               in
               contextOf lix "nix-daemon@" != null
               && contextOf lix "nix-daemon@" == contextOf { } "nix-daemon"
-              && !((minimal system).config.systemd.services ? "nix-daemon@");
+              && !(base.systemd.services ? "nix-daemon@");
             # Builds keep no_new_privs and the seccomp filter, set through
             # nix.settings or nix.extraOptions (its lines come later and win).
             assert !(noNewPrivs { }) && !(seccomp { });
@@ -1443,7 +1431,6 @@
             # a build-dir of its own is created and labelled by tmpfiles.
             assert
               let
-                with' = extra: ((minimal system).extendModules { modules = [ extra ]; }).config;
                 hookWarnings = extra: lib.filter (lib.hasInfix "nixBuildDomain") (with' extra).warnings;
                 etcHook = "/etc/nix/hook.sh";
               in
@@ -1486,7 +1473,7 @@
             # before the slow steps (the policy, the store) begin.
             assert
               let
-                script = (minimal system).config.system.activationScripts.script;
+                script = base.system.activationScripts.script;
                 before = a: b: !(lib.hasInfix a (lib.last (lib.splitString b script)));
               in
               lib.length (lib.splitString "/bin/restorecon -F /etc/shadow" script) == 2
@@ -1497,19 +1484,19 @@
             # user's for the port stays the only one.
             assert
               let
-                with' =
+                sshOn =
                   extra:
-                  ((minimal system).extendModules {
-                    modules = [
-                      { services.openssh.enable = true; }
+                  with' {
+                    imports = [
+                      sshd
                       extra
                     ];
-                  }).config;
+                  };
                 overlayWarnings =
-                  extra: lib.filter (lib.hasInfix "the Nix store is an overlay") (with' extra).warnings;
-                sshWarnings = extra: lib.filter (lib.hasInfix "sshd") (with' extra).warnings;
+                  extra: lib.filter (lib.hasInfix "the Nix store is an overlay") (sshOn extra).warnings;
+                sshWarnings = extra: lib.filter (lib.hasInfix "sshd") (sshOn extra).warnings;
                 labelled =
-                  extra: map (p: "${toString p.port} ${p.type}") (with' extra).security.selinux.policy.package.ports;
+                  extra: map (p: "${toString p.port} ${p.type}") (sshOn extra).security.selinux.policy.package.ports;
                 ports = {
                   services.openssh.ports = [
                     22
@@ -1627,28 +1614,24 @@
               let
                 subs =
                   lib.splitString "\n"
-                    ((minimal system).extendModules {
-                      modules = [
-                        {
-                          fileSystems = {
-                            "/var/lib/ssh" = {
-                              device = "/persist/var/lib/ssh";
-                              fsType = "none";
-                              options = [ "bind" ];
-                            };
-                            "/srv" = {
-                              device = "/persist/srv";
-                              fsType = "none";
-                              options = [ "bind" ];
-                            };
-                          };
-                          security.selinux.pathAliases = {
-                            "/var/lib/ssh" = "/etc/ssh";
-                            "/srv/www" = "/var/www";
-                          };
-                        }
-                      ];
-                    }).config.security.selinux.policy.package.extraSubs;
+                    (with' {
+                      fileSystems = {
+                        "/var/lib/ssh" = {
+                          device = "/persist/var/lib/ssh";
+                          fsType = "none";
+                          options = [ "bind" ];
+                        };
+                        "/srv" = {
+                          device = "/persist/srv";
+                          fsType = "none";
+                          options = [ "bind" ];
+                        };
+                      };
+                      security.selinux.pathAliases = {
+                        "/var/lib/ssh" = "/etc/ssh";
+                        "/srv/www" = "/var/www";
+                      };
+                    }).security.selinux.policy.package.extraSubs;
               in
               lib.all (l: lib.elem l subs) [
                 "/persist/var/lib/ssh /etc/ssh"
@@ -1661,24 +1644,17 @@
             assert
               let
                 t =
-                  ((minimal system).extendModules {
-                    modules = [
-                      {
-                        security.selinux.pathAliases."/var/backup/wal" = "/var/lib/postgresql";
-                        systemd.tmpfiles.rules = [ "d /var/backup/wal 0700 postgres postgres -" ];
-                      }
-                    ];
-                  }).config.systemd.tmpfiles;
+                  (with' {
+                    security.selinux.pathAliases."/var/backup/wal" = "/var/lib/postgresql";
+                    systemd.tmpfiles.rules = [ "d /var/backup/wal 0700 postgres postgres -" ];
+                  }).systemd.tmpfiles;
               in
               lib.length (lib.filter (lib.hasInfix "/var/backup/wal") t.rules) == 1
               && t.settings.zz-selinux-path-aliases ? "/var/backup/wal";
             # another system's root, labelled as this one's
             assert
               let
-                c =
-                  ((minimal system).extendModules {
-                    modules = [ { security.selinux.pathAliases."/srv/root/" = "/"; } ];
-                  }).config;
+                c = with' { security.selinux.pathAliases."/srv/root/" = "/"; };
               in
               lib.elem "/srv/root /" (lib.splitString "\n" c.security.selinux.policy.package.extraSubs);
             assert trips "the paths must be absolute" {
@@ -1733,12 +1709,12 @@
               };
             };
             # The audit log does not grow without end.
-            assert (minimal system).config.security.auditd.settings.max_log_file_action == "ROTATE";
+            assert base.security.auditd.settings.max_log_file_action == "ROTATE";
             # The initrd names what systemd must relabel (a tmpfs root, /run's
             # mounts) before it starts what can fail, or run out of memory.
             assert
               let
-                unit = (minimal system).config.boot.initrd.systemd.services.selinux-relabel;
+                unit = base.boot.initrd.systemd.services.selinux-relabel;
                 parts = lib.splitString "relabel-extra.d/nixos.relabel" unit.script;
               in
               lib.length parts == 2
@@ -1748,10 +1724,7 @@
             # Plymouth's splash screen would hide what the one-off relabel says.
             assert
               let
-                script =
-                  extra:
-                  ((minimal system).extendModules { modules = [ extra ]; })
-                  .config.boot.initrd.systemd.services.selinux-relabel.script;
+                script = extra: (with' extra).boot.initrd.systemd.services.selinux-relabel.script;
                 parts = lib.splitString "timeout 20 plymouth quit || true\n" (script {
                   boot.plymouth.enable = true;
                 });
