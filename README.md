@@ -20,9 +20,11 @@ A *label* is the type of a file, a *domain* that of a process. A *denial* is an 
 the policy refuses: *permissive* mode only logs it, *enforcing* blocks it.
 
 **What it does not do:** it does not sandbox desktop applications one by one. Fedora
-does not either. With a confined login all of that user's applications share one
-domain. For per-application sandboxing, look at Flatpak-style tools; they complement
-this.
+does not either. By default the programs you start are not confined at all. With a
+[confined login](#confining-your-own-login) they share one domain: the system is protected from
+them, but each may read all of that user's files, SSH and GPG keys included, and use the
+camera, the microphone and the network. Flatpak-style sandboxes are for that; they
+complement this.
 
 It does not confine what Fedora has no policy for either: Traefik, Forgejo, Vaultwarden,
 Jellyfin, Prometheus and many others run unconfined. `sudo selinux-audit` counts them,
@@ -145,8 +147,9 @@ sudo nixos-rebuild boot \
   --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
 ```
 
-Using the cache means trusting this project's key for programs such as PAM and sudo.
-Without it, your machine builds them.
+Using the cache means trusting this project's key as you trust NixOS' own: Nix cannot
+limit a key to certain packages, and what it signs may be installed as root. With the
+command line alone you trust it for one rebuild. Without it, your machine builds them.
 
 The build stops if a service runs a program that Fedora confines, and would run it
 unconfined. `security.selinux.checks.domains = "warn"` turns that into a warning.
@@ -519,7 +522,9 @@ Details: `notes/02-design.md` §6.
 
 ### What differs from NixOS without SELinux
 
-Besides the labels: auditd is switched on, as on Fedora. The store is mounted without
+Besides the labels: auditd is switched on, as on Fedora. Without it
+(`security.auditd.enable = false;`) denials are in the kernel log only:
+`sudo journalctl -k -b | sudo selinux-why -`. The store is mounted without
 `nosuid`, as domain transitions need that (Nix keeps setuid files out of the store). `/usr/share/zoneinfo` exists, a link to `/etc/zoneinfo`. Most domain
 transitions start the new program with AT_SECURE, and glibc then ignores `TZDIR`. It
 looks a zone name in `TZ` up in that directory instead.
@@ -724,6 +729,12 @@ What changes for her:
   `sysadm_u` who logs in over ssh: sshd refuses that role (`ssh_sysadm_login`).
 - `nixos-rebuild --target-host alice@host` fails at the copy, as she may not use the Nix
   daemon there. Deploy as root or with an unconfined user.
+- Her configuration is a way to root: a program that may write her files can add a line to
+  a NixOS configuration in her home, and her next rebuild runs it as root. Keep it in
+  `/etc/nixos`, owned by root (`sudoedit`), or read the changes before you rebuild.
+- Stricter: map the everyday account to `user_u`, without `wheel`, and administer from a
+  second one mapped to `staff_u`, logged in on its own (not with `su`). A program of the
+  first can then not wait for a `sudo`.
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
   So does access to a running one (the group `docker`).
