@@ -1220,6 +1220,17 @@ results = check(
 assert "careful" not in why.render(results[0]) and results[0]["ports"] == [], results
 assert results[0]["booleans"][0]["b"]["broad"] == [], results
 
+check(
+    "a boolean that opens nearly every file says so",
+    [avc(1350, "read", "", "default_t", "file", 'path="/x" ino=9', ctx("smbd_t", role="system_r"))],
+    FakeFiles(),
+    FakePolicy(
+        [("smbd_t", "default_t", "file", "read", (["samba_export_all_ro"], lambda a: a))],
+        {"samba_export_all_ro": False},
+    ),
+    ["samba_export_all_ro = true;", "opens nearly every file of the system to smbd_t"],
+    [["boolean"]],
+)
 results = check(
     "an unresolved denial ends with the stopgap for its domain, not the whole system",
     [avc(1400, "read", "", "shadow_t", "file", 'path="/etc/shadow" ino=50', http)],

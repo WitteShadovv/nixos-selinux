@@ -10,7 +10,7 @@
 
 Switch SELinux on in NixOS the way other distributions have it.
 
-- A service that is broken into (nginx, PostgreSQL) reaches only what Fedora's
+- A service that is broken into (nginx, BIND) reaches only what Fedora's
   policy gives it, even as root. Your own programs run as before.
 - The policy is Fedora's targeted policy, unmodified. No policy to write, no kernel patch.
 - It costs a reboot that labels every file (minutes), and builds of PAM, sudo, D-Bus and
@@ -29,8 +29,10 @@ complement this.
 It does not confine what Fedora has no policy for either: Traefik, Forgejo, Vaultwarden,
 Jellyfin, Prometheus and many others run unconfined
 (`/run/current-system/selinux/domains/unconfined` names them); systemd's own hardening
-options matter there ([recipe](docs/recipes.md#a-service-that-runs-unconfined)). And every
-domain may read the Nix store: a label does not protect a secret in it.
+options matter there ([recipe](docs/recipes.md#a-service-that-runs-unconfined)). Nor the
+setup scripts NixOS gives a confined service (`preStart`): one that uses files the service
+may write is a way out of the domain at its next start. And every domain may read the Nix
+store: a label does not protect a secret in it.
 
 Contents: [Status and limits](#status-and-limits) ·
 [Try it](#try-it) · [Recovery](#recovery) · [Known gaps](#known-gaps) ·
@@ -395,8 +397,8 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
 | MongoDB | `pathAliases."/var/db/mongodb" = "/var/lib/mongodb";` |
 | Open vSwitch (`virtualisation.vswitch`) | `pathAliases."/var/db/openvswitch" = "/var/lib/openvswitch";` |
 | Incus | `policy.extraFileContexts = ''/var/lib/incus/unix\.socket(\.user)? -s gen_context(system_u:object_r:container_var_run_t,s0)'';` |
-| Samba shares | `booleans.samba_export_all_rw = true;` |
-| rsync shares | `booleans.rsync_export_all_ro = true;` |
+| Samba shares | `policy.extraFileContexts = "/srv/share(/.*)? gen_context(system_u:object_r:samba_share_t,s0)";`; homes: `booleans.samba_enable_home_dirs = true;` |
+| rsync shares, to read | `pathAliases."/tank/mirror" = "/srv/rsync";` |
 | Grafana with Prometheus | `booleans.grafana_can_tcp_connect_prometheus_port = true;` |
 | Grafana with Loki | `ports = [ { port = 3100; type = "grafana_port_t"; } ];` |
 | unbound or dnsmasq on another port, behind AdGuard Home | `ports = [ { port = 5335; type = "dns_port_t"; } ];` |
@@ -406,6 +408,10 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
   `httpd_can_network_relay` is enough, and does not open databases or mail. An application
   that runs unconfined behind a unix socket is refused with every boolean; use a port
   (PHP-FPM runs in nginx's domain and is not affected).
+- **Samba and rsync:** `samba_export_all_rw` and `rsync_export_all_ro` spare you the label, but
+  open nearly every file of the system to the daemon, `/root` and the ssh host keys included:
+  one that is broken into is then hardly confined. Samba on a directory that containers use
+  too (`/srv/containers`) needs only `samba_enable_home_dirs`.
 - **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several), or
   an alias if the host's services use it too: [recipe](docs/recipes.md#container-volumes).
 - **Containers that need the host:** one that talks to `docker.sock`, `podman.sock` or the

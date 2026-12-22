@@ -1379,6 +1379,11 @@ def render(r, first_port=True):
                 )
         if "nis_enabled" in fix:
             lines.append("     nis_enabled is for NIS: it opens most ports to most services")
+        if any(b.endswith(("_export_all_ro", "_export_all_rw", "_full_access")) for b in fix):
+            lines.append(
+                f"     careful: this opens nearly every file of the system to {r['source']},"
+                " not only this one; a label for the directory is safer (README, for servers)"
+            )
     if "store" in r["verdict"]:
         lines.append(
             "  => the program belongs to no system that was activated (nix build, nix profile,"
