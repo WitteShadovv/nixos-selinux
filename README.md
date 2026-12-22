@@ -251,8 +251,7 @@ boot. Then:
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
   subvolumes it could not find;
-- `/var/lib/selinux/relabel-report.json` has how long it took and how much memory it
-  used;
+- `/var/lib/selinux/relabel-report.json` has how long it took;
 - `sudo touch /var/lib/selinux/autorelabel` and a reboot ask for a new pass.
   `/.autorelabel` works too, as on Fedora, but not on a tmpfs root (impermanence): it is
   gone before the next boot looks for it. `autorelabel` on the kernel command line asks
