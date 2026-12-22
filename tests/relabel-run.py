@@ -150,6 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
             # what a user makes: a FUSE mount root may not look into, a file
             # that goes while it walks, a tree deeper than a unit's descriptors
             "  user) for last; do :; done\n"
+            "    printf 'Warning no default label for /tmp/\\033[7mx\\n'\n"
             "    printf 'Could not open %s/mnt: Permission denied.\\n' \"$last\" >&2\n"
             "    printf 'Could not open %s/gone: No such file or directory.\\n' \"$last\" >&2\n"
             '    [ "$(ulimit -S -n)" = "$(ulimit -H -n)" ] || exit 255\n'
@@ -312,6 +313,7 @@ with tempfile.TemporaryDirectory() as tmp:
     state = os.path.join(tmp, "s7-user")
     r = run(state, "user", wrap=("-c", FEW_FILES))
     assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert "\033" not in r.stdout + r.stderr, r.stdout
     failures = read(state, "relabel-failures")
     assert "/mnt: Permission denied" in failures and "/gone" not in failures, failures
     print("ok   what a user makes in a home directory does not fail the pass")

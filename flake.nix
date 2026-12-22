@@ -1245,7 +1245,15 @@
               && quiet { services.openssh.enable = false; }
               && quiet { users.users.alice.home = "/home/alice"; }
               && quiet { users.users.alice.openssh.authorizedKeys.keys = [ "ssh-ed25519 x" ]; }
-              && quiet { security.selinux.pathAliases."/data" = "/home"; };
+              && quiet { security.selinux.pathAliases."/data" = "/home"; }
+              && quiet { users.users.alice.enable = false; }
+              # (an alias would change nothing there)
+              && quiet {
+                fileSystems."/data" = {
+                  device = "server:/home";
+                  fsType = "nfs";
+                };
+              };
             # a display manager without a domain is named while anyone is confined
             assert
               let

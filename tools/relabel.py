@@ -243,8 +243,11 @@ def messages(text):
 
 def said(cmd, prepare=None):
     """Run cmd: (its exit status, what it wrote to stderr, KEPT of its start and
-    of its end, where it says whether it went through)"""
-    with subprocess.Popen(cmd, stderr=subprocess.PIPE, preexec_fn=prepare) as p:
+    of its end, where it says whether it went through). Not what it writes to
+    stdout: directories that the file contexts give no label, their names as they
+    are (say())."""
+    pipes = dict(stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    with subprocess.Popen(cmd, preexec_fn=prepare, **pipes) as p:
         text, tail, size = p.stderr.read(KEPT), b"", 0
         while block := p.stderr.read(KEPT):
             size += len(block)
@@ -1422,7 +1425,7 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     runs = []
     for walk in walks:
         path, excludes, _, source = walk
-        parts = split(path, excludes, cpus, source)
+        parts = split(path, excludes, cpus if len(runs) < MAX_RUNS else 1, source)
         say(f"relabelling {path}" + "".join(f" -e {e}" for e in excludes))
         runs += [(walk, d, ex, True) for d, ex in parts]
     changed = load(roots_file)

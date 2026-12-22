@@ -568,9 +568,10 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   counts as built with SELinux when libselinux is among its build inputs. Fatal (an
   assertion): PAM (no `pam_selinux.so`, every login fails), systemd (no policy is
   loaded), the bus that runs (the `dbus` class is never checked), and `selinux=0` or an
-  `lsm=` without selinux in `boot.kernelParams` (the kernel runs without SELinux). A
-  warning: sudo and OpenSSH without SELinux (a confined administrator's sudo stays in their own role;
-  logins depend on pam_selinux alone), and `enforcing=0` with mode `"enforcing"`, which
+  `lsm=` without selinux in `boot.kernelParams` (the kernel runs without SELinux), and
+  sudo while a login is `staff_u` (its sudo would stay in its own role). A
+  warning: OpenSSH without SELinux (logins depend on pam_selinux alone), and
+  `enforcing=0` with mode `"enforcing"`, which
   may be deliberate for a while but should be `mode = "permissive"`;
 - coreutils with SELinux in the system path (`ls -Z`, `id -Z`; VM test `enforcing`);
 - still missing: procps with SELinux (`ps -Z`), `shadow` and
@@ -706,7 +707,7 @@ label it, so the image writer does, from the same manifest (log §34):
   carries a label and says so on the console if the image has none. Everything outside
   the store is labelled as on any system (3.4): an empty root partition gets the one-off
   relabel on its first boot, a tmpfs root on every boot (where no file system keeps
-  labels across a reboot, the initrd no longer asks to persist `/var/lib/selinux`:
+  labels across a reboot, the build does not ask to persist `/var/lib/selinux`:
   there is nothing to persist it on).
 
 The whole image carries `bin_t` (two tiers included): everything in it was

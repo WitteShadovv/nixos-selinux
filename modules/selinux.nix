@@ -3451,6 +3451,12 @@ in
                     u:
                     sshKeysInHomes
                     && u.isNormalUser
+                    && u.enable
+                    # (one label for all of it: the booleans above)
+                    && !(
+                      networkHomes
+                        ? ${(deepestCovering "mountPoint" (lib.attrValues config.fileSystems) u.home).fsType or ""}
+                    )
                     # (keys in the configuration are read from /etc/ssh)
                     && u.openssh.authorizedKeys.keys == [ ]
                     && u.openssh.authorizedKeys.keyFiles == [ ]
