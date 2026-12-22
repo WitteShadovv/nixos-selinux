@@ -861,15 +861,20 @@ let
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
     shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
-    wrong() { [ -n "$($restorecon -n -v "$1" 2>/dev/null)" ]; }
+    wrong() { [ -n "$($restorecon -n -v "$@" 2>/dev/null)" ]; }
     fix() { $restorecon -R "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
     for p in "$@"; do
       [ -e "$p" ] || [ -L "$p" ] || continue
       if wrong "$p"; then
         fix "$p"
       elif [ -d "$p" ] && [ ! -L "$p" ]; then
-        for c in "$p"/*; do
-          if wrong "$c"; then fix "$c"; fi
+        # (500 at a time: each restorecon takes some 8 ms to start)
+        all=("$p"/*)
+        for ((i = 0; i < ''${#all[@]}; i += 500)); do
+          wrong "''${all[@]:i:500}" || continue
+          for c in "''${all[@]:i:500}"; do
+            if wrong "$c"; then fix "$c"; fi
+          done
         done
       fi
     done
@@ -1218,7 +1223,10 @@ let
   '';
 
   # The store is mounted read-only; work in a private mount namespace, like the
-  # Nix daemon does.
+  # Nix daemon does. On a bind mount of its own: the store need not be a mount
+  # point (boot.nixStoreMountOpts = [ ]), and without `bind` the remount is one of
+  # the file system, which an overlay refuses.
+  writableStore = "${pkgs.util-linux}/bin/mount --rbind /nix/store /nix/store && ${pkgs.util-linux}/bin/mount -o remount,bind,rw /nix/store";
   relabelStore = pkgs.writeShellScriptBin "selinux-relabel-store" ''
     # usage: selinux-relabel-store [toplevel [apply-labels options]]
     # Re-applies the label manifest of a system generation (default: the
@@ -1249,7 +1257,7 @@ let
     toplevel=''${1:-/run/current-system}
     [ $# -eq 0 ] || shift
     exec ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-      '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec "$0/selinux/apply-labels" "$0" "$@"' \
+      '${writableStore} && exec "$0/selinux/apply-labels" "$0" "$@"' \
       "$toplevel" "$@"
   '';
 
@@ -1490,7 +1498,7 @@ let
       fi
       echo "SELinux: labelling $toplevel before switching to it"
       SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-        '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel" ||
+        '${writableStore} && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel" ||
       # the activation labels again, and has the switch fail
       echo "SELinux: labelling $toplevel failed (see above); switching all the same" >&2
     ''}
@@ -2454,8 +2462,12 @@ in
           id=$(tr -d - < /proc/sys/kernel/random/boot_id)
           # (a switch runs this again)
           if [ -e $f ] && [ "$(tail -n 1 $f)" = "$id" ]; then exit 0; fi
-          { [ -e $f ] && tail -n 99 $f; echo "$id"; } > $f.new
-          mv $f.new $f
+          # in place: on a full disk its last block still has room, a new file has
+          # none, and a boot that is not on record is taken for one without SELinux
+          echo "$id" >> $f
+          if [ "$(wc -l < $f)" -gt 120 ]; then
+            tail -n 99 $f > $f.new && mv $f.new $f
+          fi
         '';
       };
       systemd.services.selinux-autorelabel-mark = {
@@ -3153,9 +3165,10 @@ in
               # up to the order it meets them in. A specially labelled program can so
               # end up as a link to an identical copy that somebody put into the
               # store, with the copy's generic label. Put the labels back as soon as
-              # it is done.
+              # it is done. (--add-only: a switch may have labelled the next system
+              # while this waited for it.)
               nix-optimise.serviceConfig.ExecStartPost = [
-                "${relabelStore}/bin/selinux-relabel-store /run/current-system --live ${lib.optionalString twoTier "--deep"}"
+                "${relabelStore}/bin/selinux-relabel-store /run/current-system --add-only ${lib.optionalString twoTier "--deep"}"
               ];
             })
           ];
@@ -3711,7 +3724,7 @@ in
                   rm -f "$state/.relabelled" || true
                   # First boot with SELinux, or explicitly requested: everything, like
                   # other distributions' autorelabel.
-                  ${lib.optionalString config.boot.plymouth.enable ''
+                  ${lib.optionalString (config.boot.plymouth.enable && keptLabels) ''
                     # which quit the splash screen as well: it hides what follows
                     # (20 s: plymouth-quit.service)
                     timeout 20 plymouth quit || true

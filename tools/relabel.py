@@ -95,6 +95,7 @@ mounts the initrd did not have.
 import argparse
 import concurrent.futures
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -132,6 +133,8 @@ RUNS_PER_CPU = 2
 THREADS = 2
 MAX_RUNS = 1024
 MAX_SUBDIRS = 200
+# of a run's messages, the first and the last to print
+SHOWN = 10
 # what the --since pass compares (contexts/files/<name>), and keeps in applied/
 CONTEXT_FILES = (
     "file_contexts",
@@ -901,9 +904,23 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         print(f"  cannot run setfiles on {path}: {e}", file=sys.stderr)
         return 1, [f"cannot run setfiles on {path}: {e}"]
     lines = messages(r.stderr)
-    for line in lines:
+    # (not all: it may be every file there is, on a slow console; the files are
+    # listed in relabel-failures)
+    n = len(lines) - 2 * SHOWN
+    for line in lines if n <= 0 else (*lines[:SHOWN], f"... {n} more ...", *lines[-SHOWN:]):
         print(line, file=sys.stderr)
     return r.returncode, lines
+
+
+def writable(path):
+    """Whether the file system of path still takes changes: one with errors
+    turns read-only, or refuses everything, under the walk"""
+    try:
+        st = os.stat(path)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except OSError as e:
+        return e.errno not in (errno.EROFS, errno.EIO)
+    return True
 
 
 def write(path, text, sync=False):
@@ -1303,6 +1320,9 @@ def execute(args, runs, cpus, full=True, problems=()):
         # (below zero: killed, by the kernel when memory runs out)
         if code < 0 or (code != 0 and not (lines and all(PER_FILE.match(x) for x in lines))):
             went_through = False
+        if code != 0 and not writable(source or path):
+            went_through = False
+            failed.append(f"{path}: its file system is read-only or fails (see journalctl -k)")
         bind = (source, path) if source else None
 
         def seen(p, source=source, path=path):

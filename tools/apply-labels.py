@@ -475,7 +475,7 @@ def main():
             failed(links, e)
             register = False
     if register:
-        stats.update(links_checked=0, links_made=0, links_adopted=0)
+        stats.update(links_checked=0, links_made=0, links_adopted=0, links_failed=0)
 
     def canonicalise(p, st):
         """Make regular file p the optimiser's canonical copy of its contents,
@@ -508,7 +508,10 @@ def main():
                 stats["links_adopted"] += 1
                 return est.st_ino
         except OSError as e:
-            print(f"warning: cannot enter {p} into {links}: {e}", file=sys.stderr)
+            # (a full disk, or a full .links: every file of the system, on the console)
+            stats["links_failed"] += 1
+            if stats["links_failed"] <= 20:
+                print(f"warning: cannot enter {p} into {links}: {e.strerror}", file=sys.stderr)
             return None
 
     # labels applied by earlier runs (step 2)
@@ -798,6 +801,12 @@ def main():
             f"selinux-apply-labels: {len(deferred)} path(s) deferred: the loaded policy "
             f"does not know {', '.join(types)}; they are labelled once the policy that "
             "does is loaded (the generation's activation, or its next boot)",
+            file=sys.stderr,
+        )
+    if stats.get("links_failed"):
+        print(
+            f"selinux-apply-labels: {stats['links_failed']} file(s) not entered into {links}:"
+            " the store optimiser may replace them by a copy with another label",
             file=sys.stderr,
         )
     if errors:

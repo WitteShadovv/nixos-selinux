@@ -706,4 +706,38 @@ for want in "SELinux: labelled 1 file(s) in the store" ""; do
     exit 1
   }
 done
+echo "== a full disk: a few lines on the console, not one for each file"
+mkdir full
+mount -t tmpfs -o nr_inodes=300 none full
+F=$PWD/full/store
+mkdir -p "$F"/aaa-sys/bin "$F"/.links
+for i in $(seq 250); do echo "$i" > "$F/aaa-sys/bin/$i"; done
+n=0
+while { : > full/fill$n; } 2> /dev/null; do n=$((n + 1)); done
+echo "$F"/aaa-sys > trusted-full
+: > manifest-full
+python3 -I "$AP" --store "$F" --state "$PWD"/state-full --tiers-state "$PWD"/tiers-full \
+  --manifest manifest-full --default-context "$T" --untrusted-context "$U" \
+  --trusted-paths trusted-full --register-links > /dev/null 2> full-messages || true
+if [ "$(wc -l < full-messages)" -ge 50 ] || ! grep -q "not entered into" full-messages; then
+  echo "FAIL: $(wc -l < full-messages) lines of messages"
+  exit 1
+fi
+
+echo "== the optimiser's repair, for a system switched from meanwhile: the new one's labels stay"
+O=$PWD/after
+mkdir -p "$O"/shared/bin
+echo tool > "$O"/shared/bin/tool
+echo "$O"/shared > trusted-after
+: > manifest-old
+printf '%s\t%s\n' system_u:object_r:su_exec_t:s0 "$O"/shared/bin/tool > manifest-new
+after() {
+  python3 -I "$AP" --store "$O" --state "$PWD"/state-after --tiers-state "$PWD"/tiers-after \
+    --default-context "$T" --untrusted-context "$U" --trusted-paths trusted-after "$@" > /dev/null
+}
+after --manifest manifest-old --allow-lower
+after --manifest manifest-new --live --deep
+after --manifest manifest-old --add-only --deep # what nix-optimise.service runs
+S=$O want "$O"/shared/bin/tool su_exec_t
+
 echo "OK"

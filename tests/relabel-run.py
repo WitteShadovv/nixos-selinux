@@ -49,6 +49,16 @@ m.execute = lambda args, runs, *a, **k: [print("planned", r[1]) for r in runs] a
 m.main()
 """
 
+# relabel.py on a file system that has turned read-only (errors=remount-ro)
+READ_ONLY = """
+import errno, os, runpy, sys
+del sys.argv[0]
+def utime(*a, **k):
+    raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+os.utime = utime
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 relabel_py = os.path.abspath(sys.argv[1])
 true = shutil.which("true")
 
@@ -82,6 +92,10 @@ with tempfile.TemporaryDirectory() as tmp:
             # file
             "  oom) echo 'Could not stat /x: No such file or directory' >&2; kill -9 $$ ;;\n"
             "  enospc) echo 'Could not set context for /x:  No space left on device' >&2\n"
+            "    exit 255 ;;\n"
+            # the file system turned read-only under the walk (errors=remount-ro)
+            "  erofs) i=0; while [ $i -lt 300 ]; do i=$((i+1))\n"
+            '    echo "Could not set context for /x$i:  Read-only file system" >&2; done\n'
             "    exit 255 ;;\n"
             # names made to look like the end of a message, a directory it
             # cannot read, and a file reached through a symbolic link
@@ -121,8 +135,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     count = itertools.count()
 
-    def run(state, mode, fds=False, odd=False, since=False):
-        cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
+    def run(state, mode, fds=False, odd=False, since=False, wrap=()):
+        cmd = [sys.executable, "-I", *wrap, relabel_py, "--file-contexts", fc, "--setfiles", fake]
         if since:
             cmd.append("--since")
         cmd += ["--lsattr", lsattr if odd else true, "--chattr", chattr if odd else true]
@@ -244,6 +258,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
     assert "enforcing=0" in r.stderr and "disk is full" in r.stderr, r.stderr
     print("ok   a full disk fails the pass")
+
+    # a file system that turned read-only under the walk: the same; and the
+    # console (a serial one, say) is not kept busy with a line for each file
+    state = os.path.join(tmp, "s8-ro")
+    r = run(state, "erofs", wrap=("-c", READ_ONLY))
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    failures = read(state, "relabel-failures").splitlines()
+    assert len(failures) == 301 and any("is read-only or fails" in x for x in failures), failures
+    # (of 300 in each of the three runs)
+    assert r.stderr.count("Could not set context") <= 60, r.stderr.count("Could not set context")
+    # single files that are read-only (a snapshot inside a bcachefs) do not
+    state = os.path.join(tmp, "s8-ro-files")
+    r = run(state, "erofs")
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    print("ok   a file system that turned read-only fails the pass, in a few lines")
 
     # a full disk (/dev/full; a directory where a file should go): the walk
     # comes first, whatever cannot be written down
