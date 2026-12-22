@@ -133,6 +133,14 @@ check(
 )
 
 check(
+    "in the wrong confined domain; the process in a sub-cgroup of the unit",
+    {"nginx.service/worker": [(10, "sshd_t", NGINX)]},
+    {"nginx.service": "httpd_t"},
+    [f"MISMATCH nginx.service: predicted httpd_t, runs as sshd_t ({NGINX})"],
+    1,
+)
+
+check(
     "an unreadable exe falls back to the command name",
     {"nginx.service": [(10, "init_t", None)]},
     {"nginx.service": "httpd_t"},

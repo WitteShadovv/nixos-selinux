@@ -242,9 +242,12 @@ with tempfile.TemporaryDirectory() as tmp:
     home = os.path.join(tmp, "home")
     os.makedirs(os.path.join(home, "x"))
     walked = os.path.join(tmp, "walked")
+    argv = os.path.join(tmp, "argv")
     logger = os.path.join(tmp, "setfiles-log")
     with open(logger, "w") as f:
-        f.write(f'#!/bin/sh\nfor last; do :; done\necho "$1 $last" >> {walked}\n')
+        f.write(
+            f'#!/bin/sh\nfor last; do :; done\necho "$1 $last" >> {walked}\necho "$*" >> {argv}\n'
+        )
     os.chmod(logger, 0o755)
     initrd = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
     system = initrd.replace("/sysroot", "") + f"3 1 8:2 / {home} rw shared:2 - ext4 /dev/y rw\n"
@@ -308,6 +311,38 @@ with tempfile.TemporaryDirectory() as tmp:
     assert f"-F {home}" in late()
     assert late() == []
     print("ok   --late, --since: a record cut off is made again")
+
+    # setfiles gets the contexts to apply, and what to leave out (proc here)
+    os.unlink(argv)
+    os.unlink(os.path.join(state, ".relabelled"))
+    proc = f"4 2 0:5 / /sysroot{tree}/a rw - proc proc rw\n"
+    assert go(mounts=initrd + proc)
+    with open(argv) as f:
+        calls = f.read().split("\n")[:-1]
+    assert calls and all(f" {fc} {tree}" in c for c in calls), calls
+    assert any(f" -e {tree}/a " in c for c in calls), calls
+    assert not any(c.endswith(f" {tree}/a") for c in calls), calls
+
+    # a change too broad to apply: noted, until a full pass
+    with open(fc, "a") as f:
+        f.write("/var(/.*)?\tsystem_u:object_r:var_t:s0\n")
+    go("--since")
+    assert "/var" in read(state, "relabel-pending")
+    os.unlink(os.path.join(state, ".relabelled"))
+    go()
+    assert not has(state, "relabel-pending"), os.listdir(state)
+    # a directory bind mounted from now on: walked although no context changed
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        + ["--lsattr", true, "--chattr", true, "--state", state, "--since"]
+        + ["--bind", f"{tree}/a=/later"],
+        input=initrd,
+        capture_output=True,
+        text=True,
+    )
+    assert f"a new bind mount: relabelling /later (from {tree}/a)" in r.stdout, (r.stdout, r.stderr)
+    late()
+    print("ok   setfiles' arguments; a broad change is noted; a new bind mount is walked")
 
     # a walk that fails: once all the same, and root's logins say so until a
     # full pass goes through

@@ -28,6 +28,15 @@ echo "$S"/aaa-sys > trusted
 T=system_u:object_r:bin_t:s0
 U=system_u:object_r:nix_store_t:s0
 
+# what links in a user's path lead to, outside the store: never touched
+mkdir outside
+echo secret > outside/f
+ln -s "$PWD"/outside/f "$S"/bbb-user/bin/link
+ln -s "$PWD"/outside "$S"/bbb-user/bin/linkdir
+for f in outside outside/f; do
+  setfattr -h -n security.selinux -v system_u:object_r:etc_t:s0 "$f"
+done
+
 lab() { getfattr -h --only-values -n security.selinux "$1" 2> /dev/null | cut -d: -f3; }
 run() {
   python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
@@ -72,6 +81,12 @@ want "$S"/aaa-sys/bin/tool bin_t
 want "$S"/aaa-sys/bin/same bin_t
 want "$S" nix_store_t
 mode two
+
+echo "== links are labelled themselves, not what they lead to"
+want "$S"/bbb-user/bin/link nix_store_t
+want "$S"/bbb-user/bin/linkdir nix_store_t
+want "$PWD"/outside etc_t
+want "$PWD"/outside/f etc_t
 
 echo "== two tiers, next boot: nothing to do"
 out=$(two --allow-lower)
@@ -413,6 +428,12 @@ one() { [ "$(stat -c %i "$1")" = "$(stat -c %i "$2")" ] || {
   echo "FAIL: $1 and $2 are not one file"
   exit 1
 }; }
+# Nix's own hash of a file (nix-hash --type sha256 --base32), not ours twice
+echo hello > hello
+[ "$(python3 -I "$AP" --hash-file hello)" = 04zwf782yjwnh3q6hz5izfd6jyip8kgw6g6yj43fiqhbyhdd0dqw ] || {
+  echo "FAIL: --hash-file is not Nix's hash"
+  exit 1
+}
 entry() { echo "$S/.links/$(python3 -I "$AP" --hash-file "$1")"; }
 twin() { # the optimiser, on a copy a user added: a link to the entry in .links
   cp -p "$1" "$2"
@@ -432,6 +453,7 @@ SVC=system_u:object_r:httpd_exec_t:s0
 printf '%s\t%s\n' "$SVC" "$S"/aaa-sys/bin/svc > manifest
 echo "$S"/aaa-sys > trusted
 two --register-links > /dev/null
+want "$S"/.links nix_store_t
 for f in svc lib lib2; do one "$S"/aaa-sys/bin/$f "$(entry "$S"/aaa-sys/bin/$f)"; done
 one "$S"/aaa-sys/bin/lib2 "$S"/bbb-user/bin/lib2
 want "$S"/aaa-sys/bin/svc httpd_exec_t
