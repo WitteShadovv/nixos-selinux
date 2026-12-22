@@ -58,37 +58,5 @@ that name it, and the notes, refer to commit
 
 ## What is and is not established
 
-Established by running it (details and raw logs: `02-design.md` §7):
-
-- unmodified Fedora policy builds in the Nix sandbox and loads on the stock NixOS kernel;
-- an unattended first boot labels the store and the rest, and reaches enforcing
-  multi-user with no failed units;
-- 25 services exercised; those Fedora has policy for land in Fedora's domains. A
-  build-time check predicts the domain of each service (224 units of ~75 modules) and
-  flags those that would silently run unconfined. It currently reports tomcat (see
-  [Known gaps](../README.md#known-gaps)); it cannot catch every such case (`02-design.md`
-  §8). haproxy, which it cannot resolve (NixOS starts it through a symlink in `/run`),
-  runs in `haproxy_t`, and rabbitmq in `rabbitmq_t` (VM tests);
-- ssh, sudo, su, passwd (reaching `passwd_t` from the store), cron, nginx and
-  unprivileged `nix-build` work under enforcement;
-- switch to a generation with another confined service and back;
-- GNOME enforcing with no denials observed (summary only, see design §8); podman and
-  docker containers in `container_t` and libvirt guests in `svirt_t`, each with
-  categories of its own (VM test `containers`);
-- fresh installs on cloud VMs with ext4, XFS, btrfs, ZFS, a separate `/nix` and a tmpfs
-  root, and enabling SELinux on an existing installation;
-- NixOS' `/etc` overlay, mutable and immutable (with userborn), and nixos-init: boot
-  enforcing, switch to another generation and back, and keep the labels across a
-  reboot, with nothing of the overlay's image copied up (VM tests, 26.11 and unstable);
-- an image built by `image.repart` whose store is an erofs partition, alone or as a
-  dm-verity `/usr`, boots enforcing with the labels written while it was built, and
-  nothing labels the store when it runs (VM tests);
-- the same mechanism with the Reference Policy needs far more adaptation (34 denial
-  rules at boot against 6).
-
-Not established: bare metal beyond one desktop, large stores, desktops other than
-GNOME, Plasma, Xfce and Niri, image-based NixOS beyond an erofs store
-built by `image.repart` (and that only in VMs), systemd-sysusers in place of userborn,
-use by many people over weeks, confined users who also use Nix (`nixForConfinedLogins =
-true`, which undoes much of their confinement). "No denials" always means "none during
-these tests".
+`02-design.md` §7 (verified, and how) and §8 (not verified, known gaps); for users, the
+[README](../README.md#status-and-limits). "No denials" always means "none during these tests".

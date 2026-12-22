@@ -1121,8 +1121,9 @@
           # the looser settings: one tier of store trust, and Nix for logins
           # mapped to confined SELinux users
           # (not the switches: only the pre-switch depends on it, whose unit
-          # domain-check looks for)
-          enforcing-trust-everything = tests.mkEnforcingPart "core boots" "enforcing-trust-everything" {
+          # domain-check looks for; nor the boots: `enforcing` boots one tier and
+          # back, and the relabel does not know the tiers)
+          enforcing-trust-everything = tests.mkEnforcingPart "core" "enforcing-trust-everything" {
             security.selinux = {
               store.trust = "everything";
               nixForConfinedLogins = true;

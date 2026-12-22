@@ -877,14 +877,14 @@ rec {
       };
     };
 
-  # A mutable overlay: the whole enforcing test on it (tests/lab.py:
-  # etc_overlay_checks). /persist-root (persistentLayout), a bind mount of /,
+  # A mutable overlay: the core of the enforcing test on it, then a switch and
+  # a reboot (tests/lab.py: etc_overlay_checks). /persist-root (persistentLayout), a bind mount of /,
   # does not share mounts with / here: it would get an /etc overlay of its
   # own, and keep it after a switch, which replaces the overlay at /etc only;
   # two overlays on one upper directory, which overlayfs leaves undefined.
   mkEtcOverlay =
     name:
-    mkEnforcing name (
+    mkEnforcingPart "core" name (
       { lib, ... }:
       {
         imports = [ etcOverlayCommon ];

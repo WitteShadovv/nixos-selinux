@@ -1020,31 +1020,13 @@ existing installation (log §24, §26, results `19`, `20`, `22`), the service ma
 `image.repart`, as a partition of its own and as a dm-verity `/usr` (3.13, log §34; VM
 tests `image-store`, `image-store-verity`).
 
-**Automated** (`nix build .#checks.x86_64-linux.<name>`, sandboxed, `tests/lab.py`):
-`selinux-fedora-enforcing` (one tier) and `selinux-fedora-enforcing-system-trust` (two
-tiers) run the same 15 groups of assertions. Both pass on the current source: one tier
-in 521 s, two tiers in 562 s of test time without KVM (results `13-*`, `14-*`).
-
-| # | Group | Asserts |
-|---|---|---|
-| 1 | enforcing | `getenforce`, PID 1 is `init_t`, system reaches `running` |
-| 2 | domains | ten daemons in the upstream domain; nginx answers |
-| 3 | label audit | outside the store nothing is labelled differently from what the contexts say (one known socket excepted) |
-| 4 | labels | sshd `sshd_exec_t`, `/etc/shadow` `shadow_t`, wrappers `bin_t`; a new path and a fake `bin/sshd` are born with the store's label; `nix-store --verify --check-contents` |
-| 5 | logins | ssh as a user and as root -> `unconfined_t`; `systemd --user` in `unconfined_t`; sudo; `systemd-run --pipe` over ssh |
-| 6 | setuid wrapper | `passwd` reaches `passwd_t` from the store (mounted without nosuid) and changes the password |
-| 7 | confined user | `user_u` login is `user_t`, cannot read `/etc/shadow` or sudo; home and session-bus socket carry `user_u`; `systemctl --user` works; `nix-store --add` works, daemon is `nix_daemon_t` |
-| 8 | what a user builds | who may run it: its builder, a confined user, PID 1 (one tier) or PID 1 only through a launcher (two tiers) |
-| 9 | optimiser attack | planted copy + `nix-store --optimise`: inode, label and domain of nginx unchanged |
-| 10 | console login | typed on the VM's keyboard: `local_login_t` -> `unconfined_t`, tty relabelled |
-| 11 | switch | started as nixos-rebuild does; policy, boolean, labels and a new confined service (PostgreSQL) follow; PostgreSQL may run a system program, and a user's program only with one tier; switch back |
-| 12 | denials | none except `dhcpc_hook_t` (permissive upstream) and those on the test's list (`KNOWN` in `tests/lab.py`): the ones the test provokes and ones Fedora logs on Fedora too; each entry names source and target type, class, permissions and, where the types alone say too little, the file or process name, and matches only exactly that |
-| 13 | older generation | boot it after the newer one was active: labels reset, booleans, domains, no denials (shutdown included) |
-| 14 | steady state | second boot writes nothing; what activation re-created is labelled (audit of `/bin`, `/usr`, `/etc`, `/nix/var`); no denials |
-| 15 | hidden denials | after a switch to the same system with the policy linked without `dontaudit` rules (specialisation `nodontaudit`), the daemons restarted and used, logins over ssh with sudo, Nix builds (daemon, and root's local store under sudo), a user's program run by users and PID 1, D-Bus and crontab refusals, a console login, the timers' units: every denial logged is on a reviewed list (`HIDDEN`), none caused by a NixOS path or label; a login shell started with AT_SECURE still finds its locale and time zones, a zone name also without `TZDIR` (log §48, §50). Boot, switches and the administrator's rebuild run only with `dontaudit` rules loaded |
+**Automated** (`nix build .#checks.x86_64-linux.<name>`): what each VM test asserts is the
+list of subtests in `tests/lab.py` (`grep 'with subtest' tests/lab.py`); `enforcing` runs with
+two tiers of store trust, `enforcing-trust-everything` with one. (Results `13-*`, `14-*`: the
+first versions of both.)
 
 NixOS' `/etc` overlay and nixos-init have VM tests of their own (3.12, log §33):
-`etc-overlay` runs the groups above on a mutable overlay, then a switch and a reboot;
+`etc-overlay` runs the core subtests of `enforcing` on a mutable overlay, then a switch and a reboot;
 `etc-overlay-immutable` and `nixos-init` (the same system, booted by nixos-init) check
 the overlay's labels, the daemons' domains, a switch and back, and a reboot, without
 denials.
@@ -1062,7 +1044,7 @@ sudo.
 |---|---|---|
 | Fedora's policy builds unmodified in the Nix sandbox | derivation | `pkgs/selinux-policy` |
 | labels for 48k-70k entries from unmodified contexts in ~2 s | derivation | `selinux-labels` |
-| nothing NixOS-specific hidden by `dontaudit` | policy linked with `-D` | results `04-*`; since log §48 automated (group 15) |
+| nothing NixOS-specific hidden by `dontaudit` | policy linked with `-D` | results `04-*`; since log §48 automated |
 | refpolicy and faithful mode under the same mechanism | permissive | results `05-*`, `06-*` |
 | 13 more services: per-service needs as in 3.8 | permissive, then enforcing | results `07-*`, `09-*` to `11-*`, `15-*` to `17-*` |
 | broad system (25 services) under enforcement: 0 denials at boot after the fixes of log §21 (observed; the last raw log kept, `17-*`, predates those fixes and shows 5); function checks and a restart of eleven services; mail delivered by postfix | enforcing | log §16, §21 |
