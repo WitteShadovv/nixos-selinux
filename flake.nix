@@ -898,13 +898,36 @@
                 ];
               };
               failed = pkgs.testers.testBuildFailure typos.config.security.selinux.policy.package;
-              # A module of the user's with the name of one of Fedora's
-              clash =
-                file:
+              refused =
+                policy:
                 pkgs.testers.testBuildFailure
                   ((minimal system).extendModules {
-                    modules = [ { security.selinux.policy.extraModules = [ (builtins.toFile file "") ]; } ];
+                    modules = [ { security.selinux = { inherit policy; }; } ];
                   }).config.security.selinux.policy.package;
+              # A module of the user's with the name of one of Fedora's ...
+              clash = file: refused { extraModules = [ (builtins.toFile file "") ]; };
+              # ... which a .pp has inside
+              clashInside = refused {
+                extraModules = [
+                  (pkgs.runCommand "mine.pp"
+                    {
+                      nativeBuildInputs = [
+                        pkgs.checkpolicy
+                        pkgs.semodule-utils
+                      ];
+                    }
+                    ''
+                      printf 'module gpg 1.0;\nrequire { type bin_t; }\ntype mine_t;\n' > gpg.te
+                      checkmodule -M -m -o gpg.mod gpg.te
+                      semodule_package -o $out -m gpg.mod
+                    ''
+                  )
+                ];
+              };
+              # a label for a path that has one in Fedora's policy
+              conflict = refused {
+                extraFileContexts = "/var/lib/pgsql(/.*)? gen_context(system_u:object_r:httpd_sys_content_t,s0)";
+              };
               staff = (minimal system).extendModules {
                 modules = [ { security.selinux.logins.alice = "staff"; } ];
               };
@@ -958,6 +981,8 @@
               grep -F 'there is a module postgresql already' ${clash "postgresql.pp"}/testBuildFailure.log
               # (from a package of its own)
               grep -F 'there is a module mysql already' ${clash "mysql.cil"}/testBuildFailure.log
+              grep -F 'a module has the name of another one inside' ${clashInside}/testBuildFailure.log
+              grep -F 'postgresql: (filecon "/var/lib/pgsql(/.*)?"' ${conflict}/testBuildFailure.log
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal

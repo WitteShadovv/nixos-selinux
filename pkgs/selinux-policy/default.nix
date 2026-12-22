@@ -327,7 +327,7 @@ let
         add_module() {
           local file=$1 name
           name=$(basename "$file" | sed -E 's/^[0-9a-z]{32}-//; s/\.(cil|pp)$//')
-          if [ -e "$pp/$name.pp" ] || [[ $names == *" $name "* ]]; then
+          if [ -e "$pp/$name.pp" ] || [ -e "$pp/$name.cil" ] || [[ $names == *" $name "* ]]; then
             echo "policy.extraModules: there is a module $name already; give yours another name" >&2
             exit 1
           fi
@@ -357,14 +357,35 @@ let
         sed -i 's/^ *//; /^$/d' passwd
         echo "root:x:0:" > group
         export NSS_WRAPPER_PASSWD=$PWD/passwd NSS_WRAPPER_GROUP=$PWD/group
-        semod() {
-          LD_PRELOAD=${nss_wrapper}/lib/libnss_wrapper.so \
-            fakeroot semodule -g ${semanageConf} -p $out -n -s ${name} "$@"
-        }
-
         # "Error obtaining file context handle" printed here is harmless: libsemanage
         # tries to relabel its own output using the build host's file contexts.
+        semod() {
+          LD_PRELOAD=${nss_wrapper}/lib/libnss_wrapper.so \
+            fakeroot semodule -v -g ${semanageConf} -p $out -n -s ${name} "$@" \
+            > /dev/null 2> semodule.log && cat semodule.log >&2 && return
+          cat semodule.log >&2
+          # it names lines of files that go with this build: show them
+          sed -nE 's/^.* (\/[^ ]*):( *line )?([0-9]+)( error due to.*)?$/\1 \3/p' semodule.log | sort -u |
+            while read -r file n; do
+              { bzcat "$file" 2>/dev/null || cat "$file"; } | sed -n "''${n}s|^|$(basename "''${file%/cil}"): |p" >&2
+            done
+          if grep -q 'filecon rules\|Non-ASCII' semodule.log; then
+            echo "SELinux's file contexts take ASCII paths only (homes of security.selinux.logins too), and" \
+              "policy.extraFileContexts gives no path that Fedora's policy has another type (pathAliases does)" >&2
+          fi
+          exit 1
+        }
+
         semod -X 100 ${lib.optionalString disableDontaudit "-D"} "''${args[@]}"
+
+        # A .pp has its module's name inside, whatever the file is called
+        expected=$({ basename -s .pp "$pp"/*.pp; printf '%s\n' $names permissivedomains; } | sort -u | wc -l)
+        installed=($out/var/lib/selinux/${name}/active/modules/100/*/)
+        if [ "''${#installed[@]}" != "$expected" ]; then
+          echo "policy.extraModules: a module has the name of another one inside (above), and took its place;" \
+            "give yours another name (policy_module(...) in its .te)" >&2
+          exit 1
+        fi
 
         # Every boolean, domain, port type and SELinux user the configuration names must be
         # in the policy just linked: a misspelled boolean would be accepted
