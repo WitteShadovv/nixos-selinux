@@ -50,7 +50,7 @@ it sees the mounts as they are below /sysroot.
    (chattr +i: NixOS' /var/empty, also a stray copy below a persistent volume)
    gets the flag lifted for the moment: not one whose name holds a control
    character (setfiles' messages about it cannot be read for sure), nor one
-   reached through a symbolic link. Which file that is, is noted first, and
+   reached through a symbolic link not root's. Which file that is, is noted first, and
    the next run sets the flag again if this one died before it could.
 3. Mark the pass done (/var/lib/selinux/.relabelled) when setfiles went
    through: files and directories it could still not label are listed in
@@ -99,6 +99,7 @@ mounts the initrd did not have.
 import argparse
 import concurrent.futures
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -634,7 +635,8 @@ def since_runs(walks, roots, skipped=()):
 
 
 def linked(path):
-    """Why path cannot be opened without following a symbolic link, or None"""
+    """Why path cannot be opened through no symbolic link but root's
+    (open_nofollow), or None"""
     try:
         os.close(open_nofollow(path))
         return None
@@ -662,8 +664,8 @@ def detached(paths, bind=None):
         for p in paths:
             call(umount2(os.fsencode(p), mnt_detach | umount_nofollow))
         if bind:
-            # Source and target opened without following a symbolic link on
-            # the way (a user's persisted directory, swapped for a link to /
+            # Source and target opened through no symbolic link but root's
+            # on the way (a user's persisted directory, swapped for a link to /
             # or /etc/ssh, would have that labelled as the target), and the
             # mount made from and onto what was opened.
             source = open_nofollow(bind[0])
@@ -807,7 +809,7 @@ def mount_points(args):
     contexts name, and is not allowed to make some of those
     (/var/lib/selinux: semanage_store_t), so that the mount fails, and with
     it local-fs.target. On a tmpfs root they are missing on every boot. Made
-    without following a symbolic link (as the source is looked at), and
+    through no symbolic link but root's (as the source is looked at), and
     labelled: here no policy is loaded yet."""
     made = []
     for source, target in args.bind:
@@ -1072,8 +1074,8 @@ def report(args, runs, cpus, went_through, attempt, t0):
 def prepare(walk, problems=None):
     """The walk with its excludes that exist, and the mount point of a bind
     mount not made yet created; None if its source is gone, or if it or its
-    mount point is (reached through) a symbolic link or cannot be made
-    (added to problems, a list)."""
+    mount point is (reached through) a symbolic link not root's or cannot be
+    made (added to problems, a list)."""
     path, excludes, detach, source = walk
     # (setfiles warns about one that does not exist: a deleted bind source)
     excludes = [e for e in excludes if os.path.lexists(e)]
@@ -1109,9 +1111,9 @@ def reachable(p):
 
 def make(path, directory):
     """Make path, a directory or an empty file, and the directories it is
-    in, without following a symbolic link: a user could have put one on the
-    way (in a home directory), and root would make the file where it points
-    (/etc/nologin). Whether it could."""
+    in, through no symbolic link but root's (open_nofollow): a user could
+    have put one on the way (in a home directory), and root would make the
+    file where it points (/etc/nologin). Whether it could."""
     fd = os.open("/", os.O_PATH | os.O_DIRECTORY)
     try:
         names = [n for n in path.split("/") if n]
@@ -1124,9 +1126,12 @@ def make(path, directory):
                 os.mkdir(name, 0o777, dir_fd=fd)
             except FileExistsError:
                 pass
-            below = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            # through root's links only (/home -> /persist/home)
+            below = open_nofollow("/" + "/".join(names[: i + 1]))
             os.close(fd)
             fd = below
+            if not stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
         return True
     except OSError as e:
         print(shown(f"SELinux: cannot make {path}: {e}"), file=sys.stderr)

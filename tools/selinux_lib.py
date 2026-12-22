@@ -439,28 +439,61 @@ def write_state(path, text, sync=False):
 #
 # Root working on a path where a user can put a symbolic link (a persisted
 # directory of theirs, their home) must not follow it: each name is opened
-# on its own, below the one before, none of them a link.
+# on its own, below the one before. A link is followed only if root owns it
+# and the directory it is in, and only root can write that directory (the
+# trust of the kernel's protected_symlinks, kept simpler): impermanence
+# setups have /persist -> /nix/persist or /home -> /persist/home.
 
 ELOOP, EINVAL = 40, 22
+MAX_LINKS = 40  # as the kernel
+
+
+def trusted_link(link, directory):
+    """Whether a link (lstat) in directory (stat) is one only root could
+    have put there and pointed somewhere"""
+    return link.st_uid == 0 and directory.st_uid == 0 and not directory.st_mode & 0o022
 
 
 def open_nofollow(path, parent=False):
     """An O_PATH descriptor of path (with parent, of the directory it is in,
-    and its last name: (fd, name)), opened a name at a time from /, none of
-    them a symbolic link: OSError ELOOP if one is (as any other error)."""
+    and its last name, not followed: (fd, name)), opened a name at a time
+    from /, through no symbolic link but root's (trusted_link): OSError
+    ELOOP if one is another's, or there are more than MAX_LINKS (as any
+    other error)."""
     names = [n for n in path.split("/") if n not in ("", ".")]
     if ".." in names or (parent and not names):
         raise OSError(EINVAL, f"{path}: not a plain path")
     last = names.pop() if parent else None
-    fd = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    root = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
+    fd, walked, links = os.open("/", root), [], 0
     try:
-        for name in names:
+        while names:
+            name = names.pop(0)
             below = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
-            os.close(fd)
-            fd = below
             # (O_PATH | O_NOFOLLOW opens a link itself)
-            if stat.S_ISLNK(os.fstat(fd).st_mode):
-                raise OSError(ELOOP, f"{path}: reached through a symbolic link")
+            st = os.fstat(below)
+            if not stat.S_ISLNK(st.st_mode):
+                os.close(fd)
+                fd = below
+                walked.append(name)
+                continue
+            try:
+                trusted = trusted_link(st, os.fstat(fd))
+                # read from the link that was looked at
+                target = os.readlink("", dir_fd=below) if trusted else None
+            finally:
+                os.close(below)
+            links += 1
+            if not trusted:
+                raise OSError(ELOOP, f"{path}: reached through a symbolic link not root's")
+            if links > MAX_LINKS:
+                raise OSError(ELOOP, f"{path}: too many symbolic links")
+            # the rest from / again, '..' taken away by name (what was walked
+            # holds no link)
+            full = os.path.normpath(os.path.join("/", *walked, target))
+            names = [n for n in full.split("/") if n] + names
+            os.close(fd)
+            fd, walked = os.open("/", root), []
         return (fd, last) if parent else fd
     except BaseException:
         os.close(fd)
