@@ -224,6 +224,11 @@
               )
               # and the scripts that a switch and a boot run from the store
               + ''
+                # not on the PATH of NixOS' activation: such a line fails the switch
+                if sed 's/^ *#.*//' ${pkgs.writeText "activation" (builtins.unsafeDiscardStringContext scripts.activation)} | grep -nE '(^|[|;&(])[[:space:]]*(sed|g?awk|perl|python3|systemctl|setfiles|restorecon|setsebool|getsebool|load_policy|find|diff)[[:space:]]'; then
+                  echo "the activation names a program without its path"
+                  exit 1
+                fi
                 for f in ${lib.removePrefix "+" (lib.head c.systemd.services.nixos-rebuild-switch-to-configuration.serviceConfig.ExecStartPre)} \
                   ${c.system.build.toplevel}/selinux/{apply-labels,relabel}; do
                   echo "$f"
