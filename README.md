@@ -523,7 +523,8 @@ users.users.alice.uid = 1000;   # a mapped login needs a fixed uid
 ```
 
 It takes effect at her next login. If she has lingering units (`users.users.alice.linger`),
-reboot: they keep the old domain until then.
+reboot: they keep the old domain until then. Keep a root shell open during the switch:
+`sudo` in a session from before it fails, as that session cannot take the new role.
 
 What changes for her:
 

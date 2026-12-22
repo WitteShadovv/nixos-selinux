@@ -314,6 +314,7 @@ let
             packageModulesPp
             name
             ports
+            extraSubs
             semanageConf
             ;
           policyRoot = "etc/selinux/${name}";
@@ -333,8 +334,24 @@ let
         ${lib.concatMapStrings (n: ''
           args+=(-i ${packageModulesPp}/${n}.pp)
         '') packageModuleNames}
+        # semodule names a .cil module after its file: without the store hash,
+        # whose first character may be a digit, which no name may start with
+        mkdir cil
+        add_module() {
+          local file=$1 name
+          if [ "''${file%.cil}" != "$file" ]; then
+            name=$(basename "$file" | sed -E 's/^[0-9a-z]{32}-//')
+            if [ -e "cil/$name" ] || [ -e "$pp/''${name%.cil}.pp" ]; then
+              echo "policy.extraModules: there is a module ''${name%.cil} already; rename $name" >&2
+              exit 1
+            fi
+            ln -s "$file" "cil/$name"
+            file=cil/$name
+          fi
+          args+=(-i "$file")
+        }
         ${lib.concatMapStrings (m: ''
-          args+=(-i ${m})
+          add_module ${m}
         '') extraLinkModules}
         args+=(-i $pp/permissivedomains.cil)
 
@@ -457,14 +474,26 @@ let
         test -s $out/booleans
         # semodule takes a boolean the policy does not have without a word: a
         # misspelled one, or one a policy update has dropped
+        bad=
         ${lib.concatStrings (
           lib.mapAttrsToList (n: v: ''
             grep -q -x -F "${n}=${if v then "1" else "0"}" $out/booleans || {
               echo "security.selinux.booleans.${n}: the policy has no such boolean (getsebool -a lists them)" >&2
-              exit 1
+              bad=1
             }
           '') booleans
         )}
+        ${lib.optionalString (ports != [ ]) ''
+          # any type will do for semodule, a domain too (httpd_t for http_port_t)
+          seinfo -a port_type -x $out/etc/selinux/${name}/policy/policy.* | tr -d ' \t' > port-types
+          for t in ${toString (lib.unique (map (p: p.type) ports))}; do
+            grep -qx "$t" port-types || {
+              echo "security.selinux.ports: $t is not a port type (seinfo -a port_type -x lists them)" >&2
+              bad=1
+            }
+          done
+        ''}
+        [ -z "$bad" ] || exit 1
         test -s $out/etc/selinux/${name}/policy/policy.*
         test -s $fc/file_contexts
       '';

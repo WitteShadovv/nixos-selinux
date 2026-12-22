@@ -212,15 +212,27 @@
                 (strict.extendModules {
                   modules = [ { security.selinux.checks.domains = "warn"; } ];
                 }).config.system.build.toplevel;
-              # a boolean the policy does not have (misspelled)
+              # a boolean the policy does not have (misspelled), and a domain
+              # where a port type belongs
               typo =
                 pkgs.testers.testBuildFailure
                   ((minimal system).extendModules {
-                    modules = [ { security.selinux.booleans.httpd_can_network_conect = true; } ];
+                    modules = [
+                      {
+                        security.selinux.booleans.httpd_can_network_conect = true;
+                        security.selinux.ports = [
+                          {
+                            port = 8123;
+                            type = "httpd_t";
+                          }
+                        ];
+                      }
+                    ];
                   }).config.security.selinux.policy.package;
             in
             pkgs.runCommand "selinux-domain-check" { } ''
               grep -q 'booleans.httpd_can_network_conect: the policy has no such boolean' ${typo}/testBuildFailure.log
+              grep -q 'ports: httpd_t is not a port type' ${typo}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
@@ -299,26 +311,45 @@
                 ((minimal system).extendModules {
                   modules = [
                     {
-                      security.selinux.ports = [
-                        {
-                          port = 2222;
-                          type = "ssh_port_t";
-                        }
-                        {
-                          port = 8080;
-                          type = "http_port_t";
-                        }
-                        {
-                          port = "60000-60010";
-                          protocol = "udp";
-                          type = "ntp_port_t";
-                        }
-                      ];
-                      # virtqemud_t: Fedora's policy makes it permissive already
-                      security.selinux.permissiveDomains = [
-                        "httpd_t"
-                        "virtqemud_t"
-                      ];
+                      security.selinux = {
+                        ports = [
+                          {
+                            port = 2222;
+                            type = "ssh_port_t";
+                          }
+                          {
+                            port = 8080;
+                            type = "http_port_t";
+                          }
+                          {
+                            port = "60000-60010";
+                            protocol = "udp";
+                            type = "ntp_port_t";
+                          }
+                        ];
+                        # a .cil module whose store path starts with a digit, which
+                        # no module's name may
+                        policy.extraModules = [
+                          (lib.findFirst (f: builtins.match "[0-9].*" (baseNameOf f) != null)
+                            (throw "no hash starts with a digit")
+                            (
+                              map (
+                                n:
+                                builtins.toFile "local_test.cil" ''
+                                  ; ${toString n}
+                                  (type local_test_t)
+                                  (roletype object_r local_test_t)
+                                ''
+                              ) (lib.range 1 99)
+                            )
+                          )
+                        ];
+                        # virtqemud_t: Fedora's policy makes it permissive already
+                        permissiveDomains = [
+                          "httpd_t"
+                          "virtqemud_t"
+                        ];
+                      };
                     }
                     # a build-dir of its own (nixBuildDomain labels it)
                     { nix.settings.build-dir = "/var/tmp/nix-builds"; }
@@ -552,6 +583,109 @@
                   services.openssh.ports = [ 443 ];
                 }) == 1
               && sshWarnings ports == [ ];
+            # What sudo gives a confined administrator goes by the user's own
+            # mapping (own entry, group, default), as pam_selinux does: a role
+            # for %wheel would lock out a member who is mapped to unconfined_u.
+            assert
+              let
+                sudoFor =
+                  logins:
+                  lib.concatMap (l: lib.optional (lib.hasInfix "role=sysadm_r" l) (lib.head (lib.splitString " " l)))
+                    (
+                      lib.splitString "\n"
+                        (confined { security.selinux.logins = lib.mkForce logins; }).security.sudo.extraConfig
+                    );
+              in
+              sudoFor {
+                "%wheel" = "staff_u";
+                alice = "unconfined_u";
+              } == [ "Defaults:bob" ]
+              &&
+                sudoFor {
+                  __default__ = "staff_u";
+                  dave = "user_u";
+                } == [
+                  "Defaults:alice"
+                  "Defaults:bob"
+                ];
+            assert fails {
+              security = {
+                sudo-rs.enable = true;
+                selinux.logins.__default__ = "staff_u";
+              };
+              users.users.alice.isNormalUser = true;
+            };
+            # packages set without their SELinux support
+            assert fails { systemd.package = pkgs.systemd; };
+            assert
+              let
+                staff = extra: {
+                  security = {
+                    selinux.logins.alice = "staff_u";
+                    sudo = extra;
+                  };
+                  users.users.alice = {
+                    isNormalUser = true;
+                    uid = 1000;
+                  };
+                };
+              in
+              fails (staff {
+                package = pkgs.sudo;
+              })
+              && !(fails (staff { }));
+            # A persisted directory and an alias of it are one inode: both ways
+            # to it lead to the alias's target.
+            assert
+              let
+                subs =
+                  lib.splitString "\n"
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          fileSystems = {
+                            "/var/lib/ssh" = {
+                              device = "/persist/var/lib/ssh";
+                              fsType = "none";
+                              options = [ "bind" ];
+                            };
+                            "/srv" = {
+                              device = "/persist/srv";
+                              fsType = "none";
+                              options = [ "bind" ];
+                            };
+                          };
+                          security.selinux.pathAliases = {
+                            "/var/lib/ssh" = "/etc/ssh";
+                            "/srv/www" = "/var/www";
+                          };
+                        }
+                      ];
+                    }).config.security.selinux.policy.package.extraSubs;
+              in
+              lib.all (l: lib.elem l subs) [
+                "/persist/var/lib/ssh /etc/ssh"
+                "/persist/srv /srv"
+                "/persist/srv/www /var/www"
+                "/srv/www /var/www"
+              ];
+            assert fails { security.selinux.pathAliases."/srv/my data" = "/var/www"; };
+            assert fails { security.selinux.pathAliases."/srv/www" = "var/www"; };
+            assert fails { security.selinux.checks.ignoreUnits = [ "firewall" ]; };
+            assert fails {
+              security.selinux.ports = [
+                {
+                  port = "70000-70001";
+                  type = "ssh_port_t";
+                }
+              ];
+            };
+            assert fails {
+              security.selinux = {
+                nixDaemonDomain = false;
+                nixForConfinedLogins = true;
+              };
+            };
             # The audit log does not grow without end.
             assert (minimal system).config.security.auditd.settings.max_log_file_action == "ROTATE";
             # The initrd names what systemd must relabel (a tmpfs root, /run's

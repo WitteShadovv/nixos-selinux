@@ -99,6 +99,8 @@ let
     && (cfg.logins ? ${name} || user.isNormalUser)
     && seuserOf name user != "unconfined_u";
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
+  # Those whose sudo takes them to the administrator role.
+  staffLogins = lib.filter (n: seuserOf n config.users.users.${n} == "staff_u") confinedLogins;
 
   nixosFc = pkgs.writeText "nixos.fc" ''
     # NixOS specific file contexts. Only upstream types are used.
@@ -683,9 +685,7 @@ let
       }
     ) (lib.filterAttrs (name: _: name != "root") userLogins);
     extraSubs = lib.concatStrings (
-      lib.mapAttrsToList (from: to: "${lib.removeSuffix "/" from} ${lib.removeSuffix "/" to}\n") (
-        bindAliases // cfg.pathAliases // cfg.fileAliases
-      )
+      lib.mapAttrsToList (from: to: "${from} ${to}\n") (persistedAliases // aliases)
     );
     # NixOS declaring "/etc/<x> lives in <state path>" (environment.etc with a
     # source outside the store, e.g. cups' /etc/cups -> /var/lib/cups): the state
@@ -1450,6 +1450,28 @@ let
         lib.filter (b: ok b && lib.length (targets b.what) == 1) bindMounts
       )
     );
+  # pathAliases (and fileAliases), and what they mean for the source of a bind
+  # mount: libselinux applies one line of file_contexts.subs, not a chain.
+  aliases = lib.mapAttrs' (
+    from: to: lib.nameValuePair (lib.removeSuffix "/" from) (lib.removeSuffix "/" to)
+  ) (cfg.pathAliases // cfg.fileAliases);
+  persistedAliases = lib.concatMapAttrs (
+    what: where:
+    let
+      # the alias the mount point is at or below: the longest
+      above = lib.sort (a: b: lib.stringLength a > lib.stringLength b) (
+        lib.filter (from: covers from where) (lib.attrNames aliases)
+      );
+      from = lib.head above;
+    in
+    {
+      ${what} = if above == [ ] then where else aliases.${from} + lib.removePrefix from where;
+    }
+    # and those below the mount point
+    // lib.mapAttrs' (from: lib.nameValuePair (what + lib.removePrefix where from)) (
+      lib.filterAttrs (from: _: from != where && covers where from) aliases
+    )
+  ) bindAliases;
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
   # Where the module's state directory is while the initrd runs: the source
@@ -1640,7 +1662,11 @@ in
   };
 
   options.security.selinux = {
-    enable = mkEnableOption "SELinux with Fedora's targeted policy";
+    enable = mkEnableOption ''
+      SELinux with Fedora's targeted policy, enforcing unless
+      {option}`security.selinux.mode` says otherwise. It takes a reboot, whose
+      boot labels every file; systemd, PAM and OpenSSH are built with SELinux
+      support'';
 
     mode = mkOption {
       type = types.enum [
@@ -1744,7 +1770,11 @@ in
         types.submodule {
           options = {
             port = mkOption {
-              type = types.either types.port (types.strMatching "[0-9]+-[0-9]+");
+              type = types.either types.port (
+                types.addCheck (types.strMatching "[0-9]{1,5}-[0-9]{1,5}") (
+                  s: lib.all (n: lib.toIntBase10 n <= 65535) (lib.splitString "-" s)
+                )
+              );
               example = "8000-8010";
               description = "A port, or a range of them (`\"8000-8010\"`).";
             };
@@ -1813,7 +1843,7 @@ in
     };
 
     pathAliases = mkOption {
-      type = types.attrsOf types.str;
+      type = types.attrsOf (types.strMatching "/[^[:space:]]*");
       default = { };
       example = {
         "/var/lib/postfix/queue" = "/var/spool/postfix";
@@ -1823,7 +1853,8 @@ in
         upstream policy expects, written to `file_contexts.subs`. Content below
         the left-hand path is labelled as if it were below the right-hand one.
         This is how a NixOS service module says "my state directory is
-        upstream's /var/spool/foo".
+        upstream's /var/spool/foo". The left-hand path is a directory; it is
+        created, with that label, if it does not exist.
       '';
     };
 
@@ -1833,8 +1864,8 @@ in
       description = ''
         Run the Nix daemon in a domain of its own (`nix_daemon_t`) instead of
         the generic `unconfined_service_t`. It stays unconfined; the point is
-        that the policy can then say who may connect to it, and confined login
-        users (`user_u`, `staff_u`) may.
+        that the policy can then say who may connect to it
+        ({option}`security.selinux.nixForConfinedLogins`).
       '';
     };
 
@@ -1899,9 +1930,10 @@ in
         alice = "staff_u";
       };
       description = ''
-        SELinux user for individual Linux users: what `semanage login -a -s`
-        records on other distributions. Everyone else gets the policy's
-        default, `unconfined_u` with the targeted policy.
+        SELinux user for a Linux user, the members of a group (`"%wheel"`) or
+        everyone else (`__default__`): what `semanage login -a -s` records on
+        other distributions. A user's own entry goes before a group's. Who has
+        none gets the policy's default, `unconfined_u`.
 
         Such a user needs a static {option}`users.users.<name>.uid`: the
         per-user file contexts (`file_contexts.homedirs`) that go with a
@@ -1934,10 +1966,9 @@ in
         theirs or `__default__`; anything but `unconfined_u`) may use the Nix
         daemon.
 
-        The daemon and its builds are not confined, so such a user who may
-        use it can have anything run outside their confinement: with `true`
-        nothing is taken away when SELinux is enabled, but those users are
-        confined only as long as they do not use Nix.
+        What the daemon runs for a user runs in the daemon's domains, not in
+        the user's, so with `true` those users can have programs run outside
+        their confinement.
 
         With `false`, the default, the policy does not let them connect to the
         daemon ("cannot connect to socket ... Permission denied"), as Fedora's
@@ -2096,10 +2127,10 @@ in
         '';
       };
       ignoreUnits = mkOption {
-        type = types.listOf types.str;
+        type = types.listOf (types.strMatching ".+\\.service");
         default = [ ];
         example = [ "firewall.service" ];
-        description = "Units whose warnings are known and accepted.";
+        description = "Units (`<name>.service`) whose warnings are known and accepted.";
       };
     };
 
@@ -2201,9 +2232,27 @@ in
               message = "security.selinux and security.apparmor cannot both be enabled: the kernel runs only one of them, and AppArmor would silently be inactive.";
             }
             {
-              # Logins mapped to confined users rely on sudo changing the role.
-              assertion = userLogins != { } -> !(config.security.sudo-rs.enable or false);
+              # A confined administrator relies on sudo changing the role.
+              assertion = staffLogins != [ ] -> !(config.security.sudo-rs.enable or false);
               message = "security.selinux.logins needs sudo, not sudo-rs: sudo-rs cannot change SELinux roles, so a confined user's sudo stays in that user's domain.";
+            }
+            {
+              assertion =
+                staffLogins != [ ] && config.security.sudo.enable
+                -> lib.elem "--with-selinux" (config.security.sudo.package.configureFlags or [ "--with-selinux" ]);
+              message = "security.sudo.package is built without SELinux: the sudo of ${toString staffLogins} (staff_u) would stay in staff_t. Add to your package: .overrideAttrs (old: { buildInputs = old.buildInputs ++ [ pkgs.libselinux ]; configureFlags = old.configureFlags ++ [ \"--with-selinux\" ]; })";
+            }
+            {
+              assertion = !(lib.elem "-Dselinux=disabled" (config.systemd.package.mesonFlags or [ ]));
+              message = "systemd.package is built without SELinux and would load no policy. Add to your package: .override { withSelinux = true; }";
+            }
+            {
+              assertion = cfg.nixForConfinedLogins -> cfg.nixDaemonDomain;
+              message = "security.selinux.nixForConfinedLogins needs nixDaemonDomain: without it the policy does not know the Nix daemon, and confined logins cannot connect to it.";
+            }
+            {
+              assertion = lib.all (p: builtins.match "/[^[:space:]]*" p != null) (lib.attrNames cfg.pathAliases);
+              message = "security.selinux.pathAliases: the paths must be absolute and contain no spaces (file_contexts.subs cannot hold them).";
             }
             {
               assertion = nixBuildDomain -> !(config.nix.settings.allow-new-privileges or false);
@@ -2301,9 +2350,9 @@ in
           # staff_u's administrator role, the way Fedora documents confined
           # administrators: what such a user runs with sudo runs as sysadm_t.
           security.sudo.extraConfig = lib.concatStrings (
-            lib.mapAttrsToList (name: _: ''
+            map (name: ''
               Defaults:${name} role=sysadm_r, type=sysadm_t
-            '') (lib.filterAttrs (_: seuser: seuser == "staff_u") cfg.logins)
+            '') staffLogins
           );
 
         }
