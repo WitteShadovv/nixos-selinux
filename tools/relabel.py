@@ -930,21 +930,8 @@ def main():
     report(args, runs, cpus, went_through, attempts + 1, t0)
     # the labels on disk before the record that says they are there
     os.sync()
-    if went_through and finish(args):
-        # what later passes compare with; nothing is pending any more
-        keep(record, args, binds)
-        keep(record_trees, args, mounts, binds)
-        for done in (
-            attempts_file,
-            gave_up,
-            # (the marker of a pass under way that versions before kept)
-            os.path.join(args.state, ".relabelling"),
-            "/.autorelabel",
-            os.path.join(args.state, "autorelabel"),
-            os.path.join(args.state, "relabel-pending"),
-        ):
-            if os.path.exists(done):
-                keep(os.unlink, done)
+    pending = os.path.join(args.state, "relabel-pending")
+    if went_through and finish(args, mounts, binds, attempts_file, gave_up, pending):
         label_state(args)
         say(f"relabelled in {time.time() - t0:.0f} s")
         return 0
@@ -965,15 +952,25 @@ def main():
     return 1
 
 
-def finish(args):
-    """The record that a full pass is done. What the pass before it walked
-    goes first: the caller may not get to write the new list (a full disk,
-    the power), and by the old one --late would take a later /home as done.
-    Without one, the next boot's --since makes it."""
+def finish(args, mounts, binds, *over):
+    """The record that a full pass is done, or given up; then what later
+    passes compare with, and the requests for it and the files `over` go. What
+    the pass before it walked goes first: this may not get to write the new
+    list (a full disk, the power), and by the old one --late would take a
+    later /home as done. Without one, the next boot's --since makes it."""
     trees_file = os.path.join(args.state, "relabelled-mounts")
     if os.path.exists(trees_file):
         keep(os.unlink, trees_file)
-    return keep(write, os.path.join(args.state, ".relabelled"), "", sync=True)
+    if not keep(write, os.path.join(args.state, ".relabelled"), "", sync=True):
+        return False
+    keep(record, args, binds)
+    keep(record_trees, args, mounts, binds)
+    # (.relabelling: the marker of a pass under way that versions before kept)
+    asked = [os.path.join(args.state, n) for n in ("autorelabel", ".relabelling")]
+    for done in (*over, "/.autorelabel", *asked):
+        if os.path.exists(done):
+            keep(os.unlink, done)
+    return True
 
 
 def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
@@ -990,17 +987,7 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
     )
     say(msg, file=sys.stderr)
     keep(write, gave_up, msg + "\n")
-    if finish(args):
-        keep(record, args, binds)
-        keep(record_trees, args, mounts, binds)
-        for done in (
-            attempts_file,
-            "/.autorelabel",
-            os.path.join(args.state, "autorelabel"),
-            os.path.join(args.state, ".relabelling"),
-        ):
-            if os.path.exists(done):
-                keep(os.unlink, done)
+    finish(args, mounts, binds, attempts_file)
     label_state(args)
     return 1
 

@@ -14,6 +14,30 @@ Rules for one application are not added here. A denial is a wrong label (fix the
 mapping), a gap in Fedora's policy (report it there), or the user's own setup
 (`security.selinux.policy.extraRules`).
 
+## Making a change
+
+`nix develop` has every tool, and installs the git hooks. Most changes need neither
+KVM nor a VM:
+
+| What to change | Where | What shows it works |
+|---|---|---|
+| A service runs unconfined, its program lies where Fedora does not have it (`MISPLACED` in the build's warnings) | `security.selinux.fhsEquivalents` in `modules/selinux.nix`; the warning has the line. Try it in your own configuration first | the service in `tests/service-matrix.nix`, then `nix build .#service-matrix-domains`: `result/report.txt` names it with its domain |
+| A message or a decision of a tool | `tools/<tool>.py` | its test in `tests/`: `just test-applier` runs them all in about a minute, without root |
+| An option, a warning, a refusal | `modules/selinux.nix` | `nix build .#checks.x86_64-linux.assertions` |
+| What a running system does | anywhere | `tests/lab.py`: `just test enforcing` (minutes with KVM, about an hour without). A single subtest in seconds: the lab in `notes/README.md` |
+
+Before a commit: `just lint`. CI runs the rest, all VM tests included.
+
+When a policy update does not build, the failing check names what Fedora changed:
+
+- `keep-types: the policy has no types with attribute ...`: renamed or removed, see
+  `functionalAttributes` in `modules/selinux.nix`;
+- `neverallow`: a rule of Fedora's that is new or gone. Read it, then update
+  `tests/neverallow-upstream.txt`;
+- `domain-check`: a service's domain or its program's path changed;
+- anything else: `nix run .#policy-diff -- <old> <new>` on two builds of `.#policy` lists
+  the file contexts, booleans and types that changed.
+
 ## What to review first
 
 Much of the code, the tests and the notes were written with an AI coding assistant. The

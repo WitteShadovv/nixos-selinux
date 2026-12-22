@@ -644,7 +644,7 @@ with tempfile.TemporaryDirectory() as top:
     m = os.path.join(top, "manifest.tsv")
     ms = os.path.join(top, "manifest-s.tsv")
     rejected = accepted = 0
-    for i in range(120):
+    for i in range(30):  # (each starts two interpreters)
         lines = []
         for _ in range(rng.randint(1, 6)):
             hostile = rng.random() < 0.12
@@ -686,7 +686,7 @@ with tempfile.TemporaryDirectory() as top:
             check(f"selinux-why on random manifest {i}: no bad entry", False)
     check(
         f"every reader rejects what is bad, takes what is good ({rejected} bad, {accepted} good)",
-        rejected > 20 and accepted > 20,
+        rejected > 5 and accepted > 5,
     )
 
 # -- a manifest from before names were checked ----------------------------------
