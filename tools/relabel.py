@@ -834,10 +834,8 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
         + (f". What it could not label: {failures}" if os.path.exists(failures) else "")
     )
     print(msg, file=sys.stderr)
-    write(gave_up, msg + "\n")
-    write(os.path.join(args.state, ".relabelled"), "")
-    record(args, binds)
-    record_trees(args, mounts, binds)
+    # The triggers first: whatever fails below (often what made the passes
+    # fail) must not have every boot try again.
     for done in (
         attempts_file,
         "/.autorelabel",
@@ -846,7 +844,14 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
     ):
         if os.path.exists(done):
             os.unlink(done)
-    label_state(args)
+    try:
+        write(gave_up, msg + "\n")
+        write(os.path.join(args.state, ".relabelled"), "")
+        record(args, binds)
+        record_trees(args, mounts, binds)
+        label_state(args)
+    except Exception as e:  # noqa: BLE001 (any error: the result is the same)
+        print(f"SELinux: recording that the relabel gave up failed: {e}", file=sys.stderr)
     return 1
 
 

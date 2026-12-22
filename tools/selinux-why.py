@@ -36,6 +36,9 @@ prints for each only what it checked:
             denial), and their values now. A boolean is marked broad when a
             rule it turns on is for an attribute (daemon, nsswitch_domain),
             not the domain alone: it allows every domain of that attribute.
+  option    a denial an option of this module decides (a confined login
+            connecting to the Nix daemon: nixForConfinedLogins): that option,
+            in place of the verdict and the stopgap.
   verdict   when neither a label, an alias, a port nor a boolean changes
             anything: the policy denies this on purpose, or it needs a policy
             change, which this module does not make.
@@ -114,6 +117,18 @@ VERDICT_POLICY = (
     "no label or boolean allows this; the policy denies it on purpose"
     " (or needs a policy change, which this module does not make)"
 )
+
+# A denial this module's own option decides, by (source, target, class,
+# permission): what to say instead of the policy verdict and the stopgap.
+OPTIONS = {
+    (s, "nix_daemon_t", "unix_stream_socket", "connectto"): (
+        "confined logins may not use the Nix daemon (Nix says: cannot connect to"
+        " socket at '/nix/var/nix/daemon-socket/socket': Permission denied)."
+        " Run nix through sudo, or set security.selinux.nixForConfinedLogins = true"
+        " (which undoes much of their confinement)"
+    )
+    for s in ("user_t", "staff_t")
+}
 
 # the types the file contexts give paths they have no entry of their own for
 GENERIC = {
@@ -937,7 +952,11 @@ def explain(g, files, policy, values):
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
         return r
-    if not (r["permissive"] or r.get("permissive_domain")):
+    option = next((OPTIONS[s, t, c, p] for p in perms if (s, t, c, p) in OPTIONS), None)
+    if option:
+        r["option"] = option
+        r["verdict"].append("option")
+    elif not (r["permissive"] or r.get("permissive_domain")):
         r["stopgap"] = f'security.selinux.permissiveDomains = [ "{s}" ];'
     if c in FILE_CLASSES:
         r["path_aliases"] = alias_fixes(g, s, t, r.get("label", {}), files, policy, values)
@@ -1081,6 +1100,8 @@ def render(r):
         )
     if "booleans" in r and not r["booleans"]:
         lines.append("  booleans: none would allow this")
+    if r.get("option"):
+        lines.append(f"  => {r['option']}")
     if "policy" in r["verdict"]:
         lines.append(f"  => {VERDICT_POLICY}")
     elif "no-boolean" in r["verdict"]:
@@ -1105,6 +1126,7 @@ FIXES = (
     ("alias", "by alias"),
     ("port", "by port"),
     ("boolean", "by boolean"),
+    ("option", "by option"),
     ("allowed-now", "allowed now"),
 )
 

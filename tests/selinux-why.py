@@ -724,6 +724,34 @@ text = why.render(results[0])
 assert text.rstrip().split("\n")[-2].lstrip().startswith("=> stopgap"), text
 assert 'mode = "permissive"' not in text, text
 
+# a confined login connecting to the Nix daemon: the option that decides it,
+# no stopgap that would make the login domain permissive
+results = check(
+    "a confined login and the Nix daemon: nixForConfinedLogins, or sudo",
+    [
+        avc(
+            230,
+            "connectto",
+            "staff_t",
+            "nix_daemon_t",
+            "unix_stream_socket",
+            'path="/nix/var/nix/daemon-socket/socket"',
+            sctx=ctx("staff_t", "staff_u", "staff_r"),
+        )
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    [
+        "denied 1x: staff_t -> nix_daemon_t unix_stream_socket { connectto }",
+        "=> confined logins may not use the Nix daemon",
+        "security.selinux.nixForConfinedLogins = true",
+        "through sudo",
+        "1 kind of denial: 1 fixable by option",
+    ],
+    [["option"]],
+)
+assert "stopgap" not in results[0] and "no label or boolean" not in str(results), results
+
 # no stopgap where there is nothing to work around
 for verdict_test in ("allowed", "permissive"):
     pol = (
