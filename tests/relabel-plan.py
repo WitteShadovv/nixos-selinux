@@ -408,11 +408,24 @@ for line in (
     'Can\'t stat exclude path "/persist-root/nix/store", No such file or directory - ignoring.',
 ):
     assert relabel.PER_FILE.match(line), line
-m = relabel.NOT_SET.match(f"{SF}: Could not set context for /a b:  c:  Operation not permitted")
-assert m and m.groups() == ("/a b:  c", "Operation not permitted"), m and m.groups()
+m = relabel.named(f"{SF}: Could not set context for /a b:  c:  Operation not permitted")
+assert m == ("set", "/a b:  c", "Operation not permitted"), m
 for line in (f"{SF}: Directory cycle on /persist-root.", "Error obtaining file context handle"):
     assert not relabel.PER_FILE.match(line), line
-print("ok   setfiles' messages: about one file, or not")
+# file names with newlines, made to look like the end of a message (a reason
+# that is no strerror, or more lines after one that is): the whole name
+EPERM, EIO = "Operation not permitted", "Input/output error"
+for name in ("/h/x:  y\nfoo", "/h/q\nr/empty:  " + EPERM + "\nz", "/h/a\nb", "/h/c: d.\ne"):
+    for kind, fmt in (
+        ("set", "Could not set context for {}:  {}"),
+        ("stat", "Could not stat {}: {}."),
+        ("read", "Could not read directory {}: {}."),
+    ):
+        text = f"{SF}: " + fmt.format(name, EIO) + "\nError obtaining file context handle\n"
+        got = relabel.messages(text)
+        assert len(got) == 2 and relabel.named(got[0]) == (kind, name, EIO), (name, got)
+assert not relabel.plain("/h/a\nb") and relabel.plain("/h/bad\udcff")
+print("ok   setfiles' messages: about one file, or not; names that look like messages")
 # mountinfo's escapes: space, tab, newline, backslash
 m = relabel.parse_mountinfo(
     mountinfo(
@@ -549,6 +562,15 @@ assert r == ["/srv/a"], r
 many = "".join(f"/srv/d{i}(/.*)?\tx_t\n" for i in range(relabel.MAX_ROOTS + 1))
 r, broad = roots({"file_contexts": ""}, {"file_contexts": many})
 assert r == [] and broad and "directories" in broad[0], (r, broad)
+# the same specs in another order: the last of equal ones wins, which
+# files that changes cannot be told
+two = "/srv/a(/.*)?\tx_t\n/srv/[ab](/.*)?\ty_t\n"
+swapped = "/srv/[ab](/.*)?\ty_t\n/srv/a(/.*)?\tx_t\n"
+r, broad = roots({"file_contexts": two}, {"file_contexts": swapped})
+assert r == [] and broad == ["(the order of file_contexts)"], (r, broad)
+# one added between them is no reorder
+r, broad = roots({"file_contexts": two}, {"file_contexts": two.replace("\n", "\n/opt/c\tz_t\n", 1)})
+assert r == ["/opt/c"] and not broad, (r, broad)
 print("ok   a change of the file contexts: what it touches")
 
 # where each changed directory is walked: within the walk that holds it
@@ -571,4 +593,31 @@ assert got == [
     ("/var/lib/bound", "/var/lib/bound/x", ()),
 ], got
 print("ok   ... each walked where it is used (bind mounts, the store left out)")
+
+with tempfile.TemporaryDirectory() as top:
+    # setfiles is given no exclude of another file system (it stops there by
+    # itself; a thousand FUSE mounts of a user would make its arguments too long)
+    os.makedirs(f"{top}/same")
+    assert relabel.needed(top, [f"{top}/same", "/proc"]) == [f"{top}/same"]
+    assert relabel.needed("/t", ["/t/same", "/t/gone"], bind=(top, "/t")) == ["/t/same"]
+    # a bind mount's mount point is made without following a symbolic link a
+    # user put on the way; the walk is left out and listed
+    os.makedirs(f"{top}/src/d")
+    open(f"{top}/src/f", "w").close()
+    os.makedirs(f"{top}/etc")
+    os.symlink(f"{top}/etc", f"{top}/home")
+    problems = []
+    for src, target in (("d", "home/u/d"), ("f", "home/f")):
+        walk = (f"{top}/{target}", [], [], f"{top}/src/{src}")
+        assert relabel.prepare(walk, problems) is None, target
+    assert os.listdir(f"{top}/etc") == [] and len(problems) == 2, problems
+    for src, target in (("d", "new/a/d"), ("f", "new/b/f")):
+        walk = (f"{top}/{target}", [], [], f"{top}/src/{src}")
+        assert relabel.prepare(walk, problems) == walk
+    assert os.path.isdir(f"{top}/new/a/d") and os.path.isfile(f"{top}/new/b/f")
+    # a --since root reached through a symbolic link (/var/run/x) is not walked
+    assert relabel.reachable(f"{top}/etc")
+    os.makedirs(f"{top}/etc/x")
+    assert not relabel.reachable(f"{top}/home/x")
+print("ok   no exclude of another file system; mount points made without following links")
 print("OK")

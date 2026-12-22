@@ -228,8 +228,9 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # or switch
 ### The relabel gave up
 
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
-After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and the login
-shells of root and of `wheel` members warn. Then:
+After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, the login
+shells of root and of `wheel` members warn, and `selinux-relabel-mounts` fails at every
+boot. Then:
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
   subvolumes it could not find;
