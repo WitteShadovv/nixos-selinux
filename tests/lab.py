@@ -2580,6 +2580,18 @@ def checks_switches():
             'security.selinux.pathAliases."/srv/pgdata" = "/var/lib/pgsql";'
         ), r
 
+    with subtest("a nightly selinux-audit fails for a denial until somebody has looked"):
+        # (docs/recipes.md, "A machine nobody watches"; bob's denials are on record)
+        nightly = "systemd-run --wait --pipe -q /run/current-system/sw/bin/selinux-audit 2>&1"
+        mark = "/var/lib/selinux/denials-seen"
+        machine.succeed(f"touch -d '1 day ago' {mark}")
+        out = machine.fail(nightly)
+        assert "To look at:" in out and "user_t" in out and "refused since" in out, out
+        machine.succeed(f"touch {mark}")
+        out = machine.succeed(nightly)
+        assert "To look at:" not in out, out
+        machine.succeed(f"rm {mark}")
+
     with subtest("audit2allow, audit2why, semanage and sepolicy against this layout"):
         # audit2allow -a: the whole audit log, through ausearch. bob appending
         # to the probe file is among it, as the rule that would allow it
