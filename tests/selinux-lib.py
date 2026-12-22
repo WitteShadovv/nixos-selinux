@@ -132,6 +132,19 @@ with tempfile.TemporaryDirectory() as top:
         except OSError as e:
             got = e.errno
         check(f"open_nofollow: refuses {bad}", got in (40, 22), repr(got))
+
+    # root_only: a directory only root can change what is in (the walk
+    # through root's links: tests/relabel-boot.py, in a user namespace)
+    for uid, mode, ok in [
+        (0, 0o755, True),
+        (1000, 0o755, False),  # the user's
+        (0, 0o775, False),  # its group can write it
+        (0, 0o777, False),
+        (0, 0o1777, True),  # /tmp: others can only add to it
+    ]:
+        st = os.stat_result((stat.S_IFDIR | mode, 0, 0, 0, uid, 0, 0, 0, 0, 0))
+        got = lib.root_only(st)
+        check(f"root_only: {uid}:{mode:o}", got == ok, repr(got))
     # open_flags: a regular file or directory, opened for its flags; not a
     # link, a fifo, or anything reached through a link
     open(os.path.join(top, "d", "f"), "w").close()
