@@ -142,6 +142,61 @@
         let
           system = pkgs.stdenv.hostPlatform.system;
           tests = import ./tests/lib.nix { inherit pkgs nixpkgs module; };
+          # A script that links a system's policy again with neverallow
+          # checking on (its build does not check them: expand-check = 0, as on
+          # Fedora). It fails when the rules that break one are not exactly
+          # Fedora's own, listed in tests/neverallow-upstream.txt: whatever
+          # module adds the rule (nixos, nixos_builds, nixos_sysctl_user, an
+          # extra module), and also when a policy update breaks a new one.
+          checkNeverallow =
+            config:
+            let
+              inherit (config.security.selinux) policy type;
+            in
+            pkgs.writeShellScript "check-neverallow" ''
+              set -eu
+              export PATH=${
+                lib.makeBinPath (
+                  with pkgs;
+                  [
+                    coreutils
+                    gnugrep
+                    gnused
+                    gawk
+                    diffutils
+                    policycoreutils
+                    fakeroot
+                    libselinux.bin
+                    libsepol.bin
+                  ]
+                )
+              }:$PATH
+              cd "$(mktemp -d)"
+              mkdir -p root/var/lib root/etc
+              cp -r ${policy.package}/var/lib/selinux root/var/lib/
+              cp -r ${policy.package}/etc/selinux root/etc/
+              chmod -R u+w root
+              sed 's/^expand-check = 0$/expand-check = 1/' ${policy.package.semanageConf} > semanage.conf
+              grep -qx 'expand-check = 1' semanage.conf
+              # -v: every rule broken, and where the allow rules that break it are
+              fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${type} -v -B > out.txt 2>&1 || true
+              echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
+              # one line per allow rule and neverallow rule it breaks:
+              # "module: (allow ...) breaks (neverallow ...)", the neverallow
+              # rule's generated attribute names (base_typeattr_N) as *
+              awk '
+                /^neverallow check failed/ { getline; na = $0; sub(/^ +/, "", na); gsub(/[a-z0-9_]+_typeattr_[0-9]+/, "*", na); next }
+                /^ *allow at / { m = $0; sub(/.*\/modules\/[0-9]+\//, "", m); sub(/\/.*/, "", m); getline; r = $0; sub(/^ +/, "", r); print m ": " r " breaks " na }
+              ' out.txt | sort -u > broken
+              grep -v '^#' ${./tests/neverallow-upstream.txt} | sed '/^$/d' | sort -u > expected
+              if ! diff -u expected broken; then
+                echo "The rules that break a neverallow rule (+) are not the ones" >&2
+                echo "tests/neverallow-upstream.txt expects (-)." >&2
+                echo "A rule of this module's or of policy.extraModules must not break one." >&2
+                echo "After a policy update: review the change, then update the list." >&2
+                exit 1
+              fi
+            '';
         in
         {
           # evaluates and builds a whole system with SELinux (no VM)
@@ -323,42 +378,34 @@
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               touch $out
             '';
-          # The policy's neverallow rules, which its build does not check
-          # (expand-check = 0, as on Fedora): the module's own policy (nixos,
-          # nixos_builds) must break none of them. Fedora's policy as it is
-          # breaks 13 of base's, all through container-selinux's module.
+          # The policy's neverallow rules (checkNeverallow): on the minimal
+          # system, and (x86_64) on the GNOME desktop, whose NixOS options add
+          # rules (NetworkManager, avahi, colord, auditd); a policy build, no VM.
+          # And the check itself: a rule in an extra module that lets logins
+          # write shadow_t fails it.
           neverallow =
             let
-              policy = (minimal system).config.security.selinux.policy.package;
-            in
-            pkgs.runCommand "selinux-neverallow"
-              {
-                nativeBuildInputs = with pkgs; [
-                  policycoreutils
-                  fakeroot
-                  libselinux.bin
-                  libsepol.bin
-                ];
-              }
-              ''
-                mkdir -p root/var/lib root/etc
-                cp -r ${policy}/var/lib/selinux root/var/lib/
-                cp -r ${policy}/etc/selinux root/etc/
-                chmod -R u+w root
-                sed 's/^expand-check = 0$/expand-check = 1/' ${policy.semanageConf} > semanage.conf
-                grep -qx 'expand-check = 1' semanage.conf
-                # -v: every rule broken, and where the allow rules that break it are
-                fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${(minimal system).config.security.selinux.type} -v -B > out.txt 2>&1 || true
-                echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
-                if grep -E 'allow at .*/modules/[0-9]+/(nixos|nixos_builds)/' out.txt; then
-                  echo "the module's own policy breaks a neverallow rule:" >&2
-                  cat out.txt >&2
-                  exit 1
-                fi
-                # the check did run: it names container-selinux's rules
-                grep -Eq 'allow at .*/modules/[0-9]+/container/' out.txt
-                touch $out
+              bad = pkgs.writeTextDir "site_local.cil" ''
+                (allow login_userdomain shadow_t (file (read write)))
               '';
+              withBad =
+                ((minimal system).extendModules {
+                  modules = [ { security.selinux.policy.extraModules = [ "${bad}/site_local.cil" ]; } ];
+                }).config;
+            in
+            pkgs.runCommand "selinux-neverallow" { } ''
+              ${checkNeverallow (minimal system).config}
+              ${lib.optionalString (system == "x86_64-linux")
+                "${checkNeverallow (tests.mkDesktop "enforcing").nodes.machine}"
+              }
+              if ${checkNeverallow withBad} > bad.txt 2>&1; then
+                cat bad.txt
+                echo "the neverallow check missed a rule of site_local that breaks one" >&2
+                exit 1
+              fi
+              grep -F '+site_local: (allow login_userdomain shadow_t (file (read write)))' bad.txt
+              touch $out
+            '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
           assertions =
