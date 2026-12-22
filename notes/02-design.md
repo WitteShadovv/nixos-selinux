@@ -1222,9 +1222,9 @@ Known defects and limits of the prototype:
 
 Not tested at all:
 
-- **Bare metal**, and stores with millions of files (first-boot labelling scales with
-  file count; with two tiers also with bytes). Real machines were tested, but cloud VMs
-  (Hetzner, log §24, §26).
+- **Bare metal** beyond one desktop (log §66, §67: its confined login permissive), and
+  stores with millions of files (first-boot labelling scales with file count; with two
+  tiers also with bytes). The other real machines tested were cloud VMs (log §24, §26).
 - **Desktops other than GNOME, Plasma and Xfce**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
   ran enforcing with no denials observed (log §23, §24); the raw log of that run was not
   kept, so the repository has only the permissive run's log (results `18`) and a summary.

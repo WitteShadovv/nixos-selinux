@@ -45,8 +45,10 @@ What has been tested:
 - aarch64 in CI: the enforcing VM test, under emulation (GitHub's arm runners have no
   KVM), for both nixpkgs versions. It has passed since 2026-12-18 (`notes/00-research-log.md`
   §55, §62–§65); the other VM tests run on x86_64 only.
-- One desktop on bare metal (the author's: GDM and Niri, impermanence, a `staff_u`
-  login), since December 2026.
+- One desktop on bare metal (the author's: GDM and Niri, impermanence), since December
+  2026. The system is enforcing; the login is mapped to `staff_u`, but `staff_t` is still
+  permissive there: its denials are logged, not refused. A confined desktop login is
+  enforced only in the GNOME VM test.
 
 What has not:
 
@@ -64,8 +66,7 @@ template, also when it just works.
 
 Much of the code, the tests and the notes were written with an AI coding assistant
 (Claude Code), directed by the author. The notes name the test or experiment behind each
-claim; the raw output of most is in the repository. CI runs about 30 VM test jobs on
-every change.
+claim; the raw output of most is in the repository. CI runs the VM tests on every change.
 
 What has been checked is the behaviour: the author runs it on their own desktop
 and turns every problem found there into a VM test. No part has had an independent
@@ -83,6 +84,14 @@ focused review of these parts is the most useful help:
 | the policy added to Fedora's (NixOS-specific rules) | `modules/selinux.nix`, `pkgs/selinux-policy` |
 
 ## Try it
+
+Before you start:
+
+- You need flakes, and a way to the boot menu (on a server: the provider's console).
+- Not together with AppArmor: the kernel runs one of the two.
+- With a root that is wiped at boot (impermanence), persist `/var/lib/selinux`
+  ([Impermanence](#impermanence)).
+- If something goes wrong: [Recovery](#recovery).
 
 ### 1. Add the module
 
@@ -132,6 +141,12 @@ sudo nixos-rebuild boot \
   --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
 ```
 
+Using the cache means trusting this project's key for programs such as PAM and sudo.
+Without it, your machine builds them.
+
+The build stops if a service that Fedora confines would run unconfined on your machine.
+`security.selinux.checks.domains = "warn"` turns that into a warning.
+
 The cache only has what CI built for the nixpkgs revisions it tested. With another
 nixpkgs revision your machine compiles these itself: systemd takes 10-30 minutes, the
 aarch64 kernel about an hour.
@@ -139,37 +154,51 @@ aarch64 kernel about an hour.
 ### 3. Reboot
 
 Run `nixos-rebuild boot` and reboot. The kernel needs SELinux enabled at boot. The first
-boot labels the file systems once (about 20 s for 150,000 files).
+boot labels the store and all other files before anyone can log in. That takes from under
+a minute to several minutes, by the disk and the number of files. Do not power off.
 
 ### 4. Check it
 
-Use the machine as usual for a while, then:
+Use the machine as usual for a while. Then, before you reboot:
 
 ```sh
-getenforce                      # Permissive
-ps -eZ | grep -E 'sshd|nginx'   # daemons in their Fedora domains (sshd_t, httpd_t, ...)
-ausearch -m avc -ts boot        # what enforcing mode would have denied
+getenforce                                 # Permissive
+ps -eZ | grep -E 'sshd|nginx'              # daemons in their Fedora domains (sshd_t, httpd_t, ...)
+sudo selinux-audit                         # services not in the domain the build predicted
+sudo ausearch -m avc,user_avc -ts boot     # what enforcing mode would have refused, this boot
+sudo selinux-why                           # the same, explained
 ```
 
 ### 5. Enforce
 
-If `ausearch` shows nothing for the services you use:
+If nothing you use is denied, try it before you declare it. A reboot undoes both steps:
 
-1. remove the `mode` line (the default is enforcing);
-2. `nixos-rebuild switch`;
-3. `setenforce 1`, or reboot.
+1. `sudo setenforce 1`, and use the machine: a new login, `sudo`, your services.
+2. Reboot, and add `enforcing=1` to the kernel command line in the boot menu. That boot
+   enforces from the start.
 
-If it shows denials, please open an issue with them. Each one is either a missing label
-in this module or a known gap.
+Then remove the `mode` line (the default is enforcing) and run `sudo nixos-rebuild
+switch`. The switch itself starts enforcing, and so does every boot after it. Keep a root
+shell open meanwhile, and the permissive generation in the boot menu.
+
+If something is denied, see [When something is denied](#when-something-is-denied), and
+please report it. It is a missing label in this module, or a known gap.
 
 ## Recovery
 
-### The machine does not come up
+### The machine does not boot, or nobody can log in
 
-1. In the boot menu, edit the entry and add `enforcing=0` to the kernel command line.
-   That boot is permissive. Or boot the previous generation.
-2. `ausearch -m avc -ts boot` shows what was denied.
-3. Fix the configuration, and `nixos-rebuild switch`.
+1. Choose the previous generation in the boot menu. After [Try it](#try-it), that is the
+   permissive one.
+2. Or edit the entry (`e` in systemd-boot and GRUB) and add `enforcing=0` to the kernel
+   command line. That boot is permissive. This is not possible where the editor is turned
+   off or the command line is signed.
+3. `sudo ausearch -m avc,user_avc -ts boot` shows what was denied, `sudo selinux-why` why.
+4. Fix the configuration, and `nixos-rebuild switch`. If you cannot find the cause, set
+   `security.selinux.mode = "permissive";`, rebuild, and
+   [report it](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml).
+5. Files you write from a rescue system may lack labels. `nixos-enter` has the next boot
+   relabel everything. Without it, run `touch /mnt/.autorelabel`.
 
 ### Why a fix stays permissive until the next boot
 
@@ -191,7 +220,9 @@ A switch does set the mode in these cases:
 
 A switch whose SELinux steps fail (the policy does not load, booleans or labels cannot
 be set) still does what it can. It says what failed and exits non-zero, so
-`nixos-rebuild` reports the failure.
+`nixos-rebuild` reports the failure. It does not go from permissive to enforcing then,
+nor while the relabel of the first boot is not done. The next boot does enforce, so
+repair that first.
 
 ### Upgrading from a version before 2026-12-16
 
@@ -239,8 +270,10 @@ it). Nothing is enforced or labelled until that is fixed.
 
 ### Turning it off
 
-Boot a generation without SELinux. Or rebuild with `security.selinux.enable = false`
-(`nixos-rebuild boot`) and reboot.
+Rebuild with `security.selinux.enable = false` (`nixos-rebuild boot`, not `switch`) and
+reboot. Or boot a generation without SELinux. A live `switch` leaves the kernel running
+SELinux, in permissive mode, until you reboot. Do not switch live to a generation from
+before this module was added: that one cannot do this for itself.
 
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything
@@ -249,6 +282,8 @@ again. Turn it on in the configuration you boot, in permissive mode.
 ## Known gaps
 
 - **Desktop applications are not confined one by one** (as on Fedora).
+- **Some domains are permissive in Fedora's policy itself** (`seinfo --permissive` lists
+  them). The one most machines have is `dhcpc_hook_t`, the scripts dhcpcd runs.
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
   lays out its files differently, and mapping that would need upkeep. The build-time
   check names it.
@@ -290,9 +325,9 @@ labels of the system closure at build time, by looking every store file up under
 FHS-equivalent path. Write them as ordinary xattrs from the initrd, before the policy is
 loaded.
 
-The NixOS-specific policy for the base system is small: 12 rule statements, 13 lines
-giving the Nix daemon a domain of its own, 67 confining its builds (`nix_build_t`,
-`nix_hook_t`), and 16 file-context lines.
+The NixOS-specific policy for the base system is small: some general rules, a
+domain for the Nix daemon, one for its builds (`nix_build_t`, `nix_hook_t`), and a few
+file contexts (`modules/selinux.nix`).
 
 ### What differs from Fedora
 
@@ -313,20 +348,18 @@ Details: `notes/02-design.md` §6.
 
 ### What differs from NixOS without SELinux
 
-Besides the labels: auditd is switched on, as on Fedora. `/usr/share/zoneinfo` exists, a link to `/etc/zoneinfo`. Most domain
+Besides the labels: auditd is switched on, as on Fedora. The store is mounted without
+`nosuid`, as domain transitions need that (Nix keeps setuid files out of the store). `/usr/share/zoneinfo` exists, a link to `/etc/zoneinfo`. Most domain
 transitions start the new program with AT_SECURE, and glibc then ignores `TZDIR`. It
 looks a zone name in `TZ` up in that directory instead.
 
 ### Policy updates
 
-The policy is a Fedora release tag from Fedora's rawhide line, because NixOS ships newer
-software than the latest released Fedora. A weekly workflow:
+The policy is the build that the newest released Fedora ships in its stable updates,
+pinned by commit. So are container-selinux and the per-package modules
+(`policy.packageModules`). A weekly workflow:
 
-- moves it, container-selinux and the per-package modules (`policy.packageModules`) to
-  their newest tags that are a week old;
-- moves the per-package modules without a usable tag (fail2ban's, frr's and grafana's,
-  kept in Fedora's packages, and usbguard's) to the newest commit of their branch,
-  without that delay;
+- moves them to that Fedora's newest stable updates (`tools/fedora-stable.py`);
 - runs all of CI on the result;
 - opens a pull request with what changes in the compiled policy (`sediff`).
 
@@ -472,7 +505,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6) |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
-| `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one); every service that runs unconfined anyway is listed in `$toplevel/selinux/domains/unconfined` |
+| `checks.domains` | `"error"` | fail the build if a service would run unconfined or be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one); the services without a domain of their own are listed in `$toplevel/selinux/domains/unconfined` |
 | `policy.packageModules` | Fedora's per-package modules | policy modules Fedora ships with the package they confine (MariaDB, fail2ban, ...); `{ cockpit = null; }` leaves one out |
 
 ### Confining your own login
@@ -498,11 +531,14 @@ What changes for her:
   `enforcing` runs the first two the way they run as root.
 - What only works unconfined: `sudo -r unconfined_r -t unconfined_t <command>`.
 - `user_u` (`user_t`) is the same without `sudo`.
+- `nixos-rebuild --target-host alice@host` fails at the copy, as she may not use the Nix
+  daemon there. Deploy as root or with an unconfined user.
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
   `notes/02-design.md` §8).
-- Tested with GNOME (VM test `desktop-staff`) and on the author's Niri desktop. Plasma
+- Tested enforcing with GNOME (VM test `desktop-staff`), and with `staff_t` permissive on
+  the author's Niri desktop. Plasma
   as `staff_u` is not tested.
 
 What the module allows a confined login beyond Fedora, and why:
@@ -632,7 +668,10 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 
 - the file's label against the one the file contexts (in the store: the label manifest)
   give it, with the `restorecon` that would fix it;
-- the booleans that would allow exactly that access, with their values now;
+- for a port, the types the service may use, and the `ports` line for it;
+- for data in a directory the policy does not know, the `pathAliases` line;
+- the booleans that would allow that access, with their values now and how much else they
+  open;
 - otherwise, that no label or boolean allows it.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
