@@ -671,6 +671,11 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 - otherwise, that no label or boolean allows it;
 - last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
 
+Denials reviewed as harmless (`tools/known-denials.txt`) are marked "known and harmless".
+Each denial ends with a next step, and a last line counts them by fix. Reading this boot's
+log, a header first shows the mode, a pending or failed relabel, and booleans set at run
+time, with the Nix line that keeps each. `selinux-audit` prints one line when all is fine.
+
 It also prints the SELinux errors that are not denials (`SELINUX_ERR`,
 `USER_SELINUX_ERR`), as they were logged. The policy refused a context or a transition:
 an invalid context, a `logins` entry with a role its SELinux user may not have, a bad
