@@ -2085,7 +2085,9 @@ def checks_switches():
             assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         assert label(probe) == BORN, label(probe)
         machine.fail(f"grep -F {probe} /nix/var/nix/selinux/applied")
-        machine.succeed(f"{rebuild} {stc}")
+        out = machine.succeed(f"{rebuild} {stc} 2>&1")
+        lost = "loses-domain.service was confined (chronyd_t), and now runs unconfined: "
+        assert out.count("now runs unconfined") == 1 and lost in out, out
         # the switch: activation loads gen2's policy, then labels
         assert "selinux_lab_new_exec_t" in loaded_types()
         assert label(probe) == new_type, label(probe)
@@ -2225,7 +2227,8 @@ def checks_switches():
         launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
         machine.succeed("setsebool httpd_can_network_relay on")
         # the same generation again: policy loaded anew, no boolean set
-        machine.succeed("/run/current-system/bin/switch-to-configuration test")
+        out = machine.succeed("/run/current-system/bin/switch-to-configuration test 2>&1")
+        assert "now runs unconfined" not in out, out
         assert boolean("httpd_can_network_relay") == "on"
         # httpd_can_network_connect declared on: that one is set, the other kept
         machine.succeed(f"{rebuild} {launcher}{booted}/gen2/bin/switch-to-configuration test")

@@ -771,6 +771,13 @@ rec {
               };
               script = "${context}; date";
             };
+            # Never started: in chronyd_t here, without a domain of its own in
+            # gen2, as when a package update moves a program (tests/lab.py: the
+            # switch says so).
+            loses-domain.serviceConfig = {
+              Type = "oneshot";
+              ExecStart = lib.mkDefault "${pkgs.chrony}/bin/chronyd --version";
+            };
             # nix run by a unit's script (tests/lab.py: the confined-build
             # subtest)
             selinux-lab-nix-client = {
@@ -806,6 +813,7 @@ rec {
               in
               {
                 services.postgresql.enable = true;
+                systemd.services.loses-domain.serviceConfig.ExecStart = "${pkgs.hello}/bin/hello";
                 environment.systemPackages = [ pkgs.hello ];
                 security.selinux = {
                   booleans.httpd_can_network_connect = true;

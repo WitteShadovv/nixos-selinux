@@ -2126,7 +2126,8 @@ in
           Predict at build time which SELinux domain every system service runs
           in, from its unit, the label manifest and the policy, and report
           services that would run unconfined although the upstream policy has a
-          domain for a program they start (UNCONFINED), or that would be
+          domain for a program they start (UNCONFINED), whose program is
+          installed where nothing labels it (MISPLACED), or that would be
           refused (DENIED). "error" fails the build on those (accept single
           units with {option}`security.selinux.checks.ignoreUnits`); "warn"
           lists them when the system is activated. The report is kept in
@@ -3430,6 +3431,19 @@ in
                   fi
                 ''
                 + ''
+                  # A package update can move a daemon's program to where its label
+                  # does not follow, and the check of one system cannot always tell.
+                  _selinux_was=/run/current-system/selinux/domains/report.txt
+                  _selinux_now=$systemConfig/selinux/domains/unconfined
+                  if [ -e "$_selinux_was" ] && [ -e "$_selinux_now" ]; then
+                    ${pkgs.gawk}/bin/awk -F '\t' '
+                      NR == FNR {
+                        if (NF == 4 && $2 !~ /^(unconfined_service_t|initrc_t|init_t|unresolved)$/) was[$1] = $2
+                        next
+                      }
+                      $1 in was { print "warning: SELinux: " $1 " was confined (" was[$1] "), and now runs unconfined: " $4 }
+                    ' "$_selinux_was" "$_selinux_now" >&2
+                  fi
                   ${otherRoot}
                   if [ -n "''${IN_NIXOS_ENTER:-}" ] && _selinux_other_root; then
                     # A repair from another system (a rescue medium) may write files
