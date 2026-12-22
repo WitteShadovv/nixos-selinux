@@ -31,10 +31,11 @@ What it does, in order:
    this a rollback to a policy that lacks a type would leave files with a
    context the kernel treats as unlabeled. (So a file on record that reads as
    unlabeled is reset too: the loaded policy no longer knows its type.)
-   With --add-only (everything but the boot: programs of the system switched
-   from may still run, and start others by their old paths) only the latter
-   are reset, and the record keeps what it had besides what this run applied;
-   the next boot resets what is stale.
+   Outside the boot, programs of the system switched from may still run, and
+   start others by their old paths. So with --add-only (selinux-pre-switch)
+   only the latter are reset, and with --live (the activation) also what is in
+   the closure of the new system, which then has the labels its manifest says.
+   The record keeps the rest, and the next boot resets that.
 3. Specials: every manifest entry is compared with what is on disk and fixed if
    it differs.
 4. Canonical copies (--register-links): every specially labelled regular file
@@ -304,6 +305,12 @@ def main():
         action="store_true",
         help="reset no label the loaded policy knows, keep the record of earlier runs (step 2)",
     )
+    ap.add_argument(
+        "--live",
+        action="store_true",
+        help="as --add-only, but what is in the closure (--trusted-paths) gets the labels of this "
+        "manifest and no others: a switch, as against the pre-switch",
+    )
     ap.add_argument("--store", default="/nix/store")
     ap.add_argument(
         "--state",
@@ -345,6 +352,7 @@ def main():
     )
     args = ap.parse_args()
 
+    args.add_only |= args.live
     if args.hash_file:
         print(links_name(args.hash_file, os.lstat(args.hash_file)))
         return 0
@@ -375,7 +383,7 @@ def main():
     if not two_tier:
         record_mode = "one"
     trusted = set(args.trust)
-    if two_tier and args.trusted_paths:
+    if args.trusted_paths:
         with open(args.trusted_paths, encoding="utf-8", errors="surrogateescape") as f:
             trusted.update(line.rstrip("\n") for line in f if line.strip())
 
@@ -639,6 +647,7 @@ def main():
             failed(extra, e)
 
     # 2. reset specials applied earlier that the current manifest no longer wants
+    reset = set()
     for p, ctx in old.items():
         if p in manifest or not below(args.store, p):
             continue
@@ -649,13 +658,15 @@ def main():
         except OSError as e:
             failed(p, e)
             continue
-        if args.add_only and cur is not None:
+        top = "/".join(p.split("/")[: args.store.count("/") + 2])
+        if args.add_only and cur is not None and not (args.live and top in trusted):
             continue
         # None: the loaded policy no longer knows the type this tool gave it
         # (a switch back to a policy without it), which reads as unlabeled
         # And never from the untrusted type to the trusted: that is step 1's.
         if (cur == ctx or cur is None) and type_of(cur) != untrusted_type and set_label(p, default):
             stats["stale_reset"] += 1
+            reset.add(p)
 
     # 3. apply specials
     for p, ctx in manifest.items():
@@ -754,7 +765,9 @@ def main():
             except OSError:
                 applied[p] = old[p]
         if args.add_only:
-            applied.update((p, ctx) for p, ctx in old.items() if p not in manifest)
+            applied.update(
+                (p, ctx) for p, ctx in old.items() if p not in manifest and p not in reset
+            )
         save(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(applied.items())))
         if again or redo:
             if args.add_only:

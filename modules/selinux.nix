@@ -652,12 +652,19 @@ let
     80
     443
   ];
+  # (a declared port can be a range, "2200-2299")
+  inRange =
+    port: declared:
+    let
+      ends = map lib.toInt (lib.splitString "-" (toString declared));
+    in
+    port >= lib.head ends && port <= lib.last ends;
   declaredTcp = map (p: p.port) (lib.filter (p: p.protocol == "tcp") cfg.ports);
   sshPorts = map (port: {
     inherit port;
     protocol = "tcp";
     type = "ssh_port_t";
-  }) (lib.filter (p: !lib.elem p declaredTcp) (lib.subtractLists webPorts allSshPorts));
+  }) (lib.filter (p: !lib.any (inRange p) declaredTcp) (lib.subtractLists webPorts allSshPorts));
 
   policy = pkgs.callPackage ../pkgs/selinux-policy {
     src = fedoraPolicySrc;
@@ -1066,18 +1073,19 @@ let
     args=(
       --manifest "$labels/manifest.tsv"
       --default-context ${storeContext}
+      --trusted-paths "$labels/trusted-paths" # the closure
+      --trust "$toplevel"
       --alias "$toplevel/init=${config.systemd.package}/lib/systemd/systemd"
     )
     ${lib.optionalString cfg.store.canonicalLinks ''
       args+=(--register-links)
     ''}
     ${lib.optionalString twoTier ''
-      args+=(--untrusted-context ${newPathContext} --trusted-paths "$labels/trusted-paths")
+      args+=(--untrusted-context ${newPathContext})
       # The manifest's closure cannot contain the system that contains the
-      # manifest. Add the system itself and what it directly consists of
+      # manifest (--trust above). Add what that directly consists of
       # (kernel, initrd, bin/switch-to-configuration, ...); specialisations
       # are systems of their own and not part of this one.
-      args+=(--trust "$toplevel")
       for link in "$toplevel"/* "$toplevel"/bin/* "$toplevel"/bin/.[!.]*; do
         [ -L "$link" ] || continue
         target=$(${pkgs.coreutils}/bin/readlink -f "$link") || continue
@@ -2821,7 +2829,7 @@ in
               # store, with the copy's generic label. Put the labels back as soon as
               # it is done.
               nix-optimise.serviceConfig.ExecStartPost = [
-                "${relabelStore}/bin/selinux-relabel-store /run/current-system --add-only ${lib.optionalString twoTier "--deep"}"
+                "${relabelStore}/bin/selinux-relabel-store /run/current-system --live ${lib.optionalString twoTier "--deep"}"
               ];
             })
           ];
@@ -2872,7 +2880,7 @@ in
               + " it cannot bind it in enforcing mode. Use another port, or label this one:"
               + " security.selinux.ports = [ { port = ${toString p}; type = \"ssh_port_t\"; } ];"
               + " (services that connect to port ${toString p} of other hosts may then be refused)."
-            ) (lib.filter (p: !lib.elem p declaredTcp) (lib.intersectLists webPorts allSshPorts))
+            ) (lib.filter (p: !lib.any (inRange p) declaredTcp) (lib.intersectLists webPorts allSshPorts))
             ++
               # None for vixie cron, which cannot set a job's context (a crontab runs as
               # system_cronjob_t): a confined login cannot make one, the policy
@@ -3441,7 +3449,7 @@ in
                   if [ -e "$_selinux_was" ] && [ -e "$_selinux_now" ]; then
                     ${pkgs.gawk}/bin/awk -F '\t' '
                       NR == FNR {
-                        if (NF == 4 && $2 !~ /^(unconfined_service_t|initrc_t|init_t|unresolved)$/) was[$1] = $2
+                        if (NF == 4 && $2 !~ /^(unconfined_service_t|unconfined_t|initrc_t|init_t|kernel_t|unresolved)$/) was[$1] = $2
                         next
                       }
                       $1 in was { print "warning: SELinux: " $1 " was confined (" was[$1] "), and now runs unconfined: " $4 }
@@ -3553,7 +3561,7 @@ in
                       # one that does not exist is no failure)
                       ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
                       ${lib.optionalString labelStore ''
-                        ${relabelStore}/bin/selinux-relabel-store "$systemConfig" --add-only --brief ${lib.optionalString twoTier "--deep"} || {
+                        ${relabelStore}/bin/selinux-relabel-store "$systemConfig" --live --brief ${lib.optionalString twoTier "--deep"} || {
                           echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
                           _selinux_failed=1
                         }
@@ -3643,10 +3651,10 @@ in
             if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
               echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: rm /var/lib/selinux/.relabelled, and reboot" >&2
             fi
-            if [ -e /var/lib/selinux/relabel-gave-up ]; then
+            # (-x: a guest may not look into it, and is told nothing)
+            if [ -x /var/lib/selinux ] && [ -e /var/lib/selinux/relabel-gave-up ]; then
               echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo rm /var/lib/selinux/.relabelled, and reboot" >&2
             fi
-            # (-x: a guest may not look into it, and is told nothing)
             if [ -e /sys/fs/selinux/enforce ] && [ -x /var/lib/selinux ] && [ ! -e /var/lib/selinux/.relabelled ]; then
               echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel" >&2
             fi

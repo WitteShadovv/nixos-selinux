@@ -433,7 +433,7 @@ The first boot with SELinux does the same pass.
   `selinux-relabel-mounts.service` in the same boot, after `local-fs.target` and before
   `sysinit.target`. It walks each one once after every full pass (and once on systems
   upgraded from a version without it). `/var/lib/selinux/relabelled-mounts` records what
-  has been walked. If a walk fails, it is not retried, and root's shells warn until a
+  has been walked. If a walk fails, it is not retried, and logins are told until a
   full pass goes through. A file system first mounted later is walked at the next boot
   that has it mounted by then.
 

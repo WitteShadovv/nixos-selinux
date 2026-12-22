@@ -299,6 +299,22 @@ case "$out" in *" stale_reset=1 "*) ;; *)
 esac
 want "$S"/g2-pg/bin/postgres postgresql_exec_t
 want "$S"/g1-pg/bin/postgres postgresql_exec_t
+# g2 has the hook too, and no label for it: `boot` leaves g1 its label ...
+printf '%s\n' "$S"/g2-pg "$S"/g1-hook > trusted
+two --deep --add-only > /dev/null
+want "$S"/g1-hook xdm_exec_t
+# ... a live switch does what g2 says, and still leaves g1's own programs theirs
+cp state state.before
+two --deep --live > /dev/null
+want "$S"/g1-hook bin_t
+want "$S"/g1-pg/bin/postgres postgresql_exec_t
+if grep -q g1-hook state; then
+  echo "FAIL: a label that was reset is still on record"
+  exit 1
+fi
+setfattr -h -n security.selinux -v "$HOOK" "$S"/g1-hook
+mv state.before state
+echo "$S"/g2-pg > trusted
 grep -q /g1-pg/bin/postgres state || {
   echo "FAIL: the running generation's label is no longer on record"
   exit 1

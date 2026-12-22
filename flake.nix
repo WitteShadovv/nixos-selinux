@@ -596,6 +596,17 @@
                   ];
                 } == [ "2222 vnc_port_t" ]
               && labelled { services.openssh.ports = [ 443 ]; } == [ ]
+              # inside a range that is declared: libsemanage refuses both
+              &&
+                labelled {
+                  services.openssh.ports = [ 2222 ];
+                  security.selinux.ports = [
+                    {
+                      port = "2200-2299";
+                      type = "ssh_port_t";
+                    }
+                  ];
+                } == [ "2200-2299 ssh_port_t" ]
               &&
                 lib.length (sshWarnings {
                   services.openssh.ports = [ 443 ];

@@ -298,7 +298,7 @@ Stock tools and the unmodified contexts:
   mounted by hand since), once after every full pass, kept
   track of by statvfs' fsid and path (`/var/lib/selinux/relabelled-mounts`), so that a
   file system mounted for the first time is walked once too. A walk that fails is not
-  tried again; it writes `relabel-gave-up`, which root's logins warn about. The store labeller in turn
+  tried again; it writes `relabel-gave-up`, which logins warn about. The store labeller in turn
   treats a store path whose label is neither tier's type as not done, and relabels it;
 - every boot: `setfiles` over what activation re-creates before any policy exists, where
   a new file gets no label at all: `/etc`, `/var/lib/nixos`, `/bin/sh`, `/usr/bin/env`,
@@ -437,7 +437,8 @@ can fail before its activation: the system that runs keeps running then, until t
 boot. So the pre-switch only adds labels (`--add-only`): it resets none that the
 loaded policy knows (step 1 leaves a path alone that still carries the label on record),
 and leaves the running system's labels on record. The activation of a `switch` or `test`
-does the same with the whole manifest of the new system: units that a switch does not
+gives everything in the new closure the labels its manifest says (`--live`), and leaves
+what only the old system has: units that a switch does not
 restart (libvirtd, display managers) go on starting programs by their old paths, which
 without their labels would run in the wrong domain or be refused. The initrd at the next
 boot resets what is stale. A label the two systems give one path differently is set to the
