@@ -570,6 +570,17 @@ want "$S"/h5-both/bin/daemon init_exec_t # (cut off after this label)
 two > /dev/null
 want "$S"/h5-both/bin/daemon bin_t
 
+echo "== the power goes on the way to one tier: what was raised is lowered again"
+want "$S"/h2-sys/bin/eio2 nix_store_t
+printf '%s\t%s\n' "$INIT" "$S"/h5-both/bin/daemon > manifest
+CUT=1 broken "" > /dev/null 2>&1 || :
+want "$S"/h2-sys/bin/eio2 bin_t # (cut off after this label)
+: > manifest
+two --allow-lower > /dev/null # a boot of the system before it
+want "$S"/h2-sys/bin/eio2 nix_store_t
+want "$S"/h2-sys nix_store_t
+want "$S"/h5-both/bin/daemon bin_t
+
 echo "== what failed is not on record either (a full disk): the message says what to do"
 mkdir -p "$S"/h6-new/bin state.redo.tmp
 echo x > "$S"/h6-new/bin/enospc

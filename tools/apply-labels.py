@@ -389,10 +389,8 @@ def main():
         with open(args.tiers_state, encoding="utf-8", errors="replace") as f:
             previous_mode = f.read().strip() or None
     lower = two_tier and previous_mode != "two" and args.allow_lower
-    # the mode is recorded once what it implies is done
+    # the mode is recorded once what it implies is done ("one": before, below)
     record_mode = "two" if two_tier and (lower or previous_mode == "two") else None
-    if not two_tier:
-        record_mode = "one"
     trusted = set(args.trust)
     if args.trusted_paths:
         with open(args.trusted_paths, encoding="utf-8", errors="surrogateescape") as f:
@@ -457,6 +455,11 @@ def main():
             write_state(path, text)
         except OSError as e:
             failed(path, e)
+
+    # One tier: on record before the first path is raised. A run that is cut off
+    # has raised some, which the next boot with two tiers has to lower again.
+    if not two_tier and not args.dry_run:
+        save(args.tiers_state, "one\n")
 
     links = os.path.join(args.store, ".links")
     register = args.register_links and not args.dry_run
