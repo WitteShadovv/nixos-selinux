@@ -174,12 +174,13 @@ results = check(
         f"refused 2x: bash (user_t) may not change the file {PROBE}\n  last at ",
         "; denied: user_t -> etc_t file { append }\n",
         "=> no label or boolean allows this; the policy denies it on purpose",
-        '  security.selinux.permissiveDomains = [ "user_t" ];',
+        "security.selinux.logins",
+        "!permissiveDomains",
     ],
     [["policy"]],
 )
 assert results[0]["count"] == 2 and results[0]["path"] == PROBE, results
-assert results[0]["stopgap"] == 'security.selinux.permissiveDomains = [ "user_t" ];', results
+assert "stopgap" not in results[0], results
 
 check(
     "a relative name found through the CWD record, a file that lost its label",
@@ -328,7 +329,7 @@ check(
     [
         "     sudo restorecon -v /var/x\n",
         "but var_t is refused too",
-        "permissiveDomains",
+        "security.selinux.logins",
     ],
     [["relabel"]],
 )
@@ -778,6 +779,17 @@ check(
     ['"/nix/var/nix/builds"', "nixBuildDomain = false", "label=disable", "sudo -r unconfined_r"]
     + ["!permissiveDomains", "!/var/www", "!ExecStart"],
     [["no-boolean"], ["no-boolean"], ["no-boolean"], ["policy"]],
+)
+check(
+    "a login without any administrator role: whatever it tries, it is not made permissive",
+    [
+        avc(760, "read", "user_t", "shadow_t", "file", 'name="shadow" ino=9'),
+        avc(761, "name_connect", "guest_t", "http_port_t", "tcp_socket", "dest=80"),
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    ["security.selinux.logins", "!permissiveDomains"],
+    [["no-boolean"], ["policy"]],
 )
 check(
     "a confined login and the Nix daemon: the option for it, and nothing else",
@@ -1557,7 +1569,7 @@ assert [r.get("known") for r in res] == [
     None,
 ], res
 assert "known and harmless: the JIT probes" in text and "=> nothing to do" in text, text
-assert "stopgap" not in res[0] and "stopgap" in res[3], res
+assert "stopgap" not in res[0] and "instead" in res[3], res
 assert "=> allowed now" in text, text
 assert text.rstrip().split("\n")[-1] == (
     "4 kinds of denial: 2 known and harmless, 1 allowed now, 1 unresolved"

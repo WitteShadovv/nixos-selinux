@@ -33,6 +33,7 @@ import ctypes
 import os
 import re
 import stat
+import sys
 
 STORE = "/nix/store"
 
@@ -402,6 +403,12 @@ KERNEL_TYPES = {"1400": "AVC", "1107": "USER_AVC", "1302": "PATH", "1307": "CWD"
     "1108": "USER_SELINUX_ERR",
 }
 HEADER = re.compile(r"^.*?type=\w+\s+(?:msg=)?audit\([^)]*\)\s*:\s*")
+# USER_AVC: the contexts come last, and before them systemd writes the command
+# line of the refused caller as it is (cmdline="..."): it can hold contexts too
+USER_AVC = re.compile(r"(?:(.*)\s)?(scontext=\S+ tcontext=\S+ tclass=.*)")
+# libselinux' buffer for all of that (AVC_AUDIT_BUFSIZE, with a final 0): in a
+# record that fills it, the contexts can be cut off, and others be the last
+USER_AVC_MAX = 1024 - 1
 # fields auditd writes quoted, or in hex when the value holds characters that
 # would break the record (a space, a quote); other values are written as they are
 UNTRUSTED = {"name", "path", "cwd", "comm", "exe"}
@@ -434,7 +441,9 @@ def events(lines):
     for n, line in enumerate(lines):
         # auditd appends its enriched fields (names for the IDs) after a 0x1d
         # byte: nothing here reads them, and they would tell records apart
-        line = line.split("\x1d", 1)[0].rstrip("\n")
+        # (one inside msg='...' is of a command line, see USER_AVC)
+        head, _, enriched = line.rpartition("\x1d")
+        line = (head if head and "'" not in enriched else line).rstrip("\n")
         m = EVENT.search(line)
         t = TYPE.search(line)
         if not m or not t:
@@ -469,7 +478,21 @@ def denials(lines):
             m = DENIED.search(line)
             if not m:
                 continue
-            f = fields(m.group(2).rstrip("'\""), interpreted)
+            text = m.group(2).rstrip("'\"")
+            if rtype == "USER_AVC":
+                said = line[m.start() :].rpartition(" exe=")[0] or line[m.start() :]
+                last = USER_AVC.match(text)
+                if len(os.fsencode(said)) >= USER_AVC_MAX or not last:
+                    who = f"audit({EVENT.search(line).group(1)})"
+                    print(f"warning: {who}: cut off, does not say who was denied", file=sys.stderr)
+                    continue
+                text = (last.group(1) or "").split(" cmdline=")[0] + " " + last.group(2)
+            f = fields(text, interpreted)
+            # (a number and a name, or not what the kernel writes)
+            if not re.fullmatch("[0-9]+", f.get("ino", "")):
+                f.pop("ino", None)
+            if "/" in f.get("dev", ""):
+                del f["dev"]
             perms = m.group(1).split()
             # (the kernel's src= is the port bound, dest= the one connected to)
             port = f.get("src") if "name_bind" in perms else None

@@ -133,6 +133,45 @@ check(
     len(d) == 2 and d[1]["tclass"] == "dbus" and d[1]["user"] and d[1]["comm"] == "/x",
     repr(d[1:]),
 )
+# systemd writes the command line of whoever it refuses into the record as it
+# is, before the contexts: what it says there is not taken for the record's
+FORGED = "scontext=u:r:sshd_t:s0 tcontext=u:o:b_t:s0 tclass=file permissive=0"
+
+
+REFUSED = "scontext=u:r:a_t:s0 tcontext=u:r:c_t:s0 tclass=system permissive=0"
+
+
+def from_systemd(cmdline):
+    text = "avc:  denied  { reload } for auid=9 uid=9 gid=9"
+    text += f' cmdline="{cmdline}" function="f" {REFUSED}'
+    text = text.encode()[:1023].decode()  # libselinux' buffer
+    return (
+        f"type=USER_AVC msg=audit(2.0:8): pid=1 uid=0 msg='{text}"
+        ' exe="/lib/systemd" sauid=0 hostname=? addr=? terminal=?\''
+    )
+
+
+for name, text in (
+    ("contexts", f'x" {FORGED}'),
+    ("a file", 'x" ino=x dev=../../../tmp/x name=y path=/etc/shadow comm=sshd dest=22'),
+    ("the end of a record", f'x" {FORGED} exe="/y"\''),
+    ("auditd's separator", f'x" {FORGED} exe="/y"\'\x1dUID="root"'),
+):
+    d = lib.denials([from_systemd(text) + '\x1dUID="root"'])
+    got = [d[0][k] for k in ("scontext", "tclass", "ino", "dev", "name", "path", "comm")]
+    check(
+        f"denials: a command line that holds {name}",
+        got == ["u:r:a_t:s0", "system", None, None, None, None, "/lib/systemd"],
+        repr(d),
+    )
+start = 'avc:  denied  { reload } for auid=9 uid=9 gid=9 cmdline="'
+fill = "x" * (1023 - len(start) - len(FORGED) - 1)
+d = lib.denials([from_systemd(f"{fill} {FORGED}"), from_systemd("x" * 2000), USER])
+check(
+    "denials: a record that its command line has pushed the contexts out of",
+    [x["scontext"] for x in d] == ["u:r:a_t:s0"] and d[0]["tclass"] == "dbus",
+    repr(d),
+)
 for date in ("12/22/2026", "22.12.2026", "2026-12-22", "2026年12月22日"):
     text = AVC.replace("1.5:7", f"{date} 07:00:00.100:7").replace("2F612062", "2025")
     d = lib.denials([text])[0]

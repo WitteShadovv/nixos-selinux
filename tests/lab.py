@@ -2587,7 +2587,7 @@ def checks_switches():
         assert r["booleans"] == [] and r["verdict"] == ["policy"], r
         # /etc is a path of the file contexts: no alias for it
         assert r["path_aliases"] == [], r
-        assert r["stopgap"] == 'security.selinux.permissiveDomains = [ "user_t" ];', r
+        assert "security.selinux.logins" in r["instead"] and "stopgap" not in r, r
         # bob's D-Bus message: no file, no boolean
         bus = [
             r

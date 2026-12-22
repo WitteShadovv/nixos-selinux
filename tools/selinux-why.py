@@ -144,7 +144,14 @@ HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
 # Domains with a better way out than being permissive, which would be no
 # confinement at all for every such login, build or container
 ADMIN = "for one command: sudo -r unconfined_r -t unconfined_t <command>"
+USER = (
+    "this login is confined on purpose: do it as an administrator, or map that one user"
+    " to another SELinux user (security.selinux.logins)"
+)
 INSTEAD = dict.fromkeys(("staff_t", "sysadm_t"), ADMIN) | dict.fromkeys(
+    ("user_t", "guest_t", "xguest_t"), USER
+)
+INSTEAD |= dict.fromkeys(
     CONTAINERS, "to run this container without confinement: --security-opt label=disable"
 )
 INSTEAD["nix_build_t"] = (
