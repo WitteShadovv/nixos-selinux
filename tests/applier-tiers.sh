@@ -285,10 +285,15 @@ want "$S"/g1-pg/bin/postgres postgresql_exec_t
 want "$S"/g1-hook xdm_exec_t
 printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres > manifest
 echo "$S"/g2-pg > trusted
+# (one whose type the loaded policy no longer knows is no use to anybody)
+echo gone > "$S"/g1-pg/bin/gone
+setfattr -h -n security.selinux -v system_u:object_r:unlabeled_t:s0 "$S"/g1-pg/bin/gone
+printf 'system_u:object_r:gone_exec_t:s0\t%s\n' "$S"/g1-pg/bin/gone >> state
 out=$(two --deep --add-only)
+want "$S"/g1-pg/bin/gone bin_t
 echo "$out"
-case "$out" in *" stale_reset=0 "*) ;; *)
-  echo "FAIL: reset something"
+case "$out" in *" stale_reset=1 "*) ;; *)
+  echo "FAIL: reset something else"
   exit 1
   ;;
 esac

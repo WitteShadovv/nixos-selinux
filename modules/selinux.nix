@@ -1327,7 +1327,7 @@ let
   # the new system's activation after it loads that policy, or at its boot.
   # Labels are only added (--add-only): with `boot`, dry-activate or a switch
   # that fails before its activation, the running system goes on running from
-  # its own; the activation, or the next boot, resets what is stale.
+  # its own; the next boot resets what is stale.
   preSwitch = pkgs.writeShellScript "selinux-pre-switch" ''
     unit=nixos-rebuild-switch-to-configuration.service
     exec_start=$(${config.systemd.package}/bin/systemctl show -P ExecStart "$unit")
@@ -2821,7 +2821,7 @@ in
               # store, with the copy's generic label. Put the labels back as soon as
               # it is done.
               nix-optimise.serviceConfig.ExecStartPost = [
-                "${relabelStore}/bin/selinux-relabel-store /run/current-system ${lib.optionalString twoTier "--deep"}"
+                "${relabelStore}/bin/selinux-relabel-store /run/current-system --add-only ${lib.optionalString twoTier "--deep"}"
               ];
             })
           ];
@@ -3546,7 +3546,7 @@ in
                       # one that does not exist is no failure)
                       ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
                       ${lib.optionalString labelStore ''
-                        ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || {
+                        ${relabelStore}/bin/selinux-relabel-store "$systemConfig" --add-only ${lib.optionalString twoTier "--deep"} || {
                           echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
                           _selinux_failed=1
                         }

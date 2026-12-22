@@ -223,8 +223,9 @@ Rust in a real implementation). It needs neither a loaded policy nor libselinux,
    are reset (needed for rollback: otherwise a file could keep a type the older policy
    does not define, which the kernel treats as unlabelled). A file on record that reads
    as unlabelled is reset as well: after a switch back to a policy without its type,
-   that is what the kernel reports for it. `selinux-pre-switch` skips this step
-   (`--add-only`, 3.6), and keeps the record of earlier runs besides what it applied.
+   that is what the kernel reports for it. Outside the boot only
+   the latter are reset (`--add-only`, 3.6), and the record keeps the rest for the next
+   boot.
 3. **Specials.** Each manifest entry is compared with what is on disk and fixed if it
    differs. An empty file never gets a special label (all empty files are one inode in an
    optimised store).
@@ -433,11 +434,13 @@ and `--target-host` lost it.)
 
 nixos-rebuild runs `boot`, `test` and `dry-activate` through the same unit, and a switch
 can fail before its activation: the system that runs keeps running then, until the next
-boot. So the pre-switch only adds labels (`--add-only`): it resets none (step 2 is
-skipped, and step 1 leaves a path alone that still carries the label on record), and
-leaves the running system's labels on record. The activation that follows a `switch` or `test`, and
-the initrd at the next boot, label with the whole manifest of the system that then runs
-and reset what is stale. A label the two systems give one path differently is set to the
+boot. So the pre-switch only adds labels (`--add-only`): it resets none that the
+loaded policy knows (step 1 leaves a path alone that still carries the label on record),
+and leaves the running system's labels on record. The activation of a `switch` or `test`
+does the same with the whole manifest of the new system: units that a switch does not
+restart (libvirtd, display managers) go on starting programs by their old paths, which
+without their labels would run in the wrong domain or be refused. The initrd at the next
+boot resets what is stale. A label the two systems give one path differently is set to the
 new system's by the pre-switch (the old system's program then runs in the new type's
 domain until the switch); not seen in practice, where an update gives a program a new
 store path. A system without the module (it is turned off, or a generation from before

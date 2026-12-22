@@ -31,11 +31,10 @@ What it does, in order:
    this a rollback to a policy that lacks a type would leave files with a
    context the kernel treats as unlabeled. (So a file on record that reads as
    unlabeled is reset too: the loaded policy no longer knows its type.)
-   Not with --add-only (selinux-pre-switch: the closure of a system that is
-   about to be switched to, or booted at the next boot, is labelled while the
-   running system goes on running from its own labels). Then nothing is reset
-   and the record keeps what it had besides what this run applied; the next
-   run without it (the activation, the next boot) resets what is stale.
+   With --add-only (everything but the boot: programs of the system switched
+   from may still run, and start others by their old paths) only the latter
+   are reset, and the record keeps what it had besides what this run applied;
+   the next boot resets what is stale.
 3. Specials: every manifest entry is compared with what is on disk and fixed if
    it differs.
 4. Canonical copies (--register-links): every specially labelled regular file
@@ -303,7 +302,7 @@ def main():
     ap.add_argument(
         "--add-only",
         action="store_true",
-        help="reset no label and keep the record of earlier runs (step 2 above)",
+        help="reset no label the loaded policy knows, keep the record of earlier runs (step 2)",
     )
     ap.add_argument("--store", default="/nix/store")
     ap.add_argument(
@@ -636,7 +635,7 @@ def main():
 
     # 2. reset specials applied earlier that the current manifest no longer wants
     for p, ctx in old.items():
-        if p in manifest or args.add_only or not below(args.store, p):
+        if p in manifest or not below(args.store, p):
             continue
         try:
             cur = getcon(p)
@@ -644,6 +643,8 @@ def main():
             continue
         except OSError as e:
             failed(p, e)
+            continue
+        if args.add_only and cur is not None:
             continue
         # None: the loaded policy no longer knows the type this tool gave it
         # (a switch back to a policy without it), which reads as unlabeled

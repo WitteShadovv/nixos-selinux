@@ -2076,7 +2076,7 @@ def checks_switches():
             assert "1 path(s) deferred" in log and "selinux_lab_new_exec_t" in log, log
             # `boot` (dry-activate: the pre-switch, no activation): the
             # running system goes on running, and keeps every label it has;
-            # gen2's activation, or its boot, resets what it does not want
+            # gen2's boot resets what it does not want
             stats = [line for line in log.splitlines() if " stale_reset=" in line][-1]
             after = mismatched()
             print("running system's labels not its manifest's, before and after:", before, after)
@@ -2114,7 +2114,10 @@ def checks_switches():
             out = machine.succeed(psql_run_program(tool))
             assert ":postgresql_t:" in out, out
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
-        assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
+        # still labelled: what a switch does not restart (libvirtd, a display
+        # manager) goes on starting programs of the system it came from. The
+        # next boot resets them (below: booting an older generation).
+        assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         # the program of the type that the policy loaded now does not know
         # (it would read as unlabeled_t): reset, as it is on record
         assert label(probe) == "system_u:object_r:bin_t:s0", label(probe)
