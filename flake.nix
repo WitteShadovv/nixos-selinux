@@ -144,6 +144,11 @@
         key = "nixos-selinux";
         imports = [ module ];
         security.selinux.revision = self.rev or self.dirtyRev or "unknown";
+        # (with `follows`, nixpkgs is the user's)
+        warnings = lib.optional ((nixpkgs.lastModified or 0) - (self.lastModified or 0) > 120 * 86400) ''
+          nixos-selinux is more than 120 days older than your nixpkgs: update that input. If
+          there is nothing newer, nobody maintains the project, and fixes in Fedora's policy
+          do not reach you.'';
       };
       nixosModules.selinux = self.nixosModules.default;
 

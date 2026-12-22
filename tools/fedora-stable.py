@@ -93,6 +93,10 @@ def main():
     with open(path) as f:
         text = f.read()
 
+    pinned = set(re.findall(r"(?m)^    (\S+) = \{\n(?:      .*\n)*?      flake = false;", text))
+    if missing := pinned - set(SOURCES) - {"usbguard-selinux"}:
+        sys.exit(f"never updated, add to SOURCES: {', '.join(sorted(missing))}")
+
     release = newest_release()
     branch = release["branch"]  # f45
     tag = f"{branch}-updates"

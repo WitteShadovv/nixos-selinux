@@ -56,6 +56,15 @@ grants nothing it should not. Look at:
 
 - The Cachix account and its token (`CACHIX_AUTH_TOKEN`). If the account is lost, every
   user has to change a key in their configuration: a second person should have access.
+- That token's use. Who has it can give every user a changed sudo or systemd. The workflow
+  asks for the environment `cache` on `main` and `cache-ci` elsewhere. In the repository's
+  settings, create both: `cache` for the branch `main` only, with the token and
+  `CACHIX_NAME`; `cache-ci` with those of a second Cachix cache that no user trusts. Then
+  delete the repository's own secret and variable. Until that is done, every branch's run
+  has the token.
+- If the token leaks: revoke it, disable the workflows, and publish an advisory that tells
+  users to remove the cache and its key. Start a new cache with a new key; what was pushed
+  since the leak cannot be trusted.
 - The ruleset of `main` (requires `ci-result`; no direct pushes).
 - Actions settings: "Allow GitHub Actions to create and approve pull requests", without
   which the policy update pushes its branch and then fails.
