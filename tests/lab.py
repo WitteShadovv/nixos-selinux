@@ -4008,9 +4008,7 @@ def end_of_suite():
 
     with subtest("end of suite: a denial reaches the audit log (canary)"):
         true = machine.succeed(f"readlink -f {CANARY}").strip()
-        entrypoint = expect(
-            "chronyd_t", label(true).split(":")[2], "file", "entrypoint", name="true"
-        )
+        entrypoint = expect("chronyd_t", label(true).split(":")[2], "file", "entrypoint", path=true)
         refused(f"runcon system_u:system_r:chronyd_t:s0 {true}", entrypoint)
 
     with subtest("end of suite: no audit record lost"):
