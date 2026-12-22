@@ -718,6 +718,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # the same device and path, but no label: made anew (XFS), or rolled back to
     # before SELinux (ZFS): walked, whatever the record says. Once: where the file
     # contexts give none, it has none after the walk either
+    # (as if it had one so far: on a machine without SELinux nothing has)
+    record = os.path.join(state, "relabelled-mounts")
+    with open(record) as f:
+        text = f.read()
+    with open(record, "w") as f:
+        f.write(text.replace(f"{home} (no label)", home))
     anew = ["-c", MOUNT_LABELS + RUN, relabel_py, "--file-contexts", fc, "--setfiles", logger]
     anew += ["--state", state, "--late", "--sysroot", "/"]
     for want in ([f"-F {home}"], []):
