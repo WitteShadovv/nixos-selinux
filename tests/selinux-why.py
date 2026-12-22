@@ -1054,6 +1054,67 @@ for verdict_test in ("allowed", "permissive"):
     assert "stopgap" not in res[0], res
 print("ok   no stopgap for an access allowed now or a domain already permissive")
 
+# --- one service ---------------------------------------------------------------
+
+with tempfile.TemporaryDirectory() as tmp:
+    why.REPORT, why.UNITS = os.path.join(tmp, "report.txt"), tmp
+    with open(why.REPORT, "w") as f:  # as predict-domains.py writes it
+        f.write(
+            "# 3 services\n#      1  httpd_t\n"
+            "STATE nginx.service: httpd_t may not write to /var/lib/x\n"
+            "OUTSIDE nginx-other.service: systemd may not start /srv/x\n\n"
+            "getty@tty1.service\tgetty_t\tgetty_exec_t\t/nix/store/x/bin/agetty\n"
+            "myapp.service\tunconfined_service_t\tbin_t\t/nix/store/x/bin/myapp\n"
+            "nginx.service\thttpd_t\thttpd_exec_t\t/nix/store/x/bin/nginx\n"
+        )
+    os.mkdir(os.path.join(tmp, "nginx.service.d"))
+    for name, text in (
+        ("nginx.service", "[Service]\nExecStartPre=+/nix/store/x/bin/nginx-pre-start a\n"),
+        ("nginx.service.d/overrides.conf", '[Service]\nExecStart=\nExecStart="/srv/nginx"\n'),
+        ("getty@.service", "[Service]\nExecStart=-/nix/store/x/sbin/agetty %I\n"),
+    ):
+        with open(os.path.join(tmp, name), "w") as f:
+            f.write(text)
+    assert why.service("getty@tty1")[2] == {"(agetty)"}, why.service("getty@tty1")
+    assert why.service("nothing") is None and why.service("./nginx") is None
+    lines = [
+        avc(1600, "read", "httpd_t", "shadow_t", "file", "ino=1"),
+        avc(1601, "read", "sshd_t", "shadow_t", "file", "ino=1"),
+    ] + [
+        avc(n, "search", "init_t", "home_root_t", "dir", "ino=1").replace("bash", comm)
+        for n, comm in ((1602, "(nginx)"), (1603, "(nginx-pre-sta)"), (1604, "(other)"))
+    ]
+    out = io.StringIO()
+    res = why.run(lines, FakeFiles(), FakePolicy([]), out=out, unit=why.service("nginx.service"))
+    text = out.getvalue()
+    assert [(r["source"], r["count"]) for r in res] == [("httpd_t", 1), ("init_t", 2)], text
+    assert "the build's check: STATE nginx.service: httpd_t may not write" in text, text
+    assert "OUTSIDE" not in text and "its domain (httpd_t)" in text, text
+    out = io.StringIO()
+    why.run(lines, FakeFiles(), FakePolicy([]), out=out, unit=why.service("myapp"))
+    text = out.getvalue()
+    assert "SELinux does not confine it" in text and "journalctl -u myapp.service" in text, text
+    assert "setenforce" not in text and "no denials" in text, text
+    # through main(): the name of a service, a file, a name that is neither
+    log = os.path.join(tmp, "log")
+    with open(log, "w") as f:
+        f.write("\n".join(lines))
+    real, why.SetoolsPolicy = (why.run, why.SetoolsPolicy), lambda path: None
+    why.run = lambda lines, *_, unit=None, **__: seen.append((lines != [""], unit and unit[0]))
+    for argv, want in (
+        (["nginx", log], (True, "nginx.service")),
+        ([log], (True, None)),
+        (["ngin"], "nor does"),
+    ):
+        sys.argv, seen = ["selinux-why", *argv], []
+        try:
+            why.main()
+        except SystemExit as e:
+            seen = [want] if want in str(e) else [str(e)]
+        assert seen == [want], (argv, seen)
+    why.run, why.SetoolsPolicy = real
+print("ok   a service: its domain, PID 1 starting it, what the build's check found")
+
 # --- reading the audit log ----------------------------------------------------
 
 with tempfile.TemporaryDirectory() as tmp:

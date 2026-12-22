@@ -297,6 +297,7 @@ again. Turn it on in the configuration you boot, in permissive mode.
 sudo selinux-audit                         # mode, labels, services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
+sudo selinux-why nginx                     # only those of this service, and what the build found
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (see Recovery)
@@ -318,7 +319,7 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 - last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
-stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
+stdin; a name that is a service's is the service, `./name` the file); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
 says it could not check.
 
 It also prints SELinux errors that are no denials, as they were logged: the policy refused

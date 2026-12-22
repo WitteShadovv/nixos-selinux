@@ -44,6 +44,11 @@ count, and prints for each only what it checked:
             alone, in place of the whole system permissive. Not for PID 1,
             nor for containers, which can go without confinement one by one.
 
+selinux-why nginx: only the denials of the domain the build predicts for
+nginx.service, and those of PID 1 starting its programs; first what the build's
+check found about it. A first argument that the build's report lists as a
+service is that service; every other one is a file (./nginx, too).
+
 SELINUX_ERR and USER_SELINUX_ERR records are not denials: the policy refused
 a context or a transition (an invalid context, a login mapped to a role its
 SELinux user may not have, a bad SELinuxContext=, a bounded transition).
@@ -66,6 +71,7 @@ analysis against fake files and a fake policy.
 
 import argparse
 import collections
+import glob
 import itertools
 import json
 import os
@@ -83,6 +89,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import label_manifest  # noqa: E402
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
+REPORT = "/run/current-system/selinux/domains/report.txt"  # predict-domains.py
+UNITS = "/etc/systemd/system"
 SELINUXFS = "/sys/fs/selinux"
 FILE_CLASSES = {
     "file",
@@ -345,6 +353,34 @@ def denials(lines):
                 }
             )
     return found
+
+
+def service(name):
+    """(unit, its predicted domain, the names PID 1 has while it starts one of
+    the unit's programs, the build's findings); None: the report lists no
+    such service."""
+    unit = name if name.endswith(".service") else name + ".service"
+    try:
+        with open(REPORT) as f:
+            report = f.read().splitlines()
+    except OSError:
+        return None
+    domain = next((x.split("\t")[1] for x in report if x.startswith(unit + "\t")), None)
+    if domain is None:
+        return None
+    programs = set()
+    for u in {unit, re.sub("@.*", "@.service", unit)}:
+        for path in glob.glob(f"{UNITS}/{u}") + glob.glob(f"{UNITS}/{u}.d/*.conf"):
+            with open(path, errors="replace") as f:
+                programs |= set(re.findall(r"""^Exec\w+=[-+!:@|"']*([^\s"']+)""", f.read(), re.M))
+    # (15 characters, the kernel's limit)
+    comms = {f"({os.path.basename(p)[:13]})" for p in programs}
+    return unit, domain, comms, [x for x in report if re.match(rf"[A-Z-]+ {re.escape(unit)}: ", x)]
+
+
+def of_service(d, domain, comms):
+    s = type_of(d["scontext"])
+    return s == domain or (s == "init_t" and d["comm"] in comms)
 
 
 def selinux_errors(lines):
@@ -1335,7 +1371,10 @@ def read_input(args):
                 with open(name, encoding="utf-8", errors="surrogateescape") as f:
                     text = f.read()
         except OSError as e:
-            sys.exit(f"selinux-why: {name}: {e.strerror}")
+            what = e.strerror
+            if isinstance(e, FileNotFoundError) and "/" not in name:
+                what += f", nor does {REPORT} list such a service"
+            sys.exit(f"selinux-why: {name}: {what}")
         if text.strip() and not events(text.split("\n")):
             sys.exit(
                 f"selinux-why: {name} holds no audit records (ausearch output, audit.log, or"
@@ -1345,11 +1384,26 @@ def read_input(args):
     return lines
 
 
-def run(lines, files, policy, as_json=False, out=sys.stdout, one_boot=False):
+def run(lines, files, policy, as_json=False, out=sys.stdout, one_boot=False, unit=None):
     values = policy.booleans()
-    groups = group(denials(lines), files)
+    found, errors = denials(lines), selinux_errors(lines)
+    confined = True
+    if unit:
+        name, domain, comms, findings = unit
+        confined = domain not in ("unconfined_service_t", "initrc_t")
+        found = [d for d in found if of_service(d, domain, comms)]
+        errors = [e for e in errors if f":{domain}:" in e["record"]]
+        if not as_json:
+            about = (
+                f"{name}: denials of its domain ({domain}), and of systemd starting it:"
+                if confined
+                else f"{name} runs in {domain}: SELinux does not confine it. Why it fails is"
+                f" more likely in: journalctl -u {name}"
+            )
+            out.write("\n".join(["the build's check: " + x for x in findings] + [about]) + "\n\n")
+    groups = group(found, files)
     policy.prepare({g["tclass"] for g in groups})
-    results = [explain(g, files, policy, values) for g in groups] + selinux_errors(lines)
+    results = [explain(g, files, policy, values) for g in groups] + errors
     if as_json:
         json.dump(results, out, indent=1)
         out.write("\n")
@@ -1361,9 +1415,13 @@ def run(lines, files, policy, as_json=False, out=sys.stdout, one_boot=False):
                 if one_boot
                 else "no denials and no SELinux errors.\n"
             )
-            + "Is it SELinux at all? sudo setenforce 0, try again, sudo setenforce 1. If that"
-            " helped, a dontaudit rule hides the denial:"
-            " security.selinux.policy.disableDontaudit = true shows it.\n"
+            + (
+                "Is it SELinux at all? sudo setenforce 0, try again, sudo setenforce 1. If that"
+                " helped, a dontaudit rule hides the denial:"
+                " security.selinux.policy.disableDontaudit = true shows it.\n"
+                if confined
+                else ""
+            )
         )
     else:
         out.write("\n\n".join(render(r) for r in results) + "\n")
@@ -1377,8 +1435,9 @@ def main():
     ap.add_argument(
         "files",
         nargs="*",
-        help="audit records (ausearch output or audit.log); - for stdin."
-        " Default: this boot's denials, from ausearch",
+        metavar="service|file",
+        help="a service (nginx): only what concerns it; or audit records (ausearch output or"
+        " audit.log); - for stdin. Default: this boot's denials, from ausearch",
     )
     ap.add_argument(
         "--all", action="store_true", help="the denials of all boots on record, not of this one"
@@ -1398,10 +1457,13 @@ def main():
     if args.setools:
         sys.path.insert(0, args.setools)
     sys.stdin.reconfigure(errors="surrogateescape")
+    unit = service(args.files[0]) if args.files else None
+    if unit:
+        args.files.pop(0)
     lines = read_input(args)
     files = Files(args.matchpathcon, args.restorecon, args.manifest, args.file_contexts)
     one_boot = not (args.files or args.all)
-    run(lines, files, SetoolsPolicy(args.policy), args.json, one_boot=one_boot)
+    run(lines, files, SetoolsPolicy(args.policy), args.json, one_boot=one_boot, unit=unit)
     return 0
 
 
