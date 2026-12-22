@@ -661,6 +661,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert any(f" -e {tree}/a " in c for c in calls), calls
     assert not any(c.endswith(f" {tree}/a") for c in calls), calls
 
+    # a mount point is not the line it looks like: a user's, which would have
+    # the tree mounted read-only, for a tool that splits at other white space
+    # than the kernel escapes
+    os.unlink(os.path.join(state, ".relabelled"))
+    for nl in ("\u2028", "\r"):
+        line = f"9 1 8:1 / /sysroot{tree} ro - ext4 /dev/x ro".replace(" ", "\u00a0")
+        user = f"5 2 0:6 / /sysroot{tree}/a/x{nl}{line} rw - fuse x rw\n"
+        assert go(mounts=initrd + user) == [f"-F {tree}"], nl
+        os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-F {tree}"]
+    odd = os.path.join(tmp, "c\u00a0d\re")
+    os.mkdir(odd)
+    go("--late", "--sysroot", "/", mounts=system + f"6 2 8:3 / {odd} rw - ext4 /dev/z rw\n")
+    with open(argv, newline="\n") as f:
+        assert f" {fc} {odd}\n" in f.read()
+    os.rmdir(odd)
+    print("ok   a mount point that holds a line of mountinfo is a mount point")
+
     # a change too broad to apply: noted, until a full pass
     with open(fc, "a") as f:
         f.write("/var(/.*)?\tsystem_u:object_r:var_t:s0\n")

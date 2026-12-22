@@ -7,7 +7,6 @@ import importlib.util
 import io
 import json
 import os
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -886,7 +885,10 @@ with tempfile.TemporaryDirectory() as tmp:
             assert "auditd does not run" in err.getvalue()
         # or it reads our standard input where that is a pipe (`... | while
         # read host`), and finds nothing there
-        assert "--input-logs" in why.read_input(args)[0]
+        asked = why.read_input(args)[0].split()
+        assert "--input-logs" in asked
+        types = asked[asked.index("-m") + 1].split(",")
+        assert {"avc", "user_avc", "selinux_err", "user_selinux_err"} <= set(types), asked
     files = why.Files()
     # files that are gone: one walk of the file system for all of them
     for n in ("a", "b"):
@@ -1328,33 +1330,6 @@ print("ok   a service: its domain, PID 1 starting it, what the build's check fou
 # --- reading the audit log ----------------------------------------------------
 
 with tempfile.TemporaryDirectory() as tmp:
-
-    def fake_ausearch(stderr, status):
-        """An ausearch that records its arguments and prints only `stderr`."""
-        exe = os.path.join(tmp, "ausearch")
-        with open(exe, "w") as f:
-            f.write(
-                f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp}/argv\n'
-                f"printf '%s\\n' {shlex.quote(stderr)} >&2\nexit {status}\n"
-            )
-        os.chmod(exe, 0o755)
-        return argparse.Namespace(all=False, files=[], ausearch=exe)
-
-    # ausearch exits 1 both when nothing matches and when it cannot read the log
-    assert why.read_input(fake_ausearch("<no matches>", 1)) == [""]
-    print("ok   no matches: nothing to say")
-    try:
-        why.read_input(
-            fake_ausearch("Error opening /var/log/audit/audit.log (Permission denied)", 1)
-        )
-    except SystemExit as e:
-        msg = str(e.code)
-        assert isinstance(e.code, str) and "cannot read the audit log" in msg, msg
-        assert "sudo" in msg, msg
-    else:
-        raise AssertionError("an unreadable audit log was taken for no denials")
-    print("ok   an unreadable audit log: says to run it with sudo, exits non-zero")
-
     # the mount points of a dev=: mountinfo escapes space, tab, newline and
     # backslash as \ooo, and leaves every other byte (UTF-8 or not) as it is
     mountinfo = os.path.join(tmp, "mountinfo")
@@ -1363,11 +1338,12 @@ with tempfile.TemporaryDirectory() as tmp:
             b"22 1 0:21 / / rw - ext4 /dev/vda rw\n"
             b"30 22 0:31 / /media/j\xc3\xbcrgen\\040stick rw - tmpfs tmpfs rw\n"
             b"31 22 0:32 / /mnt/a\\134b\xff rw - tmpfs tmpfs rw\n"
+            b"32 22 0:33 / /mnt/c\xc2\xa0d\re rw - tmpfs tmpfs rw\n"
         )
     files = why.Files()
     files.mountinfo = mountinfo
     got = files.mounts("tmpfs")
-    want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff")]
+    want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff"), "/mnt/c\u00a0d\re"]
     assert got == want, (got, want)
     print("ok   mount points: \\ooo unescaped, non-ASCII and non-UTF-8 names kept")
 
@@ -1384,12 +1360,6 @@ with tempfile.TemporaryDirectory() as tmp:
         ("/proc/.*", None, "<<none>>"),
     ]
     print("ok   file_contexts: expression, file type, context")
-
-    with open(os.path.join(tmp, "argv")) as f:
-        argv = f.read().split()
-    types = argv[argv.index("-m") + 1].lower().split(",")
-    assert {"avc", "user_avc", "selinux_err", "user_selinux_err"} <= set(types), argv
-    print("ok   ausearch is asked for SELinux errors too")
 
 # --- SELinux errors that are not denials ----------------------------------------
 

@@ -731,17 +731,26 @@ units = {
     "b.service": start("/srv/app/nginx --x"),
     "c.service": start("no-such-program"),
     "d.service": start(SLEEP),
+    "e.service": start(script(f"exec {REDIS}", label=None)),
+    "f.service": start(ODD),
 }
 for fail in (True, False):
     _, _, warnings = predict(units, ["--fail"] if fail else [])
-    stops = 'security.selinux.checks.ignoreUnits = [ "a\\\\x2db.service" ];' in GATE["said"]
+    stops = r'ignoreUnits = [ "a\\x2db.service" "e.service" "f.service" ];' in GATE["said"]
     check(
         f"what is a problem, and what stops the build ({'' if fail else 'not '}asked to)",
-        [w.split(":")[0] for w in GATE["problems"]]
-        == ["DENIED a\\x2db.service", "OUTSIDE b.service"]
-        and GATE["unconfined"] == [f"d.service\tunconfined_service_t\tbin_t\t{SLEEP}"]
+        sorted(w.split(":")[0] for w in GATE["problems"])
+        == [
+            "DENIED a\\x2db.service",
+            "MISPLACED f.service",
+            "OUTSIDE b.service",
+            "UNCONFINED e.service",
+        ]
+        and GATE["unconfined"][0] == f"d.service\tunconfined_service_t\tbin_t\t{SLEEP}"
+        and [x.split("\t")[0] for x in GATE["unconfined"]]
+        == ["d.service", "e.service", "f.service"]
         and (GATE["status"], stops) == ((1, True) if fail else (0, False))
-        and (fail or "1 services run unconfined" in GATE["said"]),
+        and (fail or "3 services run unconfined" in GATE["said"]),
         f"{GATE}\n{warnings}",
     )
 

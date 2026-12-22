@@ -842,7 +842,9 @@ class Files:
             pass
         found = {}
         try:
-            with open(self.mountinfo, encoding="utf-8", errors="surrogateescape") as f:
+            with open(
+                self.mountinfo, encoding="utf-8", errors="surrogateescape", newline="\n"
+            ) as f:
                 mounts = selinux_lib.parse_mountinfo(f.read())
         except OSError:
             return None

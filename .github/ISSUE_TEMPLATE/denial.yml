@@ -1,12 +1,11 @@
 name: Denial report
-description: Something is denied or broke with SELinux enabled, or it just works
+description: Something is denied or broke with SELinux enabled
 labels: ["denial"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing. Reports that it just works help too: say what you run,
-        and leave the denials empty if there are none.
+        Thanks for testing. (If it just works: the form "It works" is shorter.)
 
         Every denial is either a label this module gets wrong or a known gap; the
         output of `sudo selinux-why` is usually all it takes to tell which. Please
@@ -17,7 +16,7 @@ body:
     attributes:
       label: What did you do, and what happened?
       description: "With the lines of your configuration that enable the service, and `systemctl status` of a unit that fails."
-      placeholder: "Enabled services.foo; it fails to start in enforcing mode. Or: it just works."
+      placeholder: "Enabled services.foo; it fails to start in enforcing mode."
     validations:
       required: true
   - type: textarea

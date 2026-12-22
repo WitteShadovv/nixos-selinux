@@ -352,10 +352,13 @@ def unescape(field):
 
 
 def parse_mountinfo(text):
-    """[Mountinfo] of mountinfo text (str, surrogateescape-decoded), in order"""
+    """[Mountinfo] of mountinfo text (str, surrogateescape-decoded, its line
+    ends as they are), in order"""
     out = []
-    for line in text.splitlines():
-        f = line.split()
+    # (not splitlines() and split(): what else they split at, U+00A0 or a
+    # carriage return, is part of a mount point, which a user can choose)
+    for line in text.split("\n"):
+        f = line.split(" ")
         if "-" not in f[6:]:
             continue
         sep = f.index("-", 6)
@@ -391,6 +394,7 @@ def write_state(path, text, sync=False):
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
 EVENT = re.compile(r"(?:msg=)?audit\(([^)]*)\)")
+SECONDS = re.compile(r"\baudit\((\d+)\.\d+:")
 # (in the kernel log: "audit: type=1400 audit(...): avc: ...")
 TYPE = re.compile(r"(?:^(?:node=\S+\s+)?|\baudit: )type=(\w+)")
 KERNEL_TYPES = {"1400": "AVC", "1107": "USER_AVC", "1302": "PATH", "1307": "CWD"} | {
@@ -448,8 +452,10 @@ def denials(lines):
     for records in events(lines):
         paths = []
         cwd = None
-        # (ausearch -i writes a date where the record has seconds)
-        interpreted = bool(re.search(r"\baudit\(\d+/", records[0][1]))
+        # (ausearch -i writes a date where the record has seconds, as the
+        # locale has it: 12/22/2026, 22.12.2026, 2026-12-22)
+        seconds = SECONDS.search(records[0][1])
+        interpreted = seconds is None
         for rtype, line in records:
             if rtype == "PATH":
                 f = fields(EVENT.sub("", line), interpreted)
@@ -465,8 +471,6 @@ def denials(lines):
                 continue
             f = fields(m.group(2).rstrip("'\""), interpreted)
             perms = m.group(1).split()
-            # (seconds since 1970; a date in ausearch's interpreted output)
-            event = re.search(r"\baudit\((\d+)[.:]", line)
             # (the kernel's src= is the port bound, dest= the one connected to)
             port = f.get("src") if "name_bind" in perms else None
             port = f.get("dest") if "name_connect" in perms else port
@@ -476,7 +480,7 @@ def denials(lines):
                 {
                     "perms": sorted(perms),
                     "port": port,
-                    "time": int(event.group(1)) if event else None,
+                    "time": int(seconds.group(1)) if seconds else None,
                     "scontext": f["scontext"],
                     "tcontext": f["tcontext"],
                     "tclass": f["tclass"],

@@ -139,7 +139,7 @@
       # imports = [ nixos-selinux.nixosModules.default ];
       # security.selinux.enable = true;
       # security.selinux.mode = "permissive";  # first boots: log, block nothing
-      # Once `sudo selinux-why` shows only known harmless denials, remove the
+      # Once `sudo selinux-audit` lists nothing that concerns you, remove the
       # mode line (the default is enforcing). README: "Try it".
       # The revision (for selinux-audit) only here: in the systems of the
       # tests it would make every commit run all of them again.

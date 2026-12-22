@@ -675,18 +675,20 @@ def since_runs(walks, roots, skipped=()):
     """[(walk, directory, excludes)]: each root walked within the walk that
     holds it (the deepest; with its bind mount, store exclusion and detached
     mounts), and walks that lie wholly below a root; not a root in a mount
-    or subvolume that is left out (skipped: plan's)"""
-    runs = []
+    or subvolume that is left out (skipped: plan's). Each directory once, also
+    when one root lies in another (--late's come from several boots): execute()
+    runs them side by side"""
+    runs = {}
     for r in roots:
         holders = [w for w in walks if under(r, w[0]) and not any(under(r, e) for e in w[1])]
         if holders:
             w = max(holders, key=lambda w: len(w[0]))
             if not any(under(r, p) and len(p) > len(w[0]) for p, _ in skipped):
-                runs.append((w, r, [e for e in w[1] if under(e, r) and e != r]))
+                runs.setdefault(r, (w, r, [e for e in w[1] if under(e, r) and e != r]))
         for w in walks:
             if w[0] != r and under(w[0], r):
-                runs.append((w, w[0], w[1]))
-    return runs
+                runs.setdefault(w[0], (w, w[0], w[1]))
+    return list(runs.values())
 
 
 def detached(paths, bind=None):
@@ -1491,7 +1493,7 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
             + ", ".join(broad[:5])
             + (f" and {len(broad) - 5} more" if len(broad) > 5 else "")
             + ", which can match too much to relabel at every switch or boot:"
-            " to apply it: touch /var/lib/selinux/autorelabel, and reboot",
+            " to apply it: sudo touch /var/lib/selinux/autorelabel, and reboot",
             file=sys.stderr,
         )
     went_through = went_through and kept and keep(record, args, binds)

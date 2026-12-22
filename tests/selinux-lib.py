@@ -69,6 +69,7 @@ MOUNTINFO = "\n".join(
         r"30 22 0:40 / /media/a\040b\011c\012d\134e rw shared:2 - tmpfs tmp\040fs rw",
         "31 22 0:41 /sub /media/jürgen rw - btrfs /dev/vdb rw",
         "32 22 0:42 / /x\udcff rw master:1 unbindable - xfs /dev/vdc rw",
+        "33 22 0:43 / /a\u00a0b\u3000c\u2028d\re rw - ext4  rw",
         "garbage",
         "",
     ]
@@ -82,12 +83,14 @@ check(
         ("0:40", "/", "tmpfs", "tmp fs"),
         ("0:41", "/sub", "btrfs", "/dev/vdb"),
         ("0:42", "/", "xfs", "/dev/vdc"),
+        ("0:43", "/", "ext4", ""),
     ],
     repr(m),
 )
 check(
     "mountinfo: \\ooo unescaped, non-ASCII and non-UTF-8 names kept",
-    [x.path for x in m] == ["/", "/media/a b\tc\nd\\e", "/media/jürgen", "/x\udcff"],
+    [x.path for x in m]
+    == ["/", "/media/a b\tc\nd\\e", "/media/jürgen", "/x\udcff", "/a\u00a0b\u3000c\u2028d\re"],
     repr([x.path for x in m]),
 )
 
@@ -130,6 +133,14 @@ check(
     len(d) == 2 and d[1]["tclass"] == "dbus" and d[1]["user"] and d[1]["comm"] == "/x",
     repr(d[1:]),
 )
+for date in ("12/22/2026", "22.12.2026", "2026-12-22", "2026年12月22日"):
+    text = AVC.replace("1.5:7", f"{date} 07:00:00.100:7").replace("2F612062", "2025")
+    d = lib.denials([text])[0]
+    check(
+        f"denials: ausearch -i, {date}: names as they are, no time",
+        (d["name"], d["time"]) == ("2025", None),
+        repr(d),
+    )
 
 # -- file contexts: the real lookup ----------------------------------------------
 

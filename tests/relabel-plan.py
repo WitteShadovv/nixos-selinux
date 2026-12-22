@@ -80,6 +80,11 @@ walks = relabel.plan(relabel.parse_mountinfo(mountinfo(*overlay)))
 runs = relabel.since_runs(walks, ["/etc/ssh", "/.rw-etc/upper/ssh"])
 assert [(w[0], d) for w, d, _ in runs] == [("/", "/.rw-etc/upper/ssh")], runs
 print("ok   ... and a changed directory below /etc only in the upper directory")
+disk = mountinfo(("8:1", "/", "/", "ext4"), ("8:2", "/", "/srv/a/b", "ext4"))
+walks = relabel.plan(relabel.parse_mountinfo(disk, "/"))
+runs = relabel.since_runs(walks, ["/srv", "/srv/a", "/srv/a/b"])
+assert sorted(d for _, d, _ in runs) == ["/srv", "/srv/a", "/srv/a/b"], runs
+print("ok   ... each directory once, though changed directories lie in each other")
 
 
 # The directories behind an overlay belong where it is mounted: they are left
