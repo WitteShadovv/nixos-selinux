@@ -42,7 +42,8 @@ check: lint test-applier
 build:
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).minimal-system .#packages.$(nix eval --impure --raw --expr builtins.currentSystem).policy
 
-# Run one VM test: enforcing, enforcing-trust-everything or desktop. Needs KVM.
+# Run one VM test by its flake check name (enforcing, desktop, containers, ...;
+# the list is in flake.nix). Slow without KVM.
 test name="enforcing":
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).{{ name }}
 

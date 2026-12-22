@@ -59,7 +59,9 @@ def empty_file(path):
 
 def main():
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="image-file-contexts",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--file-contexts", required=True, help="the policy's file_contexts")
     ap.add_argument("--manifest", required=True, help="the label manifest (manifest.tsv)")
