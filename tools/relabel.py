@@ -763,6 +763,19 @@ def linked(path):
         return e.strerror or str(e)
 
 
+def settled(source):
+    """The source of a bind mount where it lies, without root's links on the way
+    (/persist -> /nix/persist): the plan goes by names, and would take it for a
+    directory of the file system the link is on. One through another's link
+    stays as it is (and is refused: linked)."""
+    names = []
+    try:
+        os.close(open_nofollow(source, walked=names))
+    except OSError:
+        return source
+    return "/" + "/".join(names)
+
+
 def detached(paths, bind=None):
     """For the child about to run setfiles: a mount namespace of its own,
     private (so that nothing below propagates back), without these mounts,
@@ -1066,7 +1079,7 @@ def run(args):
         if attempts < ATTEMPTS:
             keep(write, attempts_file, f"{attempts + 1}\n", sync=True)
 
-    binds = [tuple(b) for b in args.bind]
+    binds = [(settled(source), target) for source, target in args.bind]
     mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
     if full and attempts >= ATTEMPTS:
         return give_up(args, mounts, binds, attempts, attempts_file, gave_up)

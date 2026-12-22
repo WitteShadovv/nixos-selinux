@@ -476,20 +476,22 @@ def root_only(directory):
     return directory.st_uid == 0 and (not mode & 0o022 or bool(mode & stat.S_ISVTX))
 
 
-def open_nofollow(path, parent=False):
+def open_nofollow(path, parent=False, walked=None):
     """An O_PATH descriptor of path (with parent, of the directory it is in,
     and its last name, not followed: (fd, name)), opened a name at a time
     from /, through no symbolic link but root's in root_only directories:
     OSError ELOOP if one is another's, or there are more than MAX_LINKS
-    (as any other error)."""
+    (as any other error). walked: a list that gets the names it came by, where
+    it is without links."""
     names = [n for n in path.split("/") if n not in ("", ".")]
     if ".." in names or (parent and not names):
         raise OSError(EINVAL, f"{path}: not a plain path")
     last = names.pop() if parent else None
     root = os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC
+    walked = [] if walked is None else walked
     fd, links = os.open("/", root), 0
     try:
-        walked, safe = [], root_only(os.fstat(fd))
+        safe = root_only(os.fstat(fd))
         while names:
             name = names.pop(0)
             below = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
@@ -522,7 +524,8 @@ def open_nofollow(path, parent=False):
             names = [n for n in full.split("/") if n] + names
             fd, below = os.open("/", root), fd
             os.close(below)
-            walked, safe = [], root_only(os.fstat(fd))
+            walked.clear()
+            safe = root_only(os.fstat(fd))
         return (fd, last) if parent else fd
     except BaseException:
         os.close(fd)

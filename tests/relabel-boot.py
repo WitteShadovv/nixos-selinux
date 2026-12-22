@@ -317,8 +317,33 @@ with tempfile.TemporaryDirectory() as tmp:
         "        assert e.errno == 40, e\n"
         "os.close(r.open_nofollow('/c1'))\n"
         "assert r.make('/lnk/new/x', True) and os.path.isdir('/src/new/x')\n"
+        # the plan goes by names: a source behind root's link counts where it lies,
+        # or it is walked there too (as default_t), and on a tmpfs root only there
+        "import io, types\n"
+        "os.makedirs('/nix/persist/home/a')\n"
+        "os.makedirs('/home/a')\n"
+        "os.symlink('nix/persist', '/persist')\n"
+        "ran = {}\n"
+        "def execute(args, runs, *a, **k):\n"
+        "    ran.update({x[1]: (x[0][3], x[2]) for x in runs})\n"
+        "    return True\n"
+        "r.execute = execute\n"
+        "os.makedirs('/fc')\n"
+        "for root in ('ext4', 'tmpfs'):\n"
+        "    sys.stdin = io.StringIO(\n"
+        "        f'2 1 0:9 / /sysroot rw - {root} x rw\\n'\n"
+        "        '3 2 8:1 / /sysroot/nix rw - ext4 /dev/x rw\\n')\n"
+        "    ran.clear()\n"
+        "    r.run(types.SimpleNamespace(\n"
+        "        boot=False, late=False, since=False, plymouth=None, sysroot='/sysroot',\n"
+        "        state='/state', file_contexts='/fc/file_contexts', setfiles='none',\n"
+        "        bind=[['/persist/home/a', '/home/a']]))\n"
+        "    left_out = [x for _, ex in ran.values() for x in ex]\n"
+        "    assert ran.get('/home/a', [''])[0] == '/nix/persist/home/a', (root, ran)\n"
+        "    assert '/nix/persist/home/a' in left_out, (root, ran)\n"
         "os.chmod('/open', 0o777)\n"
         "assert not r.make('/open/lnk/y', True) and not os.path.exists('/src/y')\n"
+        "assert r.settled('/open/lnk') == '/open/lnk' and r.settled('/lnk') == '/src'\n"
     )
     d = os.path.join(tmp, "b")
     os.makedirs(os.path.join(d, "src"))
