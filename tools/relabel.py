@@ -103,6 +103,7 @@ import os
 import re
 import resource
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -160,9 +161,9 @@ SHOWN = 10
 # did not go through. They start with the program's path.
 PREFIX = r"^(?:\S*setfiles: )?"
 PER_FILE = re.compile(
-    PREFIX + r"(Could not set context for |Could not read directory |Could not stat |lstat\("
+    PREFIX + r"(Could not set context for |Could not (read|open|stat) |lstat\("
     r"|open\(|Could not set digest on |Path name too long|conflicting specifications for "
-    r"|treating conflicting specifications|\s+from: |Can't stat exclude path )"
+    r"|treating conflicting specifications|\s+from: |Can't stat exclude path |messages left out)"
 )
 # setfiles' messages that name a file and end with why (strerror: %m), each
 # as (kind, regex). re.S: a file name can hold a newline (see messages()).
@@ -172,17 +173,24 @@ NAMED = [
         ("set", r"Could not set context for ", r"(.*):  ([^:\n]*)$"),
         ("read", r"Could not read directory ", r"(.*): ([^:\n]*)\.$"),
         ("stat", r"Could not stat ", r"(.*): ([^:\n]*)\.$"),
+        # (libselinux 3.11: an entry of a directory; the directory a run walks)
+        ("entry", r"Could not open ", r"(.*): ([^:\n]*)\.$"),
+        ("read", r"Could not read ", r"(.*): ([^:\n]*)$"),
         ("lstat", r"lstat\(", r"(.*)\) failed: ([^:\n]*)$"),
         # (only ever the directory a run walks)
         ("open", r"open\(", r"(.*)\) failed: ([^:\n]*)$"),
     )
 ]
 NAMED_START = re.compile(
-    PREFIX
-    + r"(Could not set context for |Could not read directory |Could not stat |lstat\(|open\()"
+    PREFIX + r"(Could not set context for |Could not (read|open|stat) |lstat\(|open\()"
 )
-TOO_LONG = re.compile(PREFIX + "Path name too long")
+TOO_LONG = re.compile(PREFIX + "(Path name too long|messages left out)")
 REASONS = {os.strerror(e) for e in range(1, 256)}
+# the longest message: a path (PATH_MAX), and setfiles' own words
+LONGEST = 4096 + 1024
+# of what one setfiles says, so much of its start and of its end is kept: a user
+# can make a million files that it has a message of 4 KB for
+KEPT = 1 << 20
 ENOENT = os.strerror(2)
 
 
@@ -208,21 +216,48 @@ def messages(text):
     that names a file, which starts like no message and ends with a reason,
     was part of that name too. (So that a name made to look like the end of
     a message neither fails the pass nor names another file.)"""
-    out, pending = [], []
+    out, pending = [], ""
     for line in text.split("\n"):
+        # (looked at first: the regular expressions read all of a message again)
+        ends = line.rpartition(": ")[2].strip().removesuffix(".") in REASONS
         if pending:
-            pending.append(line)
-            if named("\n".join(pending)):
-                out.append("\n".join(pending))
-                pending = []
+            pending += "\n" + line
+            if ends and named(pending):
+                out.append(pending)
+                pending = ""
+            elif len(pending) > LONGEST:
+                out += [x for x in pending.split("\n") if x.strip()]
+                pending = ""
         elif NAMED_START.match(line) and not named(line):
-            pending = [line]
-        elif out and not PER_FILE.match(line) and named(out[-1]) and named(out[-1] + "\n" + line):
+            pending = line
+        elif (
+            ends
+            and out
+            and not PER_FILE.match(line)
+            and named(out[-1])
+            and named(out[-1] + "\n" + line)
+        ):
             out[-1] += "\n" + line
         elif line.strip():
             out.append(line)
     # never ended: lines that are not understood (the pass did not go through)
-    return out + [x for x in pending if x.strip()]
+    return out + [x for x in pending.split("\n") if x.strip()]
+
+
+def said(cmd, prepare=None):
+    """Run cmd: (its exit status, what it wrote to stderr, KEPT of its start and
+    of its end, where it says whether it went through)"""
+    with subprocess.Popen(cmd, stderr=subprocess.PIPE, preexec_fn=prepare) as p:
+        text, tail, size = p.stderr.read(KEPT), b"", 0
+        while block := p.stderr.read(KEPT):
+            size += len(block)
+            tail = (tail + block)[-KEPT:]
+    if size > len(tail):
+        left_out = f"messages left out: {(size - len(tail)) >> 10} KB".encode()
+        text = b"\n".join((text.rpartition(b"\n")[0], left_out, tail.partition(b"\n")[2]))
+    else:
+        text += tail
+    return p.returncode, text.decode("utf-8", "surrogateescape")
 
 
 def plain(name):
@@ -742,6 +777,13 @@ def needed(path, excludes, bind=None):
     return excludes if top is None else [e for e in excludes if dev(e) == top]
 
 
+def literal(path):
+    """path as setfiles has to be given it: it expands what it is to walk as
+    glob(3) does, braces included, and a user's directories /home/a/.{.,x}/b
+    would be /home/b for it, labelled as something in the home of a"""
+    return re.sub(r"[\\*?\[\]{}]", r"\\\g<0>", path)
+
+
 def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True):
     def cmd(excludes):
         # -A: no table of every file labelled (only good for warnings about
@@ -750,9 +792,8 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         c = [args.setfiles, *(["-F"] if force else []), "-q", "-A", "-T", str(threads)]
         for e in excludes:
             c += ["-e", e]
-        return c + [fc, path]
+        return c + [fc, literal(path)]
 
-    run = dict(stderr=subprocess.PIPE, text=True, errors="surrogateescape")
     excludes = needed(path, excludes, bind)
     try:
         try:
@@ -760,7 +801,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
             # (setfiles would warn)
             there = [e for e in excludes if not any(e != d and under(e, d) for d in detach)]
             prepare = detached(detach, bind) if detach or bind else None
-            r = subprocess.run(cmd(there), preexec_fn=prepare, **run)
+            code, text = said(cmd(there), prepare)
         except subprocess.SubprocessError as e:
             if bind:
                 # without its mount, the walk would label something else
@@ -768,19 +809,19 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
                 return 1, [f"cannot bind {bind[0]} to {bind[1]}"]
             # the exclusions alone, then
             say(f"  cannot detach {' '.join(detach)}: {e}", file=sys.stderr)
-            r = subprocess.run(cmd(excludes), **run)
+            code, text = said(cmd(excludes))
     except OSError as e:
         # setfiles did not start (missing, or an argument list too long): a
         # walk that failed, not a pass that dies
         say(f"  cannot run setfiles on {path}: {e}", file=sys.stderr)
         return 1, [f"cannot run setfiles on {path}: {e}"]
-    lines = messages(r.stderr)
+    lines = messages(text)
     # (not all: it may be every file there is, on a slow console; the files are
     # listed in relabel-failures)
     n = len(lines) - 2 * SHOWN
     for line in lines if n <= 0 else (*lines[:SHOWN], f"... {n} more ...", *lines[-SHOWN:]):
         say(line, file=sys.stderr)
-    return r.returncode, lines
+    return code, lines
 
 
 def unlabelled(path):
@@ -889,6 +930,10 @@ def main():
         if attempts < ATTEMPTS:
             keep(write, attempts_file, f"{attempts + 1}\n", sync=True)
 
+    # setfiles keeps every directory on its way down open, and a unit gets 1024
+    # descriptors: too few for a tree that a user has made deeper than that
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
     binds = [tuple(b.split("=", 1)) for b in args.bind]
     mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
     restore_immutable(args)
@@ -920,7 +965,8 @@ def main():
         if walk is None:
             continue
         path, excludes, _, source = walk
-        parts = split(path, excludes, cpus, source)
+        # (each of a user's thousand subvolumes in one run)
+        parts = split(path, excludes, cpus if len(runs) < MAX_RUNS else 1, source)
         say(
             f"relabelling {path}"
             + (f" (from {source})" if source else "")
@@ -1024,6 +1070,12 @@ def prepare(walk, problems=None):
     if source:
         if not os.path.lexists(source):
             return None
+        if planted(source):
+            problem = f"{path}: not relabelled, a symbolic link of a user leads to {source}"
+            say(f"SELinux: {problem}", file=sys.stderr)
+            if problems is not None:
+                problems.append(problem)
+            return None
         # what the mount goes on (on a tmpfs root, often not there yet)
         if not os.path.lexists(path) and not make(path, os.path.isdir(source)):
             problem = f"{path}: not relabelled, its mount point cannot be made"
@@ -1032,6 +1084,19 @@ def prepare(walk, problems=None):
                 problems.append(problem)
             return None
     return (path, excludes, detach, source)
+
+
+def planted(path):
+    """Whether path, or what it lies in, is a symbolic link that is not root's.
+    The source of a bind mount can lie in a user's directory (impermanence's
+    /persistent/home/<user>): a link there to /etc or the store would have
+    their files labelled as those of the home directory."""
+    while path != "/":
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode) and st.st_uid != 0:
+            return True
+        path = os.path.dirname(path)
+    return False
 
 
 def reachable(p):
@@ -1142,7 +1207,7 @@ def execute(args, runs, cpus, full=True, problems=()):
                     failed.append(line.replace("\n", "\\n"))
                 continue
             kind, p, why = m
-            if kind == "open" and why == ENOENT:
+            if kind in ("open", "entry") and why == ENOENT:
                 continue  # gone: nothing to label
             if kind == "open" or (kind == "read" and p.rstrip("/") == d.rstrip("/")):
                 # the directory the run was to walk: it did not happen (a
@@ -1470,9 +1535,11 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
             if reachable(source + d[len(path) :] if source else d):
                 runs.append((walk, d, excludes, False))
         # of what exists: a new Fedora release changes some hundred specs,
-        # most of them of programs that are not here
-        if len(runs) > MAX_ROOTS:
-            broad.append(f"({len(runs)} directories)")
+        # most of them of programs that are not here. (Not the walks below
+        # them: a user can make btrfs subvolumes, each with one of its own.)
+        there = [r for r in roots if any(under(run[1], r) for run in runs)]
+        if len(there) > MAX_ROOTS:
+            broad.append(f"({len(there)} directories)")
             runs = []
         say("file contexts changed: relabelling " + (" ".join(r[1] for r in runs) or "nothing"))
     for walk in prepared:

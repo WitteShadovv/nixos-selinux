@@ -1,6 +1,7 @@
 """What tools/relabel.py walks, for the mount layouts it has to get right:
 python3 -I tests/relabel-plan.py tools/relabel.py   (just test-applier)"""
 
+import ctypes
 import errno
 import importlib.util
 import os
@@ -609,6 +610,17 @@ for name in ("/h/x:  y\nfoo", "/h/q\nr/empty:  " + EPERM + "\nz", "/h/a\nb", "/h
         text = f"{SF}: " + fmt.format(name, EIO) + "\nError obtaining file context handle\n"
         got = relabel.messages(text)
         assert len(got) == 2 and relabel.named(got[0]) == (kind, name, EIO), (name, got)
+# a message that never ends (a directory with such a name, in one about a path
+# that is too long) does not swallow the lines after it, each read again with
+# all before it: that takes hours for some ten thousand files
+odd = f"{SF}: Path name too long under /h/a\nCould not stat b/" + "d" * 4000 + ", skipping."
+seen, named = [], relabel.named
+relabel.named = lambda text: seen.append(len(text)) or named(text)
+try:
+    got = relabel.messages("\n".join([odd] * 200))
+finally:
+    relabel.named = named
+assert max(seen) < 20000 and len(got) == 400, (max(seen), len(got))
 assert not relabel.plain("/h/a\nb") and relabel.plain("/h/bad\udcff")
 print("ok   setfiles' messages: about one file, or not; names that look like messages")
 # mountinfo's escapes: space, tab, newline, backslash
@@ -825,11 +837,78 @@ with tempfile.TemporaryDirectory() as top:
         walk = (f"{top}/{target}", [], [], f"{top}/src/{src}")
         assert relabel.prepare(walk, problems) == walk
     assert os.path.isdir(f"{top}/new/a/d") and os.path.isfile(f"{top}/new/b/f")
+    # nor is one walked whose source a user has made a link, itself or a
+    # directory above it (the test's links are, unless it runs as root)
+    os.symlink(f"{top}/etc", f"{top}/src/link")
+    os.symlink(f"{top}/src", f"{top}/up")
+    lstat = os.lstat
+    for uid, sources in ((1000, []), (0, ["link", "up"])):
+
+        def owned(p, uid=uid):
+            st = lstat(p)
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=uid)
+
+        relabel.os.lstat = owned
+        try:
+            for n, source in (("link", f"{top}/src/link"), ("up", f"{top}/up/d")):
+                walk = (f"{top}/new/a/d", [], [], source)
+                problems = []
+                got = relabel.prepare(walk, problems)
+                assert (got == walk, len(problems)) == ((True, 0) if n in sources else (False, 1))
+        finally:
+            relabel.os.lstat = lstat
     # a --since root reached through a symbolic link (/var/run/x) is not walked
     assert relabel.reachable(f"{top}/etc")
     os.makedirs(f"{top}/etc/x")
     assert not relabel.reachable(f"{top}/home/x")
 print("ok   no exclude of another file system; mount points made without following links")
+
+with tempfile.TemporaryDirectory() as top:
+    # setfiles expands the path it is to walk with glob(3) (policycoreutils'
+    # process_glob: these flags); here a setfiles that writes down what it gets
+    libc = ctypes.CDLL(None)
+    flags = 1 << 4 | 1 << 7 | 1 << 10 | 1 << 12  # NOCHECK, PERIOD, BRACE, TILDE
+
+    class Glob(ctypes.Structure):
+        _fields_ = [("n", ctypes.c_size_t), ("paths", ctypes.POINTER(ctypes.c_char_p))]
+        _fields_ += [("rest", ctypes.c_char * 256)]
+
+    def expanded(pattern):
+        g = Glob()
+        assert libc.glob(pattern, flags, None, ctypes.byref(g)) == 0
+        return [os.fsdecode(g.paths[i]) for i in range(g.n)]
+
+    fake = f"{top}/setfiles"
+    with open(fake, "w") as f:
+        f.write(f'#!/bin/sh\nfor last; do :; done\nprintf %s "$last" > {top}/last\n')
+    os.chmod(fake, 0o755)
+    os.makedirs(f"{top}/home/b")
+    for name in (".{.,x}/b", "{a,b}", "[ab]", "*", "a\\", "\\*", "~", "x y", "\udcff{"):
+        d = f"{top}/home/a/{name}"
+        os.makedirs(d)
+        relabel.setfiles(types.SimpleNamespace(setfiles=fake), "fc", d, [], 1)
+        with open(f"{top}/last", "rb") as f:
+            got = expanded(f.read())
+        assert got == [d], f"setfiles would walk {got} for {d!r}"
+print("ok   setfiles walks the directory it is given, not what its name stands for")
+
+# what setfiles says is not all kept: a user can have it say gigabytes
+with tempfile.TemporaryDirectory() as top:
+    with open(f"{top}/setfiles", "w") as f:
+        f.write("#!/bin/sh\necho first >&2\nhead -c 9000000 /dev/zero | tr '\\0' '\\n' >&2\n")
+        f.write("echo last >&2\nexit 3\n")
+    os.chmod(f"{top}/setfiles", 0o755)
+    kept, messages = [], relabel.messages
+    relabel.messages = lambda text: kept.append(len(text)) or messages(text)
+    try:
+        code, got = relabel.setfiles(
+            types.SimpleNamespace(setfiles=f"{top}/setfiles"), "fc", top, [], 1
+        )
+    finally:
+        relabel.messages = messages
+    assert code == 3 and (got[0], got[-1]) == ("first", "last"), (code, got)
+    assert kept[0] < 3 << 20, kept
+print("ok   setfiles may say more than there is memory for")
 
 # a mount without a label is not the one that was walked: what the kernel says of
 # one, before a policy is loaded and after; not where none can be

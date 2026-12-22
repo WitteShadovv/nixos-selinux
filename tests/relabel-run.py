@@ -62,6 +62,14 @@ os.utime = utime
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
+# relabel.py with the descriptors that a unit gets
+FEW_FILES = """
+import resource, runpy, sys
+del sys.argv[0]
+resource.setrlimit(resource.RLIMIT_NOFILE, (256, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
 RUN = """
 import runpy, sys
 del sys.argv[0]
@@ -130,6 +138,13 @@ with tempfile.TemporaryDirectory() as tmp:
             "    printf 'Could not set context for %s/link/f:  Operation not permitted\\n'"
             ' "$last" >&2\n'
             "    exit 1 ;;\n"
+            # what a user makes: a FUSE mount root may not look into, a file
+            # that goes while it walks, a tree deeper than a unit's descriptors
+            "  user) for last; do :; done\n"
+            "    printf 'Could not open %s/mnt: Permission denied.\\n' \"$last\" >&2\n"
+            "    printf 'Could not open %s/gone: No such file or directory.\\n' \"$last\" >&2\n"
+            '    [ "$(ulimit -S -n)" = "$(ulimit -H -n)" ] || echo "too few descriptors" >&2\n'
+            "    exit 255 ;;\n"
             # the directory to walk cannot be opened (a symbolic link on the
             # way), or is gone
             '  eloop|gone) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -278,6 +293,14 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run(state, "oom")
     assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
     print("ok   a setfiles that is killed fails the pass")
+
+    # nor does one file, directory or mount that a user has made fail it
+    state = os.path.join(tmp, "s7-user")
+    r = run(state, "user", wrap=("-c", FEW_FILES))
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    failures = read(state, "relabel-failures")
+    assert "/mnt: Permission denied" in failures and "/gone" not in failures, failures
+    print("ok   what a user makes in a home directory does not fail the pass")
 
     # a full disk: files without labels, not a matter of one file
     state = os.path.join(tmp, "s8-full")
@@ -466,6 +489,18 @@ with tempfile.TemporaryDirectory() as tmp:
     for n in ["there", *many]:
         os.rmdir(os.path.join(tree, n))
     print("ok   --since: only directories that exist count as too many")
+    # one directory with many mounts or btrfs subvolumes in it (a user can make
+    # those) is one: what changed is relabelled, there and everywhere else
+    one_mount, many = mountinfo, [f"home/u/sub{i}" for i in range(60)]
+    for i, n in enumerate(many):
+        os.makedirs(os.path.join(tree, n))
+        mountinfo += f"{i + 3} 2 9:{i} / /sysroot{tree}/{n} rw shared:1 - ext4 /dev/y{i} rw\n"
+    specs(["there", "home"])
+    code, out = since("ok")
+    assert code == 0 and not has(state, "relabel-pending"), (code, out)
+    assert f"{tree}/home/u/sub59" in out, out
+    mountinfo = one_mount
+    print("ok   --since: what a user has below a directory does not count")
 
     # a root or /home wiped before every boot (impermanence on btrfs or ZFS) has no
     # label, whatever the record says: walked; not one that has a label or cannot

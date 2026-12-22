@@ -417,6 +417,19 @@
                 echo cccc > root/etc/machine-id
                 decide "" a_label
                 [ "$(cat asked)" -ef root/var/log/journal ] || { echo "wrong journal: $(cat asked)"; exit 1; }
+                # The mount points of later bind mounts are made where they are named,
+                # not where a link that a user put on the way leads.
+                sed -n '/^for b in /,/^done/p' relabel |
+                  sed "1s/.*/for b in \"\$@\"; do/; s#/sysroot#$PWD/boot#g" > f
+                grep -q 'mkdir -p' f
+                mkdir -p boot/{data/dir,etc,home/a/there}
+                touch boot/data/file
+                ln -s ../../etc/nologin boot/home/a/file
+                ln -s ../../etc boot/home/a/.config
+                points() { . ./f; }
+                points /data/file=/home/a/{file,.config/file,there/file} /data/dir=/home/a/{.config/dir,there/dir}
+                [ -z "$(ls boot/etc)" ] || { echo "made through a link: $(ls boot/etc)"; exit 1; }
+                [ -f boot/home/a/there/file ] && [ -d boot/home/a/there/dir ]
                 # a relabel that has given up fails selinux-relabel-mounts at every
                 # boot; the mounts below /etc are labelled all the same
                 sed "s#/run/current-system/selinux/relabel#false#; s#/proc/mounts#$PWD/mounts#; s#[^ ]*/bin/setfiles#echo walked#" \

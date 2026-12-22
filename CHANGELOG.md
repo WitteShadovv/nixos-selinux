@@ -5,6 +5,11 @@ the git history.
 
 ## 2026-12-22
 
+- **Security, update:** a user who may write to their home directory could have the relabel
+  at boot give other files the labels of that home (with `/home` or the home a file system
+  or btrfs subvolume of its own, or bound from a persistent volume), or make every relabel
+  fail. No way to become root is known. To label everything once more after the update:
+  `sudo touch /var/lib/selinux/autorelabel`, and reboot.
 - The build stops for a daemon that Fedora confines and whose program is installed where
   nothing labels it (`MISPLACED` in the report). It names the `fhsEquivalents` entry that
   fixes it.

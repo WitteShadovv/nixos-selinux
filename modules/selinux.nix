@@ -4018,6 +4018,10 @@ in
                 for b in ${lib.escapeShellArgs (map (b: "${b.what}=${b.where}") laterBinds)}; do
                   src=/sysroot''${b%%=*} target=/sysroot''${b#*=}
                   [ -e "$target" ] && continue
+                  # (through no symbolic link: a user could have put one on the way, in
+                  # a home directory, and this would make the file where it points,
+                  # /etc/nologin; systemd does not mount through one either)
+                  [ "$(realpath -m "$target")" = "$target" ] || continue
                   if [ -d "$src" ]; then
                     mkdir -p "$target" || continue
                   elif [ -e "$src" ]; then
