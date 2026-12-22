@@ -673,6 +673,8 @@ def detached(paths, bind=None):
     private (so that nothing below propagates back), without these mounts,
     and with the bind mount bind = (source, target) made."""
     libc = ctypes.CDLL(None, use_errno=True)
+    # looked up here, not in the child of a parent with threads
+    mount, umount2, syscall = libc.mount, libc.umount2, libc.syscall
     ms_rec, ms_private, mnt_detach = 0x4000, 0x40000, 2
 
     def call(r):
@@ -682,9 +684,9 @@ def detached(paths, bind=None):
 
     def prepare():
         os.unshare(os.CLONE_NEWNS)
-        call(libc.mount(None, b"/", None, ms_rec | ms_private, None))
+        call(mount(None, b"/", None, ms_rec | ms_private, None))
         for p in paths:
-            call(libc.umount2(os.fsencode(p), mnt_detach))
+            call(umount2(os.fsencode(p), mnt_detach))
         if bind:
             # Source and target opened without following a symbolic link on
             # the way (a user's persisted directory, swapped for a link to /
@@ -693,11 +695,11 @@ def detached(paths, bind=None):
             # between (mount(2) takes paths, and the chroot has no /proc).
             source, target = (open_nofollow(x) for x in bind)
             try:
-                tree = libc.syscall(OPEN_TREE, source, b"", OPEN_TREE_CLONE | AT_EMPTY_PATH)
+                tree = syscall(OPEN_TREE, source, b"", OPEN_TREE_CLONE | AT_EMPTY_PATH)
                 call(-1 if tree < 0 else 0)
                 try:
                     call(
-                        libc.syscall(
+                        syscall(
                             MOVE_MOUNT,
                             tree,
                             b"",
@@ -874,7 +876,13 @@ def mount_points(args):
 def run(args):
     t0 = time.time()
     if args.boot:
-        if boot_full(args):
+        try:
+            full = boot_full(args)
+        except OSError as e:
+            # (what every boot labels is still labelled)
+            print(f"SELinux: cannot tell whether a full relabel is due: {e}", file=sys.stderr)
+            full = False
+        if full:
             print("relabelling all file systems (one-off)...")
         else:
             args.since = True
