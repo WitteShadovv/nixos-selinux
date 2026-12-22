@@ -106,7 +106,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selinux_lib  # noqa: E402
-from selinux_lib import HEADER, denials, events, fields, shown  # noqa: E402
+from selinux_lib import HEADER, denials, events, fields, quoted, shown  # noqa: E402
 from selinux_lib import ctx_type as type_of  # noqa: E402
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
@@ -210,14 +210,6 @@ SHARED = {"/", "/etc", "/home", "/media", "/mnt", "/root", "/run", "/usr", "/var
 # transition (an invalid context, a login mapped to a role its SELinux user
 # may not have, a bad SELinuxContext=, a bounded transition): not denials
 ERRORS = ("SELINUX_ERR", "USER_SELINUX_ERR")
-
-
-def quoted(path):
-    """path as one shell word, safe to paste: bash's $'...' when it has
-    characters shown() escapes."""
-    if path.isprintable():
-        return shlex.quote(path)
-    return "$'" + shown(path.replace("\\", "\\\\").replace("'", "\\'")) + "'"
 
 
 def nix_string(s):

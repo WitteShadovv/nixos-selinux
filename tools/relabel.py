@@ -414,7 +414,8 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
             # (not labelled either: a first boot would pull every old snapshot
             # apart from what it shares, and could fill the disk)
             if why == SNAPSHOT and unlabelled(m.source or m.path):
-                why = f"a snapshot without labels, left out: sudo restorecon -R {m.path}"
+                name = selinux_lib.quoted(m.path)
+                why = f"a snapshot without labels, left out: sudo restorecon -R {name}"
             skipped.append((m.path, why))
 
     walks, walked = [], set()

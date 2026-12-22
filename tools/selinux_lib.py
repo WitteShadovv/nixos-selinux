@@ -32,6 +32,7 @@ import collections
 import ctypes
 import os
 import re
+import shlex
 import stat
 import sys
 
@@ -73,6 +74,14 @@ def shown(s):
         else "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
         for c in s
     )
+
+
+def quoted(path):
+    """path as one shell word, safe to paste: bash's $'...' when it has
+    characters shown() escapes."""
+    if path.isprintable():
+        return shlex.quote(path)
+    return "$'" + shown(path.replace("\\", "\\\\").replace("'", "\\'")) + "'"
 
 
 # --- the label manifest --------------------------------------------------------

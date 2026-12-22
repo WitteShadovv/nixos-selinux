@@ -333,7 +333,7 @@ real = os.getxattr
 
 
 def getxattr(path, name, follow_symlinks=True):
-    if path == "/home/old":
+    if path.startswith("/home/old"):
         raise OSError(errno.ENODATA, "injected")
     return b"system_u:object_r:home_root_t:s0\0"
 
@@ -343,7 +343,7 @@ try:
     skipped = []
     walks = relabel.plan(
         relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)),
-        subvols={"0:40": [(f"/@home/{n}", relabel.SNAPSHOT) for n in ("old", "new")]},
+        subvols={"0:40": [(f"/@home/{n}", relabel.SNAPSHOT) for n in ("old", "new", "old; x\n")]},
         skipped=skipped,
     )
 finally:
@@ -351,6 +351,11 @@ finally:
 assert skipped == [
     ("/home/old", "a snapshot without labels, left out: sudo restorecon -R /home/old"),
     ("/home/new", relabel.SNAPSHOT),
+    # (safe to paste, whatever name a user has given it)
+    (
+        "/home/old; x\n",
+        "a snapshot without labels, left out: sudo restorecon -R $'/home/old; x\\x0a'",
+    ),
 ], skipped
 print("ok   ... a snapshot without labels is named as one")
 # a user's thousands of subvolumes in their home: walks of their own, no
