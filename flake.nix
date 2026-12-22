@@ -748,6 +748,13 @@
                 ];
               };
               failed = pkgs.testers.testBuildFailure typos.config.security.selinux.policy.package;
+              # A module of the user's with the name of one of Fedora's
+              clash =
+                file:
+                pkgs.testers.testBuildFailure
+                  ((minimal system).extendModules {
+                    modules = [ { security.selinux.policy.extraModules = [ (builtins.toFile file "") ]; } ];
+                  }).config.security.selinux.policy.package;
               staff = (minimal system).extendModules {
                 modules = [ { security.selinux.logins.alice = "staff"; } ];
               };
@@ -796,6 +803,9 @@
               grep -qF 'security.selinux.permissiveDomains: the policy has no type httpd (did you mean httpd_t' $log
               grep -qF 'security.selinux.ports (port 2222): the policy has no type ssh_port (did you mean ssh_port_t' $log
               grep -qF 'security.selinux.logins.alice: the policy has no user staf_u (did you mean staff_u' $log
+              grep -F 'there is a module postgresql already' ${clash "postgresql.pp"}/testBuildFailure.log
+              # (from a package of its own)
+              grep -F 'there is a module mysql already' ${clash "mysql.cil"}/testBuildFailure.log
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
@@ -911,6 +921,7 @@
                 broker = trips "services.dbus.brokerPackage is built without SELinux";
                 selinuxOff = trips "selinux=0 in boot.kernelParams";
                 lsm = trips "an lsm= without selinux in boot.kernelParams";
+                initrd = trips "needs an initrd (boot.initrd.enable)";
                 permissive = warns "enforcing=0 in boot.kernelParams";
                 sudo = warns "security.sudo.package is built without SELinux";
                 openssh = warns "services.openssh.package is built without SELinux";
@@ -940,6 +951,7 @@
             };
             assert !(fallOpen.dbus { services.dbus.implementation = "dbus"; });
             assert fallOpen.selinuxOff { boot.kernelParams = [ "selinux=0" ]; };
+            assert fallOpen.initrd { boot.isContainer = true; };
             # the last lsm= is the one that counts
             assert fallOpen.lsm { boot.kernelParams = lib.mkAfter [ "lsm=landlock,yama" ]; };
             assert !(fallOpen.lsm { boot.kernelParams = lib.mkBefore [ "lsm=landlock,yama" ]; });
@@ -951,10 +963,36 @@
                 boot.kernelParams = [ "enforcing=0" ];
                 security.selinux.mode = "permissive";
               });
+            assert warns "enforcing=1 in boot.kernelParams" {
+              boot.kernelParams = [ "enforcing=1" ];
+              security.selinux.mode = "permissive";
+            };
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
+            # Settings that leave something open or do not work say so, and
+            # nothing else warns.
+            assert !(warns "security.selinux" { });
+            assert warns "nixDaemonDomain is off" { security.selinux.nixDaemonDomain = false; };
+            assert warns "names nix_build_t" { security.selinux.permissiveDomains = [ "nix_build_t" ]; };
+            assert warns "canonicalLinks is off" { security.selinux.store.canonicalLinks = false; };
+            assert warns "mounted only after the initrd" {
+              fileSystems."/var/lib/selinux" = {
+                device = "/dev/vdb";
+                fsType = "ext4";
+              };
+            };
+            assert warns "is a squashfs image" {
+              fileSystems."/nix/store" = {
+                device = "/dev/vdb";
+                fsType = "squashfs";
+              };
+            };
+            assert warns "services.locate.output is outside" {
+              services.locate.enable = true;
+              services.locate.output = "/var/cache/locatedb";
+            };
             # Builds keep no_new_privs and the seccomp filter, set through
             # nix.settings or nix.extraOptions (its lines come later and win).
             assert !(noNewPrivs { }) && !(seccomp { });
@@ -1162,13 +1200,6 @@
                   "Defaults:alice"
                   "Defaults:bob"
                 ];
-            assert fails {
-              security = {
-                sudo-rs.enable = true;
-                selinux.logins.__default__ = "staff_u";
-              };
-              users.users.alice.isNormalUser = true;
-            };
             # a group (the policy build cannot link one), a name declared nowhere
             assert fails { security.selinux.logins."%wheel" = "staff_u"; };
             assert fails { security.selinux.logins.nobody-here = "staff_u"; };

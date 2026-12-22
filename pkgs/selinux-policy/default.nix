@@ -350,20 +350,22 @@ let
           args+=(-i ${extraModulesPp}/${n}.pp)
         '') extraModuleNames}
         # semodule names a .cil module after its file: without the store hash,
-        # whose first character may be a digit, which no name may start with
+        # whose first character may be a digit, which no name may start with.
+        # A module of a name that is there already would take its place without
+        # a word (audit2allow -M postgresql: a policy without postgresql_t).
         mkdir cil
+        names=" ${toString (packageModuleNames ++ extraModuleNames)} "
         add_module() {
           local file=$1 name
+          name=$(basename "$file" | sed -E 's/^[0-9a-z]{32}-//; s/\.(cil|pp)$//')
+          if [ -e "$pp/$name.pp" ] || [[ $names == *" $name "* ]]; then
+            echo "policy.extraModules: there is a module $name already; give yours another name" >&2
+            exit 1
+          fi
+          names+="$name "
           if [ "''${file%.cil}" != "$file" ]; then
-            name=$(basename "$file" | sed -E 's/^[0-9a-z]{32}-//')
-            if [ -e "cil/$name" ] || [ -e "$pp/''${name%.cil}.pp" ] \
-              || [ -e "${packageModulesPp}/''${name%.cil}.pp" ] \
-              || [ -e "${extraModulesPp}/''${name%.cil}.pp" ]; then
-              echo "policy.extraModules: there is a module ''${name%.cil} already; rename $name" >&2
-              exit 1
-            fi
-            ln -s "$file" "cil/$name"
-            file=cil/$name
+            ln -s "$file" "cil/$name.cil"
+            file=cil/$name.cil
           fi
           args+=(-i "$file")
         }

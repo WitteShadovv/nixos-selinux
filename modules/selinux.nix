@@ -1708,6 +1708,8 @@ let
     option: fix:
     "${option} is built without SELinux: ${fix}, or leave ${option} unset (security.selinux sets one built with SELinux).";
   params = config.boot.kernelParams;
+  # (it wins over /etc/selinux/config, which has the declared mode)
+  otherMode = "enforcing=${if cfg.mode == "enforcing" then "0" else "1"}";
   # (the kernel takes the last lsm= it is given)
   lsmParam = lib.last ([ "lsm=selinux" ] ++ lib.filter (lib.hasPrefix "lsm=") params);
   bus =
@@ -1730,6 +1732,11 @@ let
       # Both evaluate, but the kernel runs one major LSM: with SELinux
       # first, AppArmor is silently inactive.
       message = "security.selinux and security.apparmor cannot both be enabled: the kernel runs only one of them, and AppArmor would silently be inactive. Set security.apparmor.enable = false;, or leave SELinux out.";
+    }
+    {
+      fatal = true;
+      ok = config.boot.initrd.enable;
+      message = "security.selinux needs an initrd (boot.initrd.enable), which labels the store and the first boot's files. A container has none, nor a kernel of its own: set security.selinux on its host only.";
     }
     {
       fatal = true;
@@ -1758,8 +1765,10 @@ let
     }
     {
       fatal = false;
-      ok = !(cfg.mode == "enforcing" && lib.elem "enforcing=0" params);
-      message = "security.selinux.mode is \"enforcing\", but enforcing=0 in boot.kernelParams boots every generation permissive. Remove it, or set security.selinux.mode = \"permissive\" if that is what you want.";
+      ok = !lib.elem otherMode params;
+      message = "security.selinux.mode is \"${cfg.mode}\", but ${otherMode} in boot.kernelParams boots every generation ${
+        if cfg.mode == "enforcing" then "permissive" else "enforcing"
+      }. Remove it, and set the mode with security.selinux.mode alone.";
     }
     {
       fatal = false;
@@ -2533,7 +2542,8 @@ in
       # without a label, which switch-to-configuration has it do next.
       system.activationScripts.selinux-off = ''
         ${otherRoot}
-        if [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 1 ] && ! _selinux_other_root; then
+        # (not writable: the host's, seen in a container)
+        if [ -w /sys/fs/selinux/enforce ] && [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && ! _selinux_other_root; then
           echo 0 > /sys/fs/selinux/enforce
           echo "SELinux: this system runs without it: permissive from now on, off after a reboot" >&2
         fi
