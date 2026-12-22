@@ -641,6 +641,22 @@ m = relabel.parse_mountinfo(mountinfo(("8:1", "/", "/", "ext4"), ("8:2", "/", "/
 assert [x.path for x in m] == ["/", "/home"], m
 print("ok   mountinfo: escapes, and a live system")
 
+# A file system mounted with context= has one label for all its files and
+# cannot be relabelled (setfiles fails on every file): not walked, and left
+# out of the walk above it. defcontext=, fscontext= and rootcontext= can.
+text = (
+    mountinfo(("8:1", "/", "/sysroot", "ext4"))
+    + "3 1 8:2 / /sysroot/data rw shared:3 - ext4 /dev/y rw,context=system_u:object_r:tmp_t:s0\n"
+    + "4 1 8:3 / /sysroot/old rw shared:4 - xfs /dev/z rw,defcontext=system_u:object_r:tmp_t:s0\n"
+    + '5 1 8:4 / /sysroot/usb rw,context="system_u:object_r:tmp_t:s0" shared:5 - xfs /dev/w rw\n'
+)
+skipped = []
+got = {p: ex for p, ex, *_ in relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)}
+assert sorted(got) == ["/", "/old"], got
+assert "/data" in got["/"] and "/usb" in got["/"], got
+assert [p for p, _ in skipped] == ["/data", "/usb"] and "context=" in skipped[0][1], skipped
+print("ok   a file system mounted with context= is not walked")
+
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.
 
@@ -849,25 +865,13 @@ with tempfile.TemporaryDirectory() as top:
     assert relabel.prepare(walk, problems) is None and len(problems) == 1, problems
     os.rmdir(f"{top}/etc/there")
     # nor is one walked whose source a user has made a link, itself or a
-    # directory above it (the test's links are, unless it runs as root)
+    # directory above it (root's own links: tests/relabel-boot.py)
     os.symlink(f"{top}/etc", f"{top}/src/link")
     os.symlink(f"{top}/src", f"{top}/up")
-    lstat = os.lstat
-    for uid, sources in ((1000, []), (0, ["link", "up"])):
-
-        def owned(p, uid=uid):
-            st = lstat(p)
-            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=uid)
-
-        relabel.os.lstat = owned
-        try:
-            for n, source in (("link", f"{top}/src/link"), ("up", f"{top}/up/d")):
-                walk = (f"{top}/new/a/d", [], [], source)
-                problems = []
-                got = relabel.prepare(walk, problems)
-                assert (got == walk, len(problems)) == ((True, 0) if n in sources else (False, 1))
-        finally:
-            relabel.os.lstat = lstat
+    for source in (f"{top}/src/link", f"{top}/up/d") if os.getuid() != 0 else ():
+        problems = []
+        assert relabel.prepare((f"{top}/new/a/d", [], [], source), problems) is None, source
+        assert len(problems) == 1 and "symbolic link" in problems[0], problems
     # a --since root reached through a symbolic link (/var/run/x) is not walked
     assert relabel.reachable(f"{top}/etc")
     os.makedirs(f"{top}/etc/x")

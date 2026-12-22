@@ -980,16 +980,70 @@ let
       p: !(lib.elem p bases) && !(lib.any (n: p == n || lib.hasPrefix "${n}/" p) nixos)
     ) paths;
 
+  # Restores the contexts of the given paths and everything below them, as
+  # root, for paths below directories that a service owns. Not restorecon: it
+  # resolves symlinks in a path's parents, so a service could point the walk
+  # at any tree by replacing a directory of its own with a link (that tree
+  # keeps the policy's labels, but loses hand-set ones, and a big one holds
+  # up the start). setfiles opens each component without following links and
+  # refuses such a path. Symlinks that root owns, in a directory only root
+  # can change (/var/run, /etc/static), are resolved first, as restorecon
+  # would; from the first other link on, the path is passed as it is (a
+  # service could move a root-owned link around in its own directories).
+  # Unlike restorecon -R, setfiles does not cross into other mounts below a
+  # path.
+  relabelPaths = pkgs.writeShellScript "selinux-relabel-paths" ''
+    # owned by root; a directory also writable by nobody else (or sticky, /tmp)
+    safe() {
+      local u m
+      read -r u m < <(${pkgs.coreutils}/bin/stat -c '%u %a' -- "$1") || return 1
+      [ "$u" = 0 ] && { [ -L "$1" ] || [ $((8#$m & 8#22)) = 0 ] || [ $((8#$m & 8#1000)) != 0 ]; }
+    }
+    resolve() {
+      # trusted: every directory so far is one only root can change
+      local out="" rest=$1 c t n=0 trusted=1
+      while [ -n "$rest" ]; do
+        rest=''${rest#/}
+        c=''${rest%%/*}
+        rest=''${rest:''${#c}}
+        if [ -n "$rest" ] && [ -L "$out/$c" ]; then
+          if [ $trusted = 0 ] || ! safe "$out/$c" || [ $((n += 1)) -gt 40 ]; then
+            printf '%s\n' "$out/$c$rest"
+            return
+          fi
+          t=$(${pkgs.coreutils}/bin/readlink -- "$out/$c")
+          case $t in /*) out= ;; esac
+          rest=/$t$rest
+        elif [ "$c" = .. ]; then
+          out=''${out%/*}
+        elif [ -n "$c" ] && [ "$c" != . ]; then
+          out=$out/$c
+          [ -z "$rest" ] || safe "$out" || trusted=0
+        fi
+      done
+      printf '%s\n' "''${out:-/}"
+    }
+    # (setfiles expands what it is given as glob(3) does, braces included, and
+    # a service chooses the names in its directory: .{.,x} would be ..)
+    paths=()
+    for p in "$@"; do
+      paths+=("$(resolve "$p" | ${pkgs.gnused}/bin/sed 's/[][\\*?{}]/\\&/g')")
+    done
+    exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"
+  '';
+
   # For each path: relabelled with everything below it if its own context is
   # not the policy's (just created by the script); otherwise the same for each
   # entry directly in it. Deeper entries of a directory that was right are
   # left alone, so a large state directory costs a lookup per top-level entry.
-  # Failures are logged; they do not keep the service from starting.
+  # Failures are logged; they do not keep the service from starting. The check
+  # is restorecon -n without -R: it only reads, and only the path itself
+  # (setfiles always walks the whole tree).
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
     shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
     wrong() { [ -n "$($restorecon -n -v "$@" 2>/dev/null)" ]; }
-    fix() { $restorecon -R "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
+    fix() { ${relabelPaths} "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
     for p in "$@"; do
       [ -e "$p" ] || [ -L "$p" ] || continue
       if wrong "$p"; then
@@ -1614,10 +1668,17 @@ let
     exec ${pkgs.python3}/bin/python3 -I -u ${tool "relabel.py"} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
-      --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr \
       --state ${stateDir} \
       ${
-        lib.concatMapStringsSep " " (b: lib.escapeShellArg "--bind=${b.what}=${b.where}") laterBinds
+        lib.concatMapStringsSep " " (
+          b:
+          "--bind ${
+            lib.escapeShellArgs [
+              b.what
+              b.where
+            ]
+          }"
+        ) laterBinds
       } "$@"
   '';
 
@@ -2028,12 +2089,6 @@ in
   };
 
   options.security.selinux = {
-    revision = mkOption {
-      type = types.str;
-      default = "unknown";
-      internal = true;
-      description = "nixos-selinux' revision, for selinux-audit; set by the flake.";
-    };
     enable = mkEnableOption ''
       SELinux with Fedora's targeted policy, enforcing unless
       {option}`security.selinux.mode` says otherwise. It confines the services
@@ -3520,7 +3575,17 @@ in
                 "security.selinux: the Nix store is an overlay (nixos-rebuild build-vm, an ISO or a netboot image). A label written there copies the file into the upper layer, usually memory: the first boot may fill it, and then programs lack their labels. Not supported: leave it out of build-vm (virtualisation.vmVariant.security.selinux.enable = lib.mkForce false;), or try it in a VM with a disk of its own."
             ++
               lib.optional (!cfg.store.canonicalLinks && labelStore)
-                "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";
+                "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store)."
+            # systemd sets it to 1; the full relabel (setfiles -A) keeps no
+            # table of hard links, so a link in a home gets the home's label
+            ++
+              lib.optional
+                (lib.elem (config.boot.kernel.sysctl."fs.protected_hardlinks" or null) [
+                  0
+                  "0"
+                  false
+                ])
+                "security.selinux: fs.protected_hardlinks is 0, so users can hard-link files they do not own (a program in the store, a file in /etc) into their home. A full relabel then gives such a file the home's label, and a program loses its domain until labels are next applied. Leave the sysctl at 1, its default.";
 
         }
         {
@@ -3628,8 +3693,8 @@ in
             pkgs.setools
             selinuxPython
             policyDoc
-            # lsattr/chattr: what the one-off relabel lifts the immutable flag
-            # with, for anyone who wants to look at the files it lists
+            # lsattr/chattr: to look at the immutable files the one-off relabel
+            # lists or lifts the flag of
             pkgs.e2fsprogs
           ]
           ++ lib.optional labelStore relabelStore
@@ -3699,7 +3764,6 @@ in
             # the mode this generation declares: a switch compares it with the
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
-            echo ${lib.escapeShellArg cfg.revision} > $out/selinux/revision
             echo ${policyVersion} > $out/selinux/policy-version
             # (Fedora's own are only in the policy)
             echo ${toString (lib.unique cfg.permissiveDomains)} > $out/selinux/permissive-domains
@@ -3854,7 +3918,6 @@ in
                 export PATH=/bin
                 ${findClosure}
                 [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
-                fc=$closure/selinux/policy/etc/selinux/${policyType}/contexts/files/file_contexts
                 ${lib.optionalString (!labelStore) ''
                   # A store image got its labels when it was built; without them
                   # no program in it enters its domain.
@@ -3905,122 +3968,42 @@ in
                   exit 0
                 fi
 
-                # /var/lib/selinux, where it is now (stateDir above: the source of an impermanence bind mount)
-                state=/sysroot${stateDir}
-                mkdir -p "$state" || true # (a full disk: relabel all the same)
-
-                # A boot without SELinux since the last one with it leaves files
-                # without labels. A generation with this module marks that itself
-                # (selinux-autorelabel-mark); one from before SELinux was turned on
-                # does not, so compare the last boot of the journal (stdin) with the
-                # boots that had SELinux (selinux-record-boot), and with the one that
-                # a relabel was done for: it stays the last where the journal is no
-                # longer kept on disk. (tests: generated-shell)
-                ran_without_selinux() {
-                  local prev= id
-                  while read -r _ id _; do
-                    case "$id" in [0-9a-f]*) prev=$id ;; esac
-                  done
-                  [ -n "$prev" ] || return 1
-                  while read -r id; do
-                    [ "$id" != "$prev" ] || return 1
-                  done < <(cat "$state/boots" "$state/boot-without" 2>/dev/null)
-                  echo "the last boot ($prev) ran without SELinux, or / was rolled back since"
-                  # first: from here on it is a relabel not done yet, whatever happens
-                  rm -f "$state/.relabelled"
-                  echo "$prev" > "$state/boot-without" || true # (a full disk: once more, then)
-                }
-
-                full=0
-                # `autorelabel` on the kernel command line asks for it for one
-                # boot, as on Fedora (selinux-autorelabel-generator)
-                read -r cmdline < /proc/cmdline
-                case " $cmdline " in
-                  *" autorelabel "* | *" autorelabel="*)
-                    echo "autorelabel on the kernel command line"
-                    rm -f $state/.relabel-attempts || true
-                    full=1
-                    ;;
-                esac
                 # this machine's journal: that of a container can lie next to it
                 journal=/sysroot/var/log/journal id=
                 [ ! -r /sysroot/etc/machine-id ] || read -r id < /sysroot/etc/machine-id || true
                 [ ! -d "$journal/$id" ] || journal+=/$id
-                # (autorelabel: as Fedora's /.autorelabel, which a tmpfs root loses)
-                # The record of the relabel holds its own label (tools/relabel.py).
-                # Another one, or none: a copy, made without the labels.
-                was=
-                [ ! -e $state/.relabelled ] || read -r was < $state/.relabelled || true
-                if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] \
-                  || [ -e $state/autorelabel ] || [ -e /sysroot/.autorelabel ]; then
-                  full=1
-                elif [ -n "$was" ] && [ "$was" != "$(chroot /sysroot ${pkgs.attr}/bin/getfattr -h --only-values \
-                  -n security.selinux ${stateDir}/.relabelled 2>/dev/null | tr -d '\0')" ]; then
-                  echo "this system was copied or restored without labels"
-                  full=1
-                elif [ -s $state/boots ] && [ -d "$journal" ] \
-                  && ${config.boot.initrd.systemd.package}/bin/journalctl -D "$journal" \
-                    --list-boots --no-pager -q 2>/dev/null | ran_without_selinux; then
-                  full=1
-                fi
-                if [ "$full" = 1 ]; then
-                  # not done from here on: the next boot does it again if this is cut off
-                  # (a full btrfs may refuse even that: relabel all the same)
-                  rm -f "$state/.relabelled" || true
-                  # First boot with SELinux, or explicitly requested: everything, like
-                  # other distributions' autorelabel.
-                  ${lib.optionalString (config.boot.plymouth.enable && keptLabels) ''
-                    # which quit the splash screen as well: it hides what follows
-                    # (20 s: plymouth-quit.service)
-                    timeout 20 plymouth quit || true
-                  ''}
-                  echo "relabelling all file systems (one-off): this takes minutes; if it is cut off, the next boot starts over (three times at most)"
-                  # Which file systems, what each walk leaves out (the store, also
-                  # through the directory a bind mount of it comes from), immutable
-                  # files, and when the pass counts as done: tools/relabel.py.
-                  # (A failure does not stop the boot: what is not labelled shows up
-                  # as denials.)
-                  chroot /sysroot "$closure/selinux/relabel" < /proc/self/mountinfo || true
-                else
-                  # Every boot: what activation (re)writes. It does so here, in the
-                  # initrd, so whatever it creates has no label at all. /bin/sh and
-                  # /usr/bin/env are replaced on every boot. (/etc: etcRelabel.)
-                  chroot /sysroot ${setfiles} -F -q "$fc" ${lib.escapeShellArgs etcRelabel} /var/lib/nixos /bin /usr/bin || true
-                  # What a change of the file contexts touches (a policy update,
-                  # pathAliases, extraFileContexts; nixos-rebuild boot), and bind
-                  # mounts that are new: tools/relabel.py --since.
-                  chroot /sysroot "$closure/selinux/relabel" --since < /proc/self/mountinfo || true
-                  # Home directories it has just created (a user added in this
-                  # generation): the directory has no label yet, so it is new and empty.
-                  for home in ${lib.escapeShellArgs homeDirs}; do
-                    [ -d "/sysroot$home" ] || continue
-                    chroot /sysroot ${pkgs.attr}/bin/getfattr -h -n security.selinux "$home" >/dev/null 2>&1 \
-                      || chroot /sysroot ${setfiles} -F -q "$fc" "$home" || true
-                  done
-                fi
 
-                # The mount points of the bind mounts the system makes later. systemd
-                # would create a missing one itself, with the label the file contexts
-                # name, and is not allowed to make some of those (/var/lib/selinux:
-                # semanage_store_t), so that the mount fails, and with it
-                # local-fs.target. On a tmpfs root they are missing on every boot.
-                # Here no policy is loaded yet; a new one is labelled like the rest.
-                for b in ${lib.escapeShellArgs (map (b: "${b.what}=${b.where}") laterBinds)}; do
-                  src=/sysroot''${b%%=*} target=/sysroot''${b#*=}
-                  [ -e "$target" ] && continue
-                  # (through no symbolic link: a user could have put one on the way, in
-                  # a home directory, and this would make the file where it points,
-                  # /etc/nologin; systemd does not mount through one either)
-                  [ "$(realpath -m "$target")" = "$target" ] || continue
-                  if [ -d "$src" ]; then
-                    mkdir -p "$target" || continue
-                  elif [ -e "$src" ]; then
-                    { mkdir -p "''${target%/*}" && : > "$target"; } || continue
-                  else
-                    continue
-                  fi
-                  chroot /sysroot ${setfiles} -F -q "$fc" "''${b#*=}" || true
-                done
+                # Everything (the first boot with SELinux, or when it is asked for or
+                # due), or what activation (re)writes on every boot (it does so here, in
+                # the initrd, so whatever it creates has no label at all; /etc:
+                # etcRelabel), what a change of the file contexts touches, and home
+                # directories it has just created; then the mount points of the bind
+                # mounts made later (laterBinds): tools/relabel.py --boot. (journalctl
+                # here: the chroot has none of its own. A failure does not stop the
+                # boot: what is not labelled shows up as denials.)
+                read -r cmdline < /proc/cmdline
+                chroot /sysroot "$closure/selinux/relabel" --boot --cmdline="$cmdline" \
+                  ${
+                    lib.optionalString (
+                      config.boot.plymouth.enable && keptLabels
+                    ) ''--plymouth "$closure/sw/bin/plymouth"''
+                  } \
+                  ${
+                    lib.escapeShellArgs (
+                      map (p: "--label=${p}") (
+                        etcRelabel
+                        ++ [
+                          "/var/lib/nixos"
+                          "/bin"
+                          "/usr/bin"
+                        ]
+                      )
+                      ++ map (h: "--home=${h}") homeDirs
+                    )
+                  } \
+                  --boots-fd 3 < /proc/self/mountinfo \
+                  3< <(${config.boot.initrd.systemd.package}/bin/journalctl -D "$journal" \
+                    --list-boots --no-pager -q 2>/dev/null) || true
               '';
             };
           };

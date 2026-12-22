@@ -56,7 +56,7 @@ it sees the mounts as they are below /sysroot.
    (chattr +i: NixOS' /var/empty, also a stray copy below a persistent volume)
    gets the flag lifted for the moment: not one whose name holds a control
    character (setfiles' messages about it cannot be read for sure), nor one
-   reached through a symbolic link.
+   reached through a symbolic link not root's.
 3. Mark the pass done (/var/lib/selinux/.relabelled) when setfiles went
    through: files and directories it could still not label are listed in
    /var/lib/selinux/relabel-failures and show up as denials, which is far
@@ -80,6 +80,14 @@ noted in /var/lib/selinux/relabel-pending, and the logins of root and wheel say 
 until a full pass (touch /var/lib/selinux/autorelabel) has caught up. When setfiles
 itself fails, nothing is recorded and the exit status is 1 (a live switch fails;
 the next switch or boot tries again).
+
+With --boot (the initrd, every boot): a full pass when one is due or asked
+for (boot_full()); else what activation rewrites at every boot (--label),
+--since, and home directories that have no label yet (--home). Then the mount
+points of the bind mounts the system makes later.
+
+A file system mounted with context= shows one label for all its files and
+cannot be relabelled: no pass walks it.
 
 With --late (the running system, after local-fs.target): the file systems
 the initrd did not mount (a /home partition not needed for boot, ZFS
@@ -120,6 +128,8 @@ from selinux_lib import (  # noqa: E402, F401 (the tests name some)
     MAX_ROOTS,
     changed_roots,
     join,
+    open_flags,
+    open_nofollow,
     parse_specs,
     parse_subs,
     read_contexts,
@@ -266,11 +276,13 @@ def plain(name):
 
 
 class Mount:
-    def __init__(self, dev, root, path, fstype, source=None, parent=None, ro=False):
+    def __init__(self, dev, root, path, fstype, source=None, parent=None, ro=False, fixed=False):
         self.dev = dev  # major:minor of the file system
         self.root = root  # the directory of that file system that is mounted
         self.path = path  # where (inside the system being booted)
         self.fstype = fstype
+        # mounted with context=: one label for every file, none can be set
+        self.fixed = fixed
         # a bind mount the system makes later, from this path: not mounted yet
         self.source = source
         # a nested btrfs subvolume, not mounted itself: the mount it is seen in
@@ -313,8 +325,10 @@ def parse_mountinfo(text, sysroot="/sysroot"):
             continue
         rel = m.path if sysroot == "/" else m.path[len(sysroot) :] or "/"
         found.pop(rel, None)  # a later mount on the same point hides the earlier
-        ro = any("ro" in o.split(",") for o in (m.options, m.super))
-        found[rel] = Mount(m.dev, m.root, rel, m.fstype, ro=ro)
+        options = f"{m.options},{m.super}".split(",")
+        # (not defcontext=, fscontext= or rootcontext=: those take labels)
+        fixed = any(o.startswith("context=") for o in options)
+        found[rel] = Mount(m.dev, m.root, rel, m.fstype, ro="ro" in options, fixed=fixed)
         if m.fstype == "overlay":
             found[rel].storage = overlay_storage(m.super)
     return list(found.values())
@@ -341,7 +355,7 @@ def later_mounts(mounts, binds):
         src, root = lies_on(mounts, source)
         if src is None or src.fstype not in LABELLED:
             continue
-        later.append(Mount(src.dev, root, target, src.fstype, source, ro=src.ro))
+        later.append(Mount(src.dev, root, target, src.fstype, source, ro=src.ro, fixed=src.fixed))
     return later
 
 
@@ -367,7 +381,8 @@ def subvolume_mounts(mounts, subvols):
             ):
                 continue
             source = join(m.source, rest) if m.source else None
-            found.append((Mount(dev, root, path, m.fstype, source, parent=m, ro=m.ro), why))
+            vol = Mount(dev, root, path, m.fstype, source, parent=m, ro=m.ro, fixed=m.fixed)
+            found.append((vol, why))
     return found
 
 
@@ -421,6 +436,11 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
     walks, walked = [], set()
     for m in mounts:
         if m.fstype not in LABELLED and not (m.fstype == "tmpfs" and m.path == "/"):
+            continue
+        if m.fixed:
+            # (its subvolumes too, without a line each)
+            if skipped is not None and m.parent is None and (keep is None or keep(m)):
+                skipped.append((m.path, "mounted with context=, its files cannot be relabelled"))
             continue
         if is_store(m):
             continue
@@ -732,12 +752,24 @@ def since_runs(walks, roots, skipped=()):
     return list(runs.values())
 
 
+def linked(path):
+    """Why path cannot be opened through no symbolic link but root's
+    (open_nofollow), or None"""
+    try:
+        os.close(open_nofollow(path))
+        return None
+    except OSError as e:
+        return e.strerror or str(e)
+
+
 def detached(paths, bind=None):
     """For the child about to run setfiles: a mount namespace of its own,
     private (so that nothing below propagates back), without these mounts,
     and with the bind mount bind = (source, target) made."""
     libc = ctypes.CDLL(None, use_errno=True)
-    ms_bind, ms_rec, ms_private, mnt_detach = 0x1000, 0x4000, 0x40000, 2
+    # looked up here, not in the child of a parent with threads
+    mount, umount2, syscall = libc.mount, libc.umount2, libc.syscall
+    ms_rec, ms_private, mnt_detach, umount_nofollow = 0x4000, 0x40000, 2, 8
 
     def call(r):
         if r != 0:
@@ -746,20 +778,25 @@ def detached(paths, bind=None):
 
     def prepare():
         os.unshare(os.CLONE_NEWNS)
-        call(libc.mount(None, b"/", None, ms_rec | ms_private, None))
+        call(mount(None, b"/", None, ms_rec | ms_private, None))
         for p in paths:
-            call(libc.umount2(os.fsencode(p), mnt_detach))
+            call(umount2(os.fsencode(p), mnt_detach | umount_nofollow))
         if bind:
-            source, target = (os.fsencode(x) for x in bind)
-            call(libc.mount(source, target, None, ms_bind, None))
+            # Source and target opened through no symbolic link but root's
+            # on the way (a user's persisted directory, swapped for a link to /
+            # or /etc/ssh, would have that labelled as the target), and the
+            # mount made from and onto what was opened.
+            source = open_nofollow(bind[0])
+            try:
+                target = open_nofollow(bind[1])
+                try:
+                    selinux_lib.bind_fd(source, target, syscall)
+                finally:
+                    os.close(target)
+            finally:
+                os.close(source)
 
     return prepare
-
-
-def lsattr_immutable(lsattr, path):
-    # bytes: lsattr prints the name as it is, which need not be UTF-8
-    r = subprocess.run([lsattr, "-d", path], capture_output=True)
-    return r.returncode == 0 and b"i" in r.stdout.split(b" ", 1)[0]
 
 
 def needed(path, excludes, bind=None):
@@ -859,6 +896,12 @@ def keep(f, *a, **kw):
         return False
 
 
+def remove(path):
+    """Delete a file of the state, if it is there (keep)"""
+    if os.path.lexists(path):
+        keep(os.unlink, path)
+
+
 def load(path):
     """The JSON in path; None if there is none. A damaged one (cut off by a
     power failure) is deleted, and the next boot relabels everything."""
@@ -869,9 +912,8 @@ def load(path):
         return None
     except ValueError as e:
         say(f"{path} is damaged, the next boot relabels everything: {e}", file=sys.stderr)
-        for p in (path, os.path.join(os.path.dirname(path), ".relabelled")):
-            if os.path.exists(p):
-                keep(os.unlink, p)
+        remove(path)
+        remove(os.path.join(os.path.dirname(path), ".relabelled"))
         return None
 
 
@@ -887,8 +929,6 @@ def main():
     )
     ap.add_argument("--file-contexts", required=True)
     ap.add_argument("--setfiles", required=True)
-    ap.add_argument("--lsattr", required=True)
-    ap.add_argument("--chattr", required=True)
     ap.add_argument(
         "--state",
         default="/var/lib/selinux",
@@ -898,7 +938,8 @@ def main():
         "--bind",
         action="append",
         default=[],
-        metavar="SOURCE=TARGET",
+        nargs=2,
+        metavar=("SOURCE", "TARGET"),
         help="a bind mount the system makes after the initrd",
     )
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
@@ -912,10 +953,102 @@ def main():
         action="store_true",
         help="in the running system: the file systems mounted after the initrd",
     )
+    ap.add_argument(
+        "--boot",
+        action="store_true",
+        help="at boot, in the initrd: a full pass if one is asked for or due, else --since",
+    )
+    ap.add_argument("--cmdline", default="", help="--boot: the kernel command line")
+    ap.add_argument(
+        "--boots-fd",
+        type=int,
+        help="--boot: a descriptor to read `journalctl --list-boots` of the system from",
+    )
+    ap.add_argument(
+        "--plymouth", metavar="PROGRAM", help="--boot: quits the splash screen before a full pass"
+    )
+    ap.add_argument(
+        "--label",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="--boot, unless a full pass: label PATH (what activation rewrites at every boot)",
+    )
+    ap.add_argument(
+        "--home",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="--boot, unless a full pass: label PATH if it has no label yet (a new home)",
+    )
     args = ap.parse_args()
+    if not args.boot:
+        return run(args)
+    try:
+        return run(args)
+    finally:
+        mount_points(args)
 
+
+def mount_points(args):
+    """--boot: the mount points of the bind mounts the system makes later.
+    systemd would create a missing one itself, with the label the file
+    contexts name, and is not allowed to make some of those
+    (/var/lib/selinux: semanage_store_t), so that the mount fails, and with
+    it local-fs.target. On a tmpfs root they are missing on every boot. Made
+    through no symbolic link but root's (as the source is looked at), and
+    labelled: here no policy is loaded yet."""
+    made = []
+    for source, target in args.bind:
+        if os.path.lexists(target):
+            continue
+        try:
+            fd = open_nofollow(source)
+        except OSError:
+            # gone, or a link (a full pass lists that)
+            continue
+        try:
+            directory = stat.S_ISDIR(os.fstat(fd).st_mode)
+        finally:
+            os.close(fd)
+        if make(target, directory):
+            made.append(target)
+    labelled(args, made)
+
+
+def run(args):
     t0 = time.time()
+    # setfiles keeps every directory on its way down open, and a unit gets 1024
+    # descriptors: too few for a tree that a user has made deeper than that
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    if args.boot:
+        try:
+            args.since = not boot_full(args)
+        except OSError as e:
+            # (what every boot labels is still labelled)
+            say(f"SELinux: cannot tell whether a full relabel is due: {e}", file=sys.stderr)
+            args.since = True
     full = not (args.late or args.since)
+    if full:
+        # Not done from here on: the next boot does it again if this is cut off
+        # (a full btrfs may refuse even that: relabel all the same)
+        remove(os.path.join(args.state, ".relabelled"))
+    if full and args.plymouth:
+        # the splash screen hides what follows (20 s: plymouth-quit.service)
+        try:
+            subprocess.run([args.plymouth, "quit"], timeout=20)
+        except (OSError, subprocess.SubprocessError) as e:
+            say(f"SELinux: cannot quit the splash screen: {e}", file=sys.stderr)
+    if full and args.boot:
+        print(
+            "relabelling all file systems (one-off): this takes minutes; if it is cut off,"
+            " the next boot starts over (three times at most)"
+        )
+    elif args.boot:
+        # what activation (re)writes at every boot, in the initrd, where
+        # what it creates gets no label at all (/etc, /bin/sh, ...)
+        labelled(args, args.label)
     attempts_file = os.path.join(args.state, ".relabel-attempts")
     gave_up = os.path.join(args.state, "relabel-gave-up")
     attempts = 0
@@ -932,11 +1065,7 @@ def main():
         if attempts < ATTEMPTS:
             keep(write, attempts_file, f"{attempts + 1}\n", sync=True)
 
-    # setfiles keeps every directory on its way down open, and a unit gets 1024
-    # descriptors: too few for a tree that a user has made deeper than that
-    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
-    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
-    binds = [tuple(b.split("=", 1)) for b in args.bind]
+    binds = [tuple(b) for b in args.bind]
     mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
     if full and attempts >= ATTEMPTS:
         return give_up(args, mounts, binds, attempts, attempts_file, gave_up)
@@ -956,7 +1085,12 @@ def main():
     if args.late:
         return late(args, mounts, binds, subvols, cpus, problems)
     if args.since:
-        return since(args, walks, binds, cpus, mounts, skipped, problems)
+        code = since(args, walks, binds, cpus, mounts, skipped, problems)
+        if args.boot:
+            # home directories activation has just created (a user added in
+            # this generation): one without a label is new and empty
+            labelled(args, [h for h in args.home if os.path.isdir(h) and not label_of(h)])
+        return code
 
     for path, why in skipped:
         say(f"{path}: {why}")
@@ -1007,19 +1141,86 @@ def finish(args, mounts, binds, *over):
     the pass before it walked goes first: this may not get to write the new
     list (a full disk, the power), and by the old one --late would take a
     later /home as done. Without one, the next boot's --since makes it."""
-    trees_file = os.path.join(args.state, "relabelled-mounts")
-    if os.path.exists(trees_file):
-        keep(os.unlink, trees_file)
+    remove(os.path.join(args.state, "relabelled-mounts"))
     if not keep(write, os.path.join(args.state, ".relabelled"), "", sync=True):
         return False
     keep(record, args, binds)
     keep(record_trees, args, mounts, binds)
     # (.relabelling: the marker of a pass under way that versions before kept)
     asked = [os.path.join(args.state, n) for n in ("autorelabel", ".relabelling")]
-    for done in (*over, "/.autorelabel", *asked):
-        if os.path.exists(done):
-            keep(os.unlink, done)
+    for done in (*over, AUTORELABEL, *asked):
+        remove(done)
     return True
+
+
+# the trigger of a full pass that Fedora has (lost at shutdown on a tmpfs root)
+AUTORELABEL = "/.autorelabel"
+
+
+def boot_full(args):
+    """--boot: whether this boot is to relabel everything. When no pass has
+    gone through yet (.relabelled), when one is asked for (autorelabel on the
+    kernel command line, as on Fedora; /.autorelabel; the state directory's
+    autorelabel, which a tmpfs root keeps), when the system was copied without
+    its labels, and when the last boot ran without SELinux, which leaves files
+    without labels. A generation with this module marks that itself
+    (selinux-autorelabel-mark); one from before SELinux was turned on does
+    not, so the last boot of the journal is compared with the boots that had
+    SELinux (selinux-record-boot), and with the one that a relabel was done
+    for: it stays the last where the journal is no longer kept on disk."""
+
+    def at(name):
+        return os.path.join(args.state, name)
+
+    if any(w == "autorelabel" or w.startswith("autorelabel=") for w in args.cmdline.split()):
+        print("autorelabel on the kernel command line")
+        remove(at(".relabel-attempts"))
+        return True
+    done = at(".relabelled")
+    if not os.path.exists(done) or os.path.exists(at("autorelabel")) or os.path.exists(AUTORELABEL):
+        return True
+    # The record of the relabel holds its own label (label_state). Another one,
+    # or none: a copy, made without the labels.
+    with open(done, errors="replace") as f:
+        was = f.readline().strip()
+    if was and was != label_of(done):
+        print("this system was copied or restored without labels")
+        return True
+    if args.boots_fd is None or not os.path.exists(at("boots")) or not os.path.getsize(at("boots")):
+        return False
+    known = set()
+    for name in ("boots", "boot-without"):
+        if os.path.isfile(at(name)):
+            with open(at(name), errors="replace") as f:
+                known |= {x.strip() for x in f}
+    with open(args.boots_fd, errors="replace") as f:
+        ids = [x.split()[1] for x in f if re.match(r"\s*\S+\s+[0-9a-f]", x)]
+    if not ids or ids[-1] in known:
+        return False
+    say(f"the last boot ({ids[-1]}) ran without SELinux, or / was rolled back since")
+    # first: from here on it is a relabel not done yet, whatever happens
+    remove(done)
+    keep(write, at("boot-without"), ids[-1] + "\n")
+    return True
+
+
+def label_of(path):
+    """The label path has on disk, or None"""
+    try:
+        return os.getxattr(path, "security.selinux", follow_symlinks=False).decode().strip("\0")
+    except OSError:
+        return None
+
+
+def labelled(args, paths):
+    """setfiles -F on paths (one run); a failure is only logged, as at boot
+    what is not labelled shows up as denials"""
+    if not paths:
+        return
+    try:
+        subprocess.run([args.setfiles, "-F", "-q", args.file_contexts, *map(literal, paths)])
+    except OSError as e:
+        say(f"SELinux: cannot run setfiles: {e}", file=sys.stderr)
 
 
 def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
@@ -1063,44 +1264,34 @@ def report(args, runs, cpus, went_through, attempt, t0):
 
 def prepare(walk, problems=None):
     """The walk with its excludes that exist, and the mount point of a bind
-    mount not made yet created; None if its source is gone, or if that
-    cannot be made (added to problems, a list)."""
+    mount not made yet created; None if its source is gone, or if it or its
+    mount point is (reached through) a symbolic link not root's or cannot be
+    made (added to problems, a list)."""
     path, excludes, detach, source = walk
     # (setfiles warns about one that does not exist: a deleted bind source)
     excludes = [e for e in excludes if os.path.lexists(e)]
-    if source:
-        if not os.path.lexists(source):
-            return None
-        if planted(source):
-            problem = f"{path}: not relabelled, a symbolic link of a user leads to {source}"
-            say(f"SELinux: {problem}", file=sys.stderr)
-            if problems is not None:
-                problems.append(problem)
-            return None
-        # what the mount goes on (on a tmpfs root, often not there yet)
-        there = os.path.lexists(path) or make(path, os.path.isdir(source))
-        if not there or os.path.realpath(path) != path:
-            # (behind a link, systemd does not mount it either)
-            why = "is behind a symbolic link" if there else "cannot be made"
-            problem = f"{path}: not relabelled, its mount point {why}"
-            say(f"SELinux: {problem}", file=sys.stderr)
-            if problems is not None:
-                problems.append(problem)
-            return None
-    return (path, excludes, detach, source)
-
-
-def planted(path):
-    """Whether path, or what it lies in, is a symbolic link that is not root's.
-    The source of a bind mount can lie in a user's directory (impermanence's
-    /persistent/home/<user>): a link there to /etc or the store would have
-    their files labelled as those of the home directory."""
-    while path != "/":
-        st = os.lstat(path)
-        if stat.S_ISLNK(st.st_mode) and st.st_uid != 0:
-            return True
-        path = os.path.dirname(path)
-    return False
+    if not source:
+        return (path, excludes, detach, source)
+    if not os.path.lexists(source):
+        return None
+    # A user's link (their persisted directory, swapped for one to / or
+    # /etc/ssh) would have what it leads to labelled as the target. And
+    # what the mount goes on (on a tmpfs root, often not there yet).
+    why = linked(source)
+    if why:
+        why = f"its bind mount source {source}: {why}"
+    elif not os.path.lexists(path) and not make(path, os.path.isdir(source)):
+        why = "its mount point cannot be made"
+    elif os.path.realpath(path) != path:
+        # (systemd does not mount it there either, and setfiles does not go there)
+        why = "its mount point is behind a symbolic link"
+    else:
+        return (path, excludes, detach, source)
+    problem = f"{path}: not relabelled, {why}"
+    say(f"SELinux: {problem}", file=sys.stderr)
+    if problems is not None:
+        problems.append(problem)
+    return None
 
 
 def reachable(p):
@@ -1113,9 +1304,9 @@ def reachable(p):
 
 def make(path, directory):
     """Make path, a directory or an empty file, and the directories it is
-    in, without following a symbolic link: a user could have put one on the
-    way (in a home directory), and root would make the file where it points
-    (/etc/nologin). Whether it could."""
+    in, through no symbolic link but root's (open_nofollow): a user could
+    have put one on the way (in a home directory), and root would make the
+    file where it points (/etc/nologin). Whether it could."""
     fd = os.open("/", os.O_PATH | os.O_DIRECTORY)
     try:
         names = [n for n in path.split("/") if n]
@@ -1128,9 +1319,12 @@ def make(path, directory):
                 os.mkdir(name, 0o777, dir_fd=fd)
             except FileExistsError:
                 pass
-            below = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            # through root's links only (/home -> /persist/home)
+            below = open_nofollow("/" + "/".join(names[: i + 1]))
             os.close(fd)
             fd = below
+            if not stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
         return True
     except OSError as e:
         say(f"SELinux: cannot make {path}: {e}", file=sys.stderr)
@@ -1221,8 +1415,13 @@ def execute(args, runs, cpus, full=True, problems=()):
             if kind == "read" and p.rstrip("/") == d.rstrip("/") and not listed(seen(d)):
                 # the directory the run was to walk: it did not happen
                 went_through = False
-            if kind == "set" and why == os.strerror(1) and immutable(args, seen(p), seen(d)):
-                if lifted(args, seen(p), p, excludes, detach, bind, force):
+            fd = immutable(seen(p), seen(d)) if kind == "set" and why == os.strerror(1) else None
+            if fd is not None:
+                try:
+                    rc, _ = lifted(args, fd, seen(p), p, excludes, detach, bind, force)
+                finally:
+                    os.close(fd)
+                if rc == 0:
                     say(f"  {p}: immutable, labelled with the flag lifted")
                     continue
             # (or no space left for one file's attributes: ext4 has 4 KB, and its owner
@@ -1246,8 +1445,8 @@ def execute(args, runs, cpus, full=True, problems=()):
             + (": the disk is full, free some space" if full_disk else ""),
             file=sys.stderr,
         )
-    elif full and os.path.exists(failures_file):
-        keep(os.unlink, failures_file)
+    elif full:
+        remove(failures_file)
     return went_through
 
 
@@ -1269,32 +1468,47 @@ def full_up(path):
         return False
 
 
-def immutable(args, real, top):
-    """real refused its label as it is immutable, and the flag can be lifted
-    with care: its name holds no control character, it is reached through
-    no symbolic link (one a user swapped in after the walk), and it lies
-    on the file system of the run's directory top"""
+def immutable(real, top):
+    """A descriptor of real, which refused its label as it is immutable, if
+    the flag can be lifted with care: its name holds no control character,
+    it is reached through no symbolic link (one a user swapped in after the
+    walk), it lies on the file system of the run's directory top, and it is
+    immutable; else None. The flag is read and set through it: nothing can
+    be swapped in between."""
+    if not plain(real):
+        return None
     try:
-        return (
-            plain(real)
-            and os.path.realpath(real) == real
-            and os.lstat(real).st_dev == os.lstat(top).st_dev
-            and lsattr_immutable(args.lsattr, real)
-        )
+        fd = open_flags(real)
     except OSError:
-        return False
-
-
-def lifted(args, real, p, excludes, detach, bind, force):
-    """Lift real's immutable flag, label it (p, in the run's mounts), set
-    the flag again; whether it is labelled"""
-    if subprocess.run([args.chattr, "-i", real]).returncode != 0:
-        return False
+        return None
+    if fd is None:
+        return None
     try:
-        code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
+        if os.fstat(fd).st_dev == os.lstat(top).st_dev and (
+            selinux_lib.get_flags_fd(fd) & selinux_lib.FS_IMMUTABLE_FL
+        ):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def lifted(args, fd, real, p, excludes, detach, bind, force):
+    """Lift the immutable flag of real (open as fd), label it (p, in the
+    run's mounts), set the flag again: what setfiles() returns"""
+    flags = selinux_lib.get_flags_fd(fd)
+    try:
+        selinux_lib.set_flags_fd(fd, flags & ~selinux_lib.FS_IMMUTABLE_FL)
+    except OSError:
+        return 1, []
+    try:
+        return setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
     finally:
-        subprocess.run([args.chattr, "+i", real])
-    return code == 0
+        try:
+            selinux_lib.set_flags_fd(fd, flags)
+        except OSError as e:
+            say(f"SELinux: {real}: cannot make it immutable again: {e}", file=sys.stderr)
 
 
 def label_state(args):
@@ -1339,7 +1553,7 @@ def record(args, binds):
     fc_dir = os.path.dirname(args.file_contexts)
     for name, text in read_contexts(fc_dir).items():
         write(os.path.join(tmp, name), text)
-    write(os.path.join(tmp, "binds"), "".join(f"{a}={b}\n" for a, b in binds))
+    write(os.path.join(tmp, "binds"), json.dumps(sorted(binds)) + "\n")
     old = applied + ".old"
     shutil.rmtree(old, ignore_errors=True)
     if os.path.exists(applied):
@@ -1347,6 +1561,19 @@ def record(args, binds):
     os.rename(tmp, applied)
     shutil.rmtree(old, ignore_errors=True)
     os.sync()
+
+
+def recorded_binds(applied):
+    """The bind mounts record() kept: a JSON list of [source, target]; or,
+    as versions before kept them, lines of SOURCE=TARGET."""
+    try:
+        with open(os.path.join(applied, "binds"), errors="surrogateescape") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return set()
+    if text.startswith("["):
+        return {tuple(b) for b in json.loads(text)}
+    return {tuple(x.split("=", 1)) for x in text.split("\n") if "=" in x}
 
 
 def tree_key(m):
@@ -1505,11 +1732,7 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
     old = read_contexts(applied)
     new = read_contexts(os.path.dirname(args.file_contexts))
     roots, broad = changed_roots(old, new)
-    try:
-        with open(os.path.join(applied, "binds")) as f:
-            old_binds = {tuple(x.split("=", 1)) for x in f.read().split("\n") if "=" in x}
-    except FileNotFoundError:
-        old_binds = set()
+    old_binds = recorded_binds(applied)
     new_sources = {a for a, b in binds if (a, b) not in old_binds}
     # A root, /home or the like that has no label, whatever the record says:
     # impermanence on btrfs or ZFS wipes it before every boot. (Directly below /

@@ -292,8 +292,9 @@ the old system; deploy-rs goes back to it at once. Repair, and switch again.
 
 A full relabel that fails or never finishes (out of memory, power loss) is tried three
 times. Then new terminals of root and `wheel` members warn, `selinux-audit` exits with 1, and
-`selinux-relabel-mounts` fails at every boot. `/var/lib/selinux/relabel-failures` lists what
-it could not label. To try again: `sudo touch /var/lib/selinux/autorelabel`, and reboot.
+`selinux-relabel-mounts` fails at every boot. `/var/lib/selinux/relabel-failures` (readable
+by root) lists what it could not label. To try again:
+`sudo touch /var/lib/selinux/autorelabel`, and reboot.
 
 ### Moving to another disk, or labelling everything again
 
@@ -663,6 +664,10 @@ The first boot with SELinux does the same pass.
   rolled back to before SELinux (its top has no label then). If that fails, it is not
   retried, and logins are told until a full pass goes through. A file system first mounted
   later is labelled at the next boot that has it mounted by then.
+- That is every file system mounted at boot, whatever is on it: a second disk in
+  `fileSystems`, such as another Linux system's root or a backup disk, gets this system's
+  labels too. Mount such a disk only when you need it (`noauto`), or with `context=`, which
+  shows one label for all its files: it is left out.
 
 ### Impermanence
 

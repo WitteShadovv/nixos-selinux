@@ -186,15 +186,11 @@ def status(root):
     mode = {"1": "enforcing", "0": "permissive"}.get(
         read_below(root, "sys/fs/selinux/enforce"), "off"
     )
-    revision, _, dirty = (
-        read_below(root, "run/current-system/selinux/revision") or "unknown"
-    ).partition("-")
     configured = read_below(root, "run/current-system/selinux/mode") or "unknown"
     running = len(units(os.path.join(root, CGROUP.lstrip("/"))))
     text = (
         f"SELinux: {mode} (configured: {configured}),"
         f" NixOS {read_below(root, 'run/current-system/nixos-version') or 'unknown'},"
-        f" nixos-selinux {revision[:12]}{dirty and '-' + dirty},"
         f" {running} services running, {label_state(root)}"
     )
     domains = (read_below(root, "run/current-system/selinux/permissive-domains") or "").split()

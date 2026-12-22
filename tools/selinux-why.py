@@ -86,11 +86,12 @@ cannot check. It never suggests what this module does not support
 (setsebool -P, semanage, semodule).
 
 --report prints the same as a Markdown block for a denial report: the
-nixos-selinux revision, the NixOS version, the day of the policy, the status
+NixOS version, the day of the policy, the status
 header, the denials and SELinux errors, in a fence no line can close. Paths
 outside /nix/store, the names of files there, and the host, address, account
 and path fields of SELinux errors are left out unless --include-paths is
-given.
+given. The nixos-selinux revision is not on the system (it would make every
+commit a new system): the report asks for the one in flake.lock.
 
 --service <unit> reads no audit log. It takes the unit's domain from its
 running process (else the build's prediction in
@@ -1650,7 +1651,7 @@ def redact(r):
 def facts(root="/"):
     """The lines a report starts with: what runs, and its versions."""
     return [
-        "nixos-selinux: " + (read_below(root, "/run/current-system/selinux/revision") or "unknown"),
+        "nixos-selinux: (the revision of the nixos-selinux input in your flake.lock)",
         "NixOS: " + (read_below(root, "/run/current-system/nixos-version") or "unknown"),
         "policy: Fedora's of "
         + (read_below(root, "/run/current-system/selinux/policy-version") or "unknown"),

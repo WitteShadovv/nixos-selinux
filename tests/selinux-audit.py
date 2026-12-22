@@ -255,14 +255,13 @@ with tempfile.TemporaryDirectory() as root:
     )
     put("run/current-system/selinux/mode", "enforcing\n")
     put("run/current-system/nixos-version", "26.11.1")
-    put("run/current-system/selinux/revision", "0123456789abcdef0123-dirty\n")
     put("sys/fs/selinux/enforce", "0")
     put("var/lib/selinux/.relabelled")
     _, out = run(root)
     lines = out.splitlines()
     assert lines[0] == (
         "SELinux: permissive (configured: enforcing), NixOS 26.11.1,"
-        " nixos-selinux 0123456789ab-dirty, 1 services running, files labelled"
+        " 1 services running, files labelled"
     ), out
     assert hint in lines and "aa.service" not in out, out
     # what a build says once, and `nixos-rebuild boot` where nobody reads it

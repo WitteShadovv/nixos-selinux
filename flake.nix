@@ -141,8 +141,6 @@
       # security.selinux.mode = "permissive";  # first boots: log, block nothing
       # Once `sudo selinux-audit` lists nothing that concerns you, remove the
       # mode line (the default is enforcing). README: "Try it".
-      # The revision (for selinux-audit) only here: in the systems of the
-      # tests it would make every commit run all of them again.
       nixosModules.default =
         { lib, ... }:
         let
@@ -156,7 +154,6 @@
         {
           key = "nixos-selinux";
           imports = [ module ];
-          security.selinux.revision = self.rev or self.dirtyRev or "unknown";
           warnings =
             lib.optional
               (
@@ -386,79 +383,22 @@
                 grep -q '^SELinux: confined from now on, .*: gains added\. If one fails: sudo selinux-why' said
                 grep -q '^SELinux: .* policy of 2026-12-17 (until now: 2026-12-01)' said
                 grep -q '^SELinux: no longer permissive: sshd_session_t tuned_ppd_t - ' said
-                # a boot without SELinux is noticed once, not at every boot for as long
-                # as the journal on disk ends with it (Storage=volatile)
-                cp ${pkgs.writeText "relabel" (builtins.unsafeDiscardStringContext scripts.initrd-selinux-relabel)} relabel
-                sed -n '/^ran_without_selinux() {/,/^}/p' relabel > f
-                grep -q . f && . ./f
-                state=$PWD/state
-                mkdir state
-                echo aa > state/boots
-                touch state/.relabelled
-                ran() { printf ' -1 aa Mon\n  0 %s Tue\n' "$1" | ran_without_selinux; }
-                ran aa && { echo "a boot with SELinux passes for one without"; exit 1; }
-                ran bb || { echo "a boot without SELinux is not noticed"; exit 1; }
-                [ ! -e state/.relabelled ]
-                ran bb && { echo "the same boot is noticed twice"; exit 1; }
-                # (nor does a full disk keep it from being answered)
-                mv state/boot-without state/kept && mkdir state/boot-without
-                ran dd || { echo "not noticed with a full disk"; exit 1; }
-                rmdir state/boot-without && mv state/kept state/boot-without
-                ran cc || { echo "a later boot without SELinux is not noticed"; exit 1; }
-                # A full relabel, whatever asked for it, is not done from its start
-                # on: cut off or failed, the next boot does it again.
-                sed -n '/^full=0/,/^  echo "relabelling all file systems/p' relabel |
-                  sed "s#/proc/cmdline#$PWD/cmdline#; s#/sysroot/#$PWD/root/#g; s#[^ ]*/bin/journalctl#fake_journalctl#" > f
-                echo fi >> f
-                grep -q 'relabelling all' f
-                chroot() { [ -z "$label" ] || printf '%s\0' "$label"; }
-                fake_journalctl() { echo "$2" > asked; }
-                decide() { # CMDLINE LABEL
-                  echo "quiet $1" > cmdline
-                  label=$2
-                  echo a_label > state/.relabelled
-                  . ./f
-                }
-                decide "" a_label
-                [ -e state/.relabelled ] && [ "$full" = 0 ] || { echo "relabels for no reason"; exit 1; }
-                for why in "autorelabel a_label" " "; do
-                  decide "''${why% *}" "''${why#* }"
-                  [ "$full" = 1 ] || { echo "no relabel: $why"; exit 1; }
-                  [ ! -e state/.relabelled ] || { echo "counts as done before it is: '$why'"; exit 1; }
-                done
-                # (a disk that refuses the change is relabelled all the same)
-                set +e
-                (
-                  set -e
-                  rm() { return 1; }
-                  decide autorelabel a_label
-                  touch went-on
-                )
-                set -e
-                [ -e went-on ] || { echo "a failed rm keeps the relabel from running"; exit 1; }
                 # only this machine's journal: a container's can be in there too
+                cp ${pkgs.writeText "relabel" (builtins.unsafeDiscardStringContext scripts.initrd-selinux-relabel)} relabel
+                sed -n '/^journal=/,/journal+=/p' relabel | sed "s#/sysroot/#$PWD/root/#g" > f
+                echo '[ "$journal" -ef "$PWD/root/var/log/journal/$1" ] || { echo "wrong journal: $journal"; exit 1; }' >> f
                 mkdir -p root/var/log/journal/{aaaa,bbbb} root/etc
-                decide "" a_label
-                [ "$(cat asked)" -ef root/var/log/journal ] || { echo "wrong journal: $(cat asked)"; exit 1; }
+                bash -eu f ""
                 echo aaaa > root/etc/machine-id
-                decide "" a_label
-                [ "$(cat asked)" -ef root/var/log/journal/aaaa ] || { echo "wrong journal: $(cat asked)"; exit 1; }
+                bash -eu f aaaa
                 echo cccc > root/etc/machine-id
-                decide "" a_label
-                [ "$(cat asked)" -ef root/var/log/journal ] || { echo "wrong journal: $(cat asked)"; exit 1; }
-                # The mount points of later bind mounts are made where they are named,
-                # not where a link that a user put on the way leads.
-                sed -n '/^for b in /,/^done/p' relabel |
-                  sed "1s/.*/for b in \"\$@\"; do/; s#/sysroot#$PWD/boot#g" > f
-                grep -q 'mkdir -p' f
-                mkdir -p boot/{data/dir,etc,home/a/there}
-                touch boot/data/file
-                ln -s ../../etc/nologin boot/home/a/file
-                ln -s ../../etc boot/home/a/.config
-                points() { . ./f; }
-                points /data/file=/home/a/{file,.config/file,there/file} /data/dir=/home/a/{.config/dir,there/dir}
-                [ -z "$(ls boot/etc)" ] || { echo "made through a link: $(ls boot/etc)"; exit 1; }
-                [ -f boot/home/a/there/file ] && [ -d boot/home/a/there/dir ]
+                bash -eu f ""
+                # A service names the files in its directory, and setfiles expands
+                # what it is given: .{.,x} would be .. to it.
+                paths=$(grep -oh '/nix/store/[^ ]*-selinux-relabel-setup' -r ${c.system.build.toplevel}/etc/systemd/system/ | head -1)
+                paths=$(grep -o '/nix/store/[^ ]*-selinux-relabel-paths' "$paths")
+                sed "s#^exec .* \"#printf '%s\\\\n' \"#" "$paths" > f
+                [ "$(bash f '/srv/x/.{.,x}' /srv/a)" = '/srv/x/.\{.,x\}'$'\n'/srv/a ] || { bash f '/srv/x/.{.,x}' /srv/a; exit 1; }
                 # a relabel that has given up fails selinux-relabel-mounts at every
                 # boot; the mounts below /etc are labelled all the same
                 sed "s#/run/current-system/selinux/relabel#false#; s#/proc/mounts#$PWD/mounts#; s#[^ ]*/bin/setfiles#echo walked#" \
@@ -1733,13 +1673,11 @@
             assert
               let
                 script = extra: (with' extra).boot.initrd.systemd.services.selinux-relabel.script;
-                parts = lib.splitString "timeout 20 plymouth quit || true\n" (script {
-                  boot.plymouth.enable = true;
-                });
               in
               !(lib.hasInfix "plymouth" (script { }))
-              && lib.length parts == 2
-              && lib.hasInfix "relabelling all file systems" (lib.last parts);
+              && lib.hasInfix ''--plymouth "$closure/sw/bin/plymouth"'' (script {
+                boot.plymouth.enable = true;
+              });
             pkgs.runCommand "selinux-assertions" { inherit optionMatrix; } ''
               echo "$optionMatrix"
               touch $out

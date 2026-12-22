@@ -14,7 +14,7 @@ the git history.
   nothing labels it (`MISPLACED` in the report). It names the `fhsEquivalents` entry that
   fixes it.
 - Options that did nothing useful are gone; the build names each one that you still set,
-  and what replaces it. So are `audit2allow -R`, `sepolicy interface` and `sepolgen`: use
+  and what replaces it. So are `audit2allow -R` and `sepolicy interface`: use
   `audit2allow -r`.
 - Wrong settings stop the build instead of being ignored: unknown booleans and port
   types, `checks.ignoreUnits` without `.service`, `nixForConfinedLogins` without
@@ -50,7 +50,8 @@ the git history.
   kernel command line (it hides every denial), homes on NFS, CIFS or sshfs (sshd needs a
   boolean to read the keys there) or outside `/home`, members of `wheel` whose SELinux user
   has no sudo, ly, lemurs and xrdp with confined logins, Determinate Nix, a store on a file
-  system without labels, and a tmpfs root that does not keep `/var/lib/selinux`.
+  system without labels, a tmpfs root that does not keep `/var/lib/selinux`, and
+  `fs.protected_hardlinks = 0`.
 - HAProxy and PHP-FPM run their regular expressions without PCRE's JIT, as on Fedora: the
   policy refuses it, and HAProxy did not start. HAProxy is built for this (a minute, if no
   cache has it); `services.haproxy.package = pkgs.haproxy;` has nixpkgs' own again.

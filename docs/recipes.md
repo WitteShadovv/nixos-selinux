@@ -381,8 +381,8 @@ its own policy and puts its own labels back. To go back with SELinux alone and k
 nixpkgs, pin one of these in your flake:
 
 ```nix
-# this module, and the policy it had. Each generation names its revision:
-# head /nix/var/nix/profiles/system-*-link/selinux/revision
+# this module, and the policy it had. The revision is in the flake.lock from
+# before the update, at nixos-selinux
 inputs.nixos-selinux.url = "github:WitteShadovv/nixos-selinux/<revision>";
 
 # or Fedora's policy alone, which your machine then builds (some minutes)
