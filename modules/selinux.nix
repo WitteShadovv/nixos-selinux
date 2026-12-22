@@ -1291,7 +1291,7 @@ let
         echo "semanage: the policy store is part of the NixOS system and read-only." >&2
         echo "Declare the change in the configuration instead: security.selinux.booleans," >&2
         echo "logins, ports, permissiveDomains, pathAliases, policy.extraFileContexts," >&2
-        echo "policy.extraModules or policy.disableDontaudit (README: changing the policy)." >&2
+        echo "policy.extraModules or policy.disableDontaudit (README: Fedora's commands and their options here)." >&2
         exit 1
       fi
       EOF
@@ -2251,8 +2251,8 @@ in
               message = "security.selinux.nixForConfinedLogins needs nixDaemonDomain: without it the policy does not know the Nix daemon, and confined logins cannot connect to it.";
             }
             {
-              assertion = lib.all (p: builtins.match "/[^[:space:]]*" p != null) (lib.attrNames cfg.pathAliases);
-              message = "security.selinux.pathAliases: the paths must be absolute and contain no spaces (file_contexts.subs cannot hold them).";
+              assertion = lib.all (p: builtins.match "/[^[:space:]]+" p != null) (lib.attrNames cfg.pathAliases);
+              message = "security.selinux.pathAliases: the paths must be absolute, not /, and contain no spaces (file_contexts.subs cannot hold them).";
             }
             {
               assertion = nixBuildDomain -> !(config.nix.settings.allow-new-privileges or false);
@@ -2456,16 +2456,12 @@ in
           systemd.services.selinux-store-suid = {
             description = "Check that the Nix store is mounted without nosuid";
             wantedBy = [ "multi-user.target" ];
+            # not on the switch that installs SELinux: it comes with the next boot
+            unitConfig.ConditionPathExists = "/run/booted-system/selinux/apply-labels";
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;
               ExecStart = pkgs.writeShellScript "selinux-store-suid" ''
-                # A switch from a boot without SELinux (the first install): it
-                # comes with the next boot. Not a failure, or the switch fails.
-                if [ ! -e /run/booted-system/selinux/apply-labels ]; then
-                  echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
-                  exit 0
-                fi
                 opts=$(${pkgs.util-linux}/bin/findmnt -n -o OPTIONS --target /nix/store)
                 case ",$opts," in
                   *,nosuid,*)
@@ -3435,6 +3431,9 @@ in
                     rm -f ${stateDir}/.relabelled
                     echo "SELinux: entered from another system: all file systems are relabelled when this one boots" >&2
                   fi
+                  if [ -d /run/booted-system ] && [ ! -e /run/booted-system/selinux/apply-labels ] && ! _selinux_other_root; then
+                    echo "SELinux: installed, but not active before you reboot. That boot labels all files, which can take minutes: do not power off" >&2
+                  fi
                   if [ -e /sys/fs/selinux/enforce ] && _selinux_other_root; then
                     # Another installation, entered with nixos-enter (as nixos-install
                     # does) or in a chroot: /sys is the running system's, and so is
@@ -3544,7 +3543,7 @@ in
                         if [ "$_selinux_mode${modeBit}" = 01 ] && {
                           [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
                         }; then
-                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). Repair that first: the next boot enforces" >&2
+                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). The next boot enforces. Have it label everything first: rm /var/lib/selinux/.relabelled" >&2
                           : > "$_selinux_mode_unapplied"
                           _selinux_failed=1
                         elif echo ${modeBit} > /sys/fs/selinux/enforce; then
@@ -3599,16 +3598,14 @@ in
           systemd.services.selinux-inactive = {
             description = "Report that SELinux is configured but not active";
             wantedBy = [ "multi-user.target" ];
-            unitConfig.ConditionSecurity = "!selinux";
+            unitConfig = {
+              ConditionSecurity = "!selinux";
+              # not on the switch that installs SELinux: it comes with the next boot
+              ConditionPathExists = "/run/booted-system/selinux/apply-labels";
+            };
             serviceConfig = {
               Type = "oneshot";
               ExecStart = pkgs.writeShellScript "selinux-inactive" ''
-                # A switch from a boot without SELinux (the first install): it
-                # comes with the next boot. Not a failure, or the switch fails.
-                if [ ! -e /run/booted-system/selinux/apply-labels ]; then
-                  echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
-                  exit 0
-                fi
                 echo "<2>SELinux is enabled in the configuration, but the kernel runs without it (built without SELinux, or booted with an lsm= without selinux, or selinux=0)"
                 exit 1
               '';
@@ -3616,15 +3613,18 @@ in
           };
           environment.extraInit = ''
             if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
-              echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: touch /.autorelabel and reboot" >&2
+              echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: rm /var/lib/selinux/.relabelled, and reboot" >&2
             fi
-            if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-gave-up ]; then
-              echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels: touch /.autorelabel and reboot to try again" >&2
+            if [ -e /var/lib/selinux/relabel-gave-up ]; then
+              echo "WARNING: SELinux: labelling all files failed, and is not tried again (/var/lib/selinux/relabel-gave-up). To try again: sudo rm /var/lib/selinux/.relabelled, and reboot" >&2
             fi
-            if [ "$(id -u)" = 0 ] && [ -e /sys/fs/selinux/enforce ] && [ ! -e /var/lib/selinux/.relabelled ]; then
-              echo "WARNING: the SELinux relabel of all file systems is not done or could not be recorded (is the disk full?); it runs again on the next boot: journalctl -b -u selinux-relabel" >&2
+            # (-x: a guest may not look into it, and is told nothing)
+            if [ -e /sys/fs/selinux/enforce ] && [ -x /var/lib/selinux ] && [ ! -e /var/lib/selinux/.relabelled ]; then
+              echo "WARNING: SELinux: not all files are labelled yet; the next boot does it. Details: sudo journalctl -b -u selinux-relabel" >&2
             fi
-            if [ ! -e /sys/fs/selinux/enforce ]; then
+            if [ ! -e /run/booted-system/selinux/apply-labels ]; then
+              : # installed by a switch: the switch said to reboot
+            elif [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
             elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
               echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode}" >&2

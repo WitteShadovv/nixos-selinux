@@ -671,6 +671,7 @@
               ];
             assert fails { security.selinux.pathAliases."/srv/my data" = "/var/www"; };
             assert fails { security.selinux.pathAliases."/srv/www" = "var/www"; };
+            assert fails { security.selinux.pathAliases."/" = "/var/www"; };
             assert fails { security.selinux.checks.ignoreUnits = [ "firewall" ]; };
             assert fails {
               security.selinux.ports = [

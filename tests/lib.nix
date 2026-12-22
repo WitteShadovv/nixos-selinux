@@ -310,8 +310,11 @@ rec {
       status = machine.succeed("cat /run/first-switch-status").strip()
       assert status == "0", f"switch exited {status}; failed units: {failed}"
       assert failed.strip() == "", failed
-      out = machine.succeed("journalctl -b -o cat -u selinux-inactive -u selinux-store-suid")
-      assert "SELinux is active from the next boot on" in out, out
+      out = machine.succeed("journalctl -b -o cat -u first-switch")
+      assert "SELinux: installed, but not active before you reboot" in out, out
+      # no warning at logins before that boot
+      out = machine.succeed("bash -lc true 2>&1")
+      assert "SELinux" not in out, out
     '';
   };
 

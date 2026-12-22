@@ -122,7 +122,8 @@ def check(name, lines, files, policy, want_text, want_verdicts):
     jout = io.StringIO()
     why.run(lines, files, policy, as_json=True, out=jout)
     verdicts = [r["verdict"] for r in json.loads(jout.getvalue())]
-    missing = [w for w in want_text if w not in text]
+    # "!text": must not be there
+    missing = [w for w in want_text if (w[1:] in text if w[0] == "!" else w not in text)]
     if missing or verdicts != want_verdicts:
         print(f"FAIL {name}:\n{text}\n  missing {missing}\n  verdicts {verdicts}")
         sys.exit(1)
@@ -506,6 +507,65 @@ check(
     [["port", "boolean"], ["port", "boolean"]],
 )
 
+check(
+    "a port that belongs to another service: no advice to take it away",
+    [
+        avc(732, "name_connect", "httpd_t", "postgresql_port_t", "tcp_socket", "dest=5432", http),
+        avc(733, "name_bind", "httpd_t", "postgresql_port_t", "tcp_socket", "src=5432", http),
+    ],
+    FakeFiles(),
+    FakePolicy(
+        [
+            ("httpd_t", "dns_port_t", "tcp_socket", "name_connect", None),
+            ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
+            ("httpd_t", "postgresql_port_t", "tcp_socket", "name_connect", (["db"], lambda b: b)),
+        ],
+        {"db": False},
+    ),
+    [
+        "setsebool db on would allow this",
+        "port 5432 is postgresql_port_t, another service's",
+        "!security.selinux.ports = ",
+    ],
+    [["boolean"], ["port-owned"]],
+)
+
+check(
+    "a directory itself is named, not its parent; and none that holds everyone's data",
+    [
+        avc(741, "read", "httpd_t", "default_t", "dir", 'path="/data" ino=10'),
+        avc(742, "read", "httpd_t", "var_lib_t", "file", 'path="/var/lib/x.db" ino=11'),
+    ],
+    FakeFiles(
+        {
+            "/data": (10, "default_t", "default_t", None),
+            "/var/lib/x.db": (11, "var_lib_t", "var_lib_t", None),
+        }
+    ),
+    FakePolicy([]),
+    [
+        'security.selinux.pathAliases."/data" = "<',
+        "move it into a directory of its own",
+        '!pathAliases."/var/lib"',
+        '!pathAliases."/"',
+    ],
+    [["path"], ["path"]],
+)
+
+check(
+    "the kernel log's form of a record (dmesg, journalctl -k)",
+    [
+        "Dec 22 02:00:00 host kernel: audit: type=1400 audit(1766365200.123:77): avc:  denied"
+        ' { read } for  pid=9 comm="nginx" name="x" dev="vda1" ino=12'
+        " scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:shadow_t:s0"
+        " tclass=file permissive=0"
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    ["denied 1x: httpd_t -> shadow_t file { read }", "by nginx; last at "],
+    [["no-boolean"]],
+)
+
 for t in ("default_t", "var_lib_t"):
     check(
         f"data in a directory the policy knows nothing of ({t})",
@@ -536,6 +596,21 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Permission denied" in str(e) and "sudo" in str(e), e
     else:
         raise AssertionError("an audit log that cannot be read passes for no denials")
+    # nor is a file that is something else, or not there
+    for name, text in (("notes.txt", "hello\n"), ("gone", None)):
+        path = os.path.join(tmp, name)
+        if text:
+            with open(path, "w") as f:
+                f.write(text)
+        try:
+            why.read_input(argparse.Namespace(files=[path], ausearch=fake))
+        except SystemExit as e:
+            assert path in str(e), e
+        else:
+            raise AssertionError(f"{name} passes for no denials")
+    empty = os.path.join(tmp, "empty")
+    open(empty, "w").close()
+    assert why.read_input(argparse.Namespace(files=[empty], ausearch=fake)) == [""]
 print("ok   an audit log that cannot be read is not taken for no denials")
 
 out = io.StringIO()

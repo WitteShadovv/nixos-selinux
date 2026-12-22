@@ -261,8 +261,9 @@ shells warn. Then:
 - Moving to another disk, or restoring a backup: copy the labels (`rsync -aX`, `tar --selinux`).
   A copy of the whole system without them is noticed at boot and relabelled. For files
   restored into a running system, run `sudo restorecon -R <path>`.
-- `touch /.autorelabel` and a reboot ask for a new pass. `autorelabel` on the kernel
-  command line does the same, for that boot only, as on Fedora.
+- To have everything labelled again: `sudo rm /var/lib/selinux/.relabelled`, and reboot.
+  Fedora's `touch /.autorelabel` works too, but not on a root that is wiped at boot.
+  `autorelabel` on the kernel command line does it for that boot.
 
 ### `SELinux is configured but not active`
 
@@ -383,7 +384,7 @@ It is merged by hand, after a look at the new rules.
   the directories the changed specs can match. A change that can match too much (`/`,
   `/home`, `/var` and the like, or more than 50 directories) is not applied by itself.
   The switch says so, and root's shells warn (from `/var/lib/selinux/relabel-pending`),
-  until `touch /.autorelabel` and a reboot apply it.
+  until `rm /var/lib/selinux/.relabelled` and a reboot apply it.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
 
@@ -502,7 +503,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing |
 | `booleans` | `{ }` | Fedora's booleans, e.g. `{ httpd_can_network_connect = true; }` |
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
-| `ports` | `[ ]` | port labels, e.g. `[ { port = 8123; type = "http_port_t"; } ]` for nginx on 8123; the ports of `services.openssh` get theirs by themselves |
+| `ports` | `[ ]` | port labels, e.g. `[ { port = 8900; type = "http_port_t"; } ]` for nginx on 8900; the ports of `services.openssh` get theirs by themselves |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
 | `nixForConfinedLogins` | `false` | the policy keeps confined logins from the Nix daemon (through it they could have anything run unconfined); `true` lets them in |
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6) |
@@ -557,8 +558,8 @@ What the module allows a confined login beyond Fedora, and why:
   executables, such as Claude Code) need `execmod` on their file. Fedora's
   `selinuxuser_execmod` (on by default) allows it for files in the home directory, where
   such programs are installed there. Here what a login installs is in the store, so the
-  module extends the same boolean to the store's types. `setsebool -P
-  selinuxuser_execmod off` takes it away from both.
+  module extends the same boolean to the store's types.
+  `security.selinux.booleans.selinuxuser_execmod = false` takes it away from both.
 - **Watching the store.** Fedora lets a login watch `/usr` and `/etc` with inotify (an
   editor its configuration, a desktop program the time zone). Here those files are in
   the store, so a login may watch the store.
@@ -710,7 +711,7 @@ installed policy do not work. Declare under `security.selinux` what they would r
 |---|---|
 | `setsebool -P httpd_can_network_connect 1` | `booleans.httpd_can_network_connect = true;` |
 | `semanage login -a -s staff_u alice` | `logins.alice = "staff_u";` |
-| `semanage port -a -t http_port_t -p tcp 8123` | `ports = [ { port = 8123; type = "http_port_t"; } ];` |
+| `semanage port -a -t http_port_t -p tcp 8900` | `ports = [ { port = 8900; type = "http_port_t"; } ];` |
 | `semanage permissive -a httpd_t` | `permissiveDomains = [ "httpd_t" ];` |
 | `semanage fcontext -a -e /var/www /srv/www` | `pathAliases."/srv/www" = "/var/www";` |
 | `semanage fcontext -a -t <type> '<path>'` | `policy.extraFileContexts` (`<path> gen_context(system_u:object_r:<type>,s0)`) |

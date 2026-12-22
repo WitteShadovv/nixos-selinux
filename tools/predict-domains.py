@@ -581,7 +581,6 @@ def main():
         if args.libselinux and args.file_contexts
         else None
     )
-    suggestions = []
 
     units = {}
     for name in sorted(os.listdir(args.units)):
@@ -665,20 +664,13 @@ def main():
                     ctype = names.type_of(cand)
                     want = (pol.daemon_entry.get(ctype, set()) - UNCONFINED) if ctype else set()
                     if want:
+                        # (without the hash, which changes with every update)
+                        inside = "/" + prog.removeprefix(STORE + "/").partition("/")[2]
                         warnings.append(
                             f"MISPLACED {name}: {prog} would be {ctype} as {cand} "
                             f"(upstream starts {', '.join(sorted(want))}); "
-                            "suggested: fhsEquivalents ="
-                            f' [ {{ path = "{prog}"; fhs = "{cand}"; }} ]'
-                        )
-                        suggestions.append(
-                            {
-                                "unit": name,
-                                "path": prog,
-                                "fhs": cand,
-                                "type": ctype,
-                                "domains": sorted(want),
-                            }
+                            "suggested: security.selinux.fhsEquivalents ="
+                            f' [ {{ path = "${{pkgs.<package>}}{inside}"; fhs = "{cand}"; }} ]'
                         )
                         break
                 else:
@@ -723,10 +715,6 @@ def main():
     if args.json:
         with open(args.json, "w") as f:
             json.dump(results, f, indent=1, sort_keys=True)
-        with open(
-            os.path.join(os.path.dirname(args.json), "suggested-equivalences.json"), "w"
-        ) as f:
-            json.dump(suggestions, f, indent=1)
     sys.stdout.write("".join(open(args.report).readlines()[: len(by_domain) + 3 + len(warnings)]))
     return 0
 

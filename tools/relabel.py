@@ -923,7 +923,7 @@ def give_up(args, mounts, binds, attempts, marker, attempts_file, gave_up, t0):
     holds up a boot for minutes), and say so until a full pass is asked for."""
     msg = (
         f"SELinux: the one-off relabel failed or did not finish {attempts} times;"
-        " not trying again (touch /.autorelabel and reboot to)"
+        " not trying again (to: rm /var/lib/selinux/.relabelled, and reboot)"
     )
     print(msg, file=sys.stderr)
     keep(write, gave_up, msg + "\n")
@@ -1258,7 +1258,7 @@ def late(args, mounts, binds, subvols, cpus):
         msg = (
             "SELinux: relabelling the file systems mounted after the initrd ("
             + " ".join(sorted({w[0] for w, _, _, _ in runs}))
-            + ") failed; not trying again (touch /.autorelabel and reboot to)"
+            + ") failed; not trying again (to: rm /var/lib/selinux/.relabelled, and reboot)"
         )
         print(msg, file=sys.stderr)
         # root's logins say so, as after a full pass given up
@@ -1340,7 +1340,7 @@ def since(args, walks, binds, cpus, mounts, skipped=()):
             + ", ".join(broad[:5])
             + (f" and {len(broad) - 5} more" if len(broad) > 5 else "")
             + ", which can match too much to relabel at every switch or boot:"
-            " to apply it, touch /.autorelabel and reboot",
+            " to apply it: rm /var/lib/selinux/.relabelled, and reboot",
             file=sys.stderr,
         )
     went_through = went_through and kept and keep(record, args, binds)

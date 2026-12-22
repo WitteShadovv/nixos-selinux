@@ -78,8 +78,25 @@ GENERIC = {"default_t", "mnt_t", "var_t", "var_lib_t"}
 
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
-EVENT = re.compile(r"msg=audit\(([^)]*)\)")
-TYPE = re.compile(r"^(?:node=\S+\s+)?type=(\w+)")
+# Ports nobody in particular owns; one of these can be given a type.
+FREE_PORTS = {
+    "port_t",
+    "unreserved_port_t",
+    "ephemeral_port_t",
+    "reserved_port_t",
+    "hi_reserved_port_t",
+}
+# Directories that hold more than one service's data: no alias for these.
+SHARED = {"/", "/etc", "/home", "/media", "/mnt", "/root", "/run", "/usr", "/var"} | {
+    "/var/cache",
+    "/var/lib",
+    "/var/log",
+}
+
+EVENT = re.compile(r"(?:msg=)?audit\(([^)]*)\)")
+# (in the kernel log: "audit: type=1400 audit(...): avc: ...")
+TYPE = re.compile(r"(?:^(?:node=\S+\s+)?|\baudit: )type=(\w+)")
+KERNEL_TYPES = {"1400": "AVC", "1107": "USER_AVC", "1302": "PATH", "1307": "CWD"}
 
 
 def type_of(ctx):
@@ -126,7 +143,8 @@ def events(lines):
         if not m or not t:
             continue
         key = m.group(1) or f"line {n}"
-        grouped.setdefault(key, []).append((t.group(1), line))
+        kind = KERNEL_TYPES.get(t.group(1), t.group(1))
+        grouped.setdefault(key, []).append((kind, line))
     return list(grouped.values())
 
 
@@ -153,7 +171,7 @@ def denials(lines):
             f = fields(m.group(2).rstrip("'\""))
             perms = m.group(1).split()
             # (seconds since 1970; a date in ausearch's interpreted output)
-            event = re.search(r"msg=audit\((\d+)[.:]", line)
+            event = re.search(r"\baudit\((\d+)[.:]", line)
             # (the kernel's src= is the port bound, dest= the one connected to)
             port = f.get("src") if "name_bind" in perms else None
             port = f.get("dest") if "name_connect" in perms else port
@@ -704,7 +722,11 @@ def explain(g, files, policy, values):
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
         return r
-    if g["port"] and len(perms) == 1:
+    if g["port"] and t not in FREE_PORTS:
+        # another service's: relabelling it would take it from that one
+        if "name_bind" in perms:
+            r["verdict"].append("port-owned")
+    elif g["port"] and len(perms) == 1:
         # the types closest to the daemon's name first: ssh_port_t for sshd_t
         near = policy.port_types(s, c, perms[0], values)
         r["port_types"] = sorted(
@@ -810,12 +832,26 @@ def render(r):
             f"     security.selinux.ports = [ {{ port = {r['port']};{proto}"
             f' type = "{kinds[0]}"; }} ]'
         )
+    if "port-owned" in r["verdict"]:
+        lines.append(
+            f"  => port {r['port']} is {r['target']}, another service's: use another port."
+            " Labelling this one anew (security.selinux.ports) would take it from that service"
+        )
     if "path" in r["verdict"]:
-        where = os.path.dirname(r["path"]) if r["path"] else "<directory>"
+        where = r["path"] or "<directory>"
+        if r["path"] and r["class"] != "dir":
+            where = os.path.dirname(where)
         lines.append(
             f"  => {r['target']}: nothing tells the policy what this is. If it is the"
-            " service's data, name the directory Fedora's policy has for that:"
+            " service's data, "
+            + (
+                f"move it into a directory of its own ({where} holds others' too), and"
+                if where in SHARED
+                else "name the directory Fedora's policy has for that:"
+            )
         )
+        if where in SHARED:
+            where = "<that directory>"
         lines.append(f'     security.selinux.pathAliases."{where}" = "<such as /var/www>";')
     for fix in r.get("booleans", []):
         names = " ".join(f"{b} {onoff(v['set'])}" for b, v in fix.items())
@@ -859,11 +895,20 @@ def read_input(args):
         return r.stdout.split("\n")
     lines = []
     for name in args.files:
-        if name == "-":
-            lines += sys.stdin.read().split("\n")
-        else:
-            with open(name, encoding="utf-8", errors="surrogateescape") as f:
-                lines += f.read().split("\n")
+        try:
+            if name == "-":
+                text = sys.stdin.read()
+            else:
+                with open(name, encoding="utf-8", errors="surrogateescape") as f:
+                    text = f.read()
+        except OSError as e:
+            sys.exit(f"selinux-why: {name}: {e.strerror}")
+        if text.strip() and not events(text.split("\n")):
+            sys.exit(
+                f"selinux-why: {name} holds no audit records (ausearch output, audit.log, or"
+                " the kernel log's audit lines)"
+            )
+        lines += text.split("\n")
     return lines
 
 
