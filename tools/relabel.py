@@ -62,9 +62,10 @@ walk (the regex up to its first metacharacter), plus their aliases
 (file_contexts.subs), plus bind mounts that are new. Those runs keep
 customizable types (no -F), like fixfiles -C. A change that can match
 anywhere or below a whole tree such as /home is not walked at boot: it is
-noted in /var/lib/selinux/relabel-pending, and every login says so until
-a full pass (touch /.autorelabel) has caught up. When setfiles itself
-fails, nothing is recorded and the exit status is 1 (a live switch fails;
+noted in /var/lib/selinux/relabel-pending, and every login of root and
+of wheel says so until a full pass (touch /var/lib/selinux/autorelabel,
+which a tmpfs root keeps, or /.autorelabel) has caught up. When setfiles
+itself fails, nothing is recorded and the exit status is 1 (a live switch fails;
 the next switch or boot tries again).
 
 With --late (the running system, after local-fs.target): the file systems
@@ -853,6 +854,7 @@ def main():
             attempts_file,
             gave_up,
             "/.autorelabel",
+            os.path.join(args.state, "autorelabel"),
             os.path.join(args.state, "relabel-pending"),
         ):
             if os.path.exists(done):
@@ -875,7 +877,7 @@ def give_up(args, mounts, binds, attempts, marker, attempts_file, gave_up, t0):
     holds up a boot for minutes), and say so until a full pass is asked for."""
     msg = (
         f"SELinux: the one-off relabel failed or did not finish {attempts} times;"
-        " not trying again (touch /.autorelabel and reboot to)"
+        " not trying again (touch /var/lib/selinux/autorelabel and reboot to)"
     )
     print(msg, file=sys.stderr)
     write(gave_up, msg + "\n")
@@ -885,7 +887,7 @@ def give_up(args, mounts, binds, attempts, marker, attempts_file, gave_up, t0):
         write(os.path.join(args.state, ".relabelled"), "")
     record(args, binds)
     record_trees(args, mounts, binds)
-    for done in (attempts_file, "/.autorelabel"):
+    for done in (attempts_file, "/.autorelabel", os.path.join(args.state, "autorelabel")):
         if os.path.exists(done):
             os.unlink(done)
     label_state(args)
@@ -1178,7 +1180,7 @@ def late(args, mounts, binds, subvols, cpus):
     else:
         went_through = execute(args, runs, cpus, full=False)
     # once, whether it went through or not (it is not repeated at every
-    # boot); a full pass asked for (touch /.autorelabel) walks them again
+    # boot); a full pass asked for (touch /var/lib/selinux/autorelabel) walks them again
     write(done_file, json.dumps(sorted(done | trees(mounts, binds)), indent=0) + "\n")
     if os.path.exists(roots_file):
         os.unlink(roots_file)
@@ -1186,10 +1188,10 @@ def late(args, mounts, binds, subvols, cpus):
         msg = (
             "SELinux: relabelling the file systems mounted after the initrd ("
             + " ".join(sorted({w[0] for w, _, _, _ in runs}))
-            + ") failed; not trying again (touch /.autorelabel and reboot to)"
+            + ") failed; not trying again (touch /var/lib/selinux/autorelabel and reboot to)"
         )
         print(msg, file=sys.stderr)
-        # root's logins say so, as after a full pass given up
+        # the logins of root and wheel say so, as after a full pass given up
         write(os.path.join(args.state, "relabel-gave-up"), msg + "\n")
     label_state(args)
     return 0 if went_through else 1
@@ -1262,7 +1264,7 @@ def since(args, walks, binds, cpus, mounts, skipped=()):
             + ", ".join(broad[:5])
             + (f" and {len(broad) - 5} more" if len(broad) > 5 else "")
             + ", which can match too much to relabel at every switch or boot:"
-            " to apply it, touch /.autorelabel and reboot",
+            " to apply it, touch /var/lib/selinux/autorelabel and reboot",
             file=sys.stderr,
         )
     if went_through:
