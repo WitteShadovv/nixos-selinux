@@ -896,6 +896,11 @@
                           port = 2222;
                           type = "ssh_port";
                         }
+                        # an alias of container_port_t
+                        {
+                          port = 2375;
+                          type = "docker_port_t";
+                        }
                       ];
                       logins.alice = "staf_u";
                     };
@@ -988,6 +993,7 @@
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
               grep -qF 'security.selinux.permissiveDomains: the policy has no domain httpd (did you mean httpd_t' $log
               grep -qF 'security.selinux.ports (port 2222): the policy has no port type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.ports (port 2375): docker_port_t is now called container_port_t' $log
               grep -qF 'security.selinux.logins.alice: the policy has no user staf_u (did you mean staff_u' $log
               grep -F 'there is a module postgresql already' ${clash "postgresql.pp"}/testBuildFailure.log
               # (from a package of its own)
