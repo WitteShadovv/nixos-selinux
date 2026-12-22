@@ -27,6 +27,10 @@ def check(name, mounts, want, binds=(), subvols=None, keep=None):
     got = relabel.plan(
         relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds, subvols=subvols, keep=keep
     )
+    # setfiles is in the store: a run without the mount that has it cannot start
+    # it (btrfs with / and /nix as subvolumes, /nix bound from the same disk)
+    for path, _, detach, _ in got:
+        assert not [d for d in detach if relabel.under("/nix/store", d)], (name, path, detach)
     got = {path: excludes for path, excludes, *_ in got}
     want = {path: sorted(excludes) for path, excludes in want.items()}
     if got != want:
@@ -314,7 +318,7 @@ walks = relabel.plan(
     relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=SUBVOLS, skipped=skipped
 )
 assert skipped == [("/.snapshots/1/snapshot", RO), ("/snap", SNAP)], skipped
-assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/nix/store", "/home"], walks
+assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/home"], walks
 runs = relabel.since_runs(
     walks, ["/var/lib/machines/c1/etc", "/var/lib", "/snap/etc", "/.snapshots"], skipped
 )
@@ -589,7 +593,7 @@ check(
 )
 detach = dict((p, d) for p, _, d, _ in relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts))))
 d = detach["/"]
-assert set(d) == {"/persist-root/nix/store", "/nix/store", "/persist-root", "/var/lib/bound"}, d
+assert set(d) == {"/persist-root/nix/store", "/persist-root", "/var/lib/bound"}, d
 assert [x.count("/") for x in d] == sorted((x.count("/") for x in d), reverse=True), d
 print("ok   ... with the mounts below / detached, deepest first")
 # setfiles' messages as the VM test saw them: they start with its path

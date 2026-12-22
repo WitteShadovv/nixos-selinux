@@ -17,8 +17,8 @@ it sees the mounts as they are below /sysroot.
      impermanence's bind mounts are made of): those files are labelled at the
      path where they are used, which is the one the file contexts describe;
    - every other mount of the same file system below it, which has its own
-     run or is the store. Those are also detached for the run, in a mount
-     namespace of its own: setfiles checks for a directory cycle before it
+     run or is the store. Those (but the store's own) are also detached for
+     the run, in a mount namespace of its own: setfiles checks for a directory cycle before it
      checks its exclusions, and gives up on the whole walk when a mount below
      shows a directory above (a bind mount of / below /);
    - every other file system below it that is not walked itself (/boot,
@@ -490,7 +490,8 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
             # another mount of this file system below this one: setfiles would
             # cross into it
             excludes.append(o.path)
-            if o.source is None:
+            # (never the one setfiles itself is in: it could not be run)
+            if o.source is None and not under(store, o.path):
                 detach.append(o.path)
         # where other trees of this file system (walked themselves, the store,
         # or behind an overlay) lie inside this one
