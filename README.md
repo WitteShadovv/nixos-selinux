@@ -93,7 +93,9 @@ focused review of these parts is the most useful help:
 
 Before you start:
 
-- You need flakes, and a way to the boot menu (on a server: the provider's console).
+- You need a way to the boot menu (on a server: the provider's console).
+- To try it in a VM, install NixOS in one. `nixos-rebuild build-vm`, ISO and netboot
+  images keep the store in an overlay, which cannot take labels well.
 - Not together with AppArmor: the kernel runs one of the two.
 - With a root that is wiped at boot (impermanence), persist `/var/lib/selinux`
   ([Impermanence](#impermanence)).
@@ -122,6 +124,14 @@ In your flake:
     };
   };
 }
+```
+
+Without flakes for your system, the `flakes` feature of Nix is enough:
+
+```nix
+imports = [
+  (builtins.getFlake "github:WitteShadovv/nixos-selinux/<commit>").nixosModules.default
+];
 ```
 
 ### 2. Use the binary cache
@@ -155,7 +165,9 @@ unconfined. `security.selinux.checks.domains = "warn"` turns that into a warning
 
 The cache only has what CI built for the nixpkgs revisions it tested. With another
 nixpkgs revision your machine compiles these itself: systemd takes 10-30 minutes, the
-aarch64 kernel about an hour.
+aarch64 kernel about an hour. `nixos-rebuild dry-build` shows it beforehand: look for
+`systemd-` and `linux-` under "will be built". For a first try on unstable you can take
+the revision CI builds: `inputs.nixpkgs.follows = "nixos-selinux/nixpkgs";`.
 
 ### 3. Reboot
 
@@ -181,15 +193,25 @@ What servers usually need:
   true;`. Without it, as on Fedora, nginx may not connect to an application's port.
 - **Data outside the usual directories** (`/srv/photos`, `/persist/...`): `pathAliases`
   gives a directory the labels of the one the service knows.
+- **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
+  `/srv/app:/data:Z`. Not `/home`, `/var/lib` or another one the host's services use. A
+  container that talks to `docker.sock`, `podman.sock` or the host's Nix daemon, or runs
+  programs from the host's store, needs `--security-opt label=disable`.
 - **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
   anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
   Look for them in `selinux-why` before you enforce.
 
 ### 5. Enforce
 
-On a machine you only reach over the network, run `sudo shutdown -r +15` first: if you
-lock yourself out, the reboot undoes step 1. Once a new login and `sudo` work, `sudo
-shutdown -c`.
+On a machine you only reach over the network, have step 1 undone by itself, in case you
+lock yourself out:
+
+```sh
+sudo systemd-run --on-active=15min --unit=undo-enforcing setenforce 0
+sudo setenforce 1
+# once a new login and sudo work:
+sudo systemctl stop undo-enforcing.timer
+```
 
 If nothing you use is denied, try it before you declare it. A reboot undoes both steps:
 
@@ -481,9 +503,10 @@ unmodified, whether the service is enabled or not (`policy.packageModules`).
 
 ### Containers and guests
 
-They are kept apart as on Fedora. podman's and docker's containers run in
-`container_t`, libvirt's guests in `svirt_t`, each with categories of its own. A volume
-given with `:Z` is labelled for its container alone.
+They are kept apart as on Fedora. The containers of podman (also rootless) and of the
+system's docker run in `container_t`, libvirt's guests in `svirt_t`, each with categories
+of its own. A volume given with `:Z` is labelled for its container alone. Not confined:
+the containers of rootless docker and the pods of k3s.
 
 With SELinux enabled, the module turns on docker's SELinux support (`selinux-enabled`)
 and builds libvirt with its SELinux driver, which nixpkgs leaves out. libvirt then comes
