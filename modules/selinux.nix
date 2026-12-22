@@ -192,6 +192,9 @@ let
 
   # login mappings that name a user (not `__default__`, not a `%group`)
   userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
+  # Logins mapped to staff_u, the confined administrators: sudo takes them
+  # to sysadm_r (security.sudo.extraConfig below).
+  staffLogins = lib.filterAttrs (_: seuser: seuser == "staff_u") cfg.logins;
 
   # The groups a declared user is in, as Nix's `@group` entries and seusers'
   # `%group` mappings see them.
@@ -1728,9 +1731,14 @@ let
       message = "security.selinux.mode is \"enforcing\", but enforcing=0 in boot.kernelParams boots every generation permissive. Remove it, or set security.selinux.mode = \"permissive\" if that is what you want.";
     }
     {
-      fatal = false;
+      # Fatal while a login is a confined administrator: their sudo would
+      # stay staff_t, and `sudo nixos-rebuild` that could repair it is refused.
+      fatal = staffLogins != { };
       ok = !config.security.sudo.enable || withLibselinux config.security.sudo.package;
-      message = builtWithout "security.sudo.package" "sudo cannot change roles (sudo -r, role= in sudoers), so a confined administrator's sudo stays in their own domain. Build it with libselinux and --with-selinux";
+      message = builtWithout "security.sudo.package" "sudo cannot change roles (sudo -r, role= in sudoers), so a confined administrator's sudo stays in their own domain${
+        lib.optionalString (staffLogins != { })
+          " (security.selinux.logins maps ${lib.concatStringsSep ", " (lib.attrNames staffLogins)} to staff_u: `sudo nixos-rebuild` would be refused)"
+      }. Build it with libselinux and --with-selinux";
     }
     {
       fatal = false;
@@ -2668,7 +2676,7 @@ in
           security.sudo.extraConfig = lib.concatStrings (
             lib.mapAttrsToList (name: _: ''
               Defaults:${name} role=sysadm_r, type=sysadm_t
-            '') (lib.filterAttrs (_: seuser: seuser == "staff_u") cfg.logins)
+            '') staffLogins
           );
 
         }
@@ -3564,7 +3572,7 @@ in
                     echo "SELinux: the store image carries no labels: build it with security.selinux.store.imageFileContexts (image.repart does for an erofs store)" >&2
                   fi
                 ''}
-                # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
+                # /var/lib/selinux, where it is now (stateDir above: the source of an impermanence bind mount)
                 state=/sysroot${stateDir}
                 mkdir -p "$state"
                 # Where no file system keeps labels across a reboot (an image with a

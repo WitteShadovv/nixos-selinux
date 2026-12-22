@@ -699,6 +699,23 @@
                 security.selinux.mode = "permissive";
               });
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            # fatal while a login is a confined administrator (staff_u): their
+            # sudo would stay staff_t and could not run nixos-rebuild
+            assert
+              let
+                staff = {
+                  users.users.bob = {
+                    isNormalUser = true;
+                    uid = 1001;
+                  };
+                  security.selinux.logins.bob = "staff_u";
+                  security.sudo.package = pkgs.sudo;
+                };
+                sudoFatal = trips "security.sudo.package is built without SELinux";
+              in
+              sudoFatal staff
+              && !(sudoFatal { security.sudo.package = pkgs.sudo; })
+              && !(sudoFatal (removeAttrs staff [ "security" ] // { security.selinux.logins.bob = "staff_u"; }));
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
