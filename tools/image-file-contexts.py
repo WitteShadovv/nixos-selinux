@@ -37,16 +37,16 @@ STORE_LINE = re.compile(r"/nix/store/\.\+\s+<<none>>\s*")
 SIBLINGS = ("homedirs", "local", "subs", "subs_dist")
 # characters a file_contexts regex gives a meaning to
 SPECIAL = re.compile(r"([.^$?*+|\[\](){}\\])")
-WHITESPACE = re.compile(r"\s")
+NOT_PLAIN = re.compile(rb"[^!-~]")
 
 
 def literal(path):
     """A file_contexts specification that matches exactly this path. Fields are
-    separated by whitespace, so whitespace in the path is written as a
-    character code (the specification is then a regular expression, which
-    still matches nothing else)."""
-    escaped = SPECIAL.sub(r"\\\1", path)
-    return WHITESPACE.sub(lambda m: f"\\x{ord(m.group()):02x}", escaped)
+    separated by whitespace, and libselinux refuses a file with a byte that is
+    not ASCII, so each such byte is written as its code (the specification is
+    then a regular expression, which still matches nothing else)."""
+    escaped = SPECIAL.sub(r"\\\1", path).encode("utf-8", "surrogateescape")
+    return NOT_PLAIN.sub(lambda m: b"\\x%02x" % ord(m.group()), escaped).decode("ascii")
 
 
 def empty_file(path):

@@ -68,9 +68,10 @@ with tempfile.TemporaryDirectory() as top:
     empty = os.path.join(store, "bbb-pkg", "share", "empty")
     spaced = os.path.join(store, "ccc-pkg", "share", "a file  with blanks")
     odd = os.path.join(store, "ddd-pkg-1.0", "lib", "a.b+c[1](x){y}|z^$?*\\w")
+    accents = os.path.join(store, "ddd-pkg-1.0", "lib", "caf\u00e9\u00a0au\u2003lait")
     systemd = os.path.join(store, "eee-systemd", "lib", "systemd", "systemd")
     init = os.path.join(store, "fff-nixos-system", "init")
-    for path in (sshd, spaced, odd, systemd, init):
+    for path in (sshd, spaced, odd, accents, systemd, init):
         write(path, "content")
     write(empty)
     manifest = os.path.join(top, "manifest.tsv")
@@ -80,6 +81,7 @@ with tempfile.TemporaryDirectory() as top:
         f"{CTX.format('usr_t')}\t{empty}\n"
         f"{CTX.format('usr_t')}\t{spaced}\n"
         f"{CTX.format('lib_t')}\t{odd}\n"
+        f"{CTX.format('ld_so_t')}\t{accents}\n"
         f"{CTX.format('init_exec_t')}\t{systemd}\n",
     )
 
@@ -123,6 +125,14 @@ with tempfile.TemporaryDirectory() as top:
     spec, ctx = spec_of(odd)
     check("regex characters in a path: escaped", ctx == CTX.format("lib_t"), text)
     check("... matching nothing else", not re.fullmatch(spec or "", odd[:-1] + "W"), spec)
+    # libselinux refuses the whole file for one, and compares bytes
+    check("no byte that is not ASCII", text.isascii(), text)
+    spec = next((s for s, ctx in specs.items() if ctx == CTX.format("ld_so_t")), "")
+    check(
+        "... written as character codes",
+        re.fullmatch(spec.encode("utf-8"), accents.encode("utf-8")),
+        spec,
+    )
     check(
         "an alias: the label of what it is a copy of", spec_of(init)[1] == CTX.format("init_exec_t")
     )
