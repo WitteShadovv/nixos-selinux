@@ -2808,8 +2808,8 @@ in
           };
         }
         {
-          # the initrd runs its getfattr from the store
-          system.extraDependencies = [ pkgs.attr ];
+          # (of a store image the initrd asks whether it has labels, with this)
+          system.extraDependencies = lib.optional (!labelStore) pkgs.attr;
           security.auditd = {
             enable = lib.mkDefault true;
             # Fedora's auditd.conf: 5 files of 8 MB. Without them the log grows
