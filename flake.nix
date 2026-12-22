@@ -477,6 +477,16 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # /etc/shadow, written anew by every activation, has its label
+            # before the slow steps (the policy, the store) begin.
+            assert
+              let
+                script = (minimal system).config.system.activationScripts.script;
+                before = a: b: !(lib.hasInfix a (lib.last (lib.splitString b script)));
+              in
+              lib.length (lib.splitString "/bin/restorecon -F /etc/shadow" script) == 2
+              && before "/bin/restorecon -F /etc/shadow" "/bin/load_policy; then"
+              && before "update-users-groups.pl" "/bin/restorecon -F /etc/shadow";
             # The initrd names what systemd must relabel (a tmpfs root, /run's
             # mounts) before it starts what can fail, or run out of memory.
             assert
