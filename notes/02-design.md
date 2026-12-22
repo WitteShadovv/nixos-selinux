@@ -1053,8 +1053,13 @@ build fails if `*`, a confined login or a group of one is in `allowed-users` or
 What the check does not see is in 8. Those users can still run what is
 in the store, but not add, build or fetch, as Fedora's confined users cannot install
 software; a confined administrator upgrades through `sudo` (`sysadm_t`, as root, which
-builds without the daemon). Tested in `enforcing`: bob (`user_u`) and carol (`staff_u`)
-are refused by the daemon, alice and root are not, and carol's `sudo` builds and
+builds without the daemon). The policy refuses them too: with `false`, `user_t` and
+`staff_t` may not connect to the daemon's socket (`nix_daemon_t`, so only with
+`nixDaemonDomain`); `sysadm_t` (root through `sudo`) may. nix.conf alone would be one
+gate, with the gaps listed in 8; the policy is a second one, and it refuses the login
+domain, not the uid, so a system user's confined login is refused while its service
+(not a login domain) keeps the daemon. Tested in `enforcing`: bob (`user_u`) and carol
+(`staff_u`) are refused with a `connectto` denial, alice and root are not, and carol's `sudo` builds and
 switches a system; `enforcing-trust-everything` tests `true`.
 
 **Builds labelling their own output.** Nix keeps a `security.selinux` xattr a build sets
@@ -1210,11 +1215,13 @@ Known defects and limits of the prototype:
   and `/etc/xdg/nix/nix.conf`: an `allowed-users` or `trusted-users` line in any of these
   lets confined logins in, unchecked; so does a nix.conf set by other means
   (`environment.etc."nix/nix.conf"` overridden, or `nix.enable = false` with a file
-  of one's own), or a newline inside another setting's value. A system user (not `isNormalUser`) keeps the daemon
-  even when `%group` or `__default__` confines its logins (a deploy account with a shell):
-  the daemon sees only a uid and cannot tell its login from the service that may need Nix.
-  Naming it in `security.selinux.logins` has it refused. The policy itself lets
-  `user_t`, `staff_t` and `sysadm_t` connect to the daemon; nix.conf is the only gate.
+  of one's own), or a newline inside another setting's value. A system user (not `isNormalUser`)
+  is left in `allowed-users` even when `%group` or `__default__` confines its logins (a
+  deploy account with a shell): the daemon sees only a uid and cannot tell its login from
+  the service that may need Nix. With `nixDaemonDomain` (the default) the policy closes all
+  of these: `user_t` and `staff_t` may not connect to the daemon, whatever nix.conf says,
+  so such a system user's confined login is refused and its service is not. Without
+  `nixDaemonDomain`, nix.conf is the only gate.
 - **Shell scripts that keep an entrypoint type.** A launcher script whose target is a
   generic `.X-wrapped` program keeps the type of the program it stands for, and so does a
   script that is a program of its own (the review named iptables' `iptables-apply`,
