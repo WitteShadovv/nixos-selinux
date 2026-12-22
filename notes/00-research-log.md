@@ -3840,3 +3840,55 @@ Left as it is: GDM's `gnome-session-init-worker` (`xdm_t`) asks systemd for the 
 of `/etc/systemd/user/graphical-session.target` (`systemd_unit_file_t`). Fedora gives
 `/usr/lib/systemd/user` the same type and `xdm_t` no `status` on it either, so it is
 Fedora's own; nothing visible came of it.
+
+## 68. Four reviews, and what a switch may no longer do (2026-12-22)
+
+Reviews of the code, each from one point of view (maintenance, boot, security, a new
+user; then switches, and daily use). What they found and what was done:
+
+**A switch could stop PID 1.** `init_t` may not execute `nix_store_t` (two tiers).
+`nixos-rebuild` labels the new system first (`selinux-pre-switch`); a tool that runs
+`switch-to-configuration` itself (colmena, deploy-rs) does not, and relies on the
+activation. Two activations did not label: that of a system without SELinux, and one
+whose policy does not load. If such a system brings another systemd,
+`switch-to-configuration` re-executes PID 1 into a file it may not execute. Found by
+reading and with `sesearch`. Now the first makes the kernel permissive, the second labels
+the closure all the same. The `enforcing-switches` test does both, without the pre-switch.
+
+**A switch could enforce on missing labels**: from permissive to enforcing although a
+labelling step had just failed, or the first boot's relabel was not done. It now stays
+permissive, says so and fails. The next boot enforces, as the configuration says.
+
+**`nixos-enter` left files without labels**: an `authorized_keys` written from a rescue
+system has none, and `sshd_t` may not read `unlabeled_t`. The activation `nixos-enter`
+runs now has the next boot relabel everything.
+
+**Bookkeeping came before the work.** On a full disk the relabel died when it wrote its
+attempt counter, on every boot, without a warning. One unreadable file ended the store
+labeller before it reached the entrypoints (init, sshd). A setfiles killed for memory
+after printing a harmless message counted as a success. All three now go on, say what
+failed, and try again later. Read-only mounts are no longer walked.
+
+**Confined logins and the Nix daemon.** `nixForConfinedLogins = false` was a list in
+nix.conf: every declared user but them. That refused users declared nowhere
+(`DynamicUser=` services) even with nobody confined, and an `include`d file could undo
+it. It is a matter of the policy now: `user_t` and `staff_t` have no `connectto` on
+`nix_daemon_t` (`sesearch`), and the parser of nix.conf is gone.
+
+**`/etc/shadow` during a switch.** `update-users-groups.pl` writes a new file and renames
+it, so it had `/etc`'s type until the switch relabelled `/etc`, after loading the policy.
+It is labelled in a step of its own now. A short window stays.
+
+**Tools.** `selinux-why` said "no denials" when it could not read the log (ausearch exits
+1 for both), and for a refused port suggested `nis_enabled`, which switches 793 rules. It
+now names the port types the domain may use, and `pathAliases` for data in a directory
+the policy does not know.
+
+**Removed**: the Reference Policy, "faithful" labelling, the nosuid store, the options
+`type`, `policy.flavor`, `store.labeling`, `store.allowSuidMount`, `store.defaultType`,
+`store.extraFunctionalTypes`, `selinuxCoreutils`, `relabelBeforeStart`, and `prototype/`.
+The policy built is the same, bit for bit, without them.
+
+Known, left as it is: `dhcpc_hook_t`, the scripts dhcpcd runs, is permissive in Fedora's
+policy, and under NoNewPrivileges only our general rule lets dhcpcd enter it. Without it
+the scripts would run in `dhcpc_t`, which may lack what they need.

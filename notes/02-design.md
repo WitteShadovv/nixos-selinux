@@ -1008,7 +1008,7 @@ because confined users otherwise cannot use Nix at all; it should not be read as
 "confined and fully functional".
 
 `security.selinux.nixForConfinedLogins = false` closes this in the policy: only
-`sysadm_t` and unconfined domains may connect to the daemon's socket. (Until log §70 the
+`sysadm_t` and unconfined domains may connect to the daemon's socket. (Until log §68 the
 module set `nix.settings.allowed-users` to every other declared user instead. Nix only has
 allow lists, so that refused users declared nowhere, `DynamicUser=` services among them,
 and the build had to parse nix.conf to see whether another line let a confined login in.)
