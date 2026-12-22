@@ -46,8 +46,9 @@ reported under the instance's name (getty@tty1.service); a template with no
 instance named at build time (a socket with Accept=yes) is not checked.
 
 Limits: programs named through environment variables, shell indirection or
-paths outside the store are not followed; only ExecStart= is considered for
-the daemon domain (ExecStartPre= and friends are checked for DENIED only).
+paths outside the store are not followed; only the first ExecStart= is considered
+for the daemon domain (the others and ExecStartPre= and friends are checked for
+DENIED only).
 """
 
 import argparse
@@ -652,9 +653,8 @@ def main():
             if upstream and dom in UNCONFINED:
                 missed.setdefault(dom, set()).update(upstream)
         for key, lines in execs.items():
-            if key == "ExecStart":
-                continue
-            for line in lines:
+            # (the first ExecStart= is the one above; a oneshot can have more)
+            for line in lines[key == "ExecStart" :]:
                 p = program_of(line)
                 # (systemd gives a line with + no context)
                 want = None if "+" in line[: line.find("/")] and not seuser else forced

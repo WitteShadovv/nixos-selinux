@@ -520,6 +520,7 @@ case(
 )
 STEPS = "Condition StartPre StartPost Reload Stop StopPost".split()
 NOT = "init_t may not execute secret_t"
+XY = ("x.service", "y.service")
 case(
     "DENIED: the other commands of a unit, each by its name",
     {
@@ -528,9 +529,14 @@ case(
             for i, step in enumerate(STEPS)
         },
         "x.service": start(REDIS, f"ExecStop={SECRET}", "ExecStop="),
+        # (Type=oneshot: several, one after the other)
+        "y.service": start(REDIS, f"ExecStart={SLEEP}", f"ExecStart={SECRET}"),
     },
-    {**{f"{i}.service": "redis_t" for i in range(len(STEPS))}, "x.service": "redis_t"},
-    [f"DENIED {i}.service: Exec{step}: {NOT}" for i, step in enumerate(STEPS)],
+    {**{f"{i}.service": "redis_t" for i in range(len(STEPS))}, **dict.fromkeys(XY, "redis_t")},
+    [
+        *(f"DENIED {i}.service: Exec{step}: {NOT}" for i, step in enumerate(STEPS)),
+        f"DENIED y.service: ExecStart: {NOT}",
+    ],
 )
 
 # -- a domain that is asked for ------------------------------------------------
