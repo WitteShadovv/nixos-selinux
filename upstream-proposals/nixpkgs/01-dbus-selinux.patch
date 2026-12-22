@@ -1,0 +1,40 @@
+diff --git a/pkgs/by-name/db/dbus/package.nix b/pkgs/by-name/db/dbus/package.nix
+index 3365f01..3df2061 100644
+--- a/pkgs/by-name/db/dbus/package.nix
++++ b/pkgs/by-name/db/dbus/package.nix
+@@ -9,6 +9,7 @@
+   audit,
+   libcap_ng,
+   libapparmor,
++  libselinux,
+   dbus,
+   docbook_xml_dtd_44,
+   docbook-xsl-nons,
+@@ -21,6 +22,7 @@
+   libx11,
+   libsm,
+   libice,
++  withSelinux ? false,
+ }:
+
+ stdenv.mkDerivation (finalAttrs: {
+@@ -90,8 +92,8 @@ stdenv.mkDerivation (finalAttrs: {
+     audit
+     libapparmor
+     libcap_ng
+-  ];
+-  # ToDo: optional selinux?
++  ]
++  ++ lib.optional withSelinux libselinux;
+
+   __darwinAllowLocalNetworking = true;
+
+@@ -126,7 +128,7 @@ stdenv.mkDerivation (finalAttrs: {
+     (lib.mesonEnable "kqueue" (stdenv.hostPlatform.isDarwin || stdenv.hostPlatform.isBSD))
+     (lib.mesonEnable "launchd" stdenv.hostPlatform.isDarwin)
+     (lib.mesonEnable "systemd" enableSystemd)
+-    "-Dselinux=disabled"
++    (lib.mesonEnable "selinux" withSelinux)
+     "-Dc_args=-Wno-error=incompatible-pointer-types"
+   ]
+   ++ lib.optionals stdenv.hostPlatform.isDarwin [
