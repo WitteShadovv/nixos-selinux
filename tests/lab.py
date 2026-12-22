@@ -1,7 +1,7 @@
 # NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, EXTRA_DISKS (images for
 # the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts),
 # PART (one part of the enforcing test, see checks), NEW_PATH_TYPE (the type a
-# store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
+# store path is born with), STORE_TYPE (what installed software has), CONFINED_NIX
 # (security.selinux.nixForConfinedLogins), ALICE_SEUSER (the SELinux user alice
 # logs in as) and DESKTOP (run the desktop checks
 # instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"

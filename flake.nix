@@ -198,8 +198,15 @@
                 (strict.extendModules {
                   modules = [ { security.selinux.checks.domains = "warn"; } ];
                 }).config.system.build.toplevel;
+              # a boolean the policy does not have (misspelled)
+              typo =
+                pkgs.testers.testBuildFailure
+                  ((minimal system).extendModules {
+                    modules = [ { security.selinux.booleans.httpd_can_network_conect = true; } ];
+                  }).config.security.selinux.policy.package;
             in
             pkgs.runCommand "selinux-domain-check" { } ''
+              grep -q 'booleans.httpd_can_network_conect: the policy has no such boolean' ${typo}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems

@@ -121,7 +121,7 @@ Pitfalls found by building it (all handled in the derivation):
   derivation hands it the entries of the system being built through `nss_wrapper`
   (log §17).
 
-The same derivation builds the Reference Policy (`policy.flavor = "refpolicy"`).
+(Until 2026-12-22 the same derivation could build the Reference Policy.)
 
 ### 3.2 Store labels: a manifest computed at build time
 
@@ -204,10 +204,9 @@ runs a program keeps the domain the policy gives the program, `unconfined_servic
 none, as on Fedora: a login's domain may enter `bin_t`, `shell_exec_t` and a few more,
 not a daemon's program, so the program would fail to start (log §37).
 
-This is the "uniform" mode. A "faithful" mode (every entry gets exactly upstream's type:
-`bin_t`, `lib_t`, `usr_t`, `etc_t`, ...) exists and works equally well on denials; it is
-not the default because it is fragile with hard links and because new store paths would
-not be born correct (see 5).
+A "faithful" labelling (every entry gets exactly upstream's type: `bin_t`, `lib_t`,
+`usr_t`, `etc_t`, ...) worked equally well on denials, but was fragile with hard links, and
+new store paths were not born correct (see 5). It was removed on 2026-12-22.
 
 ### 3.3 Applying labels
 
@@ -536,7 +535,7 @@ The first rule and the store mount deserve a word:
 
 - NixOS mounts the store `nosuid`, and every program lives there, so a transition on
   exec would need `nosuid_transition` everywhere. Instead the store is mounted without
-  `nosuid` (`store.allowSuidMount`, the default): the initrd clears that one flag once
+  `nosuid`: the initrd clears that one flag once
   NixOS has mounted the store, leaving the other options as they are, and the unit
   `selinux-store-suid` fails if the store is nosuid all the same. Nix registers no store
   file setuid, setgid or with capabilities, so the flag protected nothing there. Turning
@@ -563,7 +562,7 @@ security.selinux.fhsEquivalents = [
 #    also pre-creates the directory, labelled, via tmpfiles
 security.selinux.pathAliases."/var/lib/cups" = "/etc/cups";
 # 3. "restore contexts here after my setup, before I start"
-security.selinux.relabelBeforeStart.cups = [ "/var/lib/cups" ];
+systemd.services.cups.serviceConfig.ExecStartPre = lib.mkAfter [ "+${pkgs.policycoreutils}/bin/restorecon -R /var/lib/cups" ];
 # 4. rules for behaviour that really is different       (policy)
 security.selinux.policy.extraRules = ''
   allow NetworkManager_t net_conf_t:dir manage_dir_perms;
@@ -750,7 +749,7 @@ label it, so the image writer does, from the same manifest (log §34):
   labels across a reboot, the initrd no longer asks to persist `/var/lib/selinux`:
   there is nothing to persist it on).
 
-The whole image carries `store.defaultType` (two tiers included): everything in it was
+The whole image carries `bin_t` (two tiers included): everything in it was
 put there by whoever built the system, which is what `bin_t` stands for. `/nix/store`
 itself still gets `newPathType`, as the policy says.
 
@@ -763,7 +762,7 @@ two is a potential denial. The differences found, by kind:
 |---|---|---|---|
 | 1 | where files are | everything in `/nix/store`; `/etc` a symlink farm | path translation and equivalences (3.2); one `file_contexts.local` line |
 | 2 | how units are written | `script =` wrappers; `NoNewPrivileges=`, `PrivateTmp=` nearly everywhere; systemd creating `ConfigurationDirectory=`/`LogsDirectory=` | scripts labelled as the shell; two general rules (NNP, private `/tmp` clean-up); one rule or tmpfiles line per case (auditd, avahi) |
-| 3 | where state is | postfix, CUPS below `/var/lib`; `/run/resolvconf` | `pathAliases` + tmpfiles + `relabelBeforeStart` |
+| 3 | where state is | postfix, CUPS below `/var/lib`; `/run/resolvconf` | `pathAliases` + tmpfiles + `restorecon` in `ExecStartPre=` |
 | 4 | how packages are built | SQLite with directory sync (`login` and `lastlog`); nginx scratch directories in `/tmp`; nsncd for nscd; `nix-daemon` a link to `nix` | one rule; covered by 2; one equivalence each |
 | 5 | names that collide with upstream's named type transitions | `/run/nixos/network` becomes `dnsmasq_var_run_t` (upstream: a directory called "network" created in `/run`) | one file context plus tmpfiles line, so the directory exists before a script creates it |
 | 6 | how the policy tooling is configured | `semanage.conf` (`ignoredirs`), per-user contexts from the password database | Red Hat's configuration; `nss_wrapper` at build time |

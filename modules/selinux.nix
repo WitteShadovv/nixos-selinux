@@ -33,7 +33,7 @@ let
   inherit (lib) mkOption mkEnableOption types;
   cfg = config.security.selinux;
 
-  storeType = cfg.store.defaultType;
+  storeType = "bin_t";
   storeContext = "system_u:object_r:${storeType}:s0";
 
   # Two tiers: what Nix creates is born with a type of its own, and only the
@@ -661,7 +661,9 @@ let
       }
     ) (lib.filterAttrs (name: _: name != "root") userLogins);
     extraSubs = lib.concatStrings (
-      lib.mapAttrsToList (from: to: "${from} ${to}\n") (bindAliases // cfg.pathAliases // cfg.fileAliases)
+      lib.mapAttrsToList (from: to: "${lib.removeSuffix "/" from} ${lib.removeSuffix "/" to}\n") (
+        bindAliases // cfg.pathAliases // cfg.fileAliases
+      )
     );
     # NixOS declaring "/etc/<x> lives in <state path>" (environment.etc with a
     # source outside the store, e.g. cups' /etc/cups -> /var/lib/cups): the state
@@ -934,7 +936,8 @@ let
         types_of() { seinfo -a "$1" -x "$policy" | sed -n 's/^[[:space:]]\+\([A-Za-z0-9_]\+\)$/\1/p'; }
         {
           ${lib.concatMapStringsSep "\n" (a: "types_of ${a}") functionalAttributes}
-          printf '%s\n' ${lib.escapeShellArgs cfg.store.extraFunctionalTypes}
+          # checked against the file's type when a module is loaded
+          echo modules_object_t
         } | sort -u > functional
         # Types the upstream policy already lets every domain read are plain
         # content. Shells stay special: transitions are keyed on them.
@@ -1570,6 +1573,10 @@ in
       (removed "type" "Fedora's policy is built as \"targeted\" only.")
       (removed "policy.flavor" "Fedora's policy is the only one supported.")
       (removed "store.labeling" "What was \"uniform\" is the only labelling.")
+      (removed "selinuxCoreutils" "They are always installed.")
+      (removed "relabelBeforeStart" "Give the unit a last ExecStartPre= that runs `+restorecon -R` on the paths.")
+      (removed "store.defaultType" "It is bin_t.")
+      (removed "store.extraFunctionalTypes" "Kernel modules are always kept apart, the policy marks the others.")
       (removed "store.allowSuidMount" "The store is always mounted without nosuid: domain transitions need it.")
     ];
 
@@ -1612,12 +1619,6 @@ in
 
   options.security.selinux = {
     enable = mkEnableOption "SELinux with Fedora's targeted policy";
-
-    selinuxCoreutils = mkOption {
-      type = types.bool;
-      default = true;
-      description = "Install coreutils built with SELinux support (ls -Z, id -Z, ...).";
-    };
 
     mode = mkOption {
       type = types.enum [
@@ -1774,6 +1775,7 @@ in
     };
 
     fileAliases = mkOption {
+      internal = true;
       type = types.attrsOf types.str;
       default = { };
       example = {
@@ -1850,24 +1852,6 @@ in
       '';
     };
 
-    relabelBeforeStart = mkOption {
-      type = types.attrsOf (types.listOf types.str);
-      default = { };
-      example = {
-        postfix = [ "/var/lib/postfix" ];
-      };
-      description = ''
-        Per systemd service: paths whose contexts are restored after the unit's
-        other `ExecStartPre=` commands and before `ExecStart=`.
-
-        On other distributions the package manager lays down a service's
-        directories already labelled. NixOS creates them at run time from setup
-        scripts with plain `mkdir`, so they inherit a generic type. This is the
-        hook that puts them right; it goes together with
-        {option}`security.selinux.pathAliases`.
-      '';
-    };
-
     relabelAfterSetup = mkOption {
       type = types.bool;
       default = true;
@@ -1875,14 +1859,14 @@ in
         Restore the contexts of what a service's NixOS setup script
         (`preStart`) creates, after it ran and before `ExecStart=`: the paths
         the script names below /var, /run and /etc, and the unit's own
-        `StateDirectory=` and the like. The generic form of
-        {option}`security.selinux.relabelBeforeStart`. A path whose context is
+        `StateDirectory=` and the like. A path whose context is
         not the policy's (just created by the script, which runs as the
         service manager) is relabelled with everything below it, and so is
         any entry directly in it whose context is not; deeper entries of a
         directory that is right are not looked at. Paths a script computes in
-        other ways, and other ExecStartPre= commands, are not covered: use
-        {option}`security.selinux.relabelBeforeStart` for those.
+        other ways, and other ExecStartPre= commands, are not covered: give
+        the unit a last `ExecStartPre=` that runs `restorecon -R` on those
+        (prefixed with `+`, to run as root).
       '';
     };
 
@@ -1975,29 +1959,6 @@ in
     };
 
     store = {
-      defaultType = mkOption {
-        type = types.str;
-        default = "bin_t";
-        description = ''
-          Type of store content that needs no specific label: directories,
-          symlinks and plain data. A regular file keeps the type upstream gives
-          its FHS-equivalent path only when that type has a function
-          (entrypoints, unit files, kernel modules). Safe with hard links
-          (`nix-store --optimise`) and, with
-          {option}`security.selinux.store.trust` `= "everything"`, identical to
-          what a new store path inherits from `/nix/store` the moment Nix
-          creates it.
-        '';
-      };
-      extraFunctionalTypes = mkOption {
-        type = types.listOf types.str;
-        default = [ "modules_object_t" ];
-        description = ''
-          Types to keep in addition to those the policy
-          marks as entrypoints or unit files. Kernel modules are checked against
-          their file's type when loaded.
-        '';
-      };
       trust = mkOption {
         type = types.enum [
           "everything"
@@ -2006,14 +1967,14 @@ in
         default = "system";
         description = ''
           Which store content counts as installed software, that is, carries
-          {option}`security.selinux.store.defaultType`.
+          `bin_t`.
 
           `system` (the default): only the closure of system generations that have been
           activated on this machine. Everything else, and every new path until
           a generation containing it is activated, has the type `nix_store_t`:
           readable by every domain, executable only by domains that are not
-          confined with respect to files, by the service manager on an
-          administrator's behalf and by login users. Activation then relabels
+          confined with respect to files and by login users (not by the service
+          manager: `systemd-run env <path>` instead of `systemd-run <path>`). Activation then relabels
           the new paths of the closure. As on Fedora, where a confined daemon
           runs only what root installed.
 
@@ -2121,6 +2082,7 @@ in
     };
 
     domainReport = mkOption {
+      internal = true;
       type = types.package;
       readOnly = true;
       default = domainReport;
@@ -2128,6 +2090,7 @@ in
     };
 
     labels = mkOption {
+      internal = true;
       type = types.package;
       readOnly = true;
       default = labels;
@@ -2756,11 +2719,6 @@ in
           );
 
           systemd.services = lib.mkMerge [
-            (lib.mapAttrs (_: paths: {
-              serviceConfig.ExecStartPre = lib.mkAfter [
-                "+${pkgs.policycoreutils}/bin/restorecon -R ${lib.escapeShellArgs paths}"
-              ];
-            }) cfg.relabelBeforeStart)
             # openresolv's first update of a boot copies the resolv.conf it did
             # not write to resolv.conf.bak; created by this unit, the copy gets
             # etc_runtime_t instead of the net_conf_t its name has (Fedora has no
@@ -2969,7 +2927,7 @@ in
           # ls -Z, id -Z, stat %C, cp --preserve=context: NixOS's coreutils are built
           # without SELinux. This one takes precedence over the core package (which
           # NixOS installs at a lower priority) and rebuilds nothing else.
-          ++ lib.optional cfg.selinuxCoreutils (
+          ++ lib.singleton (
             (pkgs.coreutils-full.override { selinuxSupport = true; }).overrideAttrs (old: {
               # With SELinux support ls reads every file's context, which is
               # exactly what this test asserts ls does not do.

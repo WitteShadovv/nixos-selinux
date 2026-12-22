@@ -454,7 +454,16 @@ let
           | sed -n 's/^[[:space:]]*bool \([A-Za-z0-9_]\+\) \(true\|false\);$/\1=\2/p' \
           | sed 's/=true$/=1/; s/=false$/=0/' | sort > $out/booleans
         test -s $out/booleans
-
+        # semodule takes a boolean the policy does not have without a word: a
+        # misspelled one, or one a policy update has dropped
+        ${lib.concatStrings (
+          lib.mapAttrsToList (n: v: ''
+            grep -q -x -F "${n}=${if v then "1" else "0"}" $out/booleans || {
+              echo "security.selinux.booleans.${n}: the policy has no such boolean (getsebool -a lists them)" >&2
+              exit 1
+            }
+          '') booleans
+        )}
         test -s $out/etc/selinux/${name}/policy/policy.*
         test -s $fc/file_contexts
       '';
