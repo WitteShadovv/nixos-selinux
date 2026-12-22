@@ -40,6 +40,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -95,6 +96,37 @@ def unhex(k, v):
             return bytes.fromhex(v).decode("utf-8", "surrogateescape")
         except ValueError:
             pass
+    return v
+
+
+def shown(s):
+    """s with every character a terminal acts on or cannot show (a control or
+    format character, a byte that is not UTF-8) as \\xNN: names in the log
+    are chosen by whoever made the file."""
+    return "".join(
+        c
+        if c.isprintable()
+        else "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
+        for c in s
+    )
+
+
+def quoted(path):
+    """path as one shell word, safe to paste: bash's $'...' when it has
+    characters shown() escapes."""
+    if path.isprintable():
+        return shlex.quote(path)
+    return "$'" + shown(path.replace("\\", "\\\\").replace("'", "\\'")) + "'"
+
+
+def safe(v):
+    """v (a result) with every string passed through shown()."""
+    if isinstance(v, str):
+        return shown(v)
+    if isinstance(v, dict):
+        return {k: safe(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [safe(x) for x in v]
     return v
 
 
@@ -269,12 +301,12 @@ def label_facts(d, path, files, policy, values):
         new = files.restorecon(path)
         if new and type_of(new) != type_of(cur):
             out["relabel_to"] = new
-            out["fix"] = f"restorecon -v {path}"
+            out["fix"] = f"restorecon -v {quoted(path)}"
         elif want and type_of(want) != type_of(cur):
             # restorecon keeps a customizable type; -F resets it all the same
             out["relabel_to"] = want
             out["customizable"] = True
-            out["fix"] = f"restorecon -F -v {path}"
+            out["fix"] = f"restorecon -F -v {quoted(path)}"
     else:
         want = files.manifest(path)
         out["manifest"] = want
@@ -667,6 +699,7 @@ def onoff(v):
 
 
 def render(r):
+    r = safe(r)
     perms = " ".join(r["perms"])
     lines = [
         f"denied {r['count']}x: {r['source']} -> {r['target']} {r['class']} {{ {perms} }}"

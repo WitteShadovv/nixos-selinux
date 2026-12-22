@@ -4,6 +4,7 @@ and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-ap
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 
 spec = importlib.util.spec_from_file_location("why", sys.argv[1])
@@ -464,3 +465,27 @@ assert (
 assert "disableDontaudit = true" in out.getvalue(), out.getvalue()
 assert "semodule" not in out.getvalue() and "-P" not in out.getvalue()
 print("ok   no denials: points to disableDontaudit, not semodule -DB")
+
+# A file name is chosen by whoever made the file. The command it suggests must
+# be one shell word for any name, and nothing a terminal acts on may reach it.
+for raw in (
+    b"/tmp/x; : $(exit 3) `true` 'q' \\b",
+    b"/tmp/a;b\n$(:)`:`\x1b]0;title\x07\x1b[2J\xff\xe2\x80\xae",
+):
+    name = raw.decode("utf-8", "surrogateescape")
+    files = FakeFiles({name: (13, "tmp_t", "var_t", "var_t")})
+    lines = [avc(800, "read", "user_t", "tmp_t", "file", f"path={raw.hex().upper()} ino=13")]
+    out = io.StringIO()
+    why.run(lines, files, FakePolicy([]), out=out)
+    text = out.getvalue()
+    assert all(line.isprintable() for line in text.split("\n")), text
+    cmd = [line for line in text.split("\n") if "=> relabel" in line]
+    assert len(cmd) == 1, text
+    word = cmd[0].split(": run restorecon -v ", 1)[1]
+    jout = io.StringIO()
+    why.run(lines, files, FakePolicy([]), as_json=True, out=jout)
+    assert json.loads(jout.getvalue())[0]["label"]["fix"] == f"restorecon -v {word}", jout
+    # bash reads the suggested word back as exactly the file's name
+    got = subprocess.run(["bash", "-c", f"printf %s {word}"], capture_output=True).stdout
+    assert got == raw, (got, raw, word)
+print("ok   a hostile file name: one quoted shell word, no control characters shown")
