@@ -216,6 +216,24 @@ for check in kernel denied; do
   grep -q /ccc-new/bin/daemon state
 done
 
+echo "== ... only in users' paths: a file they share with the system stays the system's"
+# (one made before the system's path and one after: whatever order they are read in)
+mkdir -p "$S"/p1-user "$S"/p2-sys "$S"/p3-user
+for n in 1 3; do
+  echo "shared $n" > "$S"/p2-sys/$n
+  ln "$S"/p2-sys/$n "$S"/p$n-user/f
+done
+setfattr -h -n security.selinux -v "$T" "$S"/p2-sys
+setfattr -h -n security.selinux -v system_u:object_r:default_t:s0 "$S"/p[13]-user "$S"/p[13]-user/f
+cp trusted trusted.kept
+echo "$S"/p2-sys >> trusted
+two --deep > /dev/null
+want "$S"/p1-user nix_store_t
+want "$S"/p2-sys/1 bin_t
+want "$S"/p2-sys/3 bin_t
+mv trusted.kept trusted
+rm -r "$S"/p1-user "$S"/p2-sys "$S"/p3-user
+
 echo "== a context refused although the loaded policy knows it: an error"
 setfattr -h -n security.selinux -v "$T" "$S"/ccc-new/bin/daemon
 if KNOWN=:sshd_exec_t: loaded kernel :xdm_exec_t: > /dev/null 2>&1; then

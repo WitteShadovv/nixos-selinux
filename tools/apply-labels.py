@@ -532,6 +532,11 @@ def main():
     #    raising of newly trusted ones
     with os.scandir(args.store) as it:
         tops = [e.path for e in it if e.name != ".links"]
+    if two_tier:
+        # Untrusted paths first: the repair of one gives a file that the optimiser
+        # made one inode with a system file the untrusted label, and only a
+        # trusted path visited after it takes that back.
+        tops.sort(key=lambda p: p in trusted)
     # Lowering leaves alone a file that is one inode with a file of a trusted
     # path (the optimiser made it so): that file's label must stay, and its
     # contents are that file's anyway. A link to the file's own entry in
