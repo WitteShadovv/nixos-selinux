@@ -313,6 +313,7 @@ let
             modules
             packageModulesPp
             name
+            ports
             semanageConf
             ;
           policyRoot = "etc/selinux/${name}";

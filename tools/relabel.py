@@ -1102,7 +1102,16 @@ def execute(args, runs, cpus, full=True):
 def label_state(args):
     """What this pass wrote after its walk (the record, the lists) was
     created without a policy, so without a label: give it that of the state
-    directory, which is what the file contexts say for all of it."""
+    directory, which is what the file contexts say for all of it. Then note
+    in .relabelled the label it has: a copy of the system made without labels
+    has the note, not the label, and the next boot relabels it."""
+    done = os.path.join(args.state, ".relabelled")
+
+    def note():
+        with open(done, "r+") as f:  # in place: a new file has no label
+            f.truncate()
+            f.write(os.getxattr(done, "security.selinux").decode().strip("\0") + "\n")
+
     try:
         ctx = os.getxattr(args.state, "security.selinux")
     except OSError:
@@ -1117,6 +1126,8 @@ def label_state(args):
                     os.setxattr(p, "security.selinux", ctx, follow_symlinks=False)
                 except OSError:
                     pass
+    if os.path.exists(done):
+        keep(note)
 
 
 def record(args, binds):

@@ -719,6 +719,8 @@ def explain(g, files, policy, values):
     r["switches"] = {b: policy.switches(b) for f in fixes for b in f}
     if fixes:
         r["verdict"].append("boolean")
+    if t == "nix_store_t" and "execute" in perms and not r["verdict"]:
+        r["verdict"].append("store")
     if not r["verdict"]:
         # a file whose label could not be checked: only the booleans are ruled out
         if c in FILE_CLASSES and not g["resolved"]:
@@ -830,6 +832,12 @@ def render(r):
             lines.append(f"     {b} switches {r['switches'][b]} rules in all, not only this one")
     if "booleans" in r and not r["booleans"]:
         lines.append("  booleans: none would allow this")
+    if "store" in r["verdict"]:
+        lines.append(
+            "  => the program belongs to no system that was activated (nix build, nix profile,"
+            " nix copy): services may not run those. Add it to the configuration; ExecStart="
+            " with its package is enough"
+        )
     if "policy" in r["verdict"]:
         lines.append(f"  => {VERDICT_POLICY}")
     elif "no-boolean" in r["verdict"]:

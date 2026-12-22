@@ -433,8 +433,17 @@ check(
     ],
     FakeFiles({"/nix/store/bbbb-y/bin/y": (3, "nix_store_t", None, None)}),
     FakePolicy([]),
-    ["a store path the label manifest does not list"],
-    [["policy"]],
+    ["a store path the label manifest does not list", "belongs to no system", "Add it to"],
+    [["store"]],
+)
+
+check(
+    "a program of the store that is gone or unresolved: the same advice",
+    [avc(620, "execute", "init_t", "nix_store_t", "file", 'name="y" ino=3', ctx("init_t"))],
+    FakeFiles(),
+    FakePolicy([]),
+    ["belongs to no system"],
+    [["store"]],
 )
 
 check(

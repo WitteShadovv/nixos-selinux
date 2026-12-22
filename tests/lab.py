@@ -2715,12 +2715,14 @@ def checks_boots():
                 "chattr +i /persist/var/empty",
                 "touch /persist/append-only && chcon -t tmp_t /persist/append-only",
                 "chattr +a /persist/append-only",
-                "touch /.autorelabel",
+                # as in a copy of the system made without extended attributes
+                "chcon -t tmp_t /var/lib/selinux/.relabelled",
             )
             machine.shutdown()
             boot()
             log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
             print(log)
+            assert "copied or restored without labels" in log, log
             assert "relabelling all file systems" in log, log
             # the same tree twice is walked once, and never the store
             assert "relabelling /persist-root" not in log, log

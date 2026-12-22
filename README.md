@@ -258,6 +258,9 @@ shells warn. Then:
 - `/var/lib/selinux/relabel-failures` lists the files it could not label;
 - `/var/lib/selinux/relabel-report.json` has how long it took and how much memory it
   used;
+- Moving to another disk, or restoring a backup: copy the labels (`rsync -aX`, `tar --selinux`).
+  A copy of the whole system without them is noticed at boot and relabelled. For files
+  restored into a running system, run `sudo restorecon -R <path>`.
 - `touch /.autorelabel` and a reboot ask for a new pass. `autorelabel` on the kernel
   command line does the same, for that boot only, as on Fedora.
 
@@ -499,7 +502,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing |
 | `booleans` | `{ }` | Fedora's booleans, e.g. `{ httpd_can_network_connect = true; }` |
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
-| `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
+| `ports` | `[ ]` | port labels, e.g. `[ { port = 8123; type = "http_port_t"; } ]` for nginx on 8123; the ports of `services.openssh` get theirs by themselves |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
 | `nixForConfinedLogins` | `false` | the policy keeps confined logins from the Nix daemon (through it they could have anything run unconfined); `true` lets them in |
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6) |
@@ -518,6 +521,9 @@ Logins are `unconfined_u` unless mapped otherwise, as on Fedora. What you run ru
 security.selinux.logins.alice = "staff_u";
 users.users.alice.uid = 1000;   # a mapped login needs a fixed uid
 ```
+
+It takes effect at her next login. If she has lingering units (`users.users.alice.linger`),
+reboot: they keep the old domain until then.
 
 What changes for her:
 
@@ -698,7 +704,7 @@ installed policy do not work. Declare under `security.selinux` what they would r
 |---|---|
 | `setsebool -P httpd_can_network_connect 1` | `booleans.httpd_can_network_connect = true;` |
 | `semanage login -a -s staff_u alice` | `logins.alice = "staff_u";` |
-| `semanage port -a -t ssh_port_t -p tcp 2222` | `ports = [ { port = 2222; type = "ssh_port_t"; } ];` |
+| `semanage port -a -t http_port_t -p tcp 8123` | `ports = [ { port = 8123; type = "http_port_t"; } ];` |
 | `semanage permissive -a httpd_t` | `permissiveDomains = [ "httpd_t" ];` |
 | `semanage fcontext -a -e /var/www /srv/www` | `pathAliases."/srv/www" = "/var/www";` |
 | `semanage fcontext -a -t <type> '<path>'` | `policy.extraFileContexts` (`<path> gen_context(system_u:object_r:<type>,s0)`) |

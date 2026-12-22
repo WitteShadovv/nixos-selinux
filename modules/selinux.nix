@@ -629,6 +629,28 @@ let
     (allow login_userdomain nixos_sysctl_user_t (file (write)))
   '';
 
+  # The ports sshd is configured for: one the policy does not know as sshd's it
+  # may not bind, which locks a remote administrator out. Not those of the web:
+  # what connects to other hosts' port 443 would then need the right to
+  # connect to ssh_port_t (a warning instead).
+  allSshPorts = lib.optionals config.services.openssh.enable (
+    lib.unique (
+      lib.filter (p: p != null && p != 22) (
+        config.services.openssh.ports ++ map (a: a.port) config.services.openssh.listenAddresses
+      )
+    )
+  );
+  webPorts = [
+    80
+    443
+  ];
+  declaredTcp = map (p: p.port) (lib.filter (p: p.protocol == "tcp") cfg.ports);
+  sshPorts = map (port: {
+    inherit port;
+    protocol = "tcp";
+    type = "ssh_port_t";
+  }) (lib.filter (p: !lib.elem p declaredTcp) (lib.subtractLists webPorts allSshPorts));
+
   policy = pkgs.callPackage ../pkgs/selinux-policy {
     src = fedoraPolicySrc;
     inherit containerSelinuxSrc selinuxPython;
@@ -646,7 +668,7 @@ let
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
     # (two modules may declare the same entry)
-    ports = lib.unique cfg.ports;
+    ports = lib.unique (cfg.ports ++ sshPorts);
     permissiveDomains = lib.unique cfg.permissiveDomains;
     loginUsers = lib.mapAttrsToList (
       name: _:
@@ -1754,8 +1776,8 @@ in
       description = ''
         Port labels: what `semanage port -a` (or `-m`) records on other
         distributions. A service may bind a port only if the policy lets its
-        domain bind the port's type; sshd on port 2222 needs that port labelled
-        `ssh_port_t`. An entry for a port the policy labels already takes the
+        domain bind the port's type. The ports of `services.openssh` get
+        `ssh_port_t` by themselves (not 80 and 443). An entry for a port the policy labels already takes the
         place of the policy's label. `seinfo --portcon <port>` shows the label.
       '';
     };
@@ -2210,7 +2232,16 @@ in
           security.audit.enable = lib.mkDefault true;
         }
         {
-          security.auditd.enable = lib.mkDefault true;
+          security.auditd = {
+            enable = lib.mkDefault true;
+            # Fedora's auditd.conf: 5 files of 8 MB. Without them the log grows
+            # until the disk is full.
+            settings = {
+              max_log_file = lib.mkDefault 8;
+              num_logs = lib.mkDefault 5;
+              max_log_file_action = lib.mkDefault "ROTATE";
+            };
+          };
 
           systemd.package = lib.mkDefault (pkgs.systemd.override { withSelinux = true; });
           security.pam.package = lib.mkDefault (pkgs.linux-pam.override { withSelinux = true; });
@@ -2782,29 +2813,37 @@ in
             ++ map (path: "d ${path} - - - -") (lib.attrNames cfg.pathAliases);
 
           warnings =
-            # None for vixie cron, which cannot set a job's context (a crontab runs as
-            # system_cronjob_t): a confined login cannot make one, the policy
-            # keeps crontab_t from its files (var_t), and crontab then lets
-            # only root in (tests/lab.py). Unconfined logins lose nothing.
-            # A login's session that does not pass pam_selinux does not get
-            # the login's context (only what the opener's domain leads to): a
-            # confined login is not confined as such there. (Services that
-            # take their session rules from another one, as GDM's take
-            # login's, are not marked startSession and not looked at.)
-            lib.optionals (confinedLogins != [ ]) (
-              map
-                (
-                  name:
-                  "security.selinux: the PAM service ${name} starts sessions without pam_selinux, so they do not get the login's SELinux context: the confined logins (${lib.concatStringsSep ", " confinedLogins}) are not confined as their SELinux user there. Add it to security.selinux.pamServices for them to get it, as on Fedora, or keep them from logging in through it."
-                )
-                (
-                  lib.attrNames (
-                    lib.filterAttrs (
-                      _: s: (s.enable or true) && s.startSession && !lib.hasInfix "pam_selinux.so" (toString s.text)
-                    ) config.security.pam.services
+            map (
+              p:
+              "sshd is configured for port ${toString p}, which the SELinux policy keeps for web servers:"
+              + " it cannot bind it in enforcing mode. Use another port, or label this one:"
+              + " security.selinux.ports = [ { port = ${toString p}; type = \"ssh_port_t\"; } ];"
+              + " (services that connect to port ${toString p} of other hosts may then be refused)."
+            ) (lib.filter (p: !lib.elem p declaredTcp) (lib.intersectLists webPorts allSshPorts))
+            ++
+              # None for vixie cron, which cannot set a job's context (a crontab runs as
+              # system_cronjob_t): a confined login cannot make one, the policy
+              # keeps crontab_t from its files (var_t), and crontab then lets
+              # only root in (tests/lab.py). Unconfined logins lose nothing.
+              # A login's session that does not pass pam_selinux does not get
+              # the login's context (only what the opener's domain leads to): a
+              # confined login is not confined as such there. (Services that
+              # take their session rules from another one, as GDM's take
+              # login's, are not marked startSession and not looked at.)
+              lib.optionals (confinedLogins != [ ]) (
+                map
+                  (
+                    name:
+                    "security.selinux: the PAM service ${name} starts sessions without pam_selinux, so they do not get the login's SELinux context: the confined logins (${lib.concatStringsSep ", " confinedLogins}) are not confined as their SELinux user there. Add it to security.selinux.pamServices for them to get it, as on Fedora, or keep them from logging in through it."
                   )
-                )
-            )
+                  (
+                    lib.attrNames (
+                      lib.filterAttrs (
+                        _: s: (s.enable or true) && s.startSession && !lib.hasInfix "pam_selinux.so" (toString s.text)
+                      ) config.security.pam.services
+                    )
+                  )
+              )
             ++
               lib.optional (config.nix.enable && !nixDomain)
                 "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."
@@ -3211,7 +3250,15 @@ in
                     full=1
                     ;;
                 esac
+                # The record of the relabel holds its own label (tools/relabel.py).
+                # Another one, or none: a copy, made without the labels.
+                was=
+                [ ! -e $state/.relabelled ] || read -r was < $state/.relabelled || true
                 if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
+                  full=1
+                elif [ -n "$was" ] && [ "$was" != "$(chroot /sysroot ${pkgs.attr}/bin/getfattr -h --only-values \
+                  -n security.selinux ${stateDir}/.relabelled 2>/dev/null | tr -d '\0')" ]; then
+                  echo "this system was copied or restored without labels"
                   full=1
                 elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ]; then
                   # A boot without SELinux since the last one with it leaves files

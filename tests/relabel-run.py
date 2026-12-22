@@ -116,6 +116,12 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run(state, "ok", fds=True)
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert has(state, ".relabelled") and not has(state, ".relabel-attempts")
+    # it holds its own label, which a copy without labels does not have
+    try:
+        mine = os.getxattr(os.path.join(state, ".relabelled"), "security.selinux")
+    except OSError:
+        mine = b""  # a file system, or a sandbox, without labels
+    assert read(state, ".relabelled").strip() == mine.decode().strip("\0")
     assert read(state, "applied/file_contexts") == read(fc_dir, "file_contexts")
     rep = json.loads(read(state, "relabel-report.json"))
     assert rep["went_through"] and rep["attempt"] == 2 and rep["runs"] >= 1, rep

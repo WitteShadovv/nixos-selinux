@@ -501,6 +501,59 @@
               lib.length (lib.splitString "/bin/restorecon -F /etc/shadow" script) == 2
               && before "/bin/restorecon -F /etc/shadow" "/bin/load_policy; then"
               && before "update-users-groups.pl" "/bin/restorecon -F /etc/shadow";
+            # sshd's own ports are labelled, or it could not bind them: all but
+            # those of the web, which the user hears of. An entry of the
+            # user's for the port stays the only one.
+            assert
+              let
+                with' =
+                  extra:
+                  ((minimal system).extendModules {
+                    modules = [
+                      { services.openssh.enable = true; }
+                      extra
+                    ];
+                  }).config;
+                sshWarnings = extra: lib.filter (lib.hasInfix "sshd") (with' extra).warnings;
+                labelled =
+                  extra: map (p: "${toString p.port} ${p.type}") (with' extra).security.selinux.policy.package.ports;
+                ports = {
+                  services.openssh.ports = [
+                    22
+                    2222
+                  ];
+                  services.openssh.listenAddresses = [
+                    {
+                      addr = "127.0.0.1";
+                      port = 222;
+                    }
+                  ];
+                };
+              in
+              labelled { } == [ ]
+              &&
+                labelled ports == [
+                  "2222 ssh_port_t"
+                  "222 ssh_port_t"
+                ]
+              &&
+                labelled {
+                  services.openssh.ports = [ 2222 ];
+                  security.selinux.ports = [
+                    {
+                      port = 2222;
+                      type = "vnc_port_t";
+                    }
+                  ];
+                } == [ "2222 vnc_port_t" ]
+              && labelled { services.openssh.ports = [ 443 ]; } == [ ]
+              &&
+                lib.length (sshWarnings {
+                  services.openssh.ports = [ 443 ];
+                }) == 1
+              && sshWarnings ports == [ ];
+            # The audit log does not grow without end.
+            assert (minimal system).config.security.auditd.settings.max_log_file_action == "ROTATE";
             # The initrd names what systemd must relabel (a tmpfs root, /run's
             # mounts) before it starts what can fail, or run out of memory.
             assert
