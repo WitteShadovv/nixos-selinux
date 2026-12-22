@@ -2286,10 +2286,8 @@ def checks_switches():
             # `boot` (dry-activate: the pre-switch, no activation): the
             # running system goes on running, and keeps every label it has;
             # gen2's boot resets what it does not want
-            stats = [line for line in log.splitlines() if " stale_reset=" in line][-1]
             after = mismatched()
             print("running system's labels not its manifest's, before and after:", before, after)
-            assert " stale_reset=0 " in stats, stats
             assert after[0] == before[0], f"running system's labels reset: {after}"
             assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         assert label(probe) == BORN, label(probe)

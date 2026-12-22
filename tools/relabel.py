@@ -1096,7 +1096,7 @@ def main():
     if attempts + 1 >= ATTEMPTS:
         return give_up(args, mounts, binds, attempts + 1, attempts_file, gave_up)
     print(
-        f"SELinux: the one-off relabel failed; it will run again on the next boot. {NO_LOGIN}",
+        f"SELinux: labelling all files failed; the next boot tries again. {NO_LOGIN}",
         file=sys.stderr,
     )
     return 1
@@ -1120,9 +1120,10 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
     selinux-relabel-mounts (--late) fail at every boot. Exit status 1."""
     failures = os.path.join(args.state, "relabel-failures")
     msg = (
-        f"SELinux: the one-off relabel failed or did not finish {attempts} times;"
-        f" not trying again (to: touch /var/lib/selinux/autorelabel, and reboot). {NO_LOGIN}"
-        + (f". What it could not label: {failures}" if os.path.exists(failures) else "")
+        f"SELinux: labelling all files failed or did not finish {attempts} times, and is not"
+        " tried again."
+        + (f" What could not be labelled: {failures}." if os.path.exists(failures) else "")
+        + f" To try again: sudo touch /var/lib/selinux/autorelabel, and reboot. {NO_LOGIN}"
     )
     print(msg, file=sys.stderr)
     keep(write, gave_up, msg + "\n")
@@ -1532,7 +1533,8 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         msg = (
             "SELinux: relabelling the file systems mounted after the initrd ("
             + " ".join(sorted({w[0] for w, _, _, _ in runs}))
-            + ") failed; not trying again (to: touch /var/lib/selinux/autorelabel, and reboot)"
+            + ") failed, and is not tried again."
+            " To try again: sudo touch /var/lib/selinux/autorelabel, and reboot"
         )
         print(msg, file=sys.stderr)
         # new logins say so, as after a full pass given up

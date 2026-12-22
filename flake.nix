@@ -294,6 +294,19 @@
                   echo "$f"
                   shellcheck -s bash -S warning -e SC2043,SC2194,SC1007 "$f"
                 done
+                # what the build found is said once: at the switch that brings it
+                sed "s/^ *//" ${pkgs.writeText "activation" (builtins.unsafeDiscardStringContext scripts.activation)} |
+                  sed -n '/^_selinux_was=.*problems$/,/^fi$/p' |
+                  sed "s#/run/current-system/selinux/domains#$PWD/was.d#; s#/nix/store/[^ ]*/bin/##g" > once
+                grep -q . once
+                mkdir -p was.d new/selinux/domains
+                echo "STATE a.service: x" > new/selinux/domains/problems
+                once() { (systemConfig=$PWD/new; . ./once) 2>&1; }
+                [ "$(once | tail -n 1)" = "  STATE a.service: x" ] || { echo "a finding is not said"; exit 1; }
+                echo "STATE a.service: x" > was.d/problems
+                [ -z "$(once)" ] || { echo "a finding is said again"; exit 1; }
+                echo "OUTSIDE b.service: y" >> new/selinux/domains/problems
+                [ "$(once | grep -c service:)" = 1 ] || { echo "not only the new one is said"; exit 1; }
                 # a switch names, on one line, what it confines anew: a service that
                 # was unconfined, and one the old system did not have
                 sed "s/^ *//" ${pkgs.writeText "activation" (builtins.unsafeDiscardStringContext scripts.activation)} |
@@ -533,7 +546,8 @@
               grep -q "init_exec_t.*renamed" err
               grep -q 'ports: httpd_t is not a port type' ${typo}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
-              grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
+              grep -q 'checks.ignoreUnits = \[ .*"odd-nginx.service" "tunnel.service"' ${failed}/testBuildFailure.log
+              [ "$(grep -c '^MISPLACED odd-nginx' ${failed}/testBuildFailure.log)" = 1 ]
               grep -q '^DENIED wrong-context.service: bin_t is not an entrypoint of httpd_t' ${failed}/testBuildFailure.log
               grep -q '^DENIED tunnel.service: init_t may not execute ssh_exec_t; .*script = "exec .*/bin/ssh ..."' ${failed}/testBuildFailure.log
               grep -q '^MISPLACED odd-nginx.service: .*security.selinux.fhsEquivalents = .*/share/odd/nginx"' ${failed}/testBuildFailure.log
@@ -551,7 +565,7 @@
               grep -Pq '^myapp.service\tmyapp_t\t' ${warned}/selinux/domains/report.txt
               grep -Pq '^wrapped.service\tredis_t\t' ${warned}/selinux/domains/report.txt
               grep -Pq '^quoted.service\tredis_t\t' ${warned}/selinux/domains/report.txt
-              grep -q '^MISPLACED linked.service: .*httpd_exec_t.*/lib/server-8"; fhs = "/usr/sbin/nginx"' ${warned}/selinux/domains/problems
+              grep -q '^MISPLACED linked.service: .*httpd_t.*/lib/server-8"; fhs = "/usr/sbin/nginx"' ${warned}/selinux/domains/problems
               # what runs unconfined anyway, as information
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               # with one tier too, a switch to a system without the module must not

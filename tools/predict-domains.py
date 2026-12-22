@@ -703,8 +703,8 @@ def main():
         before = len(warnings)
         for dom, upstream in missed.items():
             warnings.append(
-                f"UNCONFINED {name}: runs as {dom}, upstream starts "
-                f"{', '.join(sorted(upstream))} for a program it names"
+                f"UNCONFINED {name}: runs unconfined ({dom}), though Fedora confines a program"
+                f" that it names ({', '.join(sorted(upstream))})"
             )
         for p in problems:
             warnings.append(f"DENIED {name}: {p}")
@@ -731,10 +731,10 @@ def main():
                     # (without the hash, which changes with every update)
                     inside = "/" + prog.removeprefix(STORE + "/").partition("/")[2]
                     warnings.append(
-                        f"MISPLACED {name}: {prog} would be {ctype} as {cand} "
-                        f"(upstream starts {', '.join(sorted(want))}); "
-                        "suggested: security.selinux.fhsEquivalents ="
-                        f' [ {{ path = "${{pkgs.<package>}}{inside}"; fhs = "{cand}"; }} ]'
+                        f"MISPLACED {name}: runs unconfined, though Fedora confines"
+                        f" {os.path.basename(cand)} ({', '.join(sorted(want))}): the policy does"
+                        f" not know it at {prog}; suggested: security.selinux.fhsEquivalents ="
+                        f' [ {{ path = "${{pkgs.<package>}}{inside}"; fhs = "{cand}"; }} ];'
                     )
                     break
         # Nothing above fired. Two more things a reader must not mistake for

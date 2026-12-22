@@ -475,11 +475,17 @@ case(
         "i.service": UNCONFINED,
     },
     [
-        "UNCONFINED a.service: runs as unconfined_service_t, upstream starts redis_t ",
-        "UNCONFINED e.service: runs as init_t, upstream starts shorewall_t ",
-        "UNCONFINED f.service: runs as initrc_t, upstream starts quota_t ",
-        "UNCONFINED h.service: runs as initrc_t, upstream starts quota_t ",
-        "UNCONFINED i.service: runs as unconfined_service_t, upstream starts redis_t ",
+        *(
+            f"UNCONFINED {x}.service: runs unconfined ({runs}), though Fedora confines a program"
+            f" that it names ({confined})"
+            for x, runs, confined in (
+                ("a", UNCONFINED, "redis_t"),
+                ("e", "init_t", "shorewall_t"),
+                ("f", "initrc_t", "quota_t"),
+                ("h", "initrc_t", "quota_t"),
+                ("i", UNCONFINED, "redis_t"),
+            )
+        ),
     ],
     ["--ignore=c.service", "--ignore=d@.service"],
 )
@@ -636,9 +642,9 @@ case(
         "j.service": "init_t",
     },
     [
-        f"MISPLACED a.service: {ODD} would be httpd_exec_t as /usr/sbin/nginx (upstream starts"
-        " httpd_t); suggested: security.selinux.fhsEquivalents ="
-        ' [ { path = "${pkgs.<package>}/share/odd/nginx"; fhs = "/usr/sbin/nginx"; } ]',
+        "MISPLACED a.service: runs unconfined, though Fedora confines nginx (httpd_t): the policy"
+        f" does not know it at {ODD}; suggested: security.selinux.fhsEquivalents ="
+        ' [ { path = "${pkgs.<package>}/share/odd/nginx"; fhs = "/usr/sbin/nginx"; } ];',
         '/bin/.redis-server-wrapped"; fhs = "/usr/bin/redis-server"',
         '/lib/ntpd"; fhs = "/usr/libexec/ntpd"',
         '/server"; fhs = "/usr/libexec/apache-tomcat/server"',

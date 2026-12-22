@@ -1193,29 +1193,35 @@ let
               "--login-unit ${lib.escapeShellArg "${name}.service=${seuserOf user}"}"
             ) loginContextUnits
           } \
-          --report $out/report.txt --json $out/report.json
+          --report $out/report.txt --json $out/report.json > /dev/null
         # What the check is for; MISPLACED: a daemon Fedora confines, installed
         # where nothing gives its program the label. UNRESOLVED (a unit
         # naming a program that does not exist) cannot start at all.
         # STATE: right domain, but its own directory has a label it may not write
         # to. OUTSIDE: a program that systemd may not start where it is (or a link
         # into the store, which it may). A switch says so; neither stops the build.
-        grep -E '^(UNCONFINED|DENIED|MISPLACED|STATE|OUTSIDE) ' $out/report.txt | tee $out/problems || true
+        grep -E '^(UNCONFINED|DENIED|MISPLACED|STATE|OUTSIDE) ' $out/report.txt > $out/problems || true
         # Information, not a problem: every service that runs unconfined, in
         # the domain of a service the policy has nothing for or as an init
         # script (unit, domain, type, program)
         awk -F '\t' 'NF == 4 && ($2 == "unconfined_service_t" || $2 == "initrc_t")' \
           $out/report.txt > $out/unconfined
-        echo "selinux: $(wc -l < $out/unconfined) service(s) run unconfined (unconfined_service_t, initrc_t): $out/unconfined"
-        n=$(grep -vcE '^(STATE|OUTSIDE) ' $out/problems || true)
         ${lib.optionalString (cfg.checks.domains == "error") ''
-          if [ "$n" != 0 ]; then
-            cat $out/problems >&2
-            echo "selinux: $n problem(s): services that would not run as Fedora's policy intends." >&2
-            echo "Take the suggestion, if there is one. To accept them as they are (at run time the unit then runs unconfined or, if DENIED, is refused), add them to security.selinux.checks.ignoreUnits, or set checks.domains = \"warn\"." >&2
+          # (each once, and the way on last: Nix shows the end of the log)
+          if grep -vE '^(STATE|OUTSIDE) ' $out/problems > stop; then
+            units=$(sed 's/^[A-Z]* \([^ ]*\): .*/"\1"/; s/\\/&&/g' stop | sort -u | tr '\n' ' ')
+            {
+              echo "SELinux: services that would be refused (DENIED), or run unconfined although Fedora confines them:"
+              echo
+              cat stop
+              echo
+              echo "Take the suggestion, if there is one. Or accept them as they are: a DENIED one may then not start (when enforcing), the others run without SELinux' protection:"
+              echo "  security.selinux.checks.ignoreUnits = [ $units];"
+            } >&2
             exit 1
           fi
         ''}
+        echo "SELinux: $(wc -l < $out/unconfined) services run unconfined, as without it (most of them, Fedora has no policy for): $out/unconfined"
       '';
 
   applyLabels = pkgs.writeShellScript "selinux-apply-labels" ''
@@ -1518,8 +1524,8 @@ let
         : > "$labels/manifest.tsv"
         ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths"
       fi
-      echo "SELinux: labelling $toplevel before switching to it"
-      SELINUX_LABELS=$labels ${withWritableStore ''/run/current-system/selinux/apply-labels "$0" --deep --add-only''} "$toplevel" ||
+      echo "SELinux: labelling the files of the new system"
+      SELINUX_LABELS=$labels ${withWritableStore ''/run/current-system/selinux/apply-labels "$0" --deep --add-only --brief''} "$toplevel" ||
       # the activation labels again, and has the switch fail
       echo "SELinux: labelling $toplevel failed (see above); switching all the same" >&2
     ''}
@@ -2168,7 +2174,9 @@ in
         Run the Nix daemon in a domain of its own (`nix_daemon_t`) instead of
         the generic `unconfined_service_t`. It stays unconfined; the point is
         that the policy can then say who may connect to it
-        ({option}`security.selinux.nixForConfinedLogins`).
+        ({option}`security.selinux.nixForConfinedLogins`), and stop a build
+        from giving its output any label it likes (that of a daemon's
+        program, or of installed software).
       '';
     };
 
@@ -2430,7 +2438,7 @@ in
           refused (DENIED). "error" fails the build on those (accept single
           units with {option}`security.selinux.checks.ignoreUnits`; such a unit
           then runs unconfined or is refused at run time); "warn" lists them
-          when the system is activated. A service that would be refused its own
+          at the switch that brings them. A service that would be refused its own
           directories (STATE), or whose program systemd may not start where it
           is (OUTSIDE), is only listed. UNRESOLVED (the program a unit names
           was not found) is only in `report.txt`. The report is kept in
@@ -2776,7 +2784,6 @@ in
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;
-              StandardOutput = "journal+console";
             };
             # the initrd has mount, but neither findmnt nor grep
             script = ''
@@ -3599,7 +3606,9 @@ in
               serviceConfig = {
                 Type = "oneshot";
                 RemainAfterExit = true;
-                StandardOutput = "journal+console";
+                # (its counters, at every boot, are for the journal)
+                StandardOutput = "journal";
+                StandardError = "journal+console";
               };
               script = ''
                 export PATH=/bin
@@ -3844,9 +3853,13 @@ in
                 # it is computed from the labels, which are computed from what this
                 # script refers to (labelRoots), so naming its store path here is a loop.
                 lib.optionalString (cfg.checks.domains != "off") ''
-                  if [ -s "$systemConfig/selinux/domains/problems" ]; then
-                    echo "warning: SELinux: these services would not run as Fedora's policy intends, or are refused their own directories (to accept one: security.selinux.checks.ignoreUnits):" >&2
-                    ${pkgs.gnused}/bin/sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
+                  # What the build found, once: not again at the next switch.
+                  _selinux_was=/run/current-system/selinux/domains/problems
+                  [ -e "$_selinux_was" ] || _selinux_was=/dev/null
+                  _selinux_new=$(${pkgs.gnugrep}/bin/grep -vxF -f "$_selinux_was" "$systemConfig/selinux/domains/problems" || true)
+                  if [ -n "$_selinux_new" ]; then
+                    echo "warning: SELinux: these services may be refused something they need, or run unconfined although Fedora confines them. Take the suggestion, or accept it: security.selinux.checks.ignoreUnits. (Said once; all of them: /run/current-system/selinux/domains/problems)" >&2
+                    printf '%s\n' "$_selinux_new" | ${pkgs.gnused}/bin/sed 's/^/  /' >&2
                   fi
                 ''
                 + ''

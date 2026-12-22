@@ -204,7 +204,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert has(state, ".relabelled") and has(state, "relabel-gave-up"), os.listdir(state)
     # given up: the trigger is used up too, or every boot would ask again
     assert not has(state, "autorelabel"), os.listdir(state)
-    assert "not trying again" in r.stderr, r.stderr
+    assert "is not tried again" in r.stderr, r.stderr
     print("ok   after three failed passes it gives up, and says so")
 
     # never finishes (the boot dies every time): gives up without walking
@@ -679,7 +679,7 @@ with tempfile.TemporaryDirectory() as tmp:
         capture_output=True,
         text=True,
     )
-    assert r.returncode == 1 and "not trying again" in r.stderr, (r.returncode, r.stderr)
+    assert r.returncode == 1 and "is not tried again" in r.stderr, (r.returncode, r.stderr)
     print("ok   given up: --late fails at every boot; the notice names relabel-failures")
 
     # --late lists the btrfs subvolumes it cannot place too
