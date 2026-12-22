@@ -203,6 +203,21 @@ def walk(top):
 SHELLS = {"sh", "bash", "dash"}
 
 
+def unit_programs(units_dir, programs=()):
+    """The store files that units run as ExecStart=, but for the units in
+    `programs`"""
+    for name in sorted(os.listdir(units_dir)):
+        path = os.path.join(units_dir, name)
+        if not name.endswith(".service") or not os.path.isfile(path) or name in programs:
+            continue
+        with open(path, errors="replace") as f:
+            for line in f:
+                m = re.match(r"\s*ExecStart\s*=\s*[@\-:+!]*[\"']?(/nix/store/[^\s\"']+)", line)
+                prog = os.path.realpath(m.group(1)) if m else ""
+                if prog.startswith(STORE + "/") and os.path.isfile(prog):
+                    yield prog
+
+
 def unit_start_scripts(units_dir, script_fhs, programs=()):
     """Store paths that hold nothing but one shell script which a unit runs as
     ExecStart= (NixOS' own `script =` wrappers are declared by the module; this
@@ -211,35 +226,24 @@ def unit_start_scripts(units_dir, script_fhs, programs=()):
     script_fhs], the shell. Not for the units in `programs`, whose script is a
     program (the module's programScripts, and units that run as a login user)."""
     found = {}
-    for name in sorted(os.listdir(units_dir)):
-        path = os.path.join(units_dir, name)
-        if not name.endswith(".service") or not os.path.isfile(path) or name in programs:
+    for prog in unit_programs(units_dir, programs):
+        top = top_of(prog)
+        files = (
+            [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs]
+            if os.path.isdir(top)
+            else [top]
+        )
+        if files != [prog]:
             continue
-        with open(path, errors="replace") as f:
-            for line in f:
-                m = re.match(r"\s*ExecStart\s*=\s*[@\-:+!]*(/nix/store/\S+)", line)
-                if not m:
-                    continue
-                prog = os.path.realpath(m.group(1))
-                if not prog.startswith(STORE + "/") or not os.path.isfile(prog):
-                    continue
-                top = top_of(prog)
-                files = (
-                    [os.path.join(d, f) for d, _, fs in os.walk(top) for f in fs]
-                    if os.path.isdir(top)
-                    else [top]
-                )
-                if files != [prog]:
-                    continue
-                with open(prog, "rb") as s:
-                    head = s.readline(256)
-                words = head[2:].split() if head.startswith(b"#!") else []
-                if words and os.path.basename(words[0].decode(errors="replace")) in SHELLS:
-                    found[prog] = script_fhs
+        with open(prog, "rb") as s:
+            head = s.readline(256)
+        words = head[2:].split() if head.startswith(b"#!") else []
+        if words and os.path.basename(words[0].decode(errors="replace")) in SHELLS:
+            found[prog] = script_fhs
     return sorted(found.items())
 
 
-ASSIGNMENT = re.compile(r"\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*=")
+ASSIGNMENT = re.compile(r"\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*=|\s*export\s+\w+\s*$")
 NO_COMMAND = re.compile(r"\s*(#.*)?$|\s*(set|unset|shift)(\s|$)")
 EXEC = re.compile(r"""\s*exec\s+(?:-a\s+\S+\s+)?["']?(/[^"'\s]+)["']?(\s|$)""")
 
@@ -378,12 +382,14 @@ def main():
                 for f in self.fs:
                     f.flush()
 
-        sys.stdout = Tee(sys.__stdout__, open(args.stats, "w"))
+        sys.stdout = Tee(sys.__stdout__, open(args.stats, "w", errors="surrogateescape"))
 
     lab = Labeler(args.libselinux, args.file_contexts)
     pairs = json.load(open(args.equiv)) if args.equiv else []
     pairs = list(pairs.items()) if isinstance(pairs, dict) else list(pairs)
+    started = set()
     if args.units:
+        started.update(unit_programs(args.units, args.program_unit))
         extra = unit_start_scripts(args.units, args.unit_script_fhs, set(args.program_unit))
         print(f"unit start scripts labelled as the shell: {len(extra)}")
         pairs += extra
@@ -452,7 +458,9 @@ def main():
     # the program it runs carries the same type, the launcher is plain store
     # content and the domain is entered there, where upstream enters it. A
     # launcher whose target is generic (makeWrapper's .foo-wrapped) keeps its type:
-    # it is then the only place the domain can be entered.
+    # it is then the only place the domain can be entered. One that a unit starts
+    # is labelled as a unit's script: from PID 1 no domain is entered through a
+    # program of the default type.
     launchers = 0
 
     for top in paths:
@@ -477,7 +485,9 @@ def main():
                 if target is not None and type_of(target) == t:
                     launchers += 1
                     ctx = default_ctx
-                    t = args.default_type
+                    if path in started:
+                        ctx = lab.lookup(args.unit_script_fhs, mode) or default_ctx
+                    t = ctx_type(ctx)
             if (t in high or "shadow" in t) and equiv.lookup(top, path) is None:
                 # no module said what this file is: the type came from its name
                 named_high.append((t, pname(top), path))

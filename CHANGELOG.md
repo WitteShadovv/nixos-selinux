@@ -13,6 +13,8 @@ the git history.
 - Wrong settings stop the build instead of being ignored: unknown booleans and port
   types, `checks.ignoreUnits` without `.service`, `nixForConfinedLogins` without
   `nixDaemonDomain`, a systemd, sudo or PAM package without SELinux support.
+- The audit log is limited to 5 files of 8 MB, as on Fedora; older entries are deleted. To
+  keep them all: `security.auditd.settings.max_log_file_action = "KEEP_LOGS";`.
 - The ports of `services.openssh` are labelled by themselves (not 80 and 443). An entry
   of yours in `security.selinux.ports` goes first.
 - `nixForConfinedLogins = false` no longer edits `nix.settings.allowed-users`: the policy

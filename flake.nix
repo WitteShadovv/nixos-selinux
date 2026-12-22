@@ -310,6 +310,25 @@
                               DynamicUser = true;
                               StateDirectory = "redis";
                             };
+                            # a package wrapped by its user (wrapProgram --prefix)
+                            wrapped.ExecStart = "${
+                              pkgs.symlinkJoin {
+                                name = "redis-wrapped";
+                                paths = [ pkgs.redis ];
+                                nativeBuildInputs = [ pkgs.makeWrapper ];
+                                postBuild = "wrapProgram $out/bin/redis-server --prefix PATH : ${pkgs.hello}/bin --set A b";
+                              }
+                            }/bin/redis-server";
+                            # a script given as systemd quotes it
+                            quoted.ExecStart = ''"${pkgs.writeShellScript "quoted" "exec ${pkgs.redis}/bin/redis-server"}" "arg"'';
+                            # a daemon behind a link of its name
+                            linked.ExecStart = "${
+                              pkgs.runCommand "linked" { } ''
+                                install -D ${pkgs.nginx}/bin/nginx $out/lib/server-8
+                                mkdir $out/bin
+                                ln -s ../lib/server-8 $out/bin/nginx
+                              ''
+                            }/bin/nginx";
                           };
                     }
                   ];
@@ -361,6 +380,9 @@
               grep -q '^STATE dynamic.service: .*pathAliases."/var/lib/private/redis" = "/var/lib/redis"' ${warned}/selinux/domains/problems
               grep -q '^OUTSIDE outside.service: .*script = "exec /srv/app/server"' ${warned}/selinux/domains/problems
               grep -Pq '^myapp.service\tmyapp_t\t' ${warned}/selinux/domains/report.txt
+              grep -Pq '^wrapped.service\tredis_t\t' ${warned}/selinux/domains/report.txt
+              grep -Pq '^quoted.service\tredis_t\t' ${warned}/selinux/domains/report.txt
+              grep -q '^MISPLACED linked.service: .*httpd_exec_t.*/lib/server-8"; fhs = "/usr/sbin/nginx"' ${warned}/selinux/domains/problems
               # what runs unconfined anyway, as information
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               # with one tier too, a switch to a system without the module must not

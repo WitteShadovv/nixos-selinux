@@ -726,7 +726,9 @@ def main():
             for _, _, prog, _ftype in steps[:1]:
                 if not prog or not prog.startswith(STORE + "/"):
                     continue
-                for cand in NameLookup.candidates(prog):
+                # (a link to it may have the name the policy knows)
+                link = [main_prog] if (main_prog or "").startswith(STORE + "/") else []
+                for cand in (c for p in [prog, *link] for c in NameLookup.candidates(p)):
                     ctype = names.type_of(cand)
                     want = (pol.daemon_entry.get(ctype, set()) - UNCONFINED) if ctype else set()
                     if want:

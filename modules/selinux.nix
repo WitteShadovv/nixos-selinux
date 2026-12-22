@@ -2333,6 +2333,8 @@ in
           security.audit.enable = lib.mkDefault true;
         }
         {
+          # the initrd runs its getfattr from the store
+          system.extraDependencies = [ pkgs.attr ];
           security.auditd = {
             enable = lib.mkDefault true;
             # Fedora's auditd.conf: 5 files of 8 MB. Without them the log grows
