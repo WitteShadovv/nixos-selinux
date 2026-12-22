@@ -367,7 +367,9 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
   programs from the host's store, needs `--security-opt label=disable`.
 - **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
   anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
-  Look for them in `selinux-why` before you enforce.
+  Look for them in `selinux-why` before you enforce. sops-nix's own key, which opens all of
+  a machine's secrets, is safest as the ssh host key (`sops.age.sshKeyPaths`) or below
+  `/root`: below `/var/lib` the policy lets CUPS, Dovecot, Apache and others read it.
 - **SFTP:** NixOS' default works. `internal-sftp` in a `ChrootDirectory` may not transfer
   files: Fedora's policy gives sshd's own process no access to them. Stay permissive, or
   add the rules that `sudo audit2allow -a -r` prints to `policy.extraRules`. Without a chroot
@@ -673,6 +675,11 @@ made before SELinux was on stay unconfined** until you make them anew
 (`docker compose up -d --force-recreate`): `selinux-audit` lists them, and those that run
 with `--privileged`. Not confined either: the containers of rootless docker, the pods of
 k3s and NixOS containers (`containers.<name>`).
+
+**Guests run as root on NixOS**, on Fedora as the user `qemu`. Fedora's policy lets a guest's
+process write to FAT file systems (`virt_use_usb`), and `/boot` is usually one: a guest that
+breaks out of qemu could replace the host's kernel. For guests you do not trust, set
+`virtualisation.libvirtd.qemu.runAsRoot = false;` (its text says what existing guests need).
 
 With SELinux enabled, the module turns on docker's SELinux support (`selinux-enabled`)
 and builds libvirt with its SELinux driver, which nixpkgs leaves out. libvirt then comes
