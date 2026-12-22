@@ -289,7 +289,44 @@ let
         "1"
       ];
 
-  nixosFc = pkgs.writeText "nixos.fc" ''
+  # m4 reads the file contexts: a path is quoted, or `/srv/index(/.*)?` would
+  # be a call of m4's index (`format`, `len`, `include` ...) and another path.
+  quotePaths =
+    text:
+    lib.concatMapStringsSep "\n" (
+      line:
+      let
+        path = builtins.match "([[:space:]]*)((/|HOME_)[^[:space:]`']*)(.*)" line;
+      in
+      if path == null then line else "${lib.elemAt path 0}`${lib.elemAt path 1}'${lib.elemAt path 3}"
+    ) (lib.splitString "\n" text);
+
+  # The policy looks some paths up as others (Fedora's file_contexts.subs_dist:
+  # /var/run as /run, /usr/sbin as /usr/bin): what names one of them by the first
+  # name never matches. Those of `paths`, each with the name to write.
+  neverLookedUp =
+    paths:
+    let
+      equivalences = lib.filter (e: e != null) (
+        map (builtins.match "(/[^[:space:]]+)[[:space:]]+(/[^[:space:]]*)[[:space:]]*") (
+          lib.splitString "\n" (builtins.readFile "${fedoraPolicySrc}/config/file_contexts.subs_dist")
+        )
+      );
+      written =
+        path: e:
+        lib.optional (lib.hasPrefix "${lib.head e}/" path) "${path} (write ${lib.last e}${lib.removePrefix (lib.head e) path})";
+    in
+    lib.concatMap (path: lib.concatMap (written path) equivalences) paths;
+  # the paths of policy.extraFileContexts
+  extraFcPaths = lib.concatMap (
+    line:
+    let
+      path = builtins.match "[[:space:]]*(/[^[:space:]]*).*" line;
+    in
+    lib.optional (path != null) (lib.head path)
+  ) (lib.splitString "\n" cfg.policy.extraFileContexts);
+
+  nixosFc = pkgs.writeText "nixos.fc" (quotePaths ''
     # NixOS specific file contexts. Only upstream types are used.
 
     /nix			-d	gen_context(system_u:object_r:${storeType},s0)
@@ -340,7 +377,7 @@ let
     # the entrypoint type, so the domain transition happens there.
     /run/wrappers(/.*)?		gen_context(system_u:object_r:bin_t,s0)
     ${cfg.policy.extraFileContexts}
-  '';
+  '');
 
   nixosTe = pkgs.writeText "nixos.te" (
     ''
@@ -2730,6 +2767,30 @@ in
             {
               assertion = lib.all (p: builtins.match "/[^[:space:]]+" p != null) (lib.attrNames cfg.pathAliases);
               message = "security.selinux.pathAliases: the paths must be absolute, not /, and contain no spaces (file_contexts.subs cannot hold them).";
+            }
+            (
+              let
+                # (an alias is applied before Fedora's: only what goes through NixOS'
+                # links /var/run and /var/lock is never asked for)
+                linked = lib.filter (
+                  p:
+                  lib.any (d: lib.hasPrefix d p) [
+                    "/var/run/"
+                    "/var/lock/"
+                  ]
+                ) (lib.attrNames (cfg.pathAliases // cfg.fileAliases));
+                never = neverLookedUp (extraFcPaths ++ linked);
+              in
+              {
+                # semanage fcontext refuses these too
+                assertion = never == [ ];
+                message = "security.selinux: policy.extraFileContexts and pathAliases have paths that the policy looks up under another name, so that they would do nothing: ${lib.concatStringsSep ", " never}.";
+              }
+            )
+            {
+              # setfiles refuses the policy's file contexts then, naming a line of a file of the build
+              assertion = lib.all (p: builtins.match "[!-~]*" p != null) extraFcPaths;
+              message = "security.selinux.policy.extraFileContexts: SELinux's file contexts are ASCII only. Write a dot for each byte of another character (two for \"ü\").";
             }
             (
               let

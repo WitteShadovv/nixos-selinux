@@ -863,6 +863,13 @@
                     { nix.settings.build-dir = "/var/tmp/nix-builds"; }
                     # Fedora's per-package modules, one left out
                     { security.selinux.policy.packageModules.cockpit = null; }
+                    # m4 has macros of these names
+                    {
+                      security.selinux.policy.extraFileContexts = ''
+                        /srv/index(/.*)?	gen_context(system_u:object_r:httpd_sys_content_t,s0)
+                          /srv/dnl/format(/.*)?	--	system_u:object_r:httpd_sys_content_t:s0
+                      '';
+                    }
                   ];
                 }).config.security.selinux.policy.package;
               # A misspelled boolean, permissive domain, port type or SELinux
@@ -940,6 +947,8 @@
               sesearch -A -s sysadm_t -t container_runtime_t -c process -p transition "$p" | grep -q .
               # the build-dir set above, labelled as new store paths are (two tiers)
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              grep -P '^/srv/index\(/\.\*\)\?\tsystem_u:object_r:httpd_sys_content_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              grep -P '^/srv/dnl/format\(/\.\*\)\?\t--\tsystem_u:object_r:httpd_sys_content_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
@@ -1618,6 +1627,18 @@
               security.selinux.pathAliases."/srv/my data" = "/var/www";
             };
             assert trips "the paths must be absolute" { security.selinux.pathAliases."/" = "/var/www"; };
+            # Fedora's policy looks up /var/run as /run: these would never match
+            # (an alias of a directory that is no link does).
+            assert !(trips "under another name" { security.selinux.pathAliases."/var/home/al" = "/home/al"; });
+            assert trips "/var/run/mine (write /run/mine)" {
+              security.selinux.pathAliases."/var/run/mine" = "/run/httpd";
+            };
+            assert trips "/var/run/mine(/.*)? (write /run/mine(/.*)?)" {
+              security.selinux.policy.extraFileContexts = "/var/run/mine(/.*)? gen_context(system_u:object_r:httpd_var_run_t,s0)";
+            };
+            assert trips "file contexts are ASCII only" {
+              security.selinux.policy.extraFileContexts = "/srv/müll gen_context(system_u:object_r:httpd_sys_content_t,s0)";
+            };
             assert fails { security.selinux.pathAliases."/srv/www" = "var/www"; };
             assert fails { security.selinux.checks.ignoreUnits = [ "firewall" ]; };
             assert

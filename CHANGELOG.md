@@ -22,6 +22,9 @@ the git history.
   with a `staff_u` login),
   `selinux=0` or a last `lsm=` without `selinux` in `boot.kernelParams`, `nix.daemonUser`, and Nix's
   `build-dir` in `/tmp` or `/var/tmp`. `nix.extraOptions` is read as well.
+- A path in `policy.extraFileContexts` or `pathAliases` that the policy looks up under another
+  name (`/var/run/x`, which is `/run/x`) stops the build: it did nothing. Paths in
+  `extraFileContexts` with a word of m4's in them (`/srv/index(/.*)?`) get their label now.
 - `selinux-audit` ends with what to look at before you enforce, and
   `selinux-why <service>` shows what concerns one service. `selinux-why --service <unit>`
   lists what a service may do, and `selinux-why --report` prints a block for a denial
