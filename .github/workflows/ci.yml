@@ -26,10 +26,13 @@ on:
 permissions:
   contents: read
 
-# a newer push to the same branch replaces a run still in progress
+# A newer push to a pull request replaces its run still in progress. Runs on
+# main and development (push, schedule, manual) are never cancelled, so the
+# branch tip always gets a complete run: one runs, and the newest waits (GitHub
+# keeps only the newest waiting run per group).
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
