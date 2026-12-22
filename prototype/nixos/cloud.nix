@@ -1,4 +1,4 @@
-# A real (cloud) machine: Hetzner Cloud x86, installed with nixos-anywhere.
+# A real (cloud) machine: x86 with BIOS boot and virtio disks, installed with nixos-anywhere.
 # Used to test what a VM with a prepared image cannot: a real boot loader and
 # disk, enabling SELinux on an installation that has been running without it,
 # and file systems other than ext4.
@@ -166,7 +166,7 @@
 
     hostId = lib.mkIf (rootFs == "zfs") "8425e349";
 
-    hostName = "selinux-hetzner";
+    hostName = "selinux-cloud";
     useDHCP = true;
     firewall.allowedTCPPorts = [
       22
@@ -222,7 +222,7 @@
   assertions = [
     {
       assertion = sshKeys != [ ];
-      message = "No SSH key for the server: put your public key in prototype/hetzner-key.pub (git-ignored) and use a path: flake reference (--flake path:$PWD#...) so that Nix sees the untracked file.";
+      message = "No SSH key for the server: put your public key in prototype/ssh-key.pub (git-ignored) and use a path: flake reference (--flake path:$PWD#...) so that Nix sees the untracked file.";
     }
   ];
   users = {

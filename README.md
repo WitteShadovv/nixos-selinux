@@ -40,13 +40,13 @@ What has been tested:
 - NixOS VM tests in CI, on x86_64, for nixos-unstable and nixos-26.11: a server system,
   two store-trust settings, GNOME, KDE Plasma and Xfce desktops (with printing and
   Bluetooth), containers, impermanence, the `/etc` overlay, image-based systems.
-- Fresh installs on cloud machines (Hetzner, x86_64 and aarch64) with ext4, XFS, btrfs,
+- Fresh installs on cloud machines (x86_64 and aarch64) with ext4, XFS, btrfs,
   ZFS, a separate `/nix` and a tmpfs root. Deploys with deploy-rs and colmena.
 - aarch64 in CI: the enforcing VM test, under emulation (GitHub's arm runners have no
   KVM), for both nixpkgs versions, weekly and before a release. It has passed since
   2026-12-18 (`notes/00-research-log.md` §55, §62–§65); the other VM tests run on x86_64
   only.
-- One desktop on bare metal (the author's: GDM and Niri, impermanence, a `staff_u`
+- One desktop on bare metal (GDM and Niri, impermanence, a `staff_u`
   login), since December 2026.
 
 What has not:
@@ -64,7 +64,7 @@ template, also when it just works.
 ### How this was made
 
 Much of the code, the tests and the notes were written with an AI coding assistant
-(Claude Code), directed by the author. The notes name the test or experiment behind each
+(Claude Code), under human direction. The notes name the test or experiment behind each
 claim; the raw output of most is in the repository. CI runs about 30 VM test jobs on
 every change.
 
@@ -74,8 +74,8 @@ gate a merge, through the one required check `ci-result`. The aarch64 VM test ru
 emulation for hours and gates nothing yet, so it runs only weekly, on a manual start and
 on pull requests into `main` (a release).
 
-What has been checked is the behaviour: the author runs it on their own desktop
-and turns every problem found there into a VM test. No part has had an independent
+What has been checked is the behaviour: it is tested on one desktop on bare metal,
+and every problem found there becomes a VM test. No part has had an independent
 line-by-line review yet.
 
 This project changes how the machine boots, labels its files and logs users in. A
@@ -259,7 +259,7 @@ again. Turn it on in the configuration you boot, in permissive mode.
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
   lays out its files differently, and mapping that would need upkeep. The build-time
   check names it.
-- **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on the author's
+- **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on one bare-metal
   machine); Plasma with a
   `staff_u` login; nixos-container; systemd-sysusers in place of userborn.
 - **The protection against the store optimiser is a stopgap.** `nix-store --optimise`
@@ -509,7 +509,7 @@ What changes for her:
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
   `notes/02-design.md` §8).
-- Tested with GNOME (VM test `desktop-staff`) and on the author's Niri desktop. Plasma
+- Tested with GNOME (VM test `desktop-staff`) and on one bare-metal Niri desktop. Plasma
   as `staff_u` is not tested.
 
 What the module allows a confined login beyond Fedora, and why:
@@ -795,11 +795,11 @@ LAB=/tmp/selinux-lab experiments/lab/try-subtest "part of a subtest's name"
 The build-time domain check over ~75 service modules at once, without booting anything:
 `nix build .#service-matrix-domains` (report in `result/report.txt`).
 
-The real-machine tests used `nixosConfigurations.hetzner-*` (one per file system
+The real-machine tests used `nixosConfigurations.cloud-*` (one per file system
 layout), installed with [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
-They need your SSH public key in `prototype/hetzner-key.pub` (git-ignored) and, so that
+They need your SSH public key in `prototype/ssh-key.pub` (git-ignored) and, so that
 Nix sees that untracked file, a `path:` flake reference, e.g. `nixos-anywhere --flake
-"path:$PWD#hetzner-selinux" --target-host root@<server>`.
+"path:$PWD#cloud-selinux" --target-host root@<server>`.
 
 ### What is and is not established
 
