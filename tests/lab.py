@@ -1967,6 +1967,22 @@ def checks_core():
             no_unknown_denials()
 
 
+def own_switch(stc):
+    """A switch to a system with another systemd: (exit status, output). It
+    restarts every unit, the driver's shell (backdoor.service) among them: it
+    runs in a unit of its own, and the driver connects again."""
+    machine.succeed("rm -f /run/own-switch.*")
+    machine.succeed(
+        "systemd-run --unit=own-switch --collect sh -c"
+        f" '{stc} test > /run/own-switch.log 2>&1; echo $? > /run/own-switch.status'"
+    )
+    machine.connected = False
+    machine.connect()
+    machine.wait_until_succeeds("test -s /run/own-switch.status", timeout=1800)
+    status = int(machine.succeed("cat /run/own-switch.status"))
+    return status, machine.succeed("cat /run/own-switch.log")
+
+
 def checks_switches():
     """Switches between generations, the tools, and the checks of the audit log."""
     # (a comparison: the driver's type check sees PART as a constant)
@@ -2509,7 +2525,7 @@ def checks_switches():
             running = machine.succeed("readlink -f /run/current-system/systemd").strip()
             assert not systemd.startswith(running + "/"), systemd
             born(systemd)
-            status, out = machine.execute(f"{nosel}/bin/switch-to-configuration test 2>&1")
+            status, out = own_switch(f"{nosel}/bin/switch-to-configuration")
             print(f"switch to nosel -> {status}: {out}")
             assert "permissive from now on" in out, out
             assert machine.succeed("getenforce").strip() == "Permissive"
@@ -2517,9 +2533,7 @@ def checks_switches():
             assert exe == systemd, exe
             machine.succeed("systemctl show -P Version")
             machine.succeed("systemd-run --wait --quiet /run/current-system/sw/bin/true")
-            status, out = machine.execute(
-                "/run/booted-system/bin/switch-to-configuration test 2>&1"
-            )
+            status, out = own_switch("/run/booted-system/bin/switch-to-configuration")
             print(f"switch back -> {status}: {out}")
             assert machine.succeed("getenforce").strip() == "Enforcing"
             confined = context_of("1").split(":")[2] == "init_t"
