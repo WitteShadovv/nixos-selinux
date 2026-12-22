@@ -13,7 +13,8 @@ started in a domain without policy for it, and runs unconfined without a
 word. This reads, for every process in a service's control group below
 /sys/fs/cgroup/system.slice (nested slices included), its domain from
 /proc/<pid>/attr/current and its program from /proc/<pid>/exe. It prints a line
-with the mode, the version and whether files are labelled, then:
+with the mode, the version and whether files are labelled, one with the domains
+that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
 
   MISMATCH <unit>: predicted <X>, runs as <Y> (<exe>)
       the prediction is a confined domain and no process of the unit runs in
@@ -164,19 +165,24 @@ def before_enforcing(root, kinds, why):
 
 
 def status(root):
-    """The line that goes first: what a report of a problem has to say"""
+    """What goes first: what a report of a problem has to say, and the domains
+    that the configuration keeps permissive, lest one is forgotten"""
     mode = {"1": "enforcing", "0": "permissive"}.get(read(root, "sys/fs/selinux/enforce"), "off")
     revision, _, dirty = (read(root, "run/current-system/selinux/revision") or "unknown").partition(
         "-"
     )
     configured = read(root, "run/current-system/selinux/mode") or "unknown"
     running = len(units(os.path.join(root, CGROUP.lstrip("/"))))
-    return (
+    text = (
         f"SELinux: {mode} (configured: {configured}),"
         f" NixOS {read(root, 'run/current-system/nixos-version') or 'unknown'},"
         f" nixos-selinux {revision[:12]}{dirty and '-' + dirty},"
         f" {running} services running, {label_state(root)}"
     )
+    domains = (read(root, "run/current-system/selinux/permissive-domains") or "").split()
+    if domains:
+        text += "\nPermissive in enforcing mode too (security.selinux.permissiveDomains): "
+    return text + ", ".join(domains)
 
 
 def units(cgroot):

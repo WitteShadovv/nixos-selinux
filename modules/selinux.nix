@@ -692,12 +692,9 @@ let
     443
   ];
   # (a declared port can be a range, "2200-2299")
+  portEnds = declared: map lib.toIntBase10 (lib.splitString "-" (toString declared));
   inRange =
-    port: declared:
-    let
-      ends = map lib.toIntBase10 (lib.splitString "-" (toString declared));
-    in
-    port >= lib.head ends && port <= lib.last ends;
+    port: declared: port >= lib.head (portEnds declared) && port <= lib.last (portEnds declared);
   declaredTcp = map (p: p.port) (lib.filter (p: p.protocol == "tcp") cfg.ports);
   sshPorts = map (port: {
     inherit port;
@@ -1898,8 +1895,11 @@ in
             port = mkOption {
               type = types.either types.port (
                 types.addCheck (types.strMatching "[0-9]{1,5}-[0-9]{1,5}") (
-                  s: lib.all (n: lib.toIntBase10 n <= 65535) (lib.splitString "-" s)
+                  s: inRange (lib.head (portEnds s)) s && lib.last (portEnds s) <= 65535
                 )
+                // {
+                  description = "range of ports, \"<lowest>-<highest>\"";
+                }
               );
               example = "8000-8010";
               description = "A port, or a range of them (`\"8000-8010\"`).";
@@ -2395,6 +2395,25 @@ in
               assertion = lib.all (p: builtins.match "/[^[:space:]]+" p != null) (lib.attrNames cfg.pathAliases);
               message = "security.selinux.pathAliases: the paths must be absolute, not /, and contain no spaces (file_contexts.subs cannot hold them).";
             }
+            (
+              let
+                overlap =
+                  a: b:
+                  a.protocol == b.protocol
+                  && (inRange (lib.head (portEnds a.port)) b.port || inRange (lib.head (portEnds b.port)) a.port);
+                ports = lib.unique cfg.ports;
+                # (each overlaps itself)
+                twice = lib.filter (p: lib.count (overlap p) ports > 1) ports;
+              in
+              {
+                # libsemanage refuses any overlap, but only when the policy is
+                # linked, and without naming the option.
+                assertion = twice == [ ];
+                message = "security.selinux.ports: a port has one type per protocol, but these entries overlap: ${
+                  lib.concatMapStringsSep ", " (p: "${p.protocol} ${toString p.port} (${p.type})") twice
+                }.";
+              }
+            )
             {
               assertion =
                 nixBuildDomain
@@ -3285,6 +3304,8 @@ in
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
             echo ${lib.escapeShellArg cfg.revision} > $out/selinux/revision
+            # (Fedora's own are only in the policy)
+            echo ${toString (lib.unique cfg.permissiveDomains)} > $out/selinux/permissive-domains
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains
@@ -3549,6 +3570,11 @@ in
                   rm -f "$state/.relabelled"
                   # First boot with SELinux, or explicitly requested: everything, like
                   # other distributions' autorelabel.
+                  ${lib.optionalString config.boot.plymouth.enable ''
+                    # which quit the splash screen as well: it hides what follows
+                    # (20 s: plymouth-quit.service)
+                    timeout 20 plymouth quit || true
+                  ''}
                   echo "relabelling all file systems (one-off): this takes minutes; if it is cut off, the next boot starts over (three times at most)"
                   # Which file systems, what each walk leaves out (the store, also
                   # through the directory a bind mount of it comes from), immutable

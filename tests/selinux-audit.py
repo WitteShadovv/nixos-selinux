@@ -213,6 +213,18 @@ with tempfile.TemporaryDirectory() as root:
     assert "    " + hint in lines and "other" not in out, out
     # what a build says once, and `nixos-rebuild boot` where nobody reads it
     assert "STATE r.service: r_t may not" in lines, out
+    # domains the configuration keeps permissive: said, and no failure
+    declared = "run/current-system/selinux/permissive-domains"
+    before = run(root)[0]
+    put(declared, "httpd_t myapp_t\n")
+    status, out = run(root)
+    assert status == before and out.splitlines() == [
+        lines[0],
+        "Permissive in enforcing mode too (security.selinux.permissiveDomains): httpd_t, myapp_t",
+        *lines[1:],
+    ], out
+    put(declared, "\n")  # none
+    assert run(root)[1].splitlines() == lines, run(root)[1]
     # configured to enforce, and does not; a boolean set at run time
     assert run(root)[0] == 1
     put("run/current-system/selinux/policy/booleans", "a_bool=0\nb_bool=1\n")
@@ -269,7 +281,8 @@ with tempfile.TemporaryDirectory() as root:
     put("run/current-system/selinux/mode", "permissive\n")
     put("var/lib/selinux/.relabelled")
     put("run/audit/auditd.pid")
-    # an unconfined service is no obstacle
+    # an unconfined service is no obstacle, nor a domain that stays permissive
+    put("run/current-system/selinux/permissive-domains", "httpd_t\n")
     assert answer().startswith(clear), answer()
     # nor is what would not be refused: a permissive domain, or allowed since
     gone = [denial(permissive_domain=True), denial(verdict=["fixed"])]

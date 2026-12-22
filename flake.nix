@@ -422,6 +422,7 @@
                     {
                       security.selinux = {
                         checks.domains = "warn";
+                        permissiveDomains = [ "tftpd_t" ];
                         # a service confined by a policy of its own (README)
                         policy.packageModules.myapp = ./examples/myapp;
                       };
@@ -531,6 +532,8 @@
               grep -q '^MISPLACED odd-nginx.service: .*security.selinux.fhsEquivalents = .*/share/odd/nginx"' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
               grep -q 'selinux/domains/problems' ${warned}/activate
+              # what selinux-audit names: only what the configuration says
+              grep -qx tftpd_t ${warned}/selinux/permissive-domains
               grep -q '^STATE redis-lab.service: redis_t may not write to /var/lib/redis-lab (var_lib_t); .*pathAliases."/var/lib/redis-lab" = "/var/lib/redis"' ${warned}/selinux/domains/problems
               if grep '^STATE ' ${warned}/selinux/domains/problems | grep -vE '^STATE (redis-lab|dynamic).service'; then
                 echo "a service that may use its directories is reported"
@@ -725,7 +728,8 @@
           # system, and (x86_64) on the GNOME desktop, whose NixOS options add
           # rules (NetworkManager, avahi, colord, auditd); a policy build, no VM.
           # And the check itself: a rule in an extra module that lets logins
-          # write shadow_t fails it.
+          # write shadow_t fails it, and no other does, in a system with the
+          # options of this module's own that add rules.
           neverallow =
             let
               bad = pkgs.writeTextDir "site_local.cil" ''
@@ -733,7 +737,18 @@
               '';
               withBad =
                 ((minimal system).extendModules {
-                  modules = [ { security.selinux.policy.extraModules = [ "${bad}/site_local.cil" ]; } ];
+                  modules = [
+                    {
+                      security.selinux = {
+                        store.trust = "everything";
+                        nixForConfinedLogins = true;
+                        policy = {
+                          nnpTransitions = "all";
+                          extraModules = [ "${bad}/site_local.cil" ];
+                        };
+                      };
+                    }
+                  ];
                 }).config;
             in
             pkgs.runCommand "selinux-neverallow" { } ''
@@ -747,6 +762,10 @@
                 exit 1
               fi
               grep -F '+site_local: (allow login_userdomain shadow_t (file (read write)))' bad.txt
+              if grep '^[+-][^+-]' bad.txt | grep -v '^+site_local: '; then
+                echo "an option of this module adds a rule that breaks a neverallow rule" >&2
+                exit 1
+              fi
               touch $out
             '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
@@ -1129,14 +1148,45 @@
             assert fails { security.selinux.pathAliases."/srv/www" = "var/www"; };
             assert fails { security.selinux.pathAliases."/" = "/var/www"; };
             assert fails { security.selinux.checks.ignoreUnits = [ "firewall" ]; };
-            assert fails {
-              security.selinux.ports = [
-                {
-                  port = "70000-70001";
+            assert
+              let
+                ports = map (port: {
+                  inherit port;
                   type = "ssh_port_t";
-                }
-              ];
-            };
+                });
+                other = port: {
+                  inherit port;
+                  type = "http_port_t";
+                };
+                overlap = entries: trips "these entries overlap: " { security.selinux.ports = entries; };
+              in
+              fails { security.selinux.ports = ports [ "70000-70001" ]; }
+              && fails { security.selinux.ports = ports [ "900-800" ]; }
+              && overlap (ports [ 2222 ] ++ [ (other 2222) ])
+              && overlap (ports [ "2200-2299" ] ++ [ (other "2250-2350") ])
+              && overlap (ports [ "2200-2299" ] ++ [ (other 2222) ])
+              && overlap (ports [
+                2222
+                "2222-2222"
+              ])
+              # the message names them, and not the third
+              && trips "overlap: tcp 2222 (ssh_port_t), tcp 2200-2299 (http_port_t)." {
+                security.selinux.ports =
+                  ports [
+                    2222
+                    2300
+                  ]
+                  ++ [ (other "2200-2299") ];
+              }
+              # what two modules both say, another protocol, a neighbour
+              && !(overlap (
+                ports [
+                  2222
+                  2222
+                  "2223-2230"
+                ]
+                ++ [ (other 2222 // { protocol = "udp"; }) ]
+              ));
             assert fails {
               security.selinux = {
                 nixDaemonDomain = false;
@@ -1156,6 +1206,20 @@
               && !(lib.hasInfix "/selinux/relabel" (lib.head parts))
               && !(lib.hasInfix "$state" (lib.head parts))
               && unit.serviceConfig.OOMPolicy == "continue";
+            # Plymouth's splash screen would hide what the one-off relabel says.
+            assert
+              let
+                script =
+                  extra:
+                  ((minimal system).extendModules { modules = [ extra ]; })
+                  .config.boot.initrd.systemd.services.selinux-relabel.script;
+                parts = lib.splitString "timeout 20 plymouth quit || true\n" (script {
+                  boot.plymouth.enable = true;
+                });
+              in
+              !(lib.hasInfix "plymouth" (script { }))
+              && lib.length parts == 2
+              && lib.hasInfix "relabelling all file systems" (lib.last parts);
             pkgs.runCommand "selinux-assertions" { } "touch $out";
           # nixpkgs' perlless profile, the usual base of an image-based system:
           # an /etc overlay, userborn, and a system build that fails if a

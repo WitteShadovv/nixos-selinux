@@ -163,9 +163,10 @@ line. It moves once a month, and so do your security updates.
 
 Reboot into the generation step 2 built. The kernel needs SELinux enabled at boot. The
 first boot labels the store and all other files before anyone can log in. That takes from
-under a minute to several minutes, by the disk and the number of files. If it is cut off,
-the next boot starts over (three times at most); the generation from before still boots. A
-splash screen may hide the progress, and a server does not answer SSH until it is done.
+under a minute to several minutes, by the disk and the number of files; the console shows
+the progress (Plymouth's splash screen ends for it), and a server does not answer SSH until
+it is done. If it is cut off, the next boot starts over (three times at most); the
+generation from before still boots.
 
 ### 4. Check it
 
@@ -329,7 +330,7 @@ true` lets it.
 **A lasting workaround:** make the refused domain permissive
 (`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
 (`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is
-still logged. Please report it with the
+still logged; `selinux-audit` names those domains. Please report it with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
 template: the `ausearch` output is usually enough to tell a wrong label from a known gap.
 

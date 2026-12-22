@@ -508,8 +508,9 @@ case(
         "g.service": "init_t",
     },
     [
-        "DENIED a.service: init_t may not execute secret_t",
-        "DENIED a.service: init_t may not execute secret_t without a transition",
+        # one line for one cause, with the way around it
+        "DENIED a.service: init_t may not execute secret_t; have the unit's script start it:"
+        f' script = "exec {SECRET} ...";',
         "DENIED b.service: init_t may not transition to stuck_t",
         "DENIED c.service: noentry_exec_t is not an entrypoint of noentry_t",
         "DENIED d.service: init_t may not execute odd_exec_t without a transition",
