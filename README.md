@@ -709,6 +709,11 @@ The first boot with SELinux does the same pass.
   `fileSystems`, such as another Linux system's root or a backup disk, gets this system's
   labels too. Mount such a disk only when you need it (`noauto`), or with `context=`, which
   shows one label for all its files: it is left out.
+- Below `/mnt/<disk>` and `/media/<disk>` Fedora's policy sets no labels: files there keep
+  what they have, and those of a disk from before SELinux have none, which confined
+  services may not read. Give what a service uses there the label of its usual place
+  ([Data in another place](docs/recipes.md#data-in-another-place)), or mount the disk with
+  `context=`.
 
 ### Impermanence
 
