@@ -250,6 +250,13 @@ runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SEL
 on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
 it). Nothing is enforced or labelled until that is fixed.
 
+The evaluation refuses what it can see in the configuration: `selinux=0` or an `lsm=`
+without selinux in `boot.kernelParams`, and a systemd, PAM or D-Bus package built without
+SELinux (a PAM without `pam_selinux.so` would stop every login). It warns about
+`enforcing=0` in `boot.kernelParams` while `security.selinux.mode = "enforcing"` (set the
+mode instead), and about sudo or OpenSSH built without SELinux. Each message names the
+option to fix.
+
 ### Turning it off
 
 Boot a generation without SELinux. Or rebuild with `security.selinux.enable = false`
@@ -448,9 +455,11 @@ A file whose name has a control character (a line break, a tab), a Unicode line
 separator or a byte that is not UTF-8 never gets a type of its own: it keeps the store
 default. Such a name could not be written as one line of the label manifest. Every tool
 that reads the manifest takes a line only if it is one context and one path below the
-store. Any other line is refused: the build or the labelling run stops and labels
-nothing, and `selinux-why` ignores the line. The labeller drops such a line from its own
-record of earlier runs and leaves that path alone.
+store. At build time any other line stops the build. On a machine (the labeller at boot,
+activation and before a switch, and `selinux-why`) such a line is dropped with a warning
+and its path keeps the store default; the rest is applied. So a switch back to a
+generation built before names were checked still works. The labeller also drops such a
+line from its own record of earlier runs and leaves that path alone.
 The format is in `tools/label_manifest.py`.
 
 ### Fedora's per-package policy modules
