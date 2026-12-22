@@ -100,18 +100,15 @@ UNIT_DIRS = (("/share/systemd/user", "/lib/systemd/user"),)
 INIT_DIRS = ("/etc/init.d", "/etc/rc.d")
 
 
-def fhs_path(rel, top_is_dir, top_exec):
+def fhs_path(rel):
     """Translate a path relative to a store path root into its FHS equivalent,
     using only the generic rule "a store path is a little /usr".
 
     rel is "" for the store path itself, else starts with "/".
     """
     if rel == "":
-        if top_is_dir:
-            return "/usr"
-        # A single-file store path (writeShellScript, writeText, ...). It has no
-        # FHS shape; classify by the exec bit, which is the only thing we know.
-        return "/usr/bin/nix-store-file" if top_exec else "/usr/share/nix-store-file"
+        # a file of its own (writeShellScript, writeText, ...): no FHS shape
+        return "/usr/share/nix-store-file"
     if any(rel == d or rel.startswith(d + "/") for d in INIT_DIRS):
         return "/usr/share" + rel
     if rel == "/etc" or rel.startswith("/etc/"):
@@ -312,9 +309,6 @@ def main():
         help="write the store files that got a high-privilege type by their name here "
         "(type, pname, COLLISION if packages of different names got it, path)",
     )
-    ap.add_argument(
-        "--dump", help="write every (type, kind, path, fhs) decision here, tab separated"
-    )
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument(
         "--units",
@@ -379,19 +373,18 @@ def main():
     nolabel = 0
     nfiles = 0
     collapsed = collections.Counter()  # upstream type -> entries folded into the default
-    dump = open(args.dump, "w", encoding="utf-8", errors="surrogateescape") if args.dump else None
 
     wrappers = json.load(open(args.wrappers)) if args.wrappers else {}
 
     high = high_privilege_types(lab, args.default_type)
     named_high = []  # (type, pname, path)
 
-    def decide(top, top_is_dir, top_exec, path, mode):
-        """(context, fhs path, whether libselinux had no entry, the upstream type
+    def decide(top, path, mode):
+        """(context, whether libselinux had no entry, the upstream type
         folded into the default or None) for one store entry"""
         fhs = equiv.lookup(top, path)
         if fhs is None:
-            fhs = fhs_path(path[len(top) :], top_is_dir, top_exec)
+            fhs = fhs_path(path[len(top) :])
         if not stat.S_ISREG(mode):
             # A directory or symlink in an immutable, world-readable store
             # carries no information worth a type of its own, and giving it one
@@ -407,7 +400,7 @@ def main():
         if ctx_type(ctx) not in keep:
             folded = ctx_type(ctx)
             ctx = default_ctx
-        return ctx, fhs, unmatched, folded
+        return ctx, unmatched, folded
 
     def type_of(path):
         """The type a store file gets, decided as in the walk; None if unknown."""
@@ -416,11 +409,10 @@ def main():
             return None
         top = top_of(path)
         try:
-            tst, st = os.lstat(top), os.lstat(path)
+            st = os.lstat(path)
         except OSError:
             return None
-        ctx = decide(top, stat.S_ISDIR(tst.st_mode), bool(tst.st_mode & 0o111), path, st.st_mode)
-        return ctx_type(ctx[0])
+        return ctx_type(decide(top, path, st.st_mode)[0])
 
     # A launcher script found where upstream has a program with a domain of its
     # own (nixpkgs puts one in front of a setuid wrapper, or of the real program)
@@ -436,17 +428,13 @@ def main():
     unsafe = []  # paths left at the default: their names cannot be manifest lines
 
     for top in paths:
-        try:
-            tst = os.lstat(top)
-        except FileNotFoundError:
+        if not os.path.lexists(top):
             print(f"warning: {top} missing", file=sys.stderr)
             continue
-        top_is_dir = stat.S_ISDIR(tst.st_mode)
-        top_exec = bool(tst.st_mode & 0o111)
         for path, st in walk(top):
             nfiles += 1
             mode = st.st_mode
-            ctx, fhs, unmatched, folded = decide(top, top_is_dir, top_exec, path, mode)
+            ctx, unmatched, folded = decide(top, path, mode)
             if unmatched:
                 nolabel += 1
             if folded is not None:
@@ -469,8 +457,6 @@ def main():
                 named_high.append((t, pname(top), path))
             by_type[t] += 1
             by_type_kind[(t, fc_kind(mode))] += 1
-            if dump:
-                dump.write(f"{t}\t{fc_kind(mode)}\t{path}\t{fhs}\n")
             if ctx != default_ctx:
                 special.append((path, mode, ctx))
             if stat.S_ISREG(mode) and st.st_nlink > 1:
