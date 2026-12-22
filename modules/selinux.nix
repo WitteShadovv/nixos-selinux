@@ -430,15 +430,24 @@ let
       # login starts it and hands it its environment), so a secure exec
       # protects the login from nothing. Unconfined logins have this already
       # (unconfined_domain_type).
-      # Fedora's interface names every login domain, but a session bus
-      # enters only its own role's login domain (<role>_dbusd_t to <role>_t),
-      # so this allows what the rule per role did.
-      optional_policy(`
-      	gen_require(`
-      		attribute session_bus_type;
-      	')
-      	userdom_noatsecure_login_userdomain(session_bus_type)
-      ')
+      # Per role: a session bus enters only its own role's login domain
+      # (Fedora's userdom_noatsecure_login_userdomain would name every one).
+      ${lib.concatMapStrings
+        (role: ''
+          optional_policy(`
+          	gen_require(`
+          		type ${role}_t, ${role}_dbusd_t;
+          	')
+          	allow ${role}_dbusd_t ${role}_t:process noatsecure;
+          ')
+        '')
+        [
+          "user"
+          "staff"
+          "sysadm"
+          "xguest"
+        ]
+      }
       # NixOS puts ~/.nix-profile/share in XDG_DATA_DIRS, where a session bus
       # looks for services. The link is user_home_t: a session bus may follow
       # the links of the XDG directories (gnome_home_type: ~/.local, ~/.config)
