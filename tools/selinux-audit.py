@@ -34,8 +34,10 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
       (kernel threads included), so it says that it could not make this
       check, and exits 1 (as root, the same when the policy refuses it).
   CONTAINER <name>: in spc_t
-      a container that nothing confines: --privileged, label=disable, or made
-      before SELinux was on, which stays so until it is made anew.
+      a container that nothing confines: --privileged, label=disable, of a
+      runtime whose SELinux support is off (containerd, CRI-O) or missing
+      (LXC), or made before SELinux was on, which stays so until it is made
+      anew.
   BOOLEAN <name>: on, configured off
       changed at run time (setsebool), until the next boot.
 
@@ -334,12 +336,15 @@ def kernel_programs(proc):
 def containers(proc):
     """A finding for each container whose processes run in spc_t, by the name
     of its cgroup (docker-<id>.scope, libpod-<id>.scope/..., docker/<id>,
-    <service>/libpod-payload-<id>: Quadlet)"""
+    <service>/libpod-payload-<id>: Quadlet; lxc.payload.<name>/...)"""
     names = {}
     for pid in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
         if domain_of(proc, pid) == "spc_t":
-            m = re.search(r"([\w-]*[0-9a-f]{12})[0-9a-f]{52}\b", read(proc, f"{pid}/cgroup") or "")
-            names[m[1] if m else f"{pid} ({exe_of(proc, pid)})"] = None
+            m = re.search(
+                r"([\w-]*[0-9a-f]{12})[0-9a-f]{52}\b|(lxc\.payload\.[^/\n]+)",
+                read(proc, f"{pid}/cgroup") or "",
+            )
+            names[m[1] or m[2] if m else f"{pid} ({exe_of(proc, pid)})"] = None
     return [{"kind": "CONTAINER", "name": n, "domain": "spc_t"} for n in names]
 
 
@@ -371,7 +376,8 @@ def line(f):
     if f["kind"] == "CONTAINER":
         return (
             f"CONTAINER {f['name']} in spc_t, which nothing confines: --privileged, label=disable,"
-            " or made before SELinux was on (then make it anew)"
+            " a runtime whose SELinux support is off (containerd, CRI-O) or missing (LXC), or made"
+            " before SELinux was on (then make it anew)"
         )
     if f["kind"] == "BOOLEAN":
         now, then = ("on", "off") if f["configured"] == "0" else ("off", "on")

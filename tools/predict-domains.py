@@ -726,8 +726,9 @@ def predict(
                 and not pol.allowed("init_t", ftype, "file", ["execute"])
             ):
                 warnings.append(
-                    f"OUTSIDE {name}: systemd may not start {prog} ({ftype}). Put the program"
-                    " into the configuration, or have the unit's script start it:"
+                    f"OUTSIDE {name}: systemd may not start {prog} ({ftype}), unless it is a link"
+                    " to a program of the configuration (microvm.nix' declared machines). Put the"
+                    " program into the configuration, or have the unit's script start it:"
                     f' script = "exec {prog}";'
                 )
             elif domain == "unresolved":

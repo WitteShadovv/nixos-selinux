@@ -140,8 +140,7 @@ virtualisation.oci-containers.containers.app.volumes = [ "/var/lib/app:/data:Z" 
   directories. It relabels the whole tree for containers, and the system then cannot
   use it.
 - A full relabel (`/var/lib/selinux/autorelabel`, `/.autorelabel`) resets these labels.
-  podman puts a `:Z` label back at each `podman run`. docker does it only when the
-  container is created.
+  docker and podman put a `:Z` label back at the next start of the container.
 - A directory that services of the host use too, or that a tmpfiles rule makes (which resets
   the label at a switch): no `:Z`, but an alias to `/srv/containers`, which all containers
   may use.

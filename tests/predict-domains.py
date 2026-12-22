@@ -719,7 +719,7 @@ case(
     },
     {f"{c}.service": "unresolved" for c in "abcdefgh"},
     [
-        "OUTSIDE a.service: systemd may not start /srv/app/nginx (var_t).",
+        "OUTSIDE a.service: systemd may not start /srv/app/nginx (var_t), unless it is a link",
         *(f"UNRESOLVED {c}.service: " for c in "bcdefgh"),
     ],
 )

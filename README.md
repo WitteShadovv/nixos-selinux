@@ -387,6 +387,8 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
 | HAProxy in front of an application's port | `booleans.haproxy_connect_any = true;` |
 | Redis with a name (`services.redis.servers.<name>`, as Nextcloud, Immich and Paperless make one) | the two `pathAliases` that `sudo selinux-audit` prints (`STATE`) |
 | MongoDB | `pathAliases."/var/db/mongodb" = "/var/lib/mongodb";` |
+| Open vSwitch (`virtualisation.vswitch`) | `pathAliases."/var/db/openvswitch" = "/var/lib/openvswitch";` |
+| Incus | `policy.extraFileContexts = ''/var/lib/incus/unix\.socket(\.user)? -s gen_context(system_u:object_r:container_var_run_t,s0)'';` |
 | Samba shares | `booleans.samba_export_all_rw = true;` |
 | rsync shares | `booleans.rsync_export_all_ro = true;` |
 | Grafana with Prometheus | `booleans.grafana_can_tcp_connect_prometheus_port = true;` |
@@ -416,8 +418,10 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
 - **A forwarded ssh agent** works for a login that has a `~/.ssh` directory, not for
   confined logins.
 - **OpenVPN** reads its configuration and keys from `/etc/openvpn`, not from `/root`.
-- **extra-container, microvm.nix** and other tools that have systemd start what is not
-  part of the system configuration: `security.selinux.store.trust = "everything";`.
+- **extra-container**, virtual machines made with the `microvm` command, and other tools
+  that have systemd start what is not part of the system configuration:
+  `security.selinux.store.trust = "everything";`. The machines that your configuration
+  declares (`microvm.vms`) do not need it.
 
 ### What laptops and desktops need
 
@@ -720,9 +724,13 @@ system's docker run in `container_t`, libvirt's guests in `svirt_t`, each with c
 of its own. A volume given with `:Z` is labelled for its container alone. **Containers
 made before SELinux was on stay unconfined** until you make them anew
 (`docker compose up -d --force-recreate`): `selinux-audit` lists them, and those that run
-with `--privileged`. Not confined either: the containers of rootless docker, NixOS
-containers (`containers.<name>`), and the pods of k3s, containerd and CRI-O, whose own
-SELinux setting is off by default (`enable_selinux`, `selinux`).
+with `--privileged`. Not confined either: the containers of rootless docker, distrobox,
+toolbox, Incus and LXC, NixOS containers (`containers.<name>`), and the pods of k3s,
+containerd and CRI-O, whose own SELinux setting is off by default (`enable_selinux`,
+`selinux`). Leave k3s' `--selinux` off: with it, no pod can read its image, unless the policy
+has the module k3s-selinux, which is not part of this one. Guests that do not run
+under the system's libvirtd are not confined: GNOME Boxes, quickemu, microvm.nix, Incus,
+or qemu started by hand or by a service.
 
 **Guests run as root on NixOS**, on Fedora as the user `qemu`. Fedora's policy lets a guest's
 process write to FAT file systems (`virt_use_usb`), and `/boot` is usually one: a guest that

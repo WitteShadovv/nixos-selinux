@@ -190,7 +190,7 @@ check(
 
 # containers that nothing confines, each once; the others are not named
 with tempfile.TemporaryDirectory() as root:
-    spc = [(p, "spc_t", "/bin/app") for p in (400, 401, 402, 403, 405, 406, 407)]
+    spc = [(p, "spc_t", "/bin/app") for p in (400, 401, 402, 403, *range(405, 411))]
     fake(root, {}, {}, others=[*spc, (404, "container_t", "/bin/app")])
     docker, podman = (f"{n}-{c * 64}.scope" for n, c in (("docker", "a"), ("libpod", "b")))
     for pid, cgroup in (
@@ -203,13 +203,17 @@ with tempfile.TemporaryDirectory() as root:
         (405, f"system.slice/web.service/libpod-payload-{'d' * 64}"),
         (406, f"system.slice/web.service/libpod-payload-{'d' * 64}/\udcff"),
         (407, f"docker/{'e' * 64}"),
+        # LXC, which has a cgroup for each service of the container
+        (408, "lxc.payload.web/init.scope"),
+        (409, "lxc.payload.web/system.slice/nginx.service"),
+        (410, "lxc.payload.db-1.2"),
     ):
         with open(os.path.join(root, f"proc/{pid}/cgroup"), "w", errors="surrogateescape") as f:
             f.write(f"0::/{cgroup}\n")
     status, out = run(root)
     got = [x.split(" in spc_t")[0] for x in out.splitlines()[1:]]
     want = ["docker-aaaaaaaaaaaa", "libpod-bbbbbbbbbbbb", "403 (/bin/app)"]
-    want += ["libpod-payload-dddddddddddd", "eeeeeeeeeeee"]
+    want += ["libpod-payload-dddddddddddd", "eeeeeeeeeeee", "lxc.payload.web", "lxc.payload.db-1.2"]
     assert (status, got) == (0, [f"CONTAINER {x}" for x in want]), (status, out)
     # enforcing refuses them nothing
     os.makedirs(os.path.join(root, "sys/fs/selinux"))
