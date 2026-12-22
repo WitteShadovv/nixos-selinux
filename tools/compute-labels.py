@@ -319,19 +319,14 @@ def main():
         help="file with one store path per line (closureInfo's store-paths)",
     )
     ap.add_argument("--equiv", help="JSON object: store path -> FHS path it is equivalent to")
-    ap.add_argument(
-        "--mode",
-        choices=["faithful", "uniform"],
-        default="uniform",
-        help="faithful: every entry gets exactly what upstream would give the FHS path; "
-        "uniform: directories, symlinks and plain data get --default-type, and a "
-        "regular file keeps its upstream type only if that type is in --keep-types",
-    )
     ap.add_argument("--default-type", default="bin_t")
     ap.add_argument(
         "--keep-types",
+        required=True,
         help="file with one type per line: the types that have a functional role "
-        "(entrypoints, unit files, kernel modules); used by uniform mode",
+        "(entrypoints, unit files, kernel modules). Directories, symlinks and plain "
+        "data get --default-type; a regular file keeps its upstream type only if that "
+        "type is listed here",
     )
     ap.add_argument(
         "--manifest-tsv", help="write manifest of non-default labels here (context<TAB>path)"
@@ -393,11 +388,7 @@ def main():
         print(f"unit start scripts labelled as the shell: {len(extra)}")
         pairs += extra
     equiv = Equivalences(pairs)
-    keep = set()
-    if args.keep_types:
-        keep = {t.strip() for t in open(args.keep_types) if t.strip() and not t.startswith("#")}
-    elif args.mode == "uniform":
-        sys.exit("uniform mode needs --keep-types")
+    keep = {t.strip() for t in open(args.keep_types) if t.strip() and not t.startswith("#")}
     default_ctx = f"system_u:object_r:{args.default_type}:s0"
 
     paths = [p.strip() for p in open(args.store_paths) if p.strip()]
@@ -424,7 +415,7 @@ def main():
         fhs = equiv.lookup(top, path)
         if fhs is None:
             fhs = fhs_path(path[len(top) :], top_is_dir, top_exec)
-        if args.mode == "uniform" and not stat.S_ISREG(mode):
+        if not stat.S_ISREG(mode):
             # A directory or symlink in an immutable, world-readable store
             # carries no information worth a type of its own, and giving it one
             # only creates search/read denials for domains that never expected
@@ -436,7 +427,7 @@ def main():
         if unmatched:
             ctx = default_ctx
         folded = None
-        if args.mode == "uniform" and ctx_type(ctx) not in keep:
+        if ctx_type(ctx) not in keep:
             folded = ctx_type(ctx)
             ctx = default_ctx
         return ctx, fhs, unmatched, folded
@@ -504,7 +495,7 @@ def main():
 
     dt = time.time() - t0
     print(
-        f"mode={args.mode} default={args.default_type} store_paths={len(paths)} entries={nfiles} "
+        f"default={args.default_type} store_paths={len(paths)} entries={nfiles} "
         f"time={dt:.1f}s lookups_cached={len(lab.cache)}"
     )
     print(f"entries with no fc match (got default): {nolabel}")

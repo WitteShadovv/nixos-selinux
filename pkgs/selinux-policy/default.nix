@@ -1,5 +1,4 @@
-# Builds an upstream SELinux policy (Fedora's selinux-policy or the Reference
-# Policy) *unmodified*, plus a small NixOS add-on module, in two stages:
+# Builds Fedora's SELinux policy *unmodified*, plus a small NixOS add-on module, in two stages:
 #
 #   modules : compile every upstream module to a .pp       (~1 min, config independent)
 #   linked  : link them with semodule into policy.NN       (~20 s, cheap to redo)
@@ -31,15 +30,13 @@
   # upstream policy source tree
   src,
   version ? "unstable",
-  # "fedora" or "refpolicy"
-  flavor ? "fedora",
   # Fedora's policy is not self-contained: its base module uses interfaces from
   # containers/container-selinux, which Fedora's spec untars into contrib/.
-  containerSelinuxSrc ? null,
+  containerSelinuxSrc,
   # Policy modules Fedora ships in packages of their own, outside selinux-policy
   # (mysql-selinux, fail2ban-selinux, ...): { <module name> = <directory with
   # <name>.te and, if the module has them, <name>.if and <name>.fc>; }. Built
-  # as Fedora builds them, against the policy's headers (flavor "fedora" only).
+  # as Fedora builds them, against the policy's headers.
   packageModules ? { },
   # SELINUXTYPE, i.e. the directory name below /etc/selinux
   name ? "targeted",
@@ -80,22 +77,11 @@
   selinuxPython ? null,
 }:
 
-assert lib.elem flavor [
-  "fedora"
-  "refpolicy"
-];
-assert flavor == "fedora" -> containerSelinuxSrc != null;
-
 let
-  isFedora = flavor == "fedora";
-
   # Policy build parameters, as the upstream distribution uses them.
   params =
-    if isFedora then
-      # selinux-policy.spec: %common_params + "targeted mcs allow"
-      "DISTRO=redhat UBAC=n DIRECT_INITRC=n MONOLITHIC=n MLS_CATS=1024 MCS_CATS=1024 UNK_PERMS=allow NAME=${name} TYPE=mcs"
-    else
-      "DISTRO=nixos UBAC=n DIRECT_INITRC=n MONOLITHIC=n SYSTEMD=y UNK_PERMS=allow NAME=${name} TYPE=mcs";
+    # selinux-policy.spec: %common_params + "targeted mcs allow"
+    "DISTRO=redhat UBAC=n DIRECT_INITRC=n MONOLITHIC=n MLS_CATS=1024 MCS_CATS=1024 UNK_PERMS=allow NAME=${name} TYPE=mcs";
 
   # NOTE: tool locations are passed through the *environment*. Fedora's Makefile
   # appends with a plain `CHECKMODULE += -M`; a make command-line assignment would
@@ -117,7 +103,7 @@ let
   extraModuleNames = lib.attrNames extraModules;
 
   modules = stdenv.mkDerivation {
-    pname = "selinux-policy-${flavor}-modules";
+    pname = "selinux-policy-fedora-modules";
     inherit version src;
 
     nativeBuildInputs = [
@@ -136,7 +122,7 @@ let
       substituteInPlace Makefile --replace-quiet "/bin/bash" "${bash}/bin/bash"
       patchShebangs support
     ''
-    + lib.optionalString isFedora ''
+    + ''
       cp ${containerSelinuxSrc}/container.{te,if,fc} policy/modules/contrib/
       chmod u+w policy/modules/contrib/container.*
     ''
@@ -155,7 +141,7 @@ let
       make ${params} bare
       make ${params} conf
     ''
-    + lib.optionalString isFedora ''
+    + ''
       # What Fedora's spec does (%makeCmds / %makeModulesConf).
       install -m0644 dist/targeted/booleans.conf policy/booleans.conf
       install -m0644 dist/targeted/users policy/users
@@ -201,7 +187,7 @@ let
       # (Fedora installs it there; sepolicy and semanage read the booleans' descriptions)
       install -Dm0644 doc/policy.xml $out/usr/share/selinux/devel/policy.xml
     ''
-    + lib.optionalString isFedora ''
+    + ''
       install -Dm0644 dist/targeted/setrans.conf $out/etc/selinux/${name}/setrans.conf
       install -Dm0644 dist/customizable_types $out/etc/selinux/${name}/contexts/customizable_types
       install -Dm0644 dist/booleans.subs_dist $out/etc/selinux/${name}/booleans.subs_dist
@@ -223,7 +209,7 @@ let
   # does not compile the policy's modules again. Linked like any other module.
   packageModuleNames = lib.attrNames packageModules;
   packageModulesPp =
-    runCommand "selinux-policy-${flavor}-package-modules-${version}"
+    runCommand "selinux-policy-fedora-package-modules-${version}"
       {
         nativeBuildInputs = [
           gnum4
@@ -269,7 +255,7 @@ let
   # module's .if takes the place of selinux-policy's copy (in
   # include/distributed, where its package installs it), as when the module is
   # built (packageModulesPp).
-  interfaceInfo = runCommand "selinux-policy-${flavor}-${name}-interface-info-${version}" { } ''
+  interfaceInfo = runCommand "selinux-policy-fedora-${name}-interface-info-${version}" { } ''
     cp -r --no-preserve=mode ${modules}/usr/share/selinux/${name}/include include
     ${lib.concatStrings (
       lib.mapAttrsToList (n: dir: ''
@@ -277,7 +263,7 @@ let
         if [ -e ${dir}/${n}.if ]; then
           install -Dm0644 ${dir}/${n}.if include/distributed/${n}.if
         fi
-      '') (lib.optionalAttrs isFedora packageModules)
+      '') packageModules
     )}
     # It leaves out a file it cannot parse and goes on (exit status 1 if
     # the last one failed); like Fedora, accept that, but show which.
@@ -312,7 +298,7 @@ let
   '';
 
   linked =
-    runCommand "selinux-policy-${flavor}-${name}-${version}"
+    runCommand "selinux-policy-fedora-${name}-${version}"
       {
         nativeBuildInputs = [
           policycoreutils
@@ -326,7 +312,6 @@ let
           inherit
             modules
             packageModulesPp
-            flavor
             name
             semanageConf
             ;
@@ -346,13 +331,12 @@ let
         done
         ${lib.concatMapStrings (n: ''
           args+=(-i ${packageModulesPp}/${n}.pp)
-        '') (lib.optionals isFedora packageModuleNames)}
+        '') packageModuleNames}
         ${lib.concatMapStrings (m: ''
           args+=(-i ${m})
         '') extraLinkModules}
-        ${lib.optionalString isFedora ''
-          args+=(-i $pp/permissivedomains.cil)
-        ''}
+        args+=(-i $pp/permissivedomains.cil)
+
         # `semanage permissive -a <type>`: a module of its own per type, named as
         # semanage names it, with nothing in it but the type's permissive flag
         ${lib.concatMapStrings (t: ''
