@@ -354,44 +354,44 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
 
 ### What servers usually need
 
-- **nginx as a reverse proxy:** `security.selinux.booleans.httpd_can_network_connect =
-  true;`. Without it, as on Fedora, nginx may not connect to an application's port. For
-  one on 8080, 8443 or 9000 `httpd_can_network_relay` is enough, and does not open
-  databases or mail. An
-  application that runs unconfined behind a unix socket is refused either way; use a port
-  (PHP-FPM runs in nginx's domain and is not affected).
-- **Caddy** needs the same, and `security.selinux.ports = [ { port = 2019; type =
-  "http_port_t"; } ];` for its admin port.
-- **Redis with a name** (`services.redis.servers.<name>`, as Nextcloud, Immich and
-  Paperless make one): the build prints the two `pathAliases` it needs (`STATE`).
-- **Data outside the usual directories:** `security.selinux.pathAliases` gives a
-  directory the labels of the one the service knows. Often needed:
+Nothing for Jellyfin, Immich, Vaultwarden, Home Assistant, Forgejo, Paperless, Matrix,
+Traefik, AdGuard Home, Transmission, Prometheus, restic, borg and most other applications:
+Fedora has no policy for them, so they run unconfined, on any port and with data in any
+directory. Confined is what they stand on: nginx, Caddy, HAProxy, PHP, databases, Redis,
+Samba, DNS and mail servers, Grafana, containers. These may need a line (below
+`security.selinux`):
 
-  | For | Alias |
-  |---|---|
-  | a PHP application that writes to its `/var/lib/<name>` | `"/var/lib/<name>" = "/var/lib/nextcloud"` |
-  | virtual mailboxes | `"/var/vmail" = "/var/spool/mail"` |
-  | what PostgreSQL's `archive_command` writes | `"/var/backup/wal" = "/var/lib/pgsql/backups"` |
-  | homes elsewhere (else sshd may not read their `authorized_keys`) | `"/data/home" = "/home"` |
-  | docker's `data-root` | `"/data/docker" = "/var/lib/docker"` |
-  | podman's storage, also below a service user's home in `/var/lib` | `"/data/containers" = "/var/lib/containers"` |
-  | snapper on another subvolume than `/`, `/home`, `/var` (make its `.snapshots` first) | `"/persist/.snapshots" = "/.snapshots"` |
-- **Samba and rsync shares:** `security.selinux.booleans.samba_export_all_rw = true;` or
-  `rsync_export_all_ro`, as on Fedora.
+| You run | Line |
+|---|---|
+| nginx or Caddy in front of an application's port; PHP that uses the network (Nextcloud's apps, mail) | `booleans.httpd_can_network_connect = true;` |
+| Caddy, for its admin port | `ports = [ { port = 2019; type = "http_port_t"; } ];` |
+| HAProxy in front of an application's port | `booleans.haproxy_connect_any = true;` |
+| Redis with a name (`services.redis.servers.<name>`, as Nextcloud, Immich and Paperless make one) | the two `pathAliases` that the build prints (`STATE`) |
+| Samba shares | `booleans.samba_export_all_rw = true;` |
+| rsync shares | `booleans.rsync_export_all_ro = true;` |
+| Grafana with Prometheus | `booleans.grafana_can_tcp_connect_prometheus_port = true;` |
+| Grafana with Loki | `ports = [ { port = 3100; type = "grafana_port_t"; } ];` |
+| unbound or dnsmasq on another port, behind AdGuard Home | `ports = [ { port = 5335; type = "dns_port_t"; } ];` |
+| a confined service whose data is on another disk or in an unusual place | `pathAliases."/tank/mysql" = "/var/lib/mysql";`, see [the recipe](docs/recipes.md#data-in-another-place) |
+
+- **nginx:** if all your applications are on 8080, 8123, 8443 or 9000,
+  `httpd_can_network_relay` is enough, and does not open databases or mail. An application
+  that runs unconfined behind a unix socket is refused with every boolean; use a port
+  (PHP-FPM runs in nginx's domain and is not affected).
 - **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
   `./project:/data:Z`. It relabels all that is in it: not your whole home, `/var/lib` or
-  another one the host's services use.
-  Where a tmpfiles rule makes the directory, take one below `/srv/containers`, without
-  `:Z`: the rule resets the label at a switch, and there it is the right one (for all
-  containers, which are then not kept apart).
+  another one the host's services use. Where those use it too, or a tmpfiles rule makes it
+  (which resets the label at a switch): no `:Z`, but
+  `pathAliases."/tank/media" = "/srv/containers";`, which opens it to all containers.
 - **Containers that need the host:** one that talks to `docker.sock`, `podman.sock` or the
   host's Nix daemon, or runs programs from the host's store, needs
   `--security-opt label=disable` (compose: `security_opt: [ "label=disable" ]`). So does a
   devcontainer under docker, which mounts the project without `:Z`:
   `"runArgs": [ "--security-opt=label=disable" ]`.
-- **Secrets below `/run`** (`/run/keys`, sops-nix, agenix) **and ACME certificates** for
-  anything but nginx, Apache and Dovecot: many confined daemons may not read them yet.
-  Look for them in `selinux-why` before you enforce. sops-nix's own key, which opens all of
+- **Secrets below `/run`** (`/run/keys`, sops-nix, agenix): many confined daemons may not read
+  them yet, nginx (`basicAuthFile`) among them. **ACME certificates:** nginx, Caddy, Apache
+  and Dovecot may read them, HAProxy and others not yet. Look for both in `selinux-why`
+  before you enforce. sops-nix's own key, which opens all of
   a machine's secrets, is safest as the ssh host key (`sops.age.sshKeyPaths`) or below
   `/root`: below `/var/lib` the policy lets CUPS, Dovecot, Apache and others read it.
 - **SFTP:** NixOS' default works. `internal-sftp` in a `ChrootDirectory` may not transfer
@@ -667,6 +667,8 @@ NixOS' `/etc` overlay (`system.etc.overlay.enable`, mutable or immutable) and ni
 (`system.nixos-init.enable`) work (VM tests `etc-overlay`, `etc-overlay-immutable`,
 `nixos-init`).
 
+- Not with nixpkgs' `bashless` profile: the module's scripts are bash, and the profile
+  refuses a system with bash in it when it is built.
 - The module builds the overlay's image itself, with the labels in it, by NixOS' own
   steps. Should nixpkgs change those, the build stops and says so.
 - What is written to a mutable `/etc` is labelled as `/etc`, and so are userborn's files.

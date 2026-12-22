@@ -2935,6 +2935,20 @@ in
         # systemd creates and removes the directory: a lookup alias only.
         (lib.mkIf config.services.haproxy.enable {
           security.selinux.fileAliases."/run/haproxy" = "/run";
+          # As Fedora builds it: without PCRE's JIT, for which haproxy_t would
+          # need writable and executable memory (execmem). nixpkgs' build does
+          # not start with a regular expression in its configuration.
+          services.haproxy.package = lib.mkDefault (
+            pkgs.haproxy.overrideAttrs (old: {
+              buildFlags = lib.remove "USE_PCRE2_JIT=yes" (old.buildFlags or [ ]);
+            })
+          );
+        })
+        # As in Fedora's php.ini: httpd_t may not have such memory either. PHP
+        # goes on without the JIT, after a warning and a denial per worker, whose
+        # advice (httpd_execmem) would give it to nginx and Caddy too.
+        (lib.mkIf (config.services.phpfpm.pools != { } && !(cfg.booleans.httpd_execmem or false)) {
+          services.phpfpm.phpOptions = lib.mkDefault { "pcre.jit" = 0; };
         })
         # NixOS' /etc overlay: the image with labels (etcMetadataImage above).
         (lib.mkIf etcOverlay.enable {

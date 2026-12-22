@@ -645,6 +645,9 @@ rec {
                 timeout server 30s
               frontend web
                 bind 127.0.0.1:81
+                # (a regular expression: no JIT, no execmem)
+                acl old path_reg ^/old/[0-9]+
+                http-request deny if old
                 default_backend nginx
               backend nginx
                 server local 127.0.0.1:80

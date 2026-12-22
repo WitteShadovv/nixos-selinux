@@ -30,6 +30,9 @@ the git history.
   not, and when not all files have their labels (the relabel gave up, or is still to be
   done): monitoring that runs it will tell you.
 - Each new terminal of root and `wheel` says so while the configuration is permissive.
+- HAProxy and PHP-FPM run their regular expressions without PCRE's JIT, as on Fedora: the
+  policy refuses it, and HAProxy did not start. HAProxy is built for this (a minute, if no
+  cache has it); `services.haproxy.package = pkgs.haproxy;` has nixpkgs' own again.
 
 ## Upgrading from a version before 2026-12-16
 

@@ -65,10 +65,19 @@ security.selinux.pathAliases."/data/pg" = "/var/lib/postgresql";
 | PostgreSQL `dataDir` | `/var/lib/postgresql` (or Fedora's `/var/lib/pgsql`) |
 | MariaDB/MySQL `dataDir` | `/var/lib/mysql` |
 | a web root | `/var/www` |
-| Nextcloud's data | `/var/lib/nextcloud` |
+| Nextcloud's `datadir`; the `/var/lib/<name>` of any PHP application that writes there | `/var/lib/nextcloud` |
 | Redis' data | `/var/lib/redis` |
 | sshd host keys | `/etc/ssh` (see [SSH keys](#ssh-keys-in-another-place)) |
-| a home directory root (`/data/home`) | `/home` (untested) |
+| homes (`/data/home`), else sshd may not read their `authorized_keys` | `/home` (untested) |
+| media that containers share with Samba, Jellyfin and the like (then no `:z`) | `/srv/containers` |
+| docker's `data-root` | `/var/lib/docker` |
+| podman's storage, also below a service user's home in `/var/lib` | `/var/lib/containers` |
+| virtual mailboxes (`/var/vmail`) | `/var/spool/mail` |
+| what PostgreSQL's `archive_command` writes | `/var/lib/pgsql/backups` |
+| `.snapshots` of a subvolume that snapper keeps, other than `/`, `/home` and `/var` (make it first) | `/.snapshots` |
+
+`selinux-why` names the line for a directory it sees refused, and the build for one in a
+unit's `ReadWritePaths=` (`STATE`), as nixpkgs has it for databases.
 
 The right-hand sides come from Fedora's file contexts. The VM tests cover the default
 paths, not these moves.
@@ -128,6 +137,9 @@ virtualisation.oci-containers.containers.app.volumes = [ "/var/lib/app:/data:Z" 
 - A full relabel (`/var/lib/selinux/autorelabel`, `/.autorelabel`) resets these labels.
   podman puts a `:Z` label back at each `podman run`. docker does it only when the
   container is created.
+- A directory that services of the host use too, or that a tmpfiles rule makes (which resets
+  the label at a switch): no `:Z`, but an alias to `/srv/containers`, which all containers
+  may use.
 - NFS and SMB shares need the booleans `virt_use_nfs` or `virt_use_samba`.
 
 **Check:** `ls -dZ /var/lib/app` shows `container_file_t`.
