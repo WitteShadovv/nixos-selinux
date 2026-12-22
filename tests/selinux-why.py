@@ -507,6 +507,25 @@ check(
 )
 
 check(
+    "a service's own programs, another type, a write to the store: neither advice",
+    [
+        avc(633, "execute", "", "var_t", "file", 'path="/srv/cgi/a" ino=4', http),
+        avc(634, "execute", "", "shadow_t", "file", 'path="/x" ino=5', http),
+        avc(635, "write", "", "nix_store_t", "file", 'path="/nix/store/b-y/z" ino=6', http),
+    ],
+    FakeFiles(
+        {
+            "/srv/cgi/a": (4, "var_t", "var_t", None),
+            "/x": (5, "shadow_t", "shadow_t", None),
+            "/nix/store/b-y/z": (6, "nix_store_t", None, None),
+        }
+    ),
+    FakePolicy([]),
+    ["!systemd does not start", "!belongs to no system"],
+    [["path"], ["policy"], ["policy"]],
+)
+
+check(
     "a refused connection: the boolean, not another service's label for the port",
     [avc(632, "name_connect", "httpd_t", "unreserved_port_t", "tcp_socket", "dest=3001")],
     FakeFiles(),
@@ -831,6 +850,12 @@ assert "\x1b" not in text and text.count("\n") == 1 and "\\x1b[2J" in text, text
 assert "/srv/a\\x0ab" in text, text
 print("ok   names from an audit record are printed harmlessly")
 
+r.update(verdict=["policy"], path="/srv/a")
+assert "logged, not refused" not in why.render(r), r
+assert "logged, not refused" in why.render(dict(r, permissive=True)), r
+assert "logged, not refused" in why.render(dict(r, permissive_domain=True)), r
+print("ok   a denial that was only logged says so")
+
 # a laptop is shut down every evening: "none" is about this boot, and says so
 out = io.StringIO()
 why.run([""], FakeFiles(), FakePolicy([]), out=out, one_boot=True)
@@ -967,7 +992,9 @@ results = check(
     FakeFiles(
         {"/srv/site/index.html": (43, "var_t", "var_t", None)},
         contexts=[
-            ("/var/lib/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+            # (shorter paths, which come last or not at all for their types)
+            ("/var/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+            ("/var/a(/.*)?", None, "httpd_log_t"),
             ("/var/www(/.*)?", None, "httpd_sys_content_t"),
             ("/var/www/html(/.*)?", None, "httpd_sys_content_t"),
             ("/srv(/.*)?", None, "var_t"),
@@ -983,7 +1010,7 @@ results = check(
     ['security.selinux.pathAliases."/srv/site" = "/var/www";'],
     [["alias"]],
 )
-assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/var/lib/rt"], results
+assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/var/rt"], results
 
 # on a second disk, as nixpkgs' services keep their data there
 FC = [
@@ -1239,6 +1266,11 @@ with tempfile.TemporaryDirectory() as tmp:
         avc(n, "search", "init_t", "home_root_t", "dir", "ino=1").replace("bash", comm)
         for n, comm in ((1602, "(nginx)"), (1603, "(nginx-pre-sta)"), (1604, "(other)"))
     ]
+    errors = [
+        f"type=SELINUX_ERR msg=audit(1765530000.100:{n}): op=security_compute_sid"
+        f" scontext={ctx(s)} tcontext={ctx('x_t')} tclass=process"
+        for n, s in ((1605, "httpd_t"), (1606, "crond_t"))
+    ]
     out = io.StringIO()
     res = why.run(lines, FakeFiles(), FakePolicy([]), out=out, unit=why.service("nginx.service"))
     text = out.getvalue()
@@ -1249,6 +1281,9 @@ with tempfile.TemporaryDirectory() as tmp:
     unit = ("sshd.service", "sshd_t", {"(sshd)"}, [])
     res = why.run(lines, FakeFiles(), FakePolicy([]), out=io.StringIO(), unit=unit)
     assert [r["source"] for r in res] == ["sshd_t", "sshd_session_t"], res
+    nginx = why.service("nginx.service")
+    res = why.run(errors, FakeFiles(), FakePolicy([]), out=io.StringIO(), unit=nginx)
+    assert [r["source"] for r in res] == ["httpd_t"], res
     out = io.StringIO()
     why.run(lines, FakeFiles(), FakePolicy([]), out=out, unit=why.service("myapp"))
     text = out.getvalue()
@@ -1271,6 +1306,23 @@ with tempfile.TemporaryDirectory() as tmp:
         except SystemExit as e:
             seen = [want] if want in str(e) else [str(e)]
         assert seen == [want], (argv, seen)
+    # the status header (not before JSON, nor about a file), and the exit
+    # status: 1 where nothing was found because nothing is logged
+    kept = why.status, why.read_input, why.AUDITD_PID
+    why.status, why.read_input = lambda **_: ["HEADER"], lambda args: [""]
+    for argv, auditd, found, want in (
+        ([], True, [], (0, True)),
+        ([], False, [], (1, True)),
+        ([], False, [{}], (0, True)),
+        (["--json"], True, [], (0, False)),
+        ([log], False, [], (0, False)),
+    ):
+        sys.argv, why.AUDITD_PID = ["selinux-why", *argv], log if auditd else log + ".none"
+        why.run = lambda *_, found=found, **__: found
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            status = why.main()
+        assert (status, "HEADER" in out.getvalue()) == want, (argv, auditd, found, status)
+    why.status, why.read_input, why.AUDITD_PID = kept
     why.run, why.SetoolsPolicy = real
 print("ok   a service: its domain, PID 1 starting it, what the build's check found")
 
@@ -1319,6 +1371,20 @@ with tempfile.TemporaryDirectory() as tmp:
     want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff")]
     assert got == want, (got, want)
     print("ok   mount points: \\ooo unescaped, non-ASCII and non-UTF-8 names kept")
+
+    # the policy's file_contexts, which the fakes above stand in for
+    fc = os.path.join(tmp, "file_contexts")
+    with open(fc, "w") as f:
+        f.write(
+            f"# a comment\n\n/var/www(/.*)?\t{ctx('httpd_sys_content_t')}\n"
+            f"/run/x\t-s\t{ctx('x_run_t')}\n/proc/.*\t<<none>>\n"
+        )
+    assert why.Files(file_contexts=fc).contexts() == [
+        ("/var/www(/.*)?", None, ctx("httpd_sys_content_t")),
+        ("/run/x", "-s", ctx("x_run_t")),
+        ("/proc/.*", None, "<<none>>"),
+    ]
+    print("ok   file_contexts: expression, file type, context")
 
     with open(os.path.join(tmp, "argv")) as f:
         argv = f.read().split()
@@ -1388,18 +1454,28 @@ with tempfile.TemporaryDirectory() as tmp:
             "rabbitmq_t rabbitmq_t process execmem comm=beam.smp : the JIT probes\n"
             "* * process rlimitinh,siginh : checked at every transition\n"
             "not a line\n"
+            "a_t b_t file : a word short\n"
+            "a_t b_t file read comm : no value\n"
+            "a_t b_t file read\n"
         )
     err = io.StringIO()
-    import contextlib
 
     with contextlib.redirect_stderr(err):
         known = why.read_known(kf)
-    assert len(known) == 2 and ":4: not a known denial" in err.getvalue(), (known, err.getvalue())
+    bad = [n for n in range(1, 8) if f":{n}: not a known denial" in err.getvalue()]
+    assert len(known) == 2 and bad == [4, 5, 6, 7], (known, err.getvalue())
     assert why.read_known(os.path.join(tmp, "none")) == []
     # the shipped list reads without a warning
     with contextlib.redirect_stderr(err := io.StringIO()):
         shipped = why.read_known(why.KNOWN)
     assert len(shipped) > 30 and err.getvalue() == "", err.getvalue()
+
+# another source, target, class, permission or program is not the reviewed denial
+jit = ["rabbitmq_t", "rabbitmq_t", "process", "execmem", "beam.smp"]
+for n, other in ((None, None), *enumerate(("a_t", "b_t", "file", "execstack", "bash"))):
+    s, t, c, perm, comm = [other if i == n else x for i, x in enumerate(jit)]
+    one = {"scontext": ctx(s), "tcontext": ctx(t), "tclass": c, "perms": [perm], "comms": [comm]}
+    assert (why.known_reason(one, known) == "the JIT probes") == (n is None), one
 
 beam = 'comm="beam.smp"'
 lines = [

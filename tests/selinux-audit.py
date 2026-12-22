@@ -449,4 +449,13 @@ with tempfile.TemporaryDirectory() as root:
     fake(root, {}, {}, others=[(2, "kernel_t", None), (3, "kernel_t", None)])
     status, out, err = main_as(0, root, False)
     assert (status, out.splitlines()[1:], err) == (0, [FINE], ""), (status, out, err)
+    # but not where files lack their labels, or the build's check found something
+    report = os.path.join(root, "run/current-system/selinux/domains/report.txt")
+    with open(report, "w") as f:
+        f.write("STATE r.service: r_t may not\n")
+    assert FINE not in main_as(0, root, False)[1]
+    os.unlink(report)
+    os.unlink(os.path.join(root, "var/lib/selinux/.relabelled"))
+    status, out, err = main_as(0, root, False)
+    assert status == 1 and FINE not in out, (status, out, err)
 print("ok   root, only kernel threads in kernel_t: nothing to report, exits 0")

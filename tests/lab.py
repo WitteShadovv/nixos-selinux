@@ -771,16 +771,6 @@ KNOWN = dict(
     expected=[
         # (The refusals the test provokes are expected in their own step only:
         # refused() and audit_window. Those still here are expected all along.)
-        # TODO: the four below in their steps too (audit_window).
-        # the build that tries to label its own output: the creation context
-        # (/proc/self/attr/fscreate) and setxattrat; the builder is python3, in
-        # nix_build_t, which may not change the label of its output at all
-        expect("nix_build_t", "nix_build_t", "process", "setfscreate", comm="python3"),
-        expect("nix_build_t", NEW_PATH_TYPE, "file", "relabelfrom", name="by-setxattrat"),
-        # the confined build (its subtest): a build without the sandbox
-        # reading a file in alice's home and in /root
-        expect("nix_build_t", "user_home_dir_t", "dir", "search", name="alice"),
-        expect("nix_build_t", "admin_home_t", "file", "read", name="confined-secret"),
         # Erlang's JIT (asmjit) asks once, at start, for a writable and
         # executable page to learn whether it may have one. Fedora's rabbitmq_t
         # may not (no execmem); the JIT then maps its code twice through shared
@@ -1978,10 +1968,16 @@ def checks_core():
             "EOS\n"
             "chmod 644 /tmp/forge.nix /tmp/forge.py"
         )
+        window = audit_window()
         out = machine.succeed(
             f"{SSH} alice@localhost 'nix-build /tmp/forge.nix --no-out-link 2>&1'"
         )
         print(out)
+        # both were tried, and refused by the policy
+        window.expect(
+            expect("nix_build_t", "nix_build_t", "process", "setfscreate", comm="python3"),
+            expect("nix_build_t", NEW_PATH_TYPE, "file", "relabelfrom", name="by-setxattrat"),
+        )
         forged = out.strip().splitlines()[-1]
         for f in ("by-setxattr", "by-setxattrat", "by-fscreate"):
             assert label(f"{forged}/{f}") == BORN, f"{f}: {label(f'{forged}/{f}')}\n{out}"
@@ -2135,12 +2131,17 @@ def checks_core():
                 machine.succeed(f"setpriv --reuid=nixbld1 --regid=nixbld --clear-groups cat {f}")
             out = build(f'--argstr mode files --argstr paths "{secrets}"')
             assert result(out) == " ".join(f"{f}: ENOENT" for f in secrets.split()), out
+            window = audit_window()
             out = build(
                 "--option sandbox false --argstr tag -nosandbox"
                 f' --argstr mode files --argstr paths "{secrets}"',
                 user="root",
             )
             assert result(out) == " ".join(f"{f}: EACCES" for f in secrets.split()), out
+            window.expect(
+                expect("nix_build_t", "user_home_dir_t", "dir", "search", name="alice"),
+                expect("nix_build_t", "admin_home_t", "file", "read", name="confined-secret"),
+            )
         finally:
             machine.succeed(f"chmod o-x /home/alice /root; rm -f {secrets}")
 
@@ -2585,7 +2586,12 @@ def checks_switches():
             " echo 'type=AVC msg=audit(1765530000.100:2): avc:  denied  { name_bind } for"
             ' pid=4 comm="nginx" src=8888 scontext=system_u:system_r:httpd_t:s0'
             " tcontext=system_u:object_r:unreserved_port_t:s0 tclass=tcp_socket"
-            " permissive=0' >> /tmp/why.log"
+            " permissive=0' >> /tmp/why.log;"
+            " mkdir -p /srv/pgdata && touch /srv/pgdata/base;"
+            " echo 'type=AVC msg=audit(1765530000.100:3): avc:  denied  { write } for"
+            ' pid=4 comm="postgres" path="/srv/pgdata/base" ino=\'$(stat -c %i /srv/pgdata/base)'
+            "' scontext=system_u:system_r:postgresql_t:s0"
+            " tcontext=system_u:object_r:var_t:s0 tclass=file permissive=0' >> /tmp/why.log"
         )
         machine.succeed(f"chcon -t tmp_t /etc/{PROBE}")
         print(machine.succeed("selinux-why /tmp/why.log"))
@@ -2617,6 +2623,12 @@ def checks_switches():
             if "nis_enabled" in fix:
                 assert fix["nis_enabled"]["broad"], r
         assert r["verdict"][0] == "port", r
+        # data moved elsewhere: the alias comes from the policy's own file contexts
+        (r,) = [r for r in results if r["source"] == "postgresql_t"]
+        machine.succeed("rm -r /srv/pgdata")
+        assert r["path_aliases"][0]["nix"] == (
+            'security.selinux.pathAliases."/srv/pgdata" = "/var/lib/pgsql";'
+        ), r
 
     with subtest("audit2allow, audit2why, semanage and sepolicy against this layout"):
         # audit2allow -a: the whole audit log, through ausearch. bob appending
@@ -4382,6 +4394,7 @@ def end_of_suite():
 
     with subtest("end of suite: no confined domain is permissive"):
         permissive = set(machine.succeed("seinfo --permissive").split())
+        assert "dhcpc_hook_t" in permissive, permissive  # Fedora's own: the list is one
         assert not permissive & set(CONFINED), sorted(permissive & set(CONFINED))
 
     with subtest("end of suite: services run in the domains the build predicted"):
