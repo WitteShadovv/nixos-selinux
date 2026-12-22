@@ -193,7 +193,7 @@ let
   # login mappings that name a user (not `__default__`, not a `%group`)
   userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
   # Logins mapped to staff_u, the confined administrators: sudo takes them
-  # to sysadm_r (security.sudo.extraConfig below).
+  # to sysadm_r (sudoRoleConfig below).
   staffLogins = lib.filterAttrs (_: seuser: seuser == "staff_u") cfg.logins;
 
   # The groups a declared user is in, as Nix's `@group` entries and seusers'
@@ -224,6 +224,46 @@ let
     && (cfg.logins ? ${name} || user.isNormalUser)
     && seuserOf name user != "unconfined_u";
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
+  # sudoers lines that take staff_u's sudo to sysadm_r. A sudoers rule names
+  # users or groups, not SELinux users, so each staff_u login is named. A
+  # declared user gets a line of its own when it resolves to staff_u (by its
+  # name, a `%group` or `__default__`). For users that are not declared
+  # (LDAP, created imperatively), a `%group` or `__default__` mapped to staff_u
+  # becomes a line for that group or for ALL, with every declared user and
+  # every mapping that resolves to another SELinux user taken out: sudo would
+  # refuse an unconfined_u login the role sysadm_r. Root stays unconfined_u
+  # unless named (Fedora's seusers maps it).
+  sudoSeuserOf =
+    name: user: if name == "root" then cfg.logins.root or "unconfined_u" else seuserOf name user;
+  sudoRoleConfig =
+    let
+      role = "role=sysadm_r, type=sysadm_t";
+      isStaff = s: s == "staff_u";
+      declared = config.users.users;
+      # (system users that resolve to staff_u are left to the group or ALL line)
+      declaredStaff = lib.attrNames (
+        lib.filterAttrs (n: u: (cfg.logins ? ${n} || u.isNormalUser) && isStaff (sudoSeuserOf n u)) declared
+      );
+      declaredOther = lib.attrNames (lib.filterAttrs (n: u: !isStaff (sudoSeuserOf n u)) declared);
+      namedStaff = lib.filter (n: !(declared ? ${n})) (
+        lib.attrNames (lib.filterAttrs (_: isStaff) userLogins)
+      );
+      namedOther = lib.attrNames (lib.filterAttrs (n: s: !isStaff s && !(declared ? ${n})) userLogins);
+      groupMaps = lib.filterAttrs (n: _: lib.hasPrefix "%" n) cfg.logins;
+      staffGroups = lib.attrNames (lib.filterAttrs (_: isStaff) groupMaps);
+      otherGroups = lib.attrNames (lib.filterAttrs (_: s: !isStaff s) groupMaps);
+      # sudoers user lists: the last item that matches decides, so the
+      # exceptions (`!name`) come last.
+      except = names: lib.concatMapStrings (n: ",!${n}") names;
+      line = list: "Defaults:${list} ${role}\n";
+      # the declared users in group `%g` (its own mapping does the rest)
+      members = g: lib.filter (n: lib.elem (lib.removePrefix "%" g) (groupsOf n declared.${n}));
+    in
+    lib.concatMapStrings line (declaredStaff ++ namedStaff)
+    + lib.concatMapStrings (g: line "${g}${except (members g declaredOther ++ namedOther)}") staffGroups
+    + lib.optionalString (isStaff (cfg.logins.__default__ or "unconfined_u")) (
+      line "ALL${except (declaredOther ++ namedOther ++ otherGroups)}"
+    );
   # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
   admits =
     entries: name: user:
@@ -1270,6 +1310,12 @@ let
           --manifest-tsv $out/manifest.tsv \
           --stats $out/stats.txt \
           --collisions $out/collisions.tsv
+        # A high-privilege type that packages of different names get by a
+        # program's name (a second passwd): named here and at activation.
+        if grep -q -P '\tCOLLISION\t' $out/collisions.tsv; then
+          echo "warning: SELinux: programs of different packages get the same high-privilege type by their name (collisions.tsv):" >&2
+          grep -P '\tCOLLISION\t' $out/collisions.tsv | sed 's/^/  /' >&2
+        fi
         # Every type of the manifest is one of this policy. The labeller relies
         # on it: a context that the loaded policy refuses is deferred until this
         # policy is loaded (tools/apply-labels.py).
@@ -1560,7 +1606,7 @@ let
         echo "semanage: the policy store is part of the NixOS system and read-only." >&2
         echo "Declare the change in the configuration instead: security.selinux.booleans," >&2
         echo "logins, ports, permissiveDomains, pathAliases, policy.extraFileContexts," >&2
-        echo "policy.extraModules or policy.disableDontaudit (README: changing the policy)." >&2
+        echo "policy.extraModules or policy.disableDontaudit (README: \"Fedora's commands and their options here\")." >&2
         exit 1
       fi
       EOF
@@ -1796,7 +1842,7 @@ let
     {
       # Fatal while a login is a confined administrator: their sudo would
       # stay staff_t, and `sudo nixos-rebuild` that could repair it is refused.
-      fatal = staffLogins != { };
+      fatal = sudoRoleConfig != "";
       ok = !config.security.sudo.enable || withLibselinux config.security.sudo.package;
       message = builtWithout "security.sudo.package" "sudo cannot change roles (sudo -r, role= in sudoers), so a confined administrator's sudo stays in their own domain${
         lib.optionalString (staffLogins != { })
@@ -2739,11 +2785,7 @@ in
           ];
           # staff_u's administrator role, the way Fedora documents confined
           # administrators: what such a user runs with sudo runs as sysadm_t.
-          security.sudo.extraConfig = lib.concatStrings (
-            lib.mapAttrsToList (name: _: ''
-              Defaults:${name} role=sysadm_r, type=sysadm_t
-            '') staffLogins
-          );
+          security.sudo.extraConfig = sudoRoleConfig;
 
         }
         (lib.mkIf (!cfg.nixForConfinedLogins && config.nix.enable) {
@@ -3743,7 +3785,14 @@ in
               # The report through the system's own link to it (systemBuilderCommands):
               # it is computed from the labels, which are computed from what this
               # script refers to (labelRoots), so naming its store path here is a loop.
-              lib.optionalString (cfg.checks.domains == "warn") ''
+              ''
+                # file-name collisions of high-privilege types (the labels' build)
+                if grep -q -P '\tCOLLISION\t' "$systemConfig/selinux/labels/collisions.tsv" 2>/dev/null; then
+                  echo "warning: SELinux: programs of different packages get the same high-privilege type by their name; check that each of them should have it (type, package, path):" >&2
+                  grep -P '\tCOLLISION\t' "$systemConfig/selinux/labels/collisions.tsv" | cut -f1,2,4 | sed 's/^/  /' >&2
+                fi
+              ''
+              + lib.optionalString (cfg.checks.domains == "warn") ''
                 if [ -s "$systemConfig/selinux/domains/problems" ]; then
                   echo "warning: SELinux: these services would not run as the upstream policy intends (they run unconfined, or are refused):" >&2
                   sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
