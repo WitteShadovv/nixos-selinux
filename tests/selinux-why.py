@@ -607,6 +607,20 @@ check(
     [["policy"]],
 )
 
+# Fedora ends that some months after a domain is new (14 domains at once in 2026): then its
+# denials are refusals, and not "known and harmless"
+hook = [avc(721, "read", "dhcpc_hook_t", "etc_t", "file", 'path="/etc" ino=3')]
+for permissive, want in ({"dhcpc_hook_t"}, "known and harmless"), (set(), "!harmless"):
+    check(
+        f"a domain known to be permissive: {'it is' if permissive else 'no longer'}",
+        hook,
+        FakeFiles({"/etc": (3, "etc_t", "etc_t")}),
+        FakePolicy([], permissive=permissive),
+        [want],
+        [["policy"]],
+        known=why.read_known(why.KNOWN),
+    )
+
 check(
     "a port: the types the daemon may use, before a boolean that opens much more",
     [
@@ -873,6 +887,8 @@ r.update(verdict=["policy"], path="/srv/a")
 assert "logged, not refused" not in why.render(r), r
 assert "logged, not refused" in why.render(dict(r, permissive=True)), r
 assert "logged, not refused" in why.render(dict(r, permissive_domain=True)), r
+# (not for good: Fedora ends it some months after a domain is new)
+assert "never refused" not in why.render(dict(r, permissive_domain=True)), r
 print("ok   a denial that was only logged says so")
 
 # a laptop is shut down every evening: "none" is about this boot, and says so

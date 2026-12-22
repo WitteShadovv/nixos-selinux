@@ -14,7 +14,8 @@ Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
 [A service that runs unconfined](#a-service-that-runs-unconfined) ·
 [A machine you only reach over ssh](#a-machine-you-only-reach-over-ssh) ·
-[A machine nobody watches](#a-machine-nobody-watches).
+[A machine nobody watches](#a-machine-nobody-watches) ·
+[An update](#an-update).
 Nobody can log in: the README's
 [Recovery](../README.md#the-machine-does-not-boot-or-nobody-can-log-in).
 
@@ -353,3 +354,40 @@ systemd.services.selinux-audit = {
 build, or when its policy or labels could not be applied. The build also stops for a service
 that the update would leave unconfined, and then every later update stops with it, security
 fixes included. `security.selinux.checks.domains = "warn";` installs it and warns in the log.
+
+## An update
+
+**Before it.** Which Fedora policy it brings, and what that changes for this machine:
+
+```sh
+nixos-rebuild build --flake .#myhost                 # makes ./result
+nix store diff-closures /run/current-system ./result # selinux-policy-...: two dates
+sudo nixos-rebuild dry-activate --flake .#myhost     # changes no service
+```
+
+The last one names the services that would gain or lose their domain, and the domains that the
+new policy no longer keeps permissive. Fedora has a new domain only log for some months. Then
+what was logged for it is refused: `sudo selinux-why --all` shows it. The switch says all this
+too, `nixos-rebuild boot` does not. The whole difference:
+`nix run github:WitteShadovv/nixos-selinux#policy-diff -- /run/current-system/selinux/policy
+./result/selinux/policy`.
+
+**A service fails after it:** `sudo selinux-why <service>`. If it is the policy, keep that one
+domain permissive (`permissiveDomains`) and report it.
+
+**Going back:** an older generation (`nixos-rebuild switch --rollback`, or the boot menu) has
+its own policy and puts its own labels back. To go back with SELinux alone and keep the newer
+nixpkgs, pin one of these in your flake:
+
+```nix
+# this module, and the policy it had. Each generation names its revision:
+# head /nix/var/nix/profiles/system-*-link/selinux/revision
+inputs.nixos-selinux.url = "github:WitteShadovv/nixos-selinux/<revision>";
+
+# or Fedora's policy alone, which your machine then builds (some minutes)
+inputs.nixos-selinux.inputs.fedora-selinux-policy.url =
+  "github:fedora-selinux/selinux-policy/<commit>";
+```
+
+The commit is in the `flake.lock` from before the update, at `fedora-selinux-policy`. A pin
+gets no fixes, security ones included: remove it once the reason is gone.

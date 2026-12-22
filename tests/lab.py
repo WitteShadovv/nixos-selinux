@@ -2285,7 +2285,9 @@ def checks_switches():
         assert label(probe) == BORN, label(probe)
         dry = stc.replace(" test", " dry-activate")
         before = mismatched()
-        machine.succeed(f"{rebuild} {dry}")
+        lost = "loses-domain.service was confined (chronyd_t), and now runs unconfined: "
+        out = machine.succeed(f"{rebuild} {dry} 2>&1")
+        assert lost in out, out
         if TWO_TIER:
             log = machine.succeed(
                 "journalctl -o cat -u nixos-rebuild-switch-to-configuration | tail -30"
@@ -2301,7 +2303,6 @@ def checks_switches():
         assert label(probe) == BORN, label(probe)
         machine.fail(f"grep -F {probe} /nix/var/nix/selinux/applied")
         out = machine.succeed(f"{rebuild} {stc} 2>&1")
-        lost = "loses-domain.service was confined (chronyd_t), and now runs unconfined: "
         assert out.count("now runs unconfined") == 1 and lost in out, out
         # one that gained a domain, and one that the old system did not have
         gained = [x for x in out.splitlines() if "confined from now on" in x]

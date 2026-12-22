@@ -35,6 +35,9 @@ the git history.
   said so: builds could choose the labels of their output.
 - A file system that was made anew, or rolled back to before SELinux, is labelled at the next
   boot wherever it is mounted, not only directly below `/`.
+- A switch says when Fedora's policy is a newer one, and which domains it no longer keeps
+  permissive (what was only logged for them is then refused). `sudo nixos-rebuild
+  dry-activate` says it before the switch, with the services that gain or lose a domain.
 - New warnings: ssh host keys that sshd may not read (it would not start), `audit=0` on the
   kernel command line (it hides every denial), homes on NFS, CIFS or sshfs (sshd needs a
   boolean to read the keys there), ly, lemurs and xrdp with confined logins, Determinate

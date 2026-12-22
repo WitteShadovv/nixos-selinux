@@ -1207,7 +1207,10 @@ def render(r, first_port=True):
         f"  {last}denied: {r['source']} -> {r['target']} {r['class']} {{ {' '.join(r['perms'])} }}",
     ]
     if r.get("permissive_domain"):
-        lines.append(f"  {r['source']} is a permissive domain of the policy: never refused")
+        lines.append(
+            f"  {r['source']} is a permissive domain of the policy: not refused until an update of"
+            " the policy ends that (the switch says so)"
+        )
     if r.get("known"):
         lines.append(f"  known and harmless: {r['known']}")
         lines.append("  => nothing to do (reviewed: known-denials.txt)")
@@ -1613,6 +1616,8 @@ def run(
             out.write("\n".join(["the build's check: " + x for x in findings] + [about]) + "\n\n")
     groups = group(found, files)
     policy.prepare({g["tclass"] for g in groups})
+    # (a line for all that a domain does holds while the policy has it permissive)
+    known = [e for e in known if e["target"] or e["class"] or policy.permissive(e["source"])]
     results = []
     for g in groups:
         r = explain(g, files, policy, values)

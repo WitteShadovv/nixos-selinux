@@ -516,6 +516,9 @@ let
           | sed -n 's/^[[:space:]]*bool \([A-Za-z0-9_]\+\) \(true\|false\);$/\1=\2/p' \
           | sed 's/=true$/=1/; s/=false$/=0/' | sort > $out/booleans
         test -s $out/booleans
+        # The domains it keeps permissive. Fedora does that with a new domain for some
+        # months, and then no longer: a switch names those (selinux-changes).
+        seinfo --flat --permissive $out/etc/selinux/${name}/policy/policy.* | sort > $out/permissive
         bad=
         ${lib.optionalString (ports != [ ]) ''
           # any type will do for semodule, a domain too (httpd_t for http_port_t)

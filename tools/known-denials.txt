@@ -4,10 +4,11 @@
 # purpose. A line: source type, target type, class, permissions (comma
 # separated; the denial's must all be among them), then optional comm=, name=
 # or path= that must match exactly, then ": " and why it is harmless.
-# "*" matches every type (class, permission).
+# "*" matches every type (class, permission). A line with both a target and a class of
+# "*" counts only while the policy keeps the source permissive.
 #
 # Upstream behaviour, logged with the default policy:
-dhcpc_hook_t * * * : dhcpc_hook_t is a permissive domain of Fedora's policy, never refused
+dhcpc_hook_t * * * : dhcpc_hook_t is a permissive domain of Fedora's policy, not refused
 rabbitmq_t rabbitmq_t process execmem comm=beam.smp : Erlang's JIT probes for writable and executable memory once, then maps its code another way; Fedora logs it too
 mysqld_t io_uring_t anon_inode create comm=mariadbd : nixpkgs' MariaDB asks for an io_uring at start and runs without native AIO
 mysqld_t io_uring_t anon_inode create comm=mysqld : nixpkgs' MariaDB asks for an io_uring at start and runs without native AIO

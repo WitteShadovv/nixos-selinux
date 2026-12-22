@@ -281,6 +281,7 @@
                 }) (lib.filterAttrs (n: s: lib.hasInfix "selinux" n && s.script != "") services);
               scripts = {
                 activation = "systemConfig=/x\n" + c.system.activationScripts.selinux.text;
+                changes = "systemConfig=$PWD/new\n" + c.system.activationScripts.selinux-changes.text;
                 login = c.environment.interactiveShellInit;
               }
               // units "initrd" c.boot.initrd.systemd.services
@@ -307,31 +308,38 @@
                   echo "$f"
                   shellcheck -s bash -S warning -e SC2043,SC2194,SC1007 "$f"
                 done
-                # what the build found is said once: at the switch that brings it
-                sed "s/^ *//" ${pkgs.writeText "activation" (builtins.unsafeDiscardStringContext scripts.activation)} |
-                  sed -n '/^_selinux_was=.*problems$/,/^fi$/p' |
-                  sed "s#/run/current-system/selinux/domains#$PWD/was.d#; s#/nix/store/[^ ]*/bin/##g" > once
-                grep -q . once
-                mkdir -p was.d new/selinux/domains
+                # what a system changes for its services is said before the switch
+                # (dry-activate) and at the one that brings it, once
+                grep -q 'snippet selinux-changes:$' ${pkgs.writeText "dry" (builtins.unsafeDiscardStringContext c.system.dryActivationScript)}
+                sed "s#/run/current-system/#$PWD/old/#g; s#/nix/store/[^ ]*/bin/##g" \
+                  ${pkgs.writeText "changes" (builtins.unsafeDiscardStringContext scripts.changes)} > changes
+                mkdir -p {old,new}/selinux/{domains,policy}
+                touch {old,new}/selinux/{domains/{problems,report.txt},policy/permissive}
+                echo 2026-12-01 | tee {old,new}/selinux/policy-version
+                changes() { (. ./changes) 2>&1; }
+                [ -z "$(changes)" ] || { echo "nothing changed, and it says something"; exit 1; }
                 echo "STATE a.service: x" > new/selinux/domains/problems
-                once() { (systemConfig=$PWD/new; . ./once) 2>&1; }
-                [ "$(once | tail -n 1)" = "  STATE a.service: x" ] || { echo "a finding is not said"; exit 1; }
-                echo "STATE a.service: x" > was.d/problems
-                [ -z "$(once)" ] || { echo "a finding is said again"; exit 1; }
+                [ "$(changes | tail -n 1)" = "  STATE a.service: x" ] || { echo "a finding is not said"; exit 1; }
+                echo "STATE a.service: x" > old/selinux/domains/problems
+                [ -z "$(changes)" ] || { echo "a finding is said again"; exit 1; }
                 echo "OUTSIDE b.service: y" >> new/selinux/domains/problems
-                [ "$(once | grep -c service:)" = 1 ] || { echo "not only the new one is said"; exit 1; }
-                # a switch names, on one line, what it confines anew: a service that
-                # was unconfined, and one the old system did not have
-                sed "s/^ *//" ${pkgs.writeText "activation" (builtins.unsafeDiscardStringContext scripts.activation)} |
-                  sed -n "/bin\/awk -F/,/_selinux_was/p" | sed '1d;$d' > confined.awk
-                grep -q . confined.awk
-                printf '%s\t%s\tt\t/p\n' gains unconfined_service_t loses httpd_t same sshd_t > was
+                [ "$(changes | grep -c service:)" = 1 ] || { echo "not only the new one is said"; exit 1; }
+                cp {new,old}/selinux/domains/problems
+                # on one line, what it confines anew: a service that was unconfined, and
+                # one the old system did not have; the policy, and what it ends
+                printf '%s\t%s\tt\t/p\n' gains unconfined_service_t loses httpd_t same sshd_t \
+                  > old/selinux/domains/report.txt
                 printf '%s\t%s\tt\t/p\n' gains redis_t loses initrc_t same sshd_t \
-                  added httpd_t plain unconfined_service_t > now
-                awk -F '\t' -f confined.awk was now | tee said
-                [ "$(grep -c . said)" = 2 ]
+                  added httpd_t plain unconfined_service_t > new/selinux/domains/report.txt
+                echo 2026-12-17 > new/selinux/policy-version
+                printf '%s\n' dhcpc_hook_t sshd_session_t tuned_ppd_t > old/selinux/policy/permissive
+                printf '%s\n' a_new_t dhcpc_hook_t > new/selinux/policy/permissive
+                changes | tee said
+                [ "$(grep -c . said)" = 4 ]
                 grep -q '^warning: SELinux: loses was confined (httpd_t), and now runs unconfined: /p' said
                 grep -q '^SELinux: confined from now on, .*: gains added\. If one fails: sudo selinux-why' said
+                grep -q '^SELinux: .* policy of 2026-12-17 (until now: 2026-12-01)' said
+                grep -q '^SELinux: no longer permissive: sshd_session_t tuned_ppd_t - ' said
                 # a boot without SELinux is noticed once, not at every boot for as long
                 # as the journal on disk ends with it (Storage=volatile)
                 cp ${pkgs.writeText "relabel" (builtins.unsafeDiscardStringContext scripts.initrd-selinux-relabel)} relabel

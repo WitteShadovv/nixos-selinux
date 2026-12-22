@@ -72,7 +72,8 @@ A green CI says that machines boot and the tested services work, not that a new 
 grants nothing it should not. Look at:
 
 - new `*_exec_t` file contexts: these services become confined on users' machines;
-- domains that became permissive, or are no longer;
+- domains that became permissive, or are no longer: then what was only logged for them is
+  refused (Fedora did that to 14 at once in the summer of 2026);
 - removed types and booleans: they stop the build of whoever names them;
 - "Too broad to relabel at a switch": users must ask for a full pass.
 

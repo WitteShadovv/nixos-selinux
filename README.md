@@ -230,7 +230,8 @@ switch`. The switch itself starts enforcing, and so does every boot after it. Ke
 shell open meanwhile, and reboot once while you can reach the boot menu: the permissive
 generation is still there.
 
-[CHANGELOG.md](CHANGELOG.md) says what a later update needs from you.
+[CHANGELOG.md](CHANGELOG.md) says what a later update needs from you. Seeing what one changes
+before you switch, and going back with the policy alone: [An update](docs/recipes.md#an-update).
 
 **Several machines:** put `enable`, booleans, ports and aliases into the module they share,
 and only `mode = "permissive"` into each host. Remove that line where `selinux-audit` has

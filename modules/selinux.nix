@@ -848,12 +848,20 @@ let
     type = "ssh_port_t";
   }) (lib.filter (p: !lib.any (inRange p) declaredTcp) (lib.subtractLists webPorts allSshPorts));
 
+  # The day of Fedora's sources: in the store path's name, where `nix store
+  # diff-closures` and nvd look, and in $toplevel/selinux/policy-version.
+  policyVersion =
+    let
+      day = builtins.match "(.{4})(..)(..).*" (fedoraPolicySrc.lastModifiedDate or "");
+    in
+    if day == null then "unknown" else lib.concatStringsSep "-" day;
+
   policy = pkgs.callPackage ../pkgs/selinux-policy {
     src = fedoraPolicySrc;
     inherit containerSelinuxSrc selinuxPython;
     packageModules = lib.filterAttrs (_: dir: dir != null) cfg.policy.packageModules;
     name = policyType;
-    version = "fedora";
+    version = policyVersion;
     extraModules.nixos = {
       te = nixosTe;
       fc = nixosFc;
@@ -1934,7 +1942,7 @@ let
         python3 -P $dumpScript $etcJson > dump
         mkcomposefs --from-file dump plain.erofs
         if ! cmp -s plain.erofs $nixosImage; then
-          echo "selinux: NixOS builds its /etc image ($nixosImage) other than this module, which repeats its steps to add the labels (modules/selinux.nix: etcMetadataImage): nixpkgs' nixos/modules/system/etc/etc.nix has changed, and the module has to follow." >&2
+          echo "selinux: NixOS builds its /etc image ($nixosImage) other than this module, which repeats its steps to add the labels (modules/selinux.nix: etcMetadataImage): nixpkgs' nixos/modules/system/etc/etc.nix has changed, and the module has to follow. Update the nixos-selinux input; if there is no newer one, keep the old flake.lock and report it." >&2
           exit 1
         fi
         python3 -I ${tool "label-etc-image.py"} \
@@ -3072,7 +3080,7 @@ in
           assertions = [
             {
               assertion = lib.length nixosEtcImages == 1 && lib.isDerivation (lib.head nixosEtcImages);
-              message = "security.selinux: NixOS' /etc image (system.build.etcMetadataImage of nixos/modules/system/etc/etc.nix) is not where the module looks for it, to compare with its own image with labels: nixpkgs has changed, and the module has to follow.";
+              message = "security.selinux: NixOS' /etc image (system.build.etcMetadataImage of nixos/modules/system/etc/etc.nix) is not where the module looks for it, to compare with its own image with labels: nixpkgs has changed, and the module has to follow. Update the nixos-selinux input; if there is no newer one, keep the old flake.lock and report it.";
             }
           ];
         })
@@ -3635,6 +3643,7 @@ in
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
             echo ${lib.escapeShellArg cfg.revision} > $out/selinux/revision
+            echo ${policyVersion} > $out/selinux/policy-version
             # (Fedora's own are only in the policy)
             echo ${toString (lib.unique cfg.permissiveDomains)} > $out/selinux/permissive-domains
           ''
@@ -3978,15 +3987,10 @@ in
               '';
             };
 
-            selinux = {
-              # After everything that writes to /etc.
-              deps = [
-                "etc"
-                "users"
-                "selinux-users"
-                "groups"
-                "specialfs"
-              ];
+            # What the new system changes for its services. It changes nothing
+            # itself: `nixos-rebuild dry-activate` says it before the switch.
+            selinux-changes = {
+              supportsDryActivation = true;
               text =
                 # The report through the system's own link to it (systemBuilderCommands):
                 # it is computed from the labels, which are computed from what this
@@ -4019,179 +4023,205 @@ in
                       END { if (new) print "SELinux: confined from now on, or a program they run:" new ". If one fails: sudo selinux-why <service>" }
                     ' "$_selinux_was" "$_selinux_now" >&2
                   fi
-                  ${otherRoot}
-                  if [ -n "''${IN_NIXOS_ENTER:-}" ] && _selinux_other_root; then
-                    # A repair from another system (a rescue medium) may write files
-                    # anywhere, without labels or with that system's: sshd may not
-                    # read an authorized_keys file without one.
-                    rm -f ${stateDir}/.relabelled
-                    echo "SELinux: entered from another system: all file systems are relabelled when this one boots" >&2
+                  _selinux_was=$(cat /run/current-system/selinux/policy-version 2>/dev/null || true)
+                  _selinux_now=$(cat "$systemConfig/selinux/policy-version")
+                  if [ -n "$_selinux_was" ] && [ "$_selinux_was" != "$_selinux_now" ]; then
+                    echo "SELinux: Fedora's policy of $_selinux_now (until now: $_selinux_was). If a service fails with it: sudo selinux-why <service>" >&2
                   fi
-                  if [ -d /run/booted-system ] && [ ! -e /run/booted-system/selinux/apply-labels ] && ! _selinux_other_root; then
-                    echo "SELinux: installed, but not active before you reboot. That boot labels all files, which can take minutes; if it is cut off, the next boot starts over${
-                      lib.optionalString (
-                        cfg.mode == "enforcing"
-                      ) ". It enforces from then on; to only log at first: security.selinux.mode = \\\"permissive\\\""
-                    }" >&2
-                  fi
-                  if [ -e /sys/fs/selinux/enforce ] && _selinux_other_root; then
-                    # Another installation, entered with nixos-enter (as nixos-install
-                    # does) or in a chroot: /sys is the running system's, and so is
-                    # the policy loaded. Its policy, booleans, mode and labels are
-                    # not this system's to change; this system gets its own on its
-                    # boot (the initrd labels the store and /etc, and a new installation's
-                    # first boot relabels all file systems).
-                    echo "SELinux: not the running system (nixos-enter or a chroot); its policy, booleans and mode are left alone, this system is labelled when it boots (through its initrd: not by systemctl soft-reboot)" >&2
-                  elif [ -e /sys/fs/selinux/enforce ]; then
-                    # Live switch. Load the new policy first so that its types are known,
-                    # then fix up what activation wrote and label the new closure. The
-                    # store is mounted read-only here, so work in a private mount
-                    # namespace like the Nix daemon does.
-                    # Everything else only with the new policy loaded: booleans, labels
-                    # and the mode set against the old one would be wrong, and the
-                    # switch would still report success. A step that fails leaves
-                    # booleans or labels other than the generation declares: it is
-                    # reported, the steps after it still run (the mode is still set,
-                    # the rest is still labelled), and the snippet fails at the end, so
-                    # that switch-to-configuration exits non-zero. (With `switch` the
-                    # boot entry is written before activation, so it stays; nh runs
-                    # `test` first and adds no boot entry then.)
-                    _selinux_failed=
-                    # Set when this generation's booleans are not applied (the policy
-                    # did not load, or setsebool failed): /run/current-system names
-                    # it all the same, so the next switch must not compare with it.
-                    _selinux_unapplied=/run/selinux-booleans-unapplied
-                    # file systems mounted below /etc, which setfiles walks only when
-                    # named (etcMounts)
-                    mapfile -t _selinux_etc_mounts < <(
-                      ${etcMounts}
-                      # gone with environment.usrbinenv = null, and setfiles
-                      # fails for a path that does not exist
-                      [ ! -d /usr/bin ] || echo /usr/bin
-                    )
-                    # The same for the mode, set only when a switch had to change it
-                    # and did not, so that a mode set at run time also survives a
-                    # failed switch that would have left it as it was.
-                    _selinux_mode_unapplied=/run/selinux-mode-unapplied
-                    # The mode the generation switched from declares (none: one from
-                    # before it was recorded, or not applied).
-                    _selinux_prev_mode=
-                    if [ ! -e "$_selinux_mode_unapplied" ] && [ -e /run/current-system/selinux/mode ]; then
-                      _selinux_prev_mode=$(cat /run/current-system/selinux/mode)
-                    fi
-                    case "$(tr -d '\0' < /proc/1/attr/current)" in
-                      *:init_t:*) ;;
-                      *)
-                        # SELinux was switched off and on again without a reboot
-                        echo "SELinux: PID 1 is not in its domain, so services it starts are not confined: reboot" >&2
-                        ;;
-                    esac
-                    if ${pkgs.policycoreutils}/bin/load_policy; then
-                      # A reload keeps the running boolean values. Set those whose
-                      # value this generation declares differently from the one
-                      # switched from (or whose default the new policy changed: the
-                      # list has every boolean's value in the linked policy); a
-                      # boolean set at run time (setsebool without -P) that neither
-                      # touches stays until the next boot, as on Fedora. Rolling back
-                      # compares the same way. /run/current-system is still the
-                      # generation switched from: activation moves it last. After a
-                      # switch whose booleans were not applied, all are set.
-                      _selinux_prev=/run/current-system/selinux/policy/booleans
-                      [ -e "$_selinux_prev" ] && [ ! -e "$_selinux_unapplied" ] || _selinux_prev=/dev/null
-                      _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || true)
-                      if [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
-                        rm -f "$_selinux_unapplied"
-                      else
-                        echo "SELinux: setting the booleans failed (the next switch sets them all)" >&2
-                        : > "$_selinux_unapplied"
-                        _selinux_failed=1
-                      fi
-                      # With the /etc overlay, activation has mounted the new image, whose
-                      # entries have their labels already: this labels the upper
-                      # directory's files, through the overlay (which keeps their labels
-                      # in memory), and copies nothing up.
-                      ${setfiles} -F -q ${fileContexts} /etc /bin "''${_selinux_etc_mounts[@]}" || {
-                        echo "SELinux: relabelling /etc failed" >&2
-                        _selinux_failed=1
-                      }
-                      # What a change of the file contexts touches (tools/relabel.py
-                      # --since). Fails if setfiles itself failed (the next switch or
-                      # boot tries again). Lenient by design (notes/02-design.md 3.4):
-                      # single files that refuse their label (listed in
-                      # /var/lib/selinux/relabel-failures), and changes too broad to
-                      # walk on a switch (relabel-pending, a notice at logins).
-                      $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || {
-                        echo "SELinux: relabelling what the new file contexts change failed" >&2
-                        _selinux_failed=1
-                      }
-                      # a home directory activation has just created (not its contents;
-                      # one that does not exist is no failure)
-                      ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
-                      ${lib.optionalString labelStore ''
-                        ${relabelStore}/bin/selinux-relabel-store "$systemConfig" --live --brief ${lib.optionalString twoTier "--deep"} || {
-                          echo "SELinux: labelling the new closure failed; run: sudo selinux-relabel-store" >&2
-                          _selinux_failed=1
-                        }
-                      ''}
-                      # The mode this generation declares, once its labels are in place
-                      # (at boot the kernel reads it from /etc/selinux/config), when it
-                      # differs from the one the generation switched from declares, as
-                      # with the booleans. Otherwise the running mode stays: one set at
-                      # run time (setenforce, enforcing=0 on the kernel command line)
-                      # lasts until the next boot, as on Fedora.
-                      # Never from permissive to enforcing where files may lack
-                      # their labels: that locks everyone out. (A soft reboot
-                      # does: systemd loads the policy again and sets the mode of
-                      # /etc/selinux/config, and no initrd relabels.)
-                      _selinux_mode=$(cat /sys/fs/selinux/enforce)
-                      if [ "$_selinux_prev_mode" != ${cfg.mode} ]; then
-                        if [ "$_selinux_mode-${modeBit}" = 0-1 ] && {
-                          [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
-                        }; then
-                          echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. To have everything labelled first: sudo touch /var/lib/selinux/autorelabel, and reboot (not systemctl soft-reboot: it enforces and labels nothing)" >&2
-                          : > "$_selinux_mode_unapplied"
-                          _selinux_failed=1
-                        elif echo ${modeBit} > /sys/fs/selinux/enforce; then
-                          rm -f "$_selinux_mode_unapplied"
-                          [ "$_selinux_mode" = ${modeBit} ] || echo "SELinux: now ${cfg.mode}, as this generation declares" >&2
-                        else
-                          echo "SELinux: setting the mode failed (the next switch sets it)" >&2
-                          : > "$_selinux_mode_unapplied"
-                          _selinux_failed=1
-                        fi
-                      elif [ "$_selinux_mode" != ${modeBit} ]; then
-                        echo "SELinux: the mode set at run time stays; the configuration says ${cfg.mode} (setenforce ${modeBit}, or the next boot)" >&2
-                      fi
-                    else
-                      echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
-                      : > "$_selinux_unapplied"
-                      [ "$_selinux_prev_mode" = ${cfg.mode} ] || : > "$_selinux_mode_unapplied"
-                      # What activation has just written to /etc carries the label it
-                      # inherited (a symlink below /etc/selinux: selinux_config_t,
-                      # which programs may not read as a link): label it anyway, with
-                      # the file contexts of the policy still loaded (the system
-                      # switched from, still /run/current-system). setfiles refuses
-                      # file contexts that name a type the loaded policy lacks, as
-                      # the new ones do after a policy update brought types.
-                      _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${policyType}/contexts/files/file_contexts
-                      [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
-                      ${setfiles} -F -q "$_selinux_fc" /etc /bin "''${_selinux_etc_mounts[@]}" || true
-                      # The new closure too: switch-to-configuration goes on, and
-                      # PID 1 may not execute a systemd that is not labelled as
-                      # installed software. (What the loaded policy does not know is
-                      # left out; the running system's labels stay.)
-                      ${lib.optionalString labelStore ''
-                        ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} --add-only || true
-                      ''}
-                      _selinux_failed=1
-                    fi
-                    # (a plain failing command: activation's ERR trap marks the snippet
-                    # failed; a condition would not)
-                    if [ -n "$_selinux_failed" ]; then
-                      false
-                    fi
+                ''
+                + lib.optionalString (cfg.mode == "enforcing") ''
+                  _selinux_was=/run/current-system/selinux/policy/permissive
+                  if [ -e "$_selinux_was" ]; then
+                    _selinux_new=$(${pkgs.gnugrep}/bin/grep -vxF -f "$systemConfig/selinux/policy/permissive" "$_selinux_was" || true)
+                    [ -z "$_selinux_new" ] || echo "SELinux: no longer permissive:" $_selinux_new "- what was only logged for them is refused from now on: sudo selinux-why --all" >&2
                   fi
                 '';
+            };
+
+            selinux = {
+              # After everything that writes to /etc.
+              deps = [
+                "etc"
+                "users"
+                "selinux-changes"
+                "selinux-users"
+                "groups"
+                "specialfs"
+              ];
+              text = ''
+                ${otherRoot}
+                if [ -n "''${IN_NIXOS_ENTER:-}" ] && _selinux_other_root; then
+                  # A repair from another system (a rescue medium) may write files
+                  # anywhere, without labels or with that system's: sshd may not
+                  # read an authorized_keys file without one.
+                  rm -f ${stateDir}/.relabelled
+                  echo "SELinux: entered from another system: all file systems are relabelled when this one boots" >&2
+                fi
+                if [ -d /run/booted-system ] && [ ! -e /run/booted-system/selinux/apply-labels ] && ! _selinux_other_root; then
+                  echo "SELinux: installed, but not active before you reboot. That boot labels all files, which can take minutes; if it is cut off, the next boot starts over${
+                    lib.optionalString (
+                      cfg.mode == "enforcing"
+                    ) ". It enforces from then on; to only log at first: security.selinux.mode = \\\"permissive\\\""
+                  }" >&2
+                fi
+                if [ -e /sys/fs/selinux/enforce ] && _selinux_other_root; then
+                  # Another installation, entered with nixos-enter (as nixos-install
+                  # does) or in a chroot: /sys is the running system's, and so is
+                  # the policy loaded. Its policy, booleans, mode and labels are
+                  # not this system's to change; this system gets its own on its
+                  # boot (the initrd labels the store and /etc, and a new installation's
+                  # first boot relabels all file systems).
+                  echo "SELinux: not the running system (nixos-enter or a chroot); its policy, booleans and mode are left alone, this system is labelled when it boots (through its initrd: not by systemctl soft-reboot)" >&2
+                elif [ -e /sys/fs/selinux/enforce ]; then
+                  # Live switch. Load the new policy first so that its types are known,
+                  # then fix up what activation wrote and label the new closure. The
+                  # store is mounted read-only here, so work in a private mount
+                  # namespace like the Nix daemon does.
+                  # Everything else only with the new policy loaded: booleans, labels
+                  # and the mode set against the old one would be wrong, and the
+                  # switch would still report success. A step that fails leaves
+                  # booleans or labels other than the generation declares: it is
+                  # reported, the steps after it still run (the mode is still set,
+                  # the rest is still labelled), and the snippet fails at the end, so
+                  # that switch-to-configuration exits non-zero. (With `switch` the
+                  # boot entry is written before activation, so it stays; nh runs
+                  # `test` first and adds no boot entry then.)
+                  _selinux_failed=
+                  # Set when this generation's booleans are not applied (the policy
+                  # did not load, or setsebool failed): /run/current-system names
+                  # it all the same, so the next switch must not compare with it.
+                  _selinux_unapplied=/run/selinux-booleans-unapplied
+                  # file systems mounted below /etc, which setfiles walks only when
+                  # named (etcMounts)
+                  mapfile -t _selinux_etc_mounts < <(
+                    ${etcMounts}
+                    # gone with environment.usrbinenv = null, and setfiles
+                    # fails for a path that does not exist
+                    [ ! -d /usr/bin ] || echo /usr/bin
+                  )
+                  # The same for the mode, set only when a switch had to change it
+                  # and did not, so that a mode set at run time also survives a
+                  # failed switch that would have left it as it was.
+                  _selinux_mode_unapplied=/run/selinux-mode-unapplied
+                  # The mode the generation switched from declares (none: one from
+                  # before it was recorded, or not applied).
+                  _selinux_prev_mode=
+                  if [ ! -e "$_selinux_mode_unapplied" ] && [ -e /run/current-system/selinux/mode ]; then
+                    _selinux_prev_mode=$(cat /run/current-system/selinux/mode)
+                  fi
+                  case "$(tr -d '\0' < /proc/1/attr/current)" in
+                    *:init_t:*) ;;
+                    *)
+                      # SELinux was switched off and on again without a reboot
+                      echo "SELinux: PID 1 is not in its domain, so services it starts are not confined: reboot" >&2
+                      ;;
+                  esac
+                  if ${pkgs.policycoreutils}/bin/load_policy; then
+                    # A reload keeps the running boolean values. Set those whose
+                    # value this generation declares differently from the one
+                    # switched from (or whose default the new policy changed: the
+                    # list has every boolean's value in the linked policy); a
+                    # boolean set at run time (setsebool without -P) that neither
+                    # touches stays until the next boot, as on Fedora. Rolling back
+                    # compares the same way. /run/current-system is still the
+                    # generation switched from: activation moves it last. After a
+                    # switch whose booleans were not applied, all are set.
+                    _selinux_prev=/run/current-system/selinux/policy/booleans
+                    [ -e "$_selinux_prev" ] && [ ! -e "$_selinux_unapplied" ] || _selinux_prev=/dev/null
+                    _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || true)
+                    if [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
+                      rm -f "$_selinux_unapplied"
+                    else
+                      echo "SELinux: setting the booleans failed (the next switch sets them all)" >&2
+                      : > "$_selinux_unapplied"
+                      _selinux_failed=1
+                    fi
+                    # With the /etc overlay, activation has mounted the new image, whose
+                    # entries have their labels already: this labels the upper
+                    # directory's files, through the overlay (which keeps their labels
+                    # in memory), and copies nothing up.
+                    ${setfiles} -F -q ${fileContexts} /etc /bin "''${_selinux_etc_mounts[@]}" || {
+                      echo "SELinux: relabelling /etc failed" >&2
+                      _selinux_failed=1
+                    }
+                    # What a change of the file contexts touches (tools/relabel.py
+                    # --since). Fails if setfiles itself failed (the next switch or
+                    # boot tries again). Lenient by design (notes/02-design.md 3.4):
+                    # single files that refuse their label (listed in
+                    # /var/lib/selinux/relabel-failures), and changes too broad to
+                    # walk on a switch (relabel-pending, a notice at logins).
+                    $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || {
+                      echo "SELinux: relabelling what the new file contexts change failed" >&2
+                      _selinux_failed=1
+                    }
+                    # a home directory activation has just created (not its contents;
+                    # one that does not exist is no failure)
+                    ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
+                    ${lib.optionalString labelStore ''
+                      ${relabelStore}/bin/selinux-relabel-store "$systemConfig" --live --brief ${lib.optionalString twoTier "--deep"} || {
+                        echo "SELinux: labelling the new closure failed; run: sudo selinux-relabel-store" >&2
+                        _selinux_failed=1
+                      }
+                    ''}
+                    # The mode this generation declares, once its labels are in place
+                    # (at boot the kernel reads it from /etc/selinux/config), when it
+                    # differs from the one the generation switched from declares, as
+                    # with the booleans. Otherwise the running mode stays: one set at
+                    # run time (setenforce, enforcing=0 on the kernel command line)
+                    # lasts until the next boot, as on Fedora.
+                    # Never from permissive to enforcing where files may lack
+                    # their labels: that locks everyone out. (A soft reboot
+                    # does: systemd loads the policy again and sets the mode of
+                    # /etc/selinux/config, and no initrd relabels.)
+                    _selinux_mode=$(cat /sys/fs/selinux/enforce)
+                    if [ "$_selinux_prev_mode" != ${cfg.mode} ]; then
+                      if [ "$_selinux_mode-${modeBit}" = 0-1 ] && {
+                        [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
+                      }; then
+                        echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). A boot of this system enforces. To have everything labelled first: sudo touch /var/lib/selinux/autorelabel, and reboot (not systemctl soft-reboot: it enforces and labels nothing)" >&2
+                        : > "$_selinux_mode_unapplied"
+                        _selinux_failed=1
+                      elif echo ${modeBit} > /sys/fs/selinux/enforce; then
+                        rm -f "$_selinux_mode_unapplied"
+                        [ "$_selinux_mode" = ${modeBit} ] || echo "SELinux: now ${cfg.mode}, as this generation declares" >&2
+                      else
+                        echo "SELinux: setting the mode failed (the next switch sets it)" >&2
+                        : > "$_selinux_mode_unapplied"
+                        _selinux_failed=1
+                      fi
+                    elif [ "$_selinux_mode" != ${modeBit} ]; then
+                      echo "SELinux: the mode set at run time stays; the configuration says ${cfg.mode} (setenforce ${modeBit}, or the next boot)" >&2
+                    fi
+                  else
+                    echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
+                    : > "$_selinux_unapplied"
+                    [ "$_selinux_prev_mode" = ${cfg.mode} ] || : > "$_selinux_mode_unapplied"
+                    # What activation has just written to /etc carries the label it
+                    # inherited (a symlink below /etc/selinux: selinux_config_t,
+                    # which programs may not read as a link): label it anyway, with
+                    # the file contexts of the policy still loaded (the system
+                    # switched from, still /run/current-system). setfiles refuses
+                    # file contexts that name a type the loaded policy lacks, as
+                    # the new ones do after a policy update brought types.
+                    _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${policyType}/contexts/files/file_contexts
+                    [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
+                    ${setfiles} -F -q "$_selinux_fc" /etc /bin "''${_selinux_etc_mounts[@]}" || true
+                    # The new closure too: switch-to-configuration goes on, and
+                    # PID 1 may not execute a systemd that is not labelled as
+                    # installed software. (What the loaded policy does not know is
+                    # left out; the running system's labels stay.)
+                    ${lib.optionalString labelStore ''
+                      ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} --add-only || true
+                    ''}
+                    _selinux_failed=1
+                  fi
+                  # (a plain failing command: activation's ERR trap marks the snippet
+                  # failed; a condition would not)
+                  if [ -n "$_selinux_failed" ]; then
+                    false
+                  fi
+                fi
+              '';
             };
           };
         }
