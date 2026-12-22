@@ -1857,6 +1857,75 @@ let
       lib.filterAttrs (from: _: from != where && covers where from) aliases
     )
   ) bindAliases;
+  # Files of /etc and /var that are kept on another volume and used through a link,
+  # not a bind mount: environment.etc with a source there, tmpfiles' L rules
+  # (preservation's `how = "symlink"`, in the initrd too). They have the label of
+  # the place they are in, default_t, which hardly a service may read. As the
+  # pathAliases that are missing: { "/persistent/etc" = "/etc"; }. (For a warning
+  # only: the policy cannot depend on environment.etc, which holds it.)
+  linkedAliases =
+    let
+      ofSettings =
+        settings:
+        lib.flatten (
+          map (lib.mapAttrsToList (where: rules: map (r: { inherit where; } // r) (lib.attrValues rules))) (
+            lib.attrValues settings
+          )
+        );
+      ofRule =
+        rule:
+        let
+          f = lib.filter (x: lib.isString x && x != "") (builtins.split "[[:space:]]+" rule);
+        in
+        lib.optional (lib.length f == 7) {
+          type = lib.head f;
+          where = lib.elemAt f 1;
+          argument = lib.last f;
+        };
+      links =
+        map (e: {
+          where = "/etc/${e.target}";
+          what = toString e.source;
+        }) (lib.filter (e: e.enable) (lib.attrValues config.environment.etc))
+        ++
+          map
+            (r: {
+              where = lib.removePrefix "/sysroot" r.where;
+              what = r.argument;
+            })
+            (
+              lib.filter (r: lib.hasPrefix "L" r.type) (
+                ofSettings config.systemd.tmpfiles.settings
+                ++ ofSettings config.boot.initrd.systemd.tmpfiles.settings
+                ++ lib.concatMap ofRule config.systemd.tmpfiles.rules
+              )
+            );
+      labelled = [
+        builtins.storeDir
+        "/etc"
+        "/home"
+        "/run"
+        "/usr"
+        "/var"
+      ]
+      ++ lib.attrNames (persistedAliases // aliases);
+    in
+    lib.listToAttrs (
+      lib.concatMap
+        (
+          top:
+          map (l: lib.nameValuePair (lib.removeSuffix l.where l.what + top) top) (
+            lib.filter (
+              l: covers top l.where && lib.hasSuffix l.where l.what && !lib.any (d: covers d l.what) labelled
+            ) links
+          )
+        )
+        [
+          "/etc"
+          "/var"
+        ]
+    );
+
   # Where the module's state directory is while the initrd runs: the source
   # of the bind mount that will cover it, if there is one (impermanence
   # persisting /var/lib/selinux). The initrd reads and writes the record of
@@ -3563,6 +3632,10 @@ in
                     ) (map (k: toString k.path) config.services.openssh.hostKeys)
                   )
                 )
+            ++ lib.mapAttrsToList (
+              from: to:
+              "security.selinux: links in ${to} lead to files in ${from}, which services may not read there in enforcing mode (ssh host keys: sshd does not start). Label them as what they are: security.selinux.pathAliases.\"${from}\" = \"${to}\";"
+            ) linkedAliases
             ++
               # None for vixie cron, which cannot set a job's context (a crontab runs as
               # system_cronjob_t): a confined login cannot make one, the policy

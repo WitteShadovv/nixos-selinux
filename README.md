@@ -720,7 +720,11 @@ The first boot with SELinux does the same pass.
 - The source of every bind mount is an alias of its mount point
   (`file_contexts.subs`). Whatever labels it by the source's path gives it the label of
   the place it is used: a tmpfiles `z /persistent/home/<user> ...` rule, or a
-  `restorecon -R /persistent`.
+  `restorecon -R /persistent`. (Not of single files: impermanence's `files` get the right
+  label where they are mounted.)
+- A file that is used through a link (`environment.etc."machine-id".source =
+  "/persist/etc/machine-id"`, preservation's `how = "symlink"`) needs
+  `security.selinux.pathAliases."/persist/etc" = "/etc";`: a warning names the line.
 
 ### The `/etc` overlay and nixos-init
 

@@ -1187,6 +1187,29 @@
                   ];
                 }
               ));
+            # nor files of /etc and /var that are links to another volume: by
+            # environment.etc, by tmpfiles, as preservation's `how = "symlink"`
+            # makes them, in the initrd too
+            assert
+              let
+                key = "/etc/ssh/ssh_host_ed25519_key";
+                link = {
+                  L.argument = "/persistent${key}";
+                };
+                alias = ''security.selinux.pathAliases."/persistent/etc" = "/etc";'';
+                told = c: warns alias c && !(warns alias (c // aliased));
+                aliased.security.selinux.pathAliases."/persistent/etc" = "/etc";
+              in
+              told { environment.etc."ssh/ssh_host_ed25519_key".source = "/persistent${key}"; }
+              && told { systemd.tmpfiles.settings.preservation.${key} = link; }
+              && told { boot.initrd.systemd.tmpfiles.settings.preservation."/sysroot${key}" = link; }
+              && warns ''pathAliases."/persist/var" = "/var";'' {
+                systemd.tmpfiles.rules = [ "L+ /var/lib/x - - - - /persist/var/lib/x" ];
+              }
+              && !(warns "links in" {
+                environment.etc.x.source = "/run/current-system/sw/etc/x";
+                systemd.tmpfiles.rules = [ "L+ /var/lib/x - - - - /srv/x" ];
+              });
             # an administrator whose SELinux user has no sudo, by __default__ too;
             # not one who is no administrator (dave: staff_u)
             assert
