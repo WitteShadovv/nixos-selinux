@@ -63,6 +63,9 @@ STORE_REF = re.compile(r"/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+(?:/[A-Za-z0-
 UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
 
 
+CLASSES = {"file", "dir", "process", "process2"}  # of the questions asked below
+
+
 class Policy:
     def __init__(self, path):
         import setools
@@ -81,25 +84,28 @@ class Policy:
                     self.trans[str(s)][str(t)] = str(r.default)
                     if str(s) in ("init_t", "initrc_t"):
                         self.daemon_entry[str(t)].add(str(r.default))
-        self._allow = {}
+        self._allow = None
+        self._names = {}
+
+    def names(self, t):
+        """A type and its attributes: what a rule may name it by"""
+        if t not in self._names:
+            self._names[t] = [t, *(str(a) for a in self.p.lookup_type(t).attributes())]
+        return self._names[t]
 
     def allowed(self, source, target, tclass, perms):
-        key = (source, target, tclass, tuple(perms))
-        if key not in self._allow:
-            q = self.setools.TERuleQuery(
-                self.p,
-                ruletype=["allow"],
-                source=source,
-                target=target,
-                tclass=[tclass],
-                perms=perms,
-                perms_subset=True,
-            )
-            granted = set()
-            for r in q.results():
-                granted |= set(r.perms)
-            self._allow[key] = set(perms) <= granted
-        return self._allow[key]
+        if self._allow is None:
+            # one pass over the rules for all questions; a query of setools
+            # makes one each
+            self._allow = collections.defaultdict(set)
+            for r in self.p.terules():
+                if r.ruletype == self.setools.TERuletype.allow and str(r.tclass) in CLASSES:
+                    self._allow[str(r.source), str(r.target), str(r.tclass)] |= r.perms
+        granted = set()
+        for s in self.names(source):
+            for t in self.names(target):
+                granted |= self._allow.get((s, t, tclass), set())
+        return set(perms) <= granted
 
     def exec_(self, domain, ftype):
         """Domain after `domain` executes a file of type `ftype`, and a list of
