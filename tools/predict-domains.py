@@ -485,6 +485,9 @@ def state_problems(pol, names, domain, dirs):
         # sssd's conf.d)
         if ok or ftype not in NOBODYS:
             continue
+        # it only holds one that has a label (usbguard's IPCAccessControl.d)
+        if any(d.startswith(f"{path}/") and writes(d)[0] not in NOBODYS for d in dirs):
+            continue
         # DynamicUser= has it below private/, and one instance of several,
         # redis-lab, is what upstream calls redis
         public = path.replace("/private/", "/", 1)

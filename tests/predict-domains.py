@@ -175,7 +175,7 @@ FILE_CONTEXTS = [
     (r"/run/wrappers/.*", None),
     (r"/var/(lib|cache)/redis", "redis_var_lib_t"),
     (r"/(run|var/log)/redis", "redis_var_lib_t"),
-    (r"/var/lib/redis-conf", "redis_conf_t"),
+    (r"/var/lib/(holds/)?redis-conf", "redis_conf_t"),
     (r"/var/lib/none", None),
 ]
 
@@ -716,6 +716,8 @@ case(
         ),
         "h.service": start(REDIS, "StateDirectory=redis-conf"),
         "i.service": start(SLEEP, "StateDirectory=other"),
+        # what it holds has a label of its own (usbguard)
+        "hh.service": start(REDIS, "StateDirectory=holds holds/redis-conf"),
         "j@.service": start(REDIS, " StateDirectory = redis-%i"),
         "j@lab.service": ("j@.service",),
     },
@@ -723,6 +725,7 @@ case(
         **{f"{c}.service": "redis_t" for c in "abcdfgh"},
         **{f"e{i}.service": "redis_t" for i in range(4)},
         "cc.service": "httpd_t",
+        "hh.service": "redis_t",
         "i.service": UNCONFINED,
         "j@lab.service": "redis_t",
     },
