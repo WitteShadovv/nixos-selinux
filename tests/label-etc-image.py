@@ -2,8 +2,10 @@
 python3 -I tests/label-etc-image.py tools/label-etc-image.py   (just test-applier)"""
 
 import importlib.util
+import io
 import stat
 import sys
+import types
 
 spec = importlib.util.spec_from_file_location("label_etc_image", sys.argv[1])
 tool = importlib.util.module_from_spec(spec)
@@ -82,4 +84,27 @@ for bad, why in (
     else:
         raise AssertionError(f"accepted {bad!r}")
 print("ok   what it does not understand stops the build")
+
+
+def main(dump):
+    """The tool's run on these bytes: its exit status and what it writes"""
+    tool.selinux_lib.FileContexts = lambda lib, contexts: Fake()
+    argv, stdin, stdout = sys.argv, sys.stdin, sys.stdout
+    sys.argv = ["label-etc-image", "--libselinux", "x", "--file-contexts", "x"]
+    sys.stdin = types.SimpleNamespace(buffer=io.BytesIO(dump))
+    sys.stdout = types.SimpleNamespace(buffer=io.BytesIO())
+    try:
+        tool.main()
+        return None, sys.stdout.buffer.getvalue()
+    except SystemExit as e:
+        return e.code, sys.stdout.buffer.getvalue()
+    finally:
+        sys.argv, sys.stdin, sys.stdout = argv, stdin, stdout
+
+
+assert main(b"\n".join(DUMP) + b"\n") == (None, b"\n".join(want) + b"\n")
+assert main(DUMP[0] + b"\n\n" + DUMP[6])[1] == want[0] + b"\n\n" + want[6] + b"\n"
+code, written = main(DUMP[0] + b"\nrel 0 100644 1 0 0 0 1.0 - - -\n")
+assert "absolute" in str(code) and not written, (code, written)
+print("ok   the whole run: a dump in, a dump out, or an error and nothing")
 print("OK")
