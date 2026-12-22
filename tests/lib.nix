@@ -197,6 +197,8 @@ rec {
         machine.succeed(
             "mkdir -p /mnt/etc /mnt/nix /mnt/root && touch /mnt/etc/NIXOS"
             " && mount --bind /nix /mnt/nix"
+            # as if it had been relabelled, long ago
+            " && mkdir -p /mnt/var/lib/selinux && touch /mnt/var/lib/selinux/.relabelled"
         )
         target = machine.succeed("readlink -f /run/current-system/specialisation/target").strip()
         # nixos-enter runs the activation with IN_NIXOS_ENTER=1; the command
@@ -219,6 +221,10 @@ rec {
         check(after["bool"] == before["bool"], f"nixos-enter reset the host's boolean: {before} -> {after}")
         check(after["loads"] == before["loads"], f"nixos-enter loaded a policy into the host: {before} -> {after}")
         check(out.count(skipped) == 2, out)
+        # files a repair from outside writes may have no label
+        check("relabelled when this one boots" in out, out)
+        status, _ = machine.execute("test ! -e /mnt/var/lib/selinux/.relabelled")
+        check(status == 0, "the entered system will not relabel at its next boot")
 
         def activate(system, env=""):
             loads = state()["loads"]
@@ -243,6 +249,7 @@ rec {
         # environment does not make the switch skip.
         out, loaded = activate(host, "IN_NIXOS_ENTER=1")
         check(skipped not in out and loaded, out)
+        check("relabelled when this one boots" not in out, out)
 
         # A mode set at run time (here enforcing, against the declared
         # permissive) survives a failed switch to a generation of the same

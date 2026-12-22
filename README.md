@@ -262,7 +262,7 @@ again. Turn it on in the configuration you boot, in permissive mode.
   on the layout of `.links`, an internal of Nix. It stays until Nix itself keeps files
   with different labels apart (`upstream-proposals/`). A Nix that changed that layout
   would keep the labels right but lose the protection.
-- **The Nix daemon refuses confined logins** by default (`nixForConfinedLogins`).
+- **Confined logins may not use the Nix daemon** by default (`nixForConfinedLogins`).
   Letting them in undoes much of their confinement.
 - **File systems mounted with `x-systemd.automount`** are never relabelled
   automatically. Run `restorecon -R <mount point>` by hand. One with `nofail` may not be
@@ -468,7 +468,7 @@ The options you are most likely to need (all under `security.selinux`):
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
-| `nixForConfinedLogins` | `false` | the Nix daemon refuses confined logins (through it they could have anything run unconfined); `true` lets them in |
+| `nixForConfinedLogins` | `false` | the policy keeps confined logins from the Nix daemon (through it they could have anything run unconfined); `true` lets them in |
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6) |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
@@ -532,12 +532,10 @@ What the module allows a confined login beyond Fedora, and why:
 
 What stays closed:
 
-- **The Nix daemon** refuses her (`nixForConfinedLogins = false`). Its builds run in
-  `nix_build_t`, which may read the whole store and use the network, and the daemon
-  itself is unconfined. Through it she would get more than `user_t` may do. The build
-  fails if `nix.settings` or `nix.extraOptions` lets her in after all (`allowed-users`,
-  `trusted-users`). Other ways to set those (an `include`d file, `NIX_CONFIG`) are not
-  checked. Her `sudo` keeps Nix.
+- **The Nix daemon**: the policy does not let her connect to it
+  (`nixForConfinedLogins = false`). Its builds run in `nix_build_t`, which may read the
+  whole store and use the network, and the daemon itself is unconfined. Through it she
+  would get more than `user_t` may do. Her `sudo` keeps Nix.
 - `nixForConfinedLogins = true` lets her use the daemon and undoes much of her
   confinement. She needs it for a profile of her own (`nix-env`, `nix profile`), and so
   for Home Manager, which activates through that profile (the VM test `desktop-staff`

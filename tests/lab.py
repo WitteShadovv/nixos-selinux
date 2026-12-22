@@ -802,6 +802,10 @@ HIDDEN = [
     # builds through the daemon all the same
     expect("user_t", "kvm_device_t", "chr_file", "read write", comm="nix-store", name="kvm"),
     expect("user_t", "kvm_device_t", "chr_file", "read write", comm="nix-build", name="kvm"),
+    # and without nixForConfinedLogins, they may not connect to the Nix daemon
+    # (provoked by the test)
+    expect("user_t", "nix_var_run_t", "sock_file", "write", comm="nix-store", name="socket"),
+    expect("staff_t", "nix_var_run_t", "sock_file", "write", comm="nix-store", name="socket"),
     # NixOS' activation runs glibc's `nscd --invalidate` (update-users-groups.pl),
     # which enters nscd_t; the switch the test runs from its serial console
     # hands it the console as stdin and stdout, which nscd_t may not use and
@@ -1034,6 +1038,15 @@ def postgres_bin():
     return (
         machine.succeed("ls -d /nix/store/*-postgresql-1*[0-9] | head -1").strip() + "/bin/postgres"
     )
+
+
+def born(path):
+    """Give path the label it had when it came into the store."""
+    machine.succeed(
+        "unshare -m sh -c 'mount -o remount,rw /nix/store && chcon -h "
+        f"{BORN} $(readlink -f {path})'"
+    )
+    assert label(machine.succeed(f"readlink -f {path}").strip()) == BORN
 
 
 def no_unknown_denials():
@@ -1373,19 +1386,19 @@ def checks_core():
             ).strip()
             assert label(added) == BORN, label(added)
         else:
-            # nixForConfinedLogins = false: the daemon refuses the confined
-            # logins (nix.settings.allowed-users; the policy is not involved),
-            # an unconfined one (alice, below) and root still use it
-            for user in ("bob", "carol"):
+            # nixForConfinedLogins = false: the policy does not let the confined
+            # logins connect to the daemon, whatever nix.conf says; an
+            # unconfined one (alice, below) and root still use it
+            for user, domain in (("bob", "user_t"), ("carol", "staff_t")):
                 status, out = machine.execute(
                     f"{SSH} {user}@localhost 'echo data > f && nix-store --add f 2>&1'"
                 )
                 assert status != 0, f"{user} added to the store: {out}"
-                machine.wait_until_succeeds(
-                    "journalctl -b -u nix-daemon -o cat"
-                    f" | grep -q \"user '{user}' is not allowed to connect\"",
-                    timeout=60,
-                )
+                assert "Permission denied" in out, out
+                refused = [
+                    d for d in denials(exclude=[]) if f":{domain}:" in d and "nix_var_run_t" in d
+                ]
+                assert refused, f"{user} was refused, but not by SELinux: {out}"
         wait_unit_context("nix-daemon", "nix_daemon_t")
         # Something ordinary file permissions allow and only the policy forbids:
         # appending to a world-writable file of a system type. (Reading
@@ -2092,6 +2105,14 @@ def checks_switches():
             assert machine.succeed("getenforce").strip() == "Enforcing"
             # what activation wrote to /etc is labelled all the same
             label_audit("/etc")
+            # A tool that runs switch-to-configuration itself (colmena,
+            # deploy-rs) has no pre-switch: the new system's files must have
+            # their labels all the same, or PID 1 cannot execute its systemd.
+            if TWO_TIER:
+                born(f"{perm}/bin/switch-to-configuration")
+                machine.fail(f"{perm}/bin/switch-to-configuration test")
+                stc = machine.succeed(f"readlink -f {perm}/bin/switch-to-configuration").strip()
+                assert label(stc) == "system_u:object_r:bin_t:s0", label(stc)
         finally:
             machine.succeed(f"umount {lp}")
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
@@ -2124,6 +2145,21 @@ def checks_switches():
                 f" /run/current-system/sw/bin/selinux-relabel-store /run/current-system{deep}"
             )
             print(machine.succeed(f"journalctl -o cat -u {unit} | grep selinux-apply-labels"))
+
+    with subtest("a switch does not start enforcing on labels that are not there"):
+        perm = "/run/current-system/specialisation/permissive"
+        launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        machine.succeed(f"{rebuild} {launcher}{perm}/bin/switch-to-configuration test")
+        assert machine.succeed("getenforce").strip() == "Permissive"
+        machine.succeed("mv /var/lib/selinux/.relabelled /var/lib/selinux/kept")
+        out = machine.fail("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        assert "stays permissive for now" in out, out
+        assert machine.succeed("getenforce").strip() == "Permissive"
+        machine.succeed("mv /var/lib/selinux/kept /var/lib/selinux/.relabelled")
+        # the next switch sets it, and says so
+        out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        assert "SELinux: now enforcing" in out, out
+        assert machine.succeed("getenforce").strip() == "Enforcing"
 
     with subtest("a switch keeps a boolean set at run time, unless it changes that boolean"):
         # As on Fedora, setsebool without -P lasts until the next boot; a switch
@@ -2429,6 +2465,34 @@ def checks_switches():
         # the other checks of the audit log leave this stretch to this one
         SKIP.append((start, end))
         assert not hidden, explain(hidden)
+
+    if TWO_TIER:
+        with subtest("a live switch to a system without SELinux, run directly, and back"):
+            # As colmena and deploy-rs do it: no pre-switch, so that system's
+            # systemd has the label it was born with, which PID 1 may not
+            # execute; it does so in every switch to another systemd.
+            nosel = machine.succeed("readlink -f /run/current-system/specialisation/nosel").strip()
+            start = audit_offset()
+            systemd = machine.succeed(f"readlink -f {nosel}/systemd/lib/systemd/systemd").strip()
+            running = machine.succeed("readlink -f /run/current-system/systemd").strip()
+            assert not systemd.startswith(running + "/"), systemd
+            born(systemd)
+            status, out = machine.execute(f"{nosel}/bin/switch-to-configuration test 2>&1")
+            print(f"switch to nosel -> {status}: {out}")
+            assert "permissive from now on" in out, out
+            assert machine.succeed("getenforce").strip() == "Permissive"
+            exe = machine.succeed("readlink /proc/1/exe").strip()
+            assert exe == systemd, exe
+            machine.succeed("systemctl show -P Version")
+            machine.succeed("systemd-run --wait --quiet /run/current-system/sw/bin/true")
+            status, out = machine.execute(
+                "/run/booted-system/bin/switch-to-configuration test 2>&1"
+            )
+            print(f"switch back -> {status}: {out}")
+            assert machine.succeed("getenforce").strip() == "Enforcing"
+            confined = context_of("1").split(":")[2] == "init_t"
+            assert confined != ("PID 1 is not in its domain" in out), out
+            SKIP.append((start, audit_offset()))
 
 
 def checks_boots():

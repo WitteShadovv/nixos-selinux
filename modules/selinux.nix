@@ -99,33 +99,6 @@ let
     && (cfg.logins ? ${name} || user.isNormalUser)
     && seuserOf name user != "unconfined_u";
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
-  # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
-  admits =
-    entries: name: user:
-    lib.any (
-      e:
-      e == "*"
-      || e == name
-      || (lib.hasPrefix "@" e && lib.elem (lib.removePrefix "@" e) (groupsOf name user))
-    ) entries;
-  # Such a list as the daemon reads it from nix.conf: nix.settings, then the
-  # lines of nix.extraOptions, which come after them (the last allowed-users or
-  # trusted-users line wins, extra- lines add). Nix splits a line on blanks
-  # after cutting it at `#`, and a value into names the same way. Not seen
-  # here: files an `include` line names, and nix.conf set by other means.
-  nixUserList =
-    key:
-    let
-      words = s: lib.filter (w: lib.isString w && w != "") (builtins.split "[ \t\r]+" s);
-      fromLine =
-        line:
-        let
-          w = words (lib.head (lib.splitString "#" line));
-        in
-        lib.optionals (lib.length w >= 2 && lib.head w == key && lib.elemAt w 1 == "=") (lib.drop 2 w);
-    in
-    lib.concatMap (v: words (toString v)) (lib.toList (config.nix.settings.${key} or [ ]))
-    ++ lib.concatMap fromLine (lib.splitString "\n" config.nix.extraOptions);
 
   nixosFc = pkgs.writeText "nixos.fc" ''
     # NixOS specific file contexts. Only upstream types are used.
@@ -448,9 +421,14 @@ let
       ')
       # the daemon's program is also everybody's `nix`
       can_exec(userdomain, nix_daemon_exec_t)
-      # Not the guest users: the daemon fetches from the network on behalf of
-      # its clients, which those users may not do themselves.
-      stream_connect_pattern({ user_usertype staff_usertype sysadm_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+      # Who may use the daemon, which runs what it is given outside the
+      # user's confinement (nixForConfinedLogins). The others see that there
+      # is one, so that nix says it may not connect instead of making a store
+      # of its own. Never the guest users: the daemon fetches from the
+      # network for its clients, which those users may not do themselves.
+      stream_connect_pattern({ ${lib.optionalString cfg.nixForConfinedLogins "user_usertype staff_usertype "}sysadm_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+      allow { user_usertype staff_usertype } nix_var_run_t:dir search_dir_perms;
+      allow { user_usertype staff_usertype } nix_var_run_t:sock_file getattr;
     ''
     + lib.optionalString nixBuildDomain ''
 
@@ -1086,7 +1064,10 @@ let
     # stays open across exec, so the lock is held until the labeller exits.
     ${pkgs.coreutils}/bin/mkdir -p /nix/var/nix/selinux
     exec 9</nix/var/nix/selinux
-    ${pkgs.util-linux}/bin/flock 9
+    ${pkgs.util-linux}/bin/flock -n 9 || {
+      echo "SELinux: waiting for another run of the store labeller to finish" >&2
+      ${pkgs.util-linux}/bin/flock 9
+    }
     exec ${pkgs.python3}/bin/python3 -I ${../tools/apply-labels.py} "''${args[@]}" "$@"
   '';
 
@@ -1345,6 +1326,22 @@ let
     [ "/root" ]
     ++ lib.mapAttrsToList (_: u: u.home) (lib.filterAttrs (_: u: u.createHome) config.users.users)
   );
+
+  # For activation snippets: whether / is not the root of the running system
+  # (nixos-enter, nixos-install, a chroot). Where /proc/1/root cannot be read
+  # (no /proc), nixos-enter's variable decides; where it can, the variable is
+  # ignored (one left over in a shell of the running system would skip the
+  # switch).
+  otherRoot = ''
+    _selinux_other_root() {
+      local init
+      if init=$(stat -L -c %d:%i /proc/1/root 2>/dev/null); then
+        [ "$init" != "$(stat -c %d:%i /)" ]
+      else
+        [ -n "''${IN_NIXOS_ENTER:-}" ]
+      fi
+    }
+  '';
 
   setfiles = "${pkgs.policycoreutils}/bin/setfiles";
   fileContexts = "/etc/selinux/${policyType}/contexts/files/file_contexts";
@@ -1936,24 +1933,13 @@ in
         nothing is taken away when SELinux is enabled, but those users are
         confined only as long as they do not use Nix.
 
-        With `false`, the default, the daemon refuses them, as Fedora's
-        confined users cannot install software either: {option}`nix.settings.allowed-users`
-        is set to every other user declared in {option}`users.users` (Nix has
-        no way to say "everyone but"), so users that are not declared there
-        (created imperatively, or `DynamicUser=` services) are refused too.
-        Confined users can still run what is in the store; they cannot add,
-        build or fetch store paths. Root and system users keep the daemon: a
-        confined administrator (`staff_u`) upgrades as root, with
-        `sudo nixos-rebuild switch` or `sudo nh os switch -R`; a system user
-        (not `isNormalUser`) keeps it even if it logs in confined through
-        `%group` or `__default__` (name it in {option}`security.selinux.logins`
-        to have it refused). The build fails if {option}`nix.settings` or a
-        line of {option}`nix.extraOptions` lets a confined login in after all
-        (`*`, their name or a group of theirs in `allowed-users` or
-        `trusted-users`, or the `extra-` variants of these). Not checked: a
-        file an `include` line names, and settings that do not come from these
-        two options (`NIX_CONFIG` in the daemon's environment, the other files
-        it reads: root's `~/.config/nix/nix.conf`, `/etc/xdg/nix/nix.conf`).
+        With `false`, the default, the policy does not let them connect to the
+        daemon ("cannot connect to socket ... Permission denied"), as Fedora's
+        confined users cannot install software either. Confined users can still
+        run what is in the store; they cannot add, build or fetch store paths.
+        A confined administrator (`staff_u`) upgrades as root, with
+        `sudo nixos-rebuild switch` or `sudo nh os switch -R`. In permissive
+        mode nothing is refused, only logged.
       '';
     };
 
@@ -2200,6 +2186,18 @@ in
         '';
       };
     }
+    (lib.mkIf (!cfg.enable) {
+      # A live switch to a system without SELinux, on a kernel that runs it:
+      # nothing labels that system's files, and PID 1 may not execute a systemd
+      # without a label, which switch-to-configuration has it do next.
+      system.activationScripts.selinux-off = ''
+        ${otherRoot}
+        if [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 1 ] && ! _selinux_other_root; then
+          echo 0 > /sys/fs/selinux/enforce
+          echo "SELinux: this system runs without it: permissive from now on, off after a reboot" >&2
+        fi
+      '';
+    })
     (lib.mkIf cfg.enable (
       lib.mkMerge [
         {
@@ -2315,28 +2313,6 @@ in
           );
 
         }
-        (lib.mkIf (!cfg.nixForConfinedLogins && config.nix.enable) {
-          # The daemon only knows lists of who may connect, so everyone else
-          # is named. Merged with what other modules add (nix-serve, hydra);
-          # the assertion below catches an entry that lets a confined login in.
-          nix.settings.allowed-users = lib.filter (name: !lib.elem name confinedLogins) (
-            lib.attrNames config.users.users
-          );
-          assertions = map (name: {
-            assertion =
-              let
-                user = config.users.users.${name};
-                lists = map nixUserList [
-                  "allowed-users"
-                  "extra-allowed-users"
-                  "trusted-users"
-                  "extra-trusted-users"
-                ];
-              in
-              !lib.any (list: admits list name user) lists;
-            message = "security.selinux.nixForConfinedLogins = false, but nix.settings or nix.extraOptions lets the confined login ${name} use the Nix daemon after all: `*`, \"${name}\" or a group of theirs is in allowed-users or trusted-users (or their extra- variants).";
-          }) confinedLogins;
-        })
         # Containers and guests kept apart by SELinux, as on Fedora: each one
         # in container_t/svirt_t with categories of its own. podman does it as
         # built; dockerd only when told to; libvirt needs its SELinux driver,
@@ -3382,18 +3358,15 @@ in
                 fi
               ''
               + ''
-                # / is not the root of the running system (a chroot). Where
-                # /proc/1/root cannot be read (no /proc), nixos-enter's variable
-                # decides; where it can, the variable is ignored (one left over
-                # in a shell of the running system would skip the switch).
-                _selinux_init_root=$(stat -L -c %d:%i /proc/1/root 2>/dev/null) || _selinux_init_root=
-                if [ -e /sys/fs/selinux/enforce ] && {
-                  if [ -n "$_selinux_init_root" ]; then
-                    [ "$_selinux_init_root" != "$(stat -c %d:%i /)" ]
-                  else
-                    [ -n "''${IN_NIXOS_ENTER:-}" ]
-                  fi
-                }; then
+                ${otherRoot}
+                if [ -n "''${IN_NIXOS_ENTER:-}" ] && _selinux_other_root; then
+                  # A repair from another system (a rescue medium) may write files
+                  # anywhere, without labels or with that system's: sshd may not
+                  # read an authorized_keys file without one.
+                  rm -f ${stateDir}/.relabelled
+                  echo "SELinux: entered from another system: all file systems are relabelled when this one boots" >&2
+                fi
+                if [ -e /sys/fs/selinux/enforce ] && _selinux_other_root; then
                   # Another installation, entered with nixos-enter (as nixos-install
                   # does) or in a chroot: /sys is the running system's, and so is
                   # the policy loaded. Its policy, booleans, mode and labels are
@@ -3435,6 +3408,13 @@ in
                   if [ ! -e "$_selinux_mode_unapplied" ] && [ -e /run/current-system/selinux/mode ]; then
                     _selinux_prev_mode=$(cat /run/current-system/selinux/mode)
                   fi
+                  case "$(tr -d '\0' < /proc/1/attr/current)" in
+                    *:init_t:*) ;;
+                    *)
+                      # SELinux was switched off and on again without a reboot
+                      echo "SELinux: PID 1 is not in its domain, so services it starts are not confined: reboot" >&2
+                      ;;
+                  esac
                   if ${pkgs.policycoreutils}/bin/load_policy; then
                     # A reload keeps the running boolean values. Set those whose
                     # value this generation declares differently from the one
@@ -3488,15 +3468,25 @@ in
                     # with the booleans. Otherwise the running mode stays: one set at
                     # run time (setenforce, enforcing=0 on the kernel command line)
                     # lasts until the next boot, as on Fedora.
+                    # Never from permissive to enforcing where files may lack
+                    # their labels: that locks everyone out.
+                    _selinux_mode=$(cat /sys/fs/selinux/enforce)
                     if [ "$_selinux_prev_mode" != ${cfg.mode} ]; then
-                      if echo ${modeBit} > /sys/fs/selinux/enforce; then
+                      if [ "$_selinux_mode${modeBit}" = 01 ] && {
+                        [ -n "$_selinux_failed" ] || [ ! -e /var/lib/selinux/.relabelled ] || [ -e /var/lib/selinux/relabel-gave-up ]
+                      }; then
+                        echo "SELinux: stays permissive for now, as files may lack labels (see above, and: journalctl -b -u selinux-relabel). Repair that first: the next boot enforces" >&2
+                        : > "$_selinux_mode_unapplied"
+                        _selinux_failed=1
+                      elif echo ${modeBit} > /sys/fs/selinux/enforce; then
                         rm -f "$_selinux_mode_unapplied"
+                        [ "$_selinux_mode" = ${modeBit} ] || echo "SELinux: now ${cfg.mode}, as this generation declares" >&2
                       else
                         echo "SELinux: setting the mode failed (the next switch sets it)" >&2
                         : > "$_selinux_mode_unapplied"
                         _selinux_failed=1
                       fi
-                    elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
+                    elif [ "$_selinux_mode" != ${modeBit} ]; then
                       echo "SELinux: the mode set at run time stays; the configuration says ${cfg.mode} (setenforce ${modeBit}, or the next boot)" >&2
                     fi
                   else
@@ -3513,6 +3503,13 @@ in
                     _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${policyType}/contexts/files/file_contexts
                     [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
                     ${setfiles} -F -q "$_selinux_fc" /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || true
+                    # The new closure too: switch-to-configuration goes on, and
+                    # PID 1 may not execute a systemd that is not labelled as
+                    # installed software. (What the loaded policy does not know is
+                    # left out; the running system's labels stay.)
+                    ${lib.optionalString labelStore ''
+                      ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} --add-only || true
+                    ''}
                     _selinux_failed=1
                   fi
                   # (a plain failing command: activation's ERR trap marks the snippet

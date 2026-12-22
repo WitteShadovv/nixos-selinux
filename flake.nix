@@ -394,8 +394,8 @@
                 !(builtins.tryEval
                   ((minimal system).extendModules { modules = [ extra ]; }).config.system.build.toplevel.drvPath
                 ).success;
-              # nixForConfinedLogins = false: bob by his own mapping, dave by
-              # his group's; alice and root are not confined
+              # bob is confined by his own mapping, dave by his group's; alice
+              # and root are not
               confined =
                 extra:
                 ((minimal system).extendModules {
@@ -422,39 +422,16 @@
                         bob = "user_u";
                         "%builders" = "staff_u";
                       };
-                      security.selinux.nixForConfinedLogins = false;
                     }
                     extra
                   ];
                 }).config;
-              allowed = (confined { }).nix.settings.allowed-users;
-              # the assertion itself fails, not any other evaluation error
-              lets =
-                extra:
-                lib.any (a: !a.assertion && lib.hasInfix "use the Nix daemon after all" a.message)
-                  (confined extra).assertions;
             in
             assert fails { security.apparmor.enable = true; };
             assert fails { security.selinux.type = "mls"; };
-            assert lib.elem "alice" allowed && lib.elem "root" allowed;
-            assert !(lib.elem "bob" allowed) && !(lib.elem "dave" allowed);
-            assert !(lets { });
-            # another setting letting a confined login in after all
-            assert lets { nix.settings.allowed-users = [ "*" ]; };
-            assert lets { nix.settings.trusted-users = [ "@wheel" ]; };
-            assert lets { nix.settings.extra-allowed-users = [ "dave" ]; };
-            # a string is a list of names to Nix
-            assert lets { nix.settings.extra-trusted-users = "root bob"; };
-            # nix.extraOptions comes after the settings in nix.conf, and the
-            # last allowed-users or trusted-users line wins
-            assert lets { nix.extraOptions = "allowed-users = *"; };
-            assert lets { nix.extraOptions = "trusted-users = root @wheel"; };
-            assert lets { nix.extraOptions = "max-jobs = 2\n\textra-allowed-users\t=  root dave  # builds\n"; };
-            # a comment does not, nor a list without them
-            assert
-              !(lets {
-                nix.extraOptions = "# allowed-users = *\ntrusted-users = root alice # not bob\n";
-              });
+            # nobody's access to Nix is narrowed in nix.conf (that would refuse
+            # users declared nowhere too, as DynamicUser= services)
+            assert (confined { }).nix.settings.allowed-users == [ "*" ];
             # A PAM service that starts sessions without pam_selinux is named
             # while anyone is confined; security.selinux.pamServices adds it.
             # run0 (with polkit) has it as login and sshd do.
