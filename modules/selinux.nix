@@ -966,6 +966,15 @@ let
         "systemdunit"
       ];
   genericAttribute = if isFedora then "base_ro_file_type" else null;
+  # Types that must come out of functionalAttributes: if one is missing,
+  # upstream renamed it or the attributes no longer mean what they did, and
+  # the build fails rather than run every daemon unconfined.
+  anchorTypes = [
+    "init_exec_t"
+    "sshd_exec_t"
+    "shell_exec_t"
+  ]
+  ++ lib.optional isFedora "systemd_unit_file_t";
 
   labels =
     pkgs.runCommand "selinux-labels"
@@ -1003,6 +1012,7 @@ let
 
         bash ${../tools/keep-types.sh} "$policy" $out/keep-types \
           ${lib.concatMapStringsSep " " (a: "--attr ${a}") functionalAttributes} \
+          ${lib.concatMapStringsSep " " (t: "--anchor ${t}") anchorTypes} \
           ${
             lib.concatMapStringsSep " " (t: "--extra ${lib.escapeShellArg t}") cfg.store.extraFunctionalTypes
           } \
