@@ -120,16 +120,16 @@ let
   namePattern =
     names: lib.concatMapStringsSep " | " (n: "*${lib.escapeShellArg " ${n} "}*") (lib.unique names);
 
-  # A tool that reads or writes the label manifest, with the manifest's format
-  # (tools/label_manifest.py) next to it, and nothing else of tools/.
-  manifestTool =
+  # A tool of tools/, with the helpers it shares (tools/selinux_lib.py) next to
+  # it, and nothing else of tools/: an edit to one tool rebuilds only what runs it.
+  tool =
     name:
     "${
       lib.fileset.toSource {
         root = ../tools;
         fileset = lib.fileset.unions [
           (../tools + "/${name}")
-          ../tools/label_manifest.py
+          ../tools/selinux_lib.py
         ];
       }
     }/${name}";
@@ -1136,7 +1136,7 @@ let
               ]
           }
 
-        python3 -I ${manifestTool "compute-labels.py"} \
+        python3 -I ${tool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --store-paths $closure/store-paths \
@@ -1154,9 +1154,7 @@ let
           --keep-types $out/keep-types \
           --manifest-tsv $out/manifest.tsv \
           --stats $out/stats.txt \
-          --collisions $out/collisions.tsv \
-          --top 400 > /dev/null
-        head -8 $out/stats.txt
+          --collisions $out/collisions.tsv
         # Every type of the manifest is one of this policy. The labeller relies
         # on it: a context that the loaded policy refuses is deferred until this
         # policy is loaded (tools/apply-labels.py).
@@ -1178,7 +1176,7 @@ let
       ''
         mkdir -p $out
         PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
-        python3 ${manifestTool "predict-domains.py"} \
+        python3 ${tool "predict-domains.py"} \
           --policy $(echo ${policyRoot}/policy/policy.*) \
           --manifest ${labels}/manifest.tsv \
           --default-type ${storeType} \
@@ -1198,25 +1196,8 @@ let
               "--login-unit ${lib.escapeShellArg "${name}.service=${seuserOf user config.users.users.${user}}"}"
             ) loginContextUnits
           } \
-          --report $out/report.txt --json $out/report.json
-        # UNCONFINED and DENIED are what the check is for; UNRESOLVED (a unit
-        # naming a program that does not exist) cannot start at all.
-        grep -E '^(UNCONFINED|DENIED) ' $out/report.txt > $out/problems || true
-        # Information, not a problem: every service that runs unconfined, in
-        # the domain of a service the policy has nothing for or as an init
-        # script (unit, domain, type, program)
-        awk -F '\t' 'NF == 4 && ($2 == "unconfined_service_t" || $2 == "initrc_t")' \
-          $out/report.txt > $out/unconfined
-        echo "selinux: $(wc -l < $out/unconfined) service(s) run unconfined (unconfined_service_t, initrc_t): $out/unconfined"
-        n=$(wc -l < $out/problems)
-        ${lib.optionalString (cfg.checks.domains == "error") ''
-          if [ "$n" != 0 ]; then
-            cat $out/problems >&2
-            echo "selinux: $n service(s) would not run as the upstream policy intends." >&2
-            echo "To accept that (the unit then runs unconfined, or is refused, at run time), add it to security.selinux.checks.ignoreUnits, or set checks.domains = \"warn\"." >&2
-            exit 1
-          fi
-        ''}
+          --report $out/report.txt --json $out/report.json \
+          ${lib.optionalString (cfg.checks.domains == "error") "--fail"}
       '';
 
   applyLabels = pkgs.writeShellScript "selinux-apply-labels" ''
@@ -1260,7 +1241,7 @@ let
     ${pkgs.coreutils}/bin/mkdir -p /nix/var/nix/selinux
     exec 9</nix/var/nix/selinux
     ${pkgs.util-linux}/bin/flock 9
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "apply-labels.py"} "''${args[@]}" "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
   # The store is mounted read-only; work in a private mount namespace, like the
@@ -1331,7 +1312,7 @@ let
   imageFileContexts =
     pkgs.runCommand "selinux-image-file-contexts" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
-        python3 -I ${manifestTool "image-file-contexts.py"} \
+        python3 -I ${tool "image-file-contexts.py"} \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --manifest ${labels}/manifest.tsv \
           --default-context ${storeContext} \
@@ -1388,20 +1369,19 @@ let
 
   # The domains services really run in, against domainReport's prediction
   # (tools/selinux-audit.py); a command for people, no service. Through
-  # manifestTool so that --help names it selinux-audit.py, not a store hash.
+  # `tool` so that --help names it selinux-audit.py, not a store hash.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-audit.py"} "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${tool "selinux-audit.py"} "$@"
   '';
 
   # What a label, a boolean or the policy has to do with a denial
   # (tools/selinux-why.py); setools from its own store path (-I ignores
   # PYTHONPATH), the tools by store path so that it works without them on PATH.
   whyTool = pkgs.writeShellScriptBin "selinux-why" ''
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-why.py"} \
+    exec ${pkgs.python3}/bin/python3 -I ${tool "selinux-why.py"} \
       --setools ${pkgs.setools}/${pkgs.python3.sitePackages} \
       --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
-      --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
-      --restorecon ${pkgs.policycoreutils}/bin/restorecon \
+      --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
       --known ${../tools/known-denials.txt} \
       "$@"
   '';
@@ -1531,7 +1511,7 @@ let
   # The one-off relabel of everything outside the store, with this
   # generation's file contexts; reads the initrd's mountinfo on stdin.
   relabel = pkgs.writeShellScript "selinux-relabel" ''
-    exec ${pkgs.python3}/bin/python3 -I -u ${../tools/relabel.py} \
+    exec ${pkgs.python3}/bin/python3 -I -u ${tool "relabel.py"} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
       --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr \
@@ -1801,7 +1781,7 @@ let
           echo "selinux: NixOS builds its /etc image ($nixosImage) other than this module, which repeats its steps to add the labels (modules/selinux.nix: etcMetadataImage): nixpkgs' nixos/modules/system/etc/etc.nix has changed, and the module has to follow." >&2
           exit 1
         fi
-        python3 -I ${../tools/label-etc-image.py} \
+        python3 -I ${tool "label-etc-image.py"} \
           --libselinux ${pkgs.buildPackages.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           < dump > labelled

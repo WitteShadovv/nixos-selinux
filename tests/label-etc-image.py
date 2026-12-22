@@ -21,10 +21,10 @@ class Fake:
         if path == b"/etc/nowhere":
             return None
         if stat.S_ISLNK(mode):
-            return b"system_u:object_r:etc_t:s0"
+            return "system_u:object_r:etc_t:s0"
         if path == b"/etc/shadow":
-            return b"system_u:object_r:shadow_t:s0"
-        return b"system_u:object_r:etc_t:s0"
+            return "system_u:object_r:shadow_t:s0"
+        return "system_u:object_r:etc_t:s0"
 
 
 # as nixos/modules/system/etc/build-composefs-dump.py writes it: the root, a

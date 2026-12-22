@@ -12,9 +12,11 @@ prints for each only what it checked:
             when its inode is the one the denial names; without those, found
             by that inode on the file system of the record's dev=, and only
             under the record's name), its label, and the
-            label the file contexts give it (matchpathcon). When restorecon
-            would change the label, it says so and whether the policy allows
-            the access to the new label. Store paths are labelled from the
+            label the file contexts give it (the lookup restorecon makes,
+            through libselinux). When restorecon would change the label (only
+            the type counts, and a customizable type it keeps without -F),
+            it says so and whether the policy allows the access to the new
+            label. Store paths are labelled from the
             system's label manifest, not the file contexts: there the manifest
             is the reference, and selinux-relabel-store the fix.
   alias     for a file whose label is the one the file contexts give, but a
@@ -80,15 +82,16 @@ import json
 import os
 import re
 import shlex
-import stat
 import subprocess
 import sys
 
-# the manifest's format (label_manifest.py, next to this file); no bytecode
-# cache, which would be written into the tool's store path
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import label_manifest  # noqa: E402
+import selinux_lib  # noqa: E402
+from selinux_lib import HEADER, denials, events, fields, shown  # noqa: E402, F401 (tests)
+from selinux_lib import ctx_type as type_of  # noqa: E402
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
 KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-denials.txt")
@@ -102,16 +105,10 @@ FILE_CLASSES = {
     "sock_file",
     "fifo_file",
 }
-# matchpathcon -m: the file type a lookup is made for
-MODES = [
-    (stat.S_ISDIR, "dir"),
-    (stat.S_ISLNK, "lnk_file"),
-    (stat.S_ISCHR, "chr_file"),
-    (stat.S_ISBLK, "blk_file"),
-    (stat.S_ISSOCK, "sock_file"),
-    (stat.S_ISFIFO, "pipe"),
-    (stat.S_ISREG, "file"),
-]
+# the most directory entries the search for files by their inode reads in
+# one run (Files.search): a denial about a file that is gone costs a walk of
+# its whole file system, and a log can hold many
+SEARCH_LIMIT = 2_000_000
 
 VERDICT_POLICY = (
     "no label or boolean allows this; the policy denies it on purpose"
@@ -148,52 +145,15 @@ PROTOCOLS = {
 # give it the least of these come first
 MORE = ("write", "append", "create", "unlink", "rename", "setattr", "execute")
 FILE_CONTEXTS = "/etc/selinux/{}/contexts/files/file_contexts"
+CUSTOMIZABLE = "customizable_types"  # in contexts/, next to files/
 # a file contexts entry for a directory and everything below it, its path
 # without regular expression characters (an escaped dot aside)
 TREE = re.compile(r"((?:/(?:[A-Za-z0-9_+,@-]|\\\.)+)+)\(/\.\*\)\?")
 
-FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
-DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
-EVENT = re.compile(r"msg=audit\(([^)]*)\)")
-TYPE = re.compile(r"^(?:node=\S+\s+)?type=(\w+)")
-HEADER = re.compile(r"^(?:node=\S+\s+)?type=\w+\s+msg=audit\([^)]*\)\s*:\s*")
 # what the kernel and programs log when the policy refuses a context or a
 # transition (an invalid context, a login mapped to a role its SELinux user
 # may not have, a bad SELinuxContext=, a bounded transition): not denials
 ERRORS = ("SELINUX_ERR", "USER_SELINUX_ERR")
-
-
-def type_of(ctx):
-    parts = (ctx or "").split(":")
-    return parts[2] if len(parts) >= 3 else None
-
-
-# fields auditd writes quoted, or in hex when the value holds characters that
-# would break the record (a space, a quote); other values are written as they are
-UNTRUSTED = {"name", "path", "cwd", "comm", "exe"}
-
-
-def unhex(k, v):
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-        return v[1:-1]
-    if k in UNTRUSTED and v and len(v) % 2 == 0 and re.fullmatch(r"[0-9A-F]+", v):
-        try:
-            return bytes.fromhex(v).decode("utf-8", "surrogateescape")
-        except ValueError:
-            pass
-    return v
-
-
-def shown(s):
-    """s with every character a terminal acts on or cannot show (a control or
-    format character, a byte that is not UTF-8) as \\xNN: names in the log
-    are chosen by whoever made the file."""
-    return "".join(
-        c
-        if c.isprintable()
-        else "".join(f"\\x{b:02x}" for b in c.encode("utf-8", "surrogateescape"))
-        for c in s
-    )
 
 
 def quoted(path):
@@ -221,79 +181,6 @@ def safe(v):
     if isinstance(v, list):
         return [safe(x) for x in v]
     return v
-
-
-def fields(text):
-    out = {}
-    for k, v in FIELD.findall(text):
-        out.setdefault(k, unhex(k, v))
-    return out
-
-
-# --- reading the audit records ----------------------------------------------
-
-
-def events(lines):
-    """[[record, ...], ...]: the records of one audit event (same
-    msg=audit(<time>:<serial>)) together, in the order they first appear.
-    A record is (type, line)."""
-    grouped = collections.OrderedDict()
-    for n, line in enumerate(lines):
-        # auditd appends its enriched fields (names for the IDs) after a 0x1d
-        # byte: nothing here reads them, and they would tell records apart
-        line = line.split("\x1d", 1)[0].rstrip("\n")
-        m = EVENT.search(line)
-        t = TYPE.search(line)
-        if not m or not t:
-            continue
-        key = m.group(1) or f"line {n}"
-        grouped.setdefault(key, []).append((t.group(1), line))
-    return list(grouped.values())
-
-
-def denials(lines):
-    """Every denial: a dict of the denial's fields and the file hints of its
-    event (PATH records, CWD)."""
-    found = []
-    for records in events(lines):
-        paths = []
-        cwd = None
-        for rtype, line in records:
-            if rtype == "PATH":
-                f = fields(EVENT.sub("", line))
-                if "name" in f:
-                    paths.append((f["name"], f.get("inode"), f.get("nametype")))
-            elif rtype == "CWD":
-                cwd = fields(EVENT.sub("", line)).get("cwd")
-        for rtype, line in records:
-            if rtype not in ("AVC", "USER_AVC"):
-                continue
-            m = DENIED.search(line)
-            if not m:
-                continue
-            f = fields(m.group(2).rstrip("'\""))
-            if "scontext" not in f or "tcontext" not in f or "tclass" not in f:
-                continue
-            found.append(
-                {
-                    "perms": sorted(m.group(1).split()),
-                    "scontext": f["scontext"],
-                    "tcontext": f["tcontext"],
-                    "tclass": f["tclass"],
-                    "permissive": f.get("permissive"),
-                    "comm": f.get("comm") or f.get("exe"),
-                    "name": f.get("name"),
-                    "path": f.get("path"),
-                    "ino": f.get("ino"),
-                    "dev": f.get("dev"),
-                    "src": f.get("src"),
-                    "dest": f.get("dest"),
-                    "paths": paths,
-                    "cwd": cwd,
-                    "user": rtype == "USER_AVC",
-                }
-            )
-    return found
 
 
 # fields that differ between records of the same error: the process and session
@@ -400,9 +287,10 @@ def locate(d, files):
         return None, f"{what} exists now, but as another file than inode {d['ino']}"
     if d["dev"] is None:
         return None, f"the record names inode {d['ino']}, but no file system"
-    hits = files.search(int(d["ino"]), d["dev"], name)
-    if hits is None:
+    found = files.search(int(d["ino"]), d["dev"], name)
+    if found is None:
         return None, f"no mounted file system of dev={d['dev']} found"
+    hits, complete = found
     good = [p for p, ok in hits if ok]
     if len(good) == 1:
         return good[0], f"found by its inode on dev={d['dev']}"
@@ -411,7 +299,19 @@ def locate(d, files):
     note = f"no file with inode {d['ino']} named {name} on dev={d['dev']}"
     if hits:
         note += f" ({', '.join(p for p, _ in hits)} has that inode, under another name)"
+    if not complete:
+        return None, note + f": not searched to the end (a run reads at most {SEARCH_LIMIT} files)"
     return None, note + ": it is gone, or was renamed"
+
+
+def retyped(cur, want):
+    """What restorecon (without -F) sets: only the type changes, to want's;
+    want itself on a file with no label."""
+    parts = (cur or "").split(":", 3)
+    if len(parts) < 4:
+        return want
+    parts[2] = type_of(want)
+    return ":".join(parts)
 
 
 def label_facts(d, path, files, policy, values):
@@ -424,15 +324,15 @@ def label_facts(d, path, files, policy, values):
     if path == "/nix/store" or not path.startswith("/nix/store/"):
         want = files.expected(path)
         out["expected"] = want
-        new = files.restorecon(path)
-        if new and type_of(new) != type_of(cur):
-            out["relabel_to"] = new
-            out["fix"] = f"restorecon -v {quoted(path)}"
-        elif want and type_of(want) != type_of(cur):
-            # restorecon keeps a customizable type; -F resets it all the same
-            out["relabel_to"] = want
-            out["customizable"] = True
-            out["fix"] = f"restorecon -F -v {quoted(path)}"
+        if want and type_of(want) != type_of(cur):
+            if files.customizable(type_of(cur)):
+                # restorecon keeps a customizable type; -F resets it all the same
+                out["relabel_to"] = want
+                out["customizable"] = True
+                out["fix"] = f"restorecon -F -v {quoted(path)}"
+            else:
+                out["relabel_to"] = retyped(cur, want)
+                out["fix"] = f"restorecon -v {quoted(path)}"
     else:
         want = files.manifest(path)
         out["manifest"] = want
@@ -729,32 +629,22 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
 # --- the files ----------------------------------------------------------------
 
 
-def unescape(field):
-    """A mountinfo field (bytes) as a file name: the kernel writes space, tab,
-    newline and backslash as \\ooo, and every other byte as it is."""
-    return os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), field))
-
-
 class Files:
     """The questions this asks of the file system and the file contexts.
     Replaced by a fake in tests/selinux-why.py."""
 
     mountinfo = "/proc/self/mountinfo"
 
-    def __init__(
-        self,
-        matchpathcon="matchpathcon",
-        restorecon="restorecon",
-        manifest=MANIFEST,
-        file_contexts=None,
-    ):
-        self.matchpathcon = matchpathcon
-        self.restorecon_cmd = restorecon
+    def __init__(self, libselinux="libselinux.so.1", manifest=MANIFEST, file_contexts=None):
+        self.libselinux = libselinux
         self.manifest_path = manifest
         self.file_contexts = file_contexts
+        self._lookup = None
+        self._customizable = None
         self._contexts = None
         self._manifest = None
         self._found = {}
+        self._searched = 0  # directory entries read by search(), of SEARCH_LIMIT
 
     def inode(self, path):
         try:
@@ -768,39 +658,56 @@ class Files:
         except OSError:
             return None
 
+    def fc_path(self):
+        """The file_contexts asked: --file-contexts, else that of
+        SELINUXTYPE in /etc/selinux/config; None if there is none."""
+        if self.file_contexts is None:
+            try:
+                with open("/etc/selinux/config") as f:
+                    conf = dict(line.strip().split("=", 1) for line in f if "=" in line.strip())
+                return FILE_CONTEXTS.format(conf.get("SELINUXTYPE", "targeted").strip())
+            except (OSError, ValueError):
+                return None
+        return self.file_contexts
+
     def expected(self, path):
-        """The context the file contexts give the file, for its file type."""
+        """The context the file contexts give the file, for its file type:
+        restorecon's lookup (file_contexts.local, .homedirs, .subs included)."""
         try:
             mode = os.lstat(path).st_mode
         except OSError:
             return None
-        kind = next((k for test, k in MODES if test(mode)), None)
-        cmd = [self.matchpathcon, "-n"] + (["-m", kind] if kind else []) + [path]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        out = r.stdout.strip()
-        if r.returncode != 0 or "<<none>>" in out or not type_of(out):
-            return None
-        return out.split()[-1]
+        if self._lookup is None:
+            try:
+                self._lookup = selinux_lib.FileContexts(self.libselinux, self.fc_path())
+            except OSError as e:
+                print(f"warning: cannot look up the file contexts: {e}", file=sys.stderr)
+                self._lookup = False
+        return self._lookup.lookup(path, mode) if self._lookup else None
 
-    def restorecon(self, path):
-        """The context restorecon would give the file, if it would change it."""
-        r = subprocess.run([self.restorecon_cmd, "-n", "-v", path], capture_output=True, text=True)
-        m = re.search(r"Would relabel .* from \S+ to (\S+)", r.stdout)
-        return m.group(1) if m else None
+    def customizable(self, t):
+        """Whether t is a customizable type (contexts/customizable_types),
+        which restorecon keeps without -F."""
+        if self._customizable is None:
+            self._customizable = set()
+            fc = self.fc_path()
+            if fc:
+                path = os.path.join(os.path.dirname(os.path.dirname(fc)), CUSTOMIZABLE)
+                try:
+                    with open(path) as f:
+                        self._customizable = {x.strip() for x in f if x.strip()}
+                except OSError:
+                    pass
+        return t in self._customizable
 
     def contexts(self):
         """[(regular expression, file type or None, context)]: the entries of
         the policy's file contexts."""
         if self._contexts is None:
             self._contexts = []
-            path = self.file_contexts
+            path = self.fc_path()
             if path is None:
-                try:
-                    with open("/etc/selinux/config") as f:
-                        conf = dict(line.strip().split("=", 1) for line in f if "=" in line.strip())
-                    path = FILE_CONTEXTS.format(conf.get("SELINUXTYPE", "targeted").strip())
-                except (OSError, ValueError):
-                    return self._contexts
+                return self._contexts
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
                     for line in f:
@@ -816,7 +723,7 @@ class Files:
         if self._manifest is None:
             self._manifest = {}
             try:
-                self._manifest, bad = label_manifest.read(self.manifest_path)
+                self._manifest, bad = selinux_lib.read_manifest(self.manifest_path)
             except OSError:
                 bad = []
             for b in bad:
@@ -836,29 +743,26 @@ class Files:
             pass
         found = {}
         try:
-            with open(self.mountinfo, "rb") as f:
-                lines = f.read().splitlines()
+            with open(self.mountinfo, encoding="utf-8", errors="surrogateescape") as f:
+                mounts = selinux_lib.parse_mountinfo(f.read())
         except OSError:
             return None
-        for line in lines:
-            left, _, right = line.partition(b" - ")
-            a, b = left.split(), right.split()
-            if len(a) < 5 or len(b) < 2:
-                continue
-            fs, root, point, fstype, source = map(unescape, (a[2], a[3], a[4], b[0], b[1]))
+        for m in mounts:
             if majmin:
-                ours = fs == majmin or source == f"/dev/{dev}"
+                ours = m.dev == majmin or m.source == f"/dev/{dev}"
             else:
-                ours = fstype == dev or source == dev
-            if ours and (fs not in found or (root == "/" and found[fs][0] != "/")):
-                found[fs] = (root, point)
+                ours = m.fstype == dev or m.source == dev
+            if ours and (m.dev not in found or (m.root == "/" and found[m.dev][0] != "/")):
+                found[m.dev] = (m.root, m.path)
         return [point for _root, point in found.values()] or None
 
     def search(self, ino, dev, name):
-        """[(path, its name is `name`)]: on every file system of `dev`, the
-        first file with inode `ino` (the first under that name, if any); None
-        if dev names no mounted file system. Breadth first, the store last:
-        it is the biggest directory, and has its own labels anyway."""
+        """([(path, its name is `name`)], whether the search was complete): on
+        every file system of `dev`, the first file with inode `ino` (the first
+        under that name, if any); None if dev names no mounted file system.
+        Breadth first, the store last: it is the biggest directory, and has
+        its own labels anyway. All searches of a run together read at most
+        SEARCH_LIMIT directory entries; past that, a search stops."""
         key = (ino, dev, name)
         if key in self._found:
             return self._found[key]
@@ -867,6 +771,7 @@ class Files:
             self._found[key] = None
             return None
         hits = []
+        complete = True
         for top in points:
             try:
                 st = os.lstat(top)
@@ -877,11 +782,15 @@ class Files:
                 continue
             queue, later, other = collections.deque([top]), [], None
             while queue or later:
+                if self._searched >= SEARCH_LIMIT:
+                    complete = False
+                    break
                 d = queue.popleft() if queue else later.pop()
                 try:
                     entries = list(os.scandir(d))
                 except OSError:
                     continue
+                self._searched += len(entries)
                 match = None
                 for e in entries:
                     try:
@@ -901,8 +810,11 @@ class Files:
             else:
                 if other:
                     hits.append((other, False))
-        self._found[key] = hits
-        return hits
+                continue
+            if not complete and other:
+                hits.append((other, False))
+        self._found[key] = (hits, complete)
+        return self._found[key]
 
 
 # --- denials reviewed as harmless --------------------------------------------
@@ -1337,8 +1249,9 @@ def main():
     ap.add_argument("--json", action="store_true", help="print a JSON list")
     ap.add_argument("--policy", help="a binary policy (default: the one the kernel has loaded)")
     ap.add_argument("--ausearch", default="ausearch")
-    ap.add_argument("--matchpathcon", default="matchpathcon")
-    ap.add_argument("--restorecon", default="restorecon")
+    ap.add_argument(
+        "--libselinux", default="libselinux.so.1", help="for the lookup in the file contexts"
+    )
     ap.add_argument("--manifest", default=MANIFEST)
     ap.add_argument(
         "--file-contexts",
@@ -1354,7 +1267,7 @@ def main():
     lines = read_input(args)
     if not args.files and not args.json:
         print("\n".join(status()) + "\n")
-    files = Files(args.matchpathcon, args.restorecon, args.manifest, args.file_contexts)
+    files = Files(args.libselinux, args.manifest, args.file_contexts)
     run(lines, files, SetoolsPolicy(args.policy), args.json, known=read_known(args.known))
     return 0
 

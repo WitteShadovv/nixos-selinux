@@ -129,11 +129,21 @@
         policy-diff = pkgs.writeShellApplication {
           name = "policy-diff";
           runtimeInputs = [ pkgs.python3 ];
-          # the whole tools directory: policy-diff.py loads relabel.py next to it
-          text = ''
-            PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
-              exec python3 ${./tools}/policy-diff.py "$@"
-          '';
+          # policy-diff.py with the helpers it shares (tools/selinux_lib.py)
+          text =
+            let
+              tools = pkgs.lib.fileset.toSource {
+                root = ./tools;
+                fileset = pkgs.lib.fileset.unions [
+                  ./tools/policy-diff.py
+                  ./tools/selinux_lib.py
+                ];
+              };
+            in
+            ''
+              PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
+                exec python3 ${tools}/policy-diff.py "$@"
+            '';
         };
       });
 
@@ -749,6 +759,8 @@
             actionlint
             zizmor
           ];
+          # tests/selinux-lib.py and tests/selinux-why.py look up file contexts with it
+          LIBSELINUX = "${pkgs.libselinux.out}/lib/libselinux.so.1";
           # A fresh clone has no git hooks: install them on first entry.
           shellHook = ''
             if git rev-parse --git-dir >/dev/null 2>&1; then

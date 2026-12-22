@@ -9,8 +9,8 @@ OLD and NEW are built policy packages (packages.<system>.policy: etc/selinux/
 
 - the file-context specs added, removed and changed, and so what the next
   switch or boot relabels: the directories tools/relabel.py --since walks
-  (its changed_roots(), the same function, so that this says what machines
-  will do), and the changes it leaves to a full pass (touch
+  (selinux_lib.changed_roots(), the function it uses, so that this says what
+  machines will do), and the changes it leaves to a full pass (touch
   /var/lib/selinux/autorelabel) because they can match too much;
 - the booleans added and removed, and those whose default changed;
 - the types added and removed (with setools; left out without it).
@@ -20,16 +20,14 @@ Lists are cut at --max items each, so that the text fits a pull request.
 
 import argparse
 import glob
-import importlib.util
 import os
 import sys
 
-# relabel.py lies next to this file (in the repository and in the package)
-_spec = importlib.util.spec_from_file_location(
-    "relabel", os.path.join(os.path.dirname(os.path.abspath(__file__)), "relabel.py")
-)
-relabel = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(relabel)
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import selinux_lib  # noqa: E402
 
 
 def policy_root(package):
@@ -71,7 +69,10 @@ def spec_changes(old, new):
     differ (None for a side that does not have it), sorted by regex"""
     out = []
     for name in ("file_contexts", "file_contexts.homedirs", "file_contexts.local"):
-        a, b = relabel.parse_specs(old.get(name, "")), relabel.parse_specs(new.get(name, ""))
+        a, b = (
+            selinux_lib.parse_specs(old.get(name, "")),
+            selinux_lib.parse_specs(new.get(name, "")),
+        )
         for key in set(a) | set(b):
             if a.get(key) != b.get(key):
                 out.append((name, key[0], key[1], a.get(key), b.get(key)))
@@ -84,7 +85,7 @@ def sub_changes(old, new):
 
     def subs(c):
         return set(
-            relabel.parse_subs(
+            selinux_lib.parse_subs(
                 c.get("file_contexts.subs", "") + "\n" + c.get("file_contexts.subs_dist", "")
             )
         )
@@ -122,8 +123,8 @@ def spec_line(change):
 def report(old_pkg, new_pkg, limit=50):
     """the markdown text"""
     old_root, new_root = policy_root(old_pkg), policy_root(new_pkg)
-    old = relabel.read_contexts(os.path.join(old_root, "contexts", "files"))
-    new = relabel.read_contexts(os.path.join(new_root, "contexts", "files"))
+    old = selinux_lib.read_contexts(os.path.join(old_root, "contexts", "files"))
+    new = selinux_lib.read_contexts(os.path.join(new_root, "contexts", "files"))
     out = ["### What changes on machines", ""]
 
     changes = spec_changes(old, new)
@@ -131,7 +132,7 @@ def report(old_pkg, new_pkg, limit=50):
     removed = [c for c in changes if c[4] is None]
     changed = [c for c in changes if c[3] is not None and c[4] is not None]
     subs_added, subs_removed = sub_changes(old, new)
-    roots, broad = relabel.changed_roots(old, new)
+    roots, broad = selinux_lib.changed_roots(old, new)
     out.append(
         f"**File contexts**: {len(added)} specs added, {len(removed)} removed, "
         f"{len(changed)} changed; {len(subs_added)} aliases added, {len(subs_removed)} removed."

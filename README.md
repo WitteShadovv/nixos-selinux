@@ -477,7 +477,7 @@ activation and before a switch, and `selinux-why`) such a line is dropped with a
 and its path keeps the store default; the rest is applied. So a switch back to a
 generation built before names were checked still works. The labeller also drops such a
 line from its own record of earlier runs and leaves that path alone.
-The format is in `tools/label_manifest.py`.
+The format is in `tools/selinux_lib.py`.
 
 ### Fedora's per-package policy modules
 

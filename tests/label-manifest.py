@@ -58,7 +58,7 @@ def bad_entries(entries, store):
     return [(p, c) for p, c in entries.items() if not good_entry(p, c, store)]
 
 
-lm = load("label_manifest")
+lm = load("selinux_lib")
 rng = random.Random(20261222)
 
 # Pieces of a hostile name: line breaks of every kind, field separators,
@@ -91,7 +91,8 @@ def decode(b):
 
 store = "/nix/store"
 check(
-    "a plain entry is one line", lm.line(UNIT, "/nix/store/a-x/y") == f"{UNIT}\t/nix/store/a-x/y\n"
+    "a plain entry is one line",
+    lm.manifest_line(UNIT, "/nix/store/a-x/y") == f"{UNIT}\t/nix/store/a-x/y\n",
 )
 for path in (
     "/nix/store/a-x/y\n" + CTX.format("shadow_t") + "\t/etc/shadow",
@@ -106,14 +107,14 @@ for path in (
     "nix/store/a-x/y",
 ):
     try:
-        lm.line(UNIT, path)
+        lm.manifest_line(UNIT, path)
         check(f"refused to write {path!r}", False)
     except ValueError:
         pass
 check("a path that cannot be one line is never written", True)
 for ctx in ("", "bin_t", UNIT + "\t/etc/shadow", UNIT + " ", "a:b:c", "a:b:c:s0:x", "a:b:c:s0\n"):
     try:
-        lm.line(ctx, "/nix/store/a-x/y")
+        lm.manifest_line(ctx, "/nix/store/a-x/y")
         check(f"refused to write context {ctx!r}", False)
     except ValueError:
         pass
@@ -127,7 +128,7 @@ with tempfile.TemporaryDirectory() as top:
         f.write(f"{UNIT}\t/nix/store/a-x/y\r{UNIT}\t/nix/store/a-x/z\n")
         f.write(f"{UNIT}\t/nix/store/a-x/w\r\n")
         f.write(f"{UNIT}\t/nix/store/a-x/ok\n")
-    entries, bad = lm.read(m)
+    entries, bad = lm.read_manifest(m)
     check(
         "a carriage return in a name splits no line",
         entries == {"/nix/store/a-x/ok": UNIT} and len(bad) == 2,
@@ -151,7 +152,7 @@ with tempfile.TemporaryDirectory() as top:
         text = "".join(lines)
         with open(m, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
             f.write(text)
-        entries, bad = lm.read(m)
+        entries, bad = lm.read_manifest(m)
         if bad_entries(entries, store):
             check("random lines: no bad entry is read", False, repr(bad_entries(entries, store)))
         # the test's own reading: each line feed ends a line; a line is good
@@ -170,8 +171,8 @@ with tempfile.TemporaryDirectory() as top:
             check("random lines: exactly the good lines are read", False, f"{text!r}\n{bad}")
         # what is read, written again, is read the same
         with open(m, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.write("".join(lm.line(c, p) for p, c in entries.items()))
-        again, bad2 = lm.read(m)
+            f.write("".join(lm.manifest_line(c, p) for p, c in entries.items()))
+        again, bad2 = lm.read_manifest(m)
         if again != entries or bad2:
             check("random lines: what is read writes and reads the same", False, repr(bad2))
 check("random lines: only good entries are read, the rest rejected", True)
@@ -224,7 +225,7 @@ with tempfile.TemporaryDirectory() as top:
         f.write("systemd_unit_file_t\n")
     manifest = os.path.join(top, "manifest.tsv")
     cl.STORE = S
-    cl.Labeler = FakeLabeler
+    cl.FileContexts = FakeLabeler
     sys.argv = [
         "compute-labels",
         "--libselinux=fake",
@@ -245,7 +246,7 @@ with tempfile.TemporaryDirectory() as top:
         repr([line for line in lines if not line.startswith(UNIT.encode())][:5]),
     )
     check("no injected label", b"shadow_t" not in raw and b"/etc/shadow\n" not in raw)
-    entries, bad = lm.read(manifest, S)
+    entries, bad = lm.read_manifest(manifest, S)
     check("apply-labels' reader takes every line", not bad, "\n".join(bad[:5]))
     check("... and finds every plain unit file", set(entries) == {decode(p) for p in safe})
     check("... and nothing bad", not bad_entries(entries, S), repr(bad_entries(entries, S)[:5]))
@@ -324,7 +325,7 @@ with tempfile.TemporaryDirectory() as top:
         for path, root in ((m, store), (ms, S)):
             with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
                 f.write("".join(f"{c}\t{root}{n}\n" for c, n in lines))
-        entries, bad = lm.read(m, store)
+        entries, bad = lm.read_manifest(m, store)
         clean = not bad
         rejected += not clean
         accepted += clean
@@ -334,7 +335,7 @@ with tempfile.TemporaryDirectory() as top:
         rc, _, out, err = apply_labels(ms, S, top)
         if rc != 0 or err.count("rejected line") != len(bad):
             check(f"apply-labels on random manifest {i}: drops bad lines, goes on", False, err)
-        if f" special_missing={len(lm.read(ms, S)[0])} " not in out:
+        if f" special_missing={len(lm.read_manifest(ms, S)[0])} " not in out:
             check(f"apply-labels on random manifest {i}: keeps every good line", False, out)
         ok, out = image_accepts(ms, S, top)
         if ok != clean:
@@ -392,12 +393,12 @@ with tempfile.TemporaryDirectory() as top:
 
 # -- the tools leave their own directory alone ----------------------------------
 
-# In the store, label_manifest.py lies next to each tool. A bytecode cache
+# In the store, selinux_lib.py lies next to each tool. A bytecode cache
 # written there (as root, with the store writable) would change a store path.
 with tempfile.TemporaryDirectory() as top:
     copy = os.path.join(top, "tools")
     os.makedirs(copy)
-    for name in ("label_manifest.py", "apply-labels.py", "image-file-contexts.py"):
+    for name in ("selinux_lib.py", "apply-labels.py", "image-file-contexts.py"):
         with open(os.path.join(TOOLS, name)) as src, open(os.path.join(copy, name), "w") as dst:
             dst.write(src.read())
     S = os.path.join(top, "store")
