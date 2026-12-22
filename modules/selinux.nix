@@ -1067,6 +1067,9 @@ let
         # where nothing gives its program the label. UNRESOLVED (a unit
         # naming a program that does not exist) cannot start at all.
         grep -E '^(UNCONFINED|DENIED|MISPLACED) ' $out/report.txt > $out/problems || true
+        # Right domain, but its own directory has a label it may not write to: a
+        # switch says so. (New, 2026-12-22: it does not stop the build yet.)
+        grep '^STATE ' $out/report.txt | tee $out/state || true
         # Information, not a problem: every service that runs unconfined, in
         # the domain of a service the policy has nothing for or as an init
         # script (unit, domain, type, program)
@@ -3480,7 +3483,13 @@ in
                 # The report through the system's own link to it (systemBuilderCommands):
                 # it is computed from the labels, which are computed from what this
                 # script refers to (labelRoots), so naming its store path here is a loop.
-                lib.optionalString (cfg.checks.domains == "warn") ''
+                lib.optionalString (cfg.checks.domains != "off") ''
+                  if [ -s "$systemConfig/selinux/domains/state" ]; then
+                    echo "warning: SELinux: these services are refused their own directories when enforcing:" >&2
+                    sed 's/^/  /' "$systemConfig/selinux/domains/state" >&2
+                  fi
+                ''
+                + lib.optionalString (cfg.checks.domains == "warn") ''
                   if [ -s "$systemConfig/selinux/domains/problems" ]; then
                     echo "warning: SELinux: these services would not run as the upstream policy intends:" >&2
                     sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2

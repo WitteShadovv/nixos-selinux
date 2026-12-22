@@ -192,7 +192,12 @@ nothing that you need.
 What servers usually need:
 
 - **nginx as a reverse proxy:** `security.selinux.booleans.httpd_can_network_connect =
-  true;`. Without it, as on Fedora, nginx may not connect to an application's port.
+  true;`. Without it, as on Fedora, nginx may not connect to an application's port. An
+  application behind a unix socket is refused either way; use a port.
+- **Caddy** needs the same, and `security.selinux.ports = [ { port = 2019; type =
+  "http_port_t"; } ];` for its admin port.
+- **Redis with a name** (`services.redis.servers.<name>`, as Nextcloud, Immich and
+  Paperless make one): the build prints the two `pathAliases` it needs (`STATE`).
 - **Data outside the usual directories** (`/srv/photos`, `/persist/...`): `pathAliases`
   gives a directory the labels of the one the service knows.
 - **Containers:** a host directory needs `:Z` (this container alone) or `:z` (several):
@@ -317,6 +322,9 @@ again. Turn it on in the configuration you boot, in permissive mode.
 
 ## Known gaps
 
+- **Postfix does not deliver mail in enforcing mode.** NixOS keeps its queue in
+  `/var/lib/postfix`, where the policy does not expect it, and part of that is not even
+  logged. On a mail server, or one that sends its alerts through Postfix, stay permissive.
 - **Desktop applications are not confined one by one** (as on Fedora).
 - **Some domains are permissive in Fedora's policy itself** (`seinfo --permissive` lists
   them). The one most machines have is `dhcpc_hook_t`, the scripts dhcpcd runs.

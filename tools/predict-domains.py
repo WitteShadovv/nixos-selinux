@@ -26,6 +26,9 @@ Warnings:
               put daemons (/usr/sbin, /usr/libexec/<package>, ...) would be an
               entrypoint upstream starts in a daemon domain. The equivalence
               that fixes it is printed (roadmap C2).
+  STATE       a confined service declares a directory (StateDirectory= and the
+              like) that has a label its domain may not write to: NixOS names
+              it differently from upstream. The alias that fixes it is printed.
   DENIED      a step of the chain is not allowed (execute or transition): the
               service would fail to start under enforcement.
 
@@ -455,6 +458,52 @@ def parse_unit(files, spec=None):
     return execs
 
 
+DIRECTORIES = {
+    "StateDirectory": "/var/lib",
+    "RuntimeDirectory": "/run",
+    "CacheDirectory": "/var/cache",
+    "LogsDirectory": "/var/log",
+}
+
+
+def directories(files, spec):
+    """The directories systemd makes for a unit (StateDirectory= and the like)"""
+    found = {key: [] for key in DIRECTORIES}
+    private = ""
+    for fn in files:
+        with open(fn, errors="replace") as f:
+            for line in f:
+                key, sep, val = substitute(line, spec).strip().partition("=")
+                key, val = key.strip(), val.strip()
+                if sep and key == "DynamicUser":
+                    private = "/private" if val.lower() in ("yes", "true", "on", "1") else ""
+                elif sep and key in found:
+                    # (NAME or NAME:SYMLINK; an empty value resets)
+                    names = [v.strip("'\"").split(":")[0] for v in val.split()]
+                    found[key] = found[key] + names if names else []
+    return [f"{DIRECTORIES[k]}{private}/{n}" for k, names in found.items() for n in names]
+
+
+def state_problems(pol, names, domain, dirs):
+    """What a service in `domain` may not write to of its own directories"""
+
+    def writes(path):
+        ftype = names.type_of(path, 0o040000)
+        return ftype, not ftype or pol.allowed(domain, ftype, "dir", ["write", "add_name"])
+
+    for path in dirs:
+        ftype, ok = writes(path)
+        if ok:
+            continue
+        # one instance of several: redis-lab is what upstream calls redis
+        general = os.path.join(os.path.dirname(path), re.split("[-@.]", os.path.basename(path))[0])
+        known = general if general != path and writes(general)[1] else "<the one upstream uses>"
+        yield (
+            f"{domain} may not write to {path} ({ftype}); suggested:"
+            f' security.selinux.pathAliases."{path}" = "{known}";'
+        )
+
+
 def program_of(cmdline):
     # strip systemd's special prefixes: @ - : + ! !!, and quotes
     cmd = cmdline.lstrip("@-:+!")
@@ -486,10 +535,10 @@ class NameLookup:
         opts = (Opt * 1)(Opt(3, file_contexts.encode()))
         self.hnd = self.lib.selabel_open(0, opts, 1)
 
-    def type_of(self, path):
+    def type_of(self, path, mode=0o100000):
         con = self.ct.c_void_p()
         if (
-            self.lib.selabel_lookup_raw(self.hnd, self.ct.byref(con), path.encode(), 0o100000) != 0
+            self.lib.selabel_lookup_raw(self.hnd, self.ct.byref(con), path.encode(), mode) != 0
             or not con.value
         ):
             return None
@@ -653,6 +702,9 @@ def main():
             )
         for p in problems:
             warnings.append(f"DENIED {name}: {p}")
+        if names and not seuser and domain not in UNCONFINED | {"unresolved"}:
+            for p in state_problems(pol, names, domain, directories(files, specifiers(name))):
+                warnings.append(f"STATE {name}: {p}")
         # Unconfined, and the label gives no hint: would upstream have
         # confined a program of this name, installed where it installs them?
         if names and not seuser and domain in UNCONFINED | {"unresolved"} and not intended:

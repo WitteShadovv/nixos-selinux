@@ -238,6 +238,11 @@
                 modules = [
                   {
                     virtualisation.libvirtd.enable = true;
+                    # the policy knows /var/lib/redis, not /var/lib/redis-lab
+                    services.redis.servers = {
+                      "".enable = true;
+                      lab.enable = true;
+                    };
                     security.selinux.checks.ignoreUnits = lib.mkForce [ ];
                     # a daemon the policy knows, where it does not look for it
                     systemd.services.odd-nginx = {
@@ -280,6 +285,13 @@
               grep -q '^MISPLACED odd-nginx.service: .*security.selinux.fhsEquivalents = .*/share/odd/nginx"' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
               grep -q 'selinux/domains/problems' ${warned}/activate
+              cat ${warned}/selinux/domains/state
+              grep -q '^STATE redis-lab.service: redis_t may not write to /var/lib/redis-lab (var_lib_t); .*pathAliases."/var/lib/redis-lab" = "/var/lib/redis"' ${warned}/selinux/domains/state
+              if grep -v '^STATE redis-lab.service' ${warned}/selinux/domains/state; then
+                echo "a service that may use its directories is reported"
+                exit 1
+              fi
+              grep -q 'selinux/domains/state' ${warned}/activate
               # what runs unconfined anyway, as information
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
