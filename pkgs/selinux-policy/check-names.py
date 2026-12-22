@@ -1,0 +1,47 @@
+"""Check the names a configuration gives the policy build against the policy.
+
+Usage: check-names.py POLICY < REQUESTS
+
+Each request line is "<kind>\t<option>\t<name>", kind one of boolean, type or
+user. Every name the policy does not have is reported on one line naming the
+option, with the closest name the policy has; the exit status is then 1.
+"""
+
+import difflib
+import subprocess
+import sys
+
+FLAGS = {"boolean": "-b", "type": "-t", "user": "-u"}
+
+
+def names(policy, kind):
+    out = subprocess.run(
+        ["seinfo", "--flat", FLAGS[kind], policy],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def main():
+    policy = sys.argv[1]
+    known = {}
+    bad = 0
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        kind, option, name = line.rstrip("\n").split("\t")
+        if kind not in known:
+            known[kind] = names(policy, kind)
+        if name in known[kind]:
+            continue
+        bad += 1
+        close = difflib.get_close_matches(name, known[kind], n=1)
+        hint = f" (did you mean {close[0]}?)" if close else ""
+        print(f"{option}: the policy has no {kind} {name}{hint}", file=sys.stderr)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
