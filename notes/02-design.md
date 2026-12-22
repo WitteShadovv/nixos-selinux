@@ -527,8 +527,8 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   runs commands in `sysadm_t` (log §38).
 - `pam_selinux` alone, as the PAM service of the units of login users that run only
   their own scripts (3.2, log §37).
-- The Nix daemon runs in `nix_daemon_t`; confined login users (not the guest users) may
-  connect to it, so `nix build` works for them.
+- The Nix daemon runs in `nix_daemon_t`; confined login users may connect
+  to it only with `nixForConfinedLogins`.
 
 ### 3.10 Userland
 

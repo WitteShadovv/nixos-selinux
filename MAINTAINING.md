@@ -14,6 +14,22 @@ Rules for one application are not added here. A denial is a wrong label (fix the
 mapping), a gap in Fedora's policy (report it there), or the user's own setup
 (`security.selinux.policy.extraRules`).
 
+## What to review first
+
+Much of the code, the tests and the notes were written with an AI coding assistant. The
+notes name the test or experiment behind each claim, CI runs the VM tests on every
+change, and the author runs it on their own desktop. No part has had an independent
+line-by-line review yet. These change how the machine boots, labels its files and logs
+users in:
+
+| Part | Where |
+|---|---|
+| the store labeller (runs as root, in the initrd and on every switch) | `tools/apply-labels.py` |
+| the full relabel in the initrd, and of mounts after it | `tools/relabel.py`; `modules/selinux.nix`: `relabel`, `selinux-relabel-mounts` |
+| the switch: labelling before it, the activation step | `modules/selinux.nix`: `preSwitch`, `system.activationScripts.selinux` |
+| the label computation at build time | `tools/compute-labels.py` |
+| the policy added to Fedora's (NixOS-specific rules) | `modules/selinux.nix`, `pkgs/selinux-policy` |
+
 ## The calendar
 
 | When | What |

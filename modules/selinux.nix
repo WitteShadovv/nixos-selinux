@@ -1359,7 +1359,7 @@ let
         labels=$(${pkgs.coreutils}/bin/mktemp -d)
         trap '${pkgs.coreutils}/bin/rm -rf "$labels"' EXIT
         : > "$labels/manifest.tsv"
-        ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths" || exit
+        ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths"
       fi
       echo "SELinux: labelling $toplevel before switching to it"
       SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
@@ -3620,7 +3620,7 @@ in
                       # boot tries again). Lenient by design (notes/02-design.md 3.4):
                       # single files that refuse their label (listed in
                       # /var/lib/selinux/relabel-failures), and changes too broad to
-                      # walk on a switch (relabel-pending, a notice at every login).
+                      # walk on a switch (relabel-pending, a notice at root's logins).
                       $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || {
                         echo "SELinux: relabelling what the new file contexts change failed" >&2
                         _selinux_failed=1

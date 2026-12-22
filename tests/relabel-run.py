@@ -336,23 +336,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go("--since") == []
     assert late() == [f"-q {home}/x"], late
     assert late() == []
-    # a record cut off by a power failure: not a crash at every boot; what the
-    # initrd does not mount is walked once more
+    # a record cut off by a power failure, found by --late or by the initrd: not
+    # a crash at every boot, but one full pass at the next
     for name in ("relabelled-mounts", "relabel-late-roots"):
         with open(os.path.join(state, name), "w"):
             pass
-        late()
-        assert go("--since") == [], name
+        if name == "relabel-late-roots":
+            with open(fc, "a") as f:
+                f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:var_t:s0\n")
+            go("--since")
+        else:
+            late()
+        assert not has(state, ".relabelled"), name
+        assert go() == [f"-F {tree}"], name
         assert late() == [f"-F {home}"], name
         assert late() == [], name
-    # the same found by the initrd, with a change of the contexts
-    with open(os.path.join(state, "relabel-late-roots"), "w"):
-        pass
-    with open(fc, "a") as f:
-        f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:var_t:s0\n")
-    assert go("--since") == []
-    assert f"-F {home}" in late()
-    assert late() == []
     print("ok   --late, --since: a record cut off is made again")
 
     # setfiles gets the contexts to apply, and what to leave out (proc here)

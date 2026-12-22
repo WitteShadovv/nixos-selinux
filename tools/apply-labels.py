@@ -235,6 +235,21 @@ def failed(path, e):
             print(f"{path}: {errors[path]}", file=sys.stderr)
 
 
+GONE = object()
+
+
+def look(f, path):
+    """f(path); GONE if path is (collected meanwhile), or if it cannot be read,
+    which is noted"""
+    try:
+        return f(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        failed(path, e)
+    return GONE
+
+
 def walk(top):
     """Yield every path below top (not top itself), without following symlinks.
     A directory that is gone (the garbage collector got there first) is
@@ -498,13 +513,8 @@ def main():
     own = set(manifest)
     if args.add_only:
         for p, ctx in old.items():
-            try:
-                if getcon(p) == ctx:
-                    own.add(p)
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                failed(p, e)
+            if look(getcon, p) == ctx:
+                own.add(p)
 
     # Store paths with entries an earlier run had to leave out: looked at again.
     redo_state = args.state + ".redo"
@@ -532,12 +542,8 @@ def main():
     if lower:
         for top in trusted:
             for p in (top, *walk(top)):
-                try:
-                    st = os.lstat(p)
-                except FileNotFoundError:
-                    continue
-                except OSError as e:
-                    failed(p, e)
+                st = look(os.lstat, p)
+                if st is GONE:
                     continue
                 if not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
                     trusted_inodes.add((st.st_dev, st.st_ino))
@@ -546,13 +552,10 @@ def main():
         is_trusted = two_tier and top in trusted
         want = untrusted if two_tier and not is_trusted else default
         before = len(errors)
-        try:
-            cur = getcon(top)
-        except FileNotFoundError:
-            continue  # collected meanwhile
-        except OSError as e:
-            failed(top, e)
-            again.add(top)
+        cur = look(getcon, top)
+        if cur is GONE:
+            if top in errors:
+                again.add(top)
             continue
         # trusted (all paths are, with one tier) but labelled untrusted
         raise_ = (is_trusted or not two_tier) and cur is not None and type_of(cur) == untrusted_type
@@ -626,13 +629,10 @@ def main():
         # (a single-file path that is one inode with a trusted file is shared
         # like an entry above)
         if lower_:
-            try:
-                tst = os.lstat(top)
-            except FileNotFoundError:
-                continue  # collected meanwhile
-            except OSError as e:
-                failed(top, e)
-                again.add(top)
+            tst = look(os.lstat, top)
+            if tst is GONE:
+                if top in errors:
+                    again.add(top)
                 continue
             if (tst.st_dev, tst.st_ino) in trusted_inodes:
                 continue
@@ -653,12 +653,8 @@ def main():
     for p, ctx in old.items():
         if p in manifest or not below(args.store, p):
             continue
-        try:
-            cur = getcon(p)
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            failed(p, e)
+        cur = look(getcon, p)
+        if cur is GONE:
             continue
         top = "/".join(p.split("/")[: args.store.count("/") + 2])
         if args.add_only and cur is not None and not (args.live and top in trusted):
@@ -682,12 +678,8 @@ def main():
             continue
         if cur == ctx:
             continue
-        try:
-            st = os.lstat(p)
-        except FileNotFoundError:
-            continue  # collected meanwhile
-        except OSError as e:
-            failed(p, e)
+        st = look(os.lstat, p)
+        if st is GONE:
             continue
         if stat.S_ISREG(st.st_mode) and st.st_size == 0:
             # `nix-store --optimise` hard-links files by content with no size
@@ -728,12 +720,8 @@ def main():
         for p, ctx in manifest.items():
             if p in deferred or p in errors:
                 continue  # entered once it has its label
-            try:
-                st = os.lstat(p)
-            except FileNotFoundError:
-                continue
-            except OSError as e:
-                failed(p, e)
+            st = look(os.lstat, p)
+            if st is GONE:
                 continue
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
                 continue

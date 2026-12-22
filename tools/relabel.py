@@ -62,7 +62,7 @@ walk (the regex up to its first metacharacter), plus their aliases
 (file_contexts.subs), plus bind mounts that are new. Those runs keep
 customizable types (no -F), like fixfiles -C. A change that can match
 anywhere or below a whole tree such as /home is not walked at boot: it is
-noted in /var/lib/selinux/relabel-pending, and every login says so until
+noted in /var/lib/selinux/relabel-pending, and root's logins say so until
 a full pass (touch /.autorelabel) has caught up. When setfiles itself
 fails, nothing is recorded and the exit status is 1 (a live switch fails;
 the next switch or boot tries again).
@@ -768,14 +768,18 @@ def keep(f, *a, **kw):
 
 
 def load(path):
-    """The JSON in path; None, and the file gone, if it is damaged (cut off by
-    a power failure)."""
+    """The JSON in path; None if there is none. A damaged one (cut off by a
+    power failure) is deleted, and the next boot relabels everything."""
     try:
         with open(path) as f:
             return json.load(f)
+    except FileNotFoundError:
+        return None
     except ValueError as e:
-        print(f"{path} is damaged, starting it anew: {e}", file=sys.stderr)
-        keep(os.unlink, path)
+        print(f"{path} is damaged, the next boot relabels everything: {e}", file=sys.stderr)
+        for p in (path, os.path.join(os.path.dirname(path), ".relabelled")):
+            if os.path.exists(p):
+                keep(os.unlink, p)
         return None
 
 
@@ -1197,7 +1201,7 @@ def late(args, mounts, binds, subvols, cpus):
     roots_file = os.path.join(args.state, "relabel-late-roots")
     if not os.path.exists(os.path.join(args.state, ".relabelled")):
         return 0  # the next boot relabels everything
-    done = load(done_file) if os.path.exists(done_file) else None
+    done = load(done_file)
     if done is None:
         return 0  # made by the initrd: not this module's at that boot
     done = set(done)
@@ -1225,12 +1229,7 @@ def late(args, mounts, binds, subvols, cpus):
         parts = split(path, excludes, cpus, source)
         print(f"relabelling {path}" + "".join(f" -e {e}" for e in excludes))
         runs += [(walk, d, ex, True) for d, ex in parts]
-    changed = again = None
-    if os.path.exists(roots_file):
-        changed = load(roots_file)
-        # what changed is not known: at the next boot, walk these file systems
-        # in full (the initrd's --since makes the record anew)
-        again = changed is None
+    changed = load(roots_file)
     if changed:
         initrd = set(changed["mounts"])
 
@@ -1251,15 +1250,12 @@ def late(args, mounts, binds, subvols, cpus):
         went_through = execute(args, runs, cpus, full=False)
     # once, whether it went through or not (it is not repeated at every
     # boot); a full pass asked for (touch /.autorelabel) walks them again
-    if again:
-        keep(os.unlink, done_file)
-    else:
-        keep(
-            write,
-            done_file,
-            json.dumps(sorted(done | trees(mounts, binds)), indent=0) + "\n",
-            sync=True,
-        )
+    keep(
+        write,
+        done_file,
+        json.dumps(sorted(done | trees(mounts, binds)), indent=0) + "\n",
+        sync=True,
+    )
     if os.path.exists(roots_file):
         keep(os.unlink, roots_file)
     if not went_through:
@@ -1269,7 +1265,7 @@ def late(args, mounts, binds, subvols, cpus):
             + ") failed; not trying again (to: rm /var/lib/selinux/.relabelled, and reboot)"
         )
         print(msg, file=sys.stderr)
-        # root's logins say so, as after a full pass given up
+        # new logins say so, as after a full pass given up
         keep(write, os.path.join(args.state, "relabel-gave-up"), msg + "\n")
     label_state(args)
     return 0 if went_through else 1
@@ -1312,14 +1308,7 @@ def since(args, walks, binds, cpus, mounts, skipped=()):
     if roots and initrd:
         # and in what the system mounts only later, there (--late)
         late_roots = os.path.join(args.state, "relabel-late-roots")
-        known = []
-        if os.path.exists(late_roots):
-            held = load(late_roots)
-            if held:
-                known = held["roots"]
-            else:
-                # what changed before is not known: --late walks all of them
-                kept = keep(record_trees, args, mounts, binds)
+        known = (load(late_roots) or {"roots": []})["roots"]
         changed = {"roots": sorted(set(known + roots)), "mounts": sorted(trees(mounts, binds))}
         kept &= keep(write, late_roots, json.dumps(changed, indent=0) + "\n", sync=True)
     if roots:

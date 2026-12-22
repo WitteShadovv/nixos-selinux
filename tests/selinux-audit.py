@@ -230,4 +230,5 @@ with tempfile.TemporaryDirectory() as root:
     assert "relabel not done" in run(root)[1]
     os.unlink(os.path.join(root, "sys/fs/selinux/enforce"))
     assert run(root)[1].startswith("SELinux: off (configured: enforcing)")
+    assert run(root)[0] == 1
 print("ok   the first line: mode, version, relabel; the build's hint for an unconfined service")

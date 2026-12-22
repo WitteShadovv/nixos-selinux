@@ -69,26 +69,10 @@ template, or say that
 [it works](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=works.yml):
 nothing else tells this project so.
 
-### How this was made
-
-Much of the code, the tests and the notes were written with an AI coding assistant
-(Claude Code), directed by the author. The notes name the test or experiment behind each
-claim; the raw output of most is in the repository. CI runs the VM tests on every change.
-
-What has been checked is the behaviour: the author runs it on their own desktop
-and turns every problem found there into a VM test. No part has had an independent
-line-by-line review yet.
-
-This project changes how the machine boots, labels its files and logs users in. A
-focused review of these parts is the most useful help:
-
-| Part | Where |
-|---|---|
-| the store labeller (runs as root, in the initrd and on every switch) | `tools/apply-labels.py` |
-| the full relabel in the initrd, and of mounts after it | `tools/relabel.py`; `modules/selinux.nix`: `relabel`, `selinux-relabel-mounts` |
-| the switch: labelling before it, the activation step | `modules/selinux.nix`: `preSwitch`, `system.activationScripts.selinux` |
-| the label computation at build time | `tools/compute-labels.py` |
-| the policy added to Fedora's (NixOS-specific rules) | `modules/selinux.nix`, `pkgs/selinux-policy` |
+Much of this was written with an AI coding assistant (Claude Code), directed by the
+author, and nobody independent has reviewed it line by line yet. A review of the parts
+that boot the machine and label its files is the most useful help:
+[what to review first](MAINTAINING.md#what-to-review-first).
 
 ## Try it
 
@@ -261,7 +245,7 @@ fails: repair, and switch again.
 ### The relabel gave up
 
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
-After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and root's
+After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and new
 shells warn. Then:
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label;
@@ -316,8 +300,7 @@ sudo setenforce 0                          # permissive until reboot (see Recove
   give it, with the `restorecon` that would fix it;
 - for a port, the types the service may use, and the `ports` line for it;
 - for data in a directory the policy does not know, the `pathAliases` line;
-- the booleans that would allow that access, with their values now and how much else they
-  open;
+- the booleans that would allow that access, with their values now;
 - otherwise, that no label or boolean allows it.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
@@ -464,7 +447,6 @@ Not available here:
 - **Postfix does not deliver mail in enforcing mode.** NixOS keeps its queue in
   `/var/lib/postfix`, where the policy does not expect it, and part of that is not even
   logged. On a mail server, or one that sends its alerts through Postfix, stay permissive.
-- **Desktop applications are not confined one by one** (as on Fedora).
 - **Some domains are permissive in Fedora's policy itself** (`seinfo --permissive` lists
   them). The one most machines have is `dhcpc_hook_t`, the scripts dhcpcd runs.
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
@@ -480,8 +462,6 @@ Not available here:
   on the layout of `.links`, an internal of Nix. It stays until Nix itself keeps files
   with different labels apart (`upstream-proposals/`). A Nix that changed that layout
   would keep the labels right but lose the protection.
-- **Confined logins may not use the Nix daemon** by default (`nixForConfinedLogins`).
-  Letting them in undoes much of their confinement.
 - **File systems mounted with `x-systemd.automount`** are never relabelled
   automatically. Run `restorecon -R <mount point>` by hand. One with `nofail` may not be
   mounted when the relabel runs.
@@ -496,14 +476,12 @@ Not available here:
   boot, what uses the passphrase systemd caches after unlocking (for about two and a
   half minutes) misses it: GDM's
   autologin cannot unlock the GNOME keyring, which asks for its password once.
-- **`/etc/selinux` is read-only.** `semanage` and `setsebool -P` do not change the
-  policy; declare the same in the configuration ([table](#fedoras-commands-and-their-options-here)).
 
 Details: `notes/02-design.md` §6 and §8.
 
 ## How it works
 
-Short version: build an upstream policy unmodified (Fedora's works best). Compute the
+Short version: build Fedora's policy unmodified. Compute the
 labels of the system closure at build time, by looking every store file up under its
 FHS-equivalent path. Write them as ordinary xattrs from the initrd, before the policy is
 loaded.
@@ -523,8 +501,7 @@ Details: `notes/02-design.md` §6.
   paths of its closure. The first boot labels all of it, in the initrd: for a desktop
   (about 120,000 files) a few minutes in a VM without KVM, much less on hardware.
   `store.trust = "everything"` makes every store path installed software, so switches
-  skip that work. A machine that had the old default relabels its store once, at the
-  first boot after the upgrade.
+  skip that work.
 - **Transitions under NoNewPrivileges are allowed for everything but login users**
   (`policy.nnpTransitions`). NixOS sets `NoNewPrivileges=` on far more units than the
   policy was written for. A sandboxed application of a user stays in its domain.
@@ -736,30 +713,11 @@ What changes for her:
   the author's Niri desktop. Plasma
   as `staff_u` is not tested.
 
-What the module allows a confined login beyond Fedora, and why:
-
-- **Session buses.** The bus Home Manager starts at boot may start dconf's service, and
-  her buses may follow `~/.nix-profile` to the services of her profile
-  (`notes/00-research-log.md` §38).
-- **Text relocations.** Programs that change their own code pages (Bun's single-file
-  executables, such as Claude Code) need `execmod` on their file. Fedora's
-  `selinuxuser_execmod` (on by default) allows it for files in the home directory, where
-  such programs are installed there. Here what a login installs is in the store, so the
-  module extends the same boolean to the store's types.
-  `security.selinux.booleans.selinuxuser_execmod = false` takes it away from both.
-- **Watching the store.** Fedora lets a login watch `/usr` and `/etc` with inotify (an
-  editor its configuration, a desktop program the time zone). Here those files are in
-  the store, so a login may watch the store.
-- **Locking user namespaces in a sandbox.** bubblewrap's `--disable-userns` (as Flatpak
-  uses it) lowers `max_user_namespaces` inside its own user namespace, which the kernel
-  allows only there. Fedora gives `/proc/sys/user` the same type as the rest of
-  `/proc/sys`, which a login may not write. Here it has a type of its own
-  (`nixos_sysctl_user_t`) that a login may write. Every other sysctl stays as on Fedora.
-- **Sandboxed user units.** Her own systemd user units may sandbox themselves
-  (`PrivateTmp=`, `ProtectSystem=`, `InaccessiblePaths=`, as NixOS' `systembus-notify`
-  does). Fedora's policy refuses three steps of that to a confined login; the module
-  allows them to `staff_t`. Not to `user_t`, as on Fedora: a `user_u` login's own
-  sandboxed units do not start (`notes/00-research-log.md` §66).
+Beyond Fedora, the module lets her use the D-Bus services of her profile, watch files in
+the store, run programs there that change their own code pages (`execmod`;
+`security.selinux.booleans.selinuxuser_execmod = false` takes that away), and lower the
+limits of a user namespace of her own. `staff_t` may also sandbox its user units. Why:
+`notes/00-research-log.md` §38, §66 and §67.
 
 What stays closed:
 

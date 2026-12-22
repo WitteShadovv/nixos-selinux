@@ -77,42 +77,41 @@ def hints(path):
     return found
 
 
-def as_declared(root):
-    """Whether the mode is the one the running system declares"""
+def read(root, path):
     try:
-        with open(os.path.join(root, "sys/fs/selinux/enforce")) as f:
-            enforcing = f.read().strip() == "1"
-        with open(os.path.join(root, "run/current-system/selinux/mode")) as f:
-            return enforcing or f.read().strip() != "enforcing"
+        with open(os.path.join(root, path)) as f:
+            return f.read().strip()
     except OSError:
-        return True
+        return None
+
+
+def as_declared(root):
+    """Whether the system enforces if it says so (no SELinux at all: it does not)"""
+    declared = read(root, "run/current-system/selinux/mode")
+    return declared != "enforcing" or read(root, "sys/fs/selinux/enforce") == "1"
 
 
 def status(root):
     """The line that goes first: what a report of a problem has to say"""
 
-    def read(path):
-        try:
-            with open(os.path.join(root, path)) as f:
-                return f.read().strip()
-        except OSError:
-            return None
-
     def there(name):
         return os.path.exists(os.path.join(root, "var/lib/selinux", name))
 
-    mode = {"1": "enforcing", "0": "permissive"}.get(read("sys/fs/selinux/enforce"), "off")
+    mode = {"1": "enforcing", "0": "permissive"}.get(read(root, "sys/fs/selinux/enforce"), "off")
     if there("relabel-gave-up"):
         labels = "relabel gave up (journalctl -u selinux-relabel)"
     elif there(".relabelled"):
         labels = "files labelled"
     else:
         labels = "relabel not done"
-    revision, _, dirty = (read("run/current-system/selinux/revision") or "unknown").partition("-")
+    revision, _, dirty = (read(root, "run/current-system/selinux/revision") or "unknown").partition(
+        "-"
+    )
+    configured = read(root, "run/current-system/selinux/mode") or "unknown"
     running = len(units(os.path.join(root, CGROUP.lstrip("/"))))
     return (
-        f"SELinux: {mode} (configured: {read('run/current-system/selinux/mode') or 'unknown'}),"
-        f" NixOS {read('run/current-system/nixos-version') or 'unknown'},"
+        f"SELinux: {mode} (configured: {configured}),"
+        f" NixOS {read(root, 'run/current-system/nixos-version') or 'unknown'},"
         f" nixos-selinux {revision[:12]}{dirty and '-' + dirty},"
         f" {running} services running, {labels}"
     )

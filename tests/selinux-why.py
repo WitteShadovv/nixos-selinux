@@ -83,9 +83,6 @@ class FakePolicy(why.PolicyQuery):
     def booleans(self):
         return dict(self.values)
 
-    def switches(self, boolean):
-        return sum(1 for *_, c in self.allow if c and boolean in c[0])
-
     def port_types(self, source, tclass, perm, values):
         return [
             t
@@ -468,6 +465,24 @@ check(
 )
 
 check(
+    "a refused connection: the boolean, not another service's label for the port",
+    [avc(632, "name_connect", "httpd_t", "unreserved_port_t", "tcp_socket", "dest=3001")],
+    FakeFiles(),
+    FakePolicy(
+        [
+            ("httpd_t", "dns_port_t", "tcp_socket", "name_connect", None),
+            ("httpd_t", "unreserved_port_t", "tcp_socket", "name_connect")
+            + ((["httpd_can_network_connect"], lambda b: b),),
+            ("httpd_t", "unreserved_port_t", "tcp_socket", "name_connect")
+            + ((["nis_enabled"], lambda b: b),),
+        ],
+        {"httpd_can_network_connect": False, "nis_enabled": False},
+    ),
+    ["httpd_can_network_connect", "!security.selinux.ports", "nis_enabled is for NIS"],
+    [["boolean"]],
+)
+
+check(
     "any other denial of PID 1: no permissive line either",
     [avc(631, "write", "init_t", "shadow_t", "file", 'path="/x" ino=3', ctx("init_t"))],
     FakeFiles({"/x": (3, "shadow_t", "shadow_t", None)}),
@@ -521,7 +536,6 @@ check(
             ("sshd_t", "xserver_port_t", "tcp_socket", "name_bind", None),
             ("sshd_t", "ssh_port_t", "tcp_socket", "name_bind", None),
             ("sshd_t", "unreserved_port_t", "tcp_socket", "name_bind", (["nis"], lambda b: b)),
-            ("other_t", "x_t", "file", "read", (["nis"], lambda b: b)),
         ],
         {"nis": False},
     ),
@@ -530,7 +544,6 @@ check(
         "{ name_bind } port 2223",
         "sshd_t may use ports of these types: ssh_port_t, xserver_port_t",
         'security.selinux.ports = [ { port = 2222; type = "ssh_port_t"; } ]',
-        "nis switches 2 rules in all",
         "(by bash; last at ",
     ],
     [["port", "boolean"], ["port", "boolean"]],

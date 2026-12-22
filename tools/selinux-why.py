@@ -364,10 +364,6 @@ class PolicyQuery:
         """[Rule] of every allow rule granting `perm`"""
         raise NotImplementedError
 
-    def switches(self, boolean):
-        """How many allow rules the boolean turns on or off"""
-        raise NotImplementedError
-
     def port_types(self, source, tclass, perm, values):
         """The port types that rules name for `source` themselves (not
         through an attribute of many)"""
@@ -395,7 +391,6 @@ class SetoolsPolicy(PolicyQuery):
         self._rules = {}
         self._index = {}  # class -> [(source, target, perms, Rule)]
         self._attrs = {}
-        self._switches = None
 
     def has_type(self, name):
         try:
@@ -430,27 +425,15 @@ class SetoolsPolicy(PolicyQuery):
             return
         for c in classes:
             self._index[c] = []
-        count = self._switches is None
-        if count:
-            self._switches = collections.Counter()
         for r in self.p.terules():
-            if r.ruletype != self.st.TERuletype.allow:
-                continue
-            wanted = str(r.tclass) in classes
-            if not (wanted or count):
+            if r.ruletype != self.st.TERuletype.allow or str(r.tclass) not in classes:
                 continue
             try:
                 cond = r.conditional
             except Exception:
-                if not wanted:
-                    continue
                 rule = Rule(text=str(r))
             else:
                 names = [str(b) for b in cond.booleans]
-                if count:
-                    self._switches.update(names)
-                if not wanted:
-                    continue
                 block = bool(r.conditional_block)
 
                 def test(values, cond=cond, names=names, block=block):
@@ -460,9 +443,6 @@ class SetoolsPolicy(PolicyQuery):
             self._index[str(r.tclass)].append(
                 (str(r.source), str(r.target), frozenset(str(p) for p in r.perms), rule)
             )
-
-    def switches(self, boolean):
-        return (self._switches or {}).get(boolean, 0)
 
     def port_types(self, source, tclass, perm, values):
         self.prepare([tclass])
@@ -743,18 +723,18 @@ def explain(g, files, policy, values):
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
         return r
-    if g["port"] and t not in FREE_PORTS:
-        # another service's: relabelling it would take it from that one
-        if "name_bind" in perms:
+    if g["port"] and "name_bind" in perms:
+        if t not in FREE_PORTS:
+            # another service's: relabelling it would take it from that one
             r["verdict"].append("port-owned")
-    elif g["port"] and len(perms) == 1:
-        # the types closest to the daemon's name first: ssh_port_t for sshd_t
-        near = policy.port_types(s, c, perms[0], values)
-        r["port_types"] = sorted(
-            near, key=lambda x: (-len(os.path.commonprefix([x, s])), len(x), x)
-        )
-        if near:
-            r["verdict"].append("port")
+        else:
+            # the types closest to the daemon's name first: ssh_port_t for sshd_t
+            near = policy.port_types(s, c, "name_bind", values)
+            r["port_types"] = sorted(
+                near, key=lambda x: (-len(os.path.commonprefix([x, s])), len(x), x)
+            )
+            if near:
+                r["verdict"].append("port")
     if s == "init_t" and c == "file" and "execute" in perms and t != "nix_store_t":
         if "relabel" not in r["verdict"]:
             r["verdict"].append("start")
@@ -764,7 +744,6 @@ def explain(g, files, policy, values):
         r["verdict"].append("path")
     fixes = boolean_fixes(policy, s, t, c, perms, values)
     r["booleans"] = [{b: {"set": v, "now": values[b]} for b, v in f.items()} for f in fixes]
-    r["switches"] = {b: policy.switches(b) for f in fixes for b in f}
     if fixes:
         r["verdict"].append("boolean")
     if t == "nix_store_t" and "execute" in perms and not r["verdict"]:
@@ -907,8 +886,8 @@ def render(r):
             "     until the next boot, or a switch that changes its value or default;"
             f" to keep it: {keep}"
         )
-        for b in fix:
-            lines.append(f"     {b} switches {r['switches'][b]} rules in all, not only this one")
+        if "nis_enabled" in fix:
+            lines.append("     nis_enabled is for NIS: it opens most ports to most services")
     if "booleans" in r and not r["booleans"]:
         lines.append("  booleans: none would allow this")
     if "store" in r["verdict"]:
