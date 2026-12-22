@@ -553,6 +553,8 @@
                       extra
                     ];
                   }).config;
+                overlayWarnings =
+                  extra: lib.filter (lib.hasInfix "the Nix store is an overlay") (with' extra).warnings;
                 sshWarnings = extra: lib.filter (lib.hasInfix "sshd") (with' extra).warnings;
                 labelled =
                   extra: map (p: "${toString p.port} ${p.type}") (with' extra).security.selinux.policy.package.ports;
@@ -569,7 +571,15 @@
                   ];
                 };
               in
-              labelled { } == [ ]
+              overlayWarnings { } == [ ]
+              &&
+                lib.length (overlayWarnings {
+                  fileSystems."/nix/store" = lib.mkForce {
+                    fsType = "overlay";
+                    device = "overlay";
+                  };
+                }) == 1
+              && labelled { } == [ ]
               &&
                 labelled ports == [
                   "2222 ssh_port_t"

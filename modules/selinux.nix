@@ -2923,6 +2923,9 @@ in
               lib.optional (storeFileSystem != null && storeFileSystem.fsType == "squashfs")
                 "security.selinux: the Nix store is a squashfs image, which cannot carry labels from its build (mksquashfs has no file contexts) and is not labelled when the system runs: its programs enter no domains, and enforcing mode denies them. Build the store image as erofs (security.selinux.store.imageFileContexts)."
             ++
+              lib.optional (labelStore && storeFileSystem != null && storeFileSystem.fsType == "overlay")
+                "security.selinux: the Nix store is an overlay (nixos-rebuild build-vm, an ISO or a netboot image). A label written there copies the file into the upper layer, usually memory: the first boot may fill it, and then programs lack their labels. Not supported; try a VM with a disk of its own."
+            ++
               lib.optional (!cfg.store.canonicalLinks && labelStore)
                 "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";
 
@@ -3453,7 +3456,11 @@ in
                     echo "SELinux: entered from another system: all file systems are relabelled when this one boots" >&2
                   fi
                   if [ -d /run/booted-system ] && [ ! -e /run/booted-system/selinux/apply-labels ] && ! _selinux_other_root; then
-                    echo "SELinux: installed, but not active before you reboot. That boot labels all files, which can take minutes: do not power off" >&2
+                    echo "SELinux: installed, but not active before you reboot. That boot labels all files, which can take minutes: do not power off${
+                      lib.optionalString (
+                        cfg.mode == "enforcing"
+                      ) ". It enforces from then on; to only log at first: security.selinux.mode = \\\"permissive\\\""
+                    }" >&2
                   fi
                   if [ -e /sys/fs/selinux/enforce ] && _selinux_other_root; then
                     # Another installation, entered with nixos-enter (as nixos-install
