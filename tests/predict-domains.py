@@ -123,6 +123,8 @@ class FakePolicy:
 
     def lookup_type(self, name):
         assert name in ATTRIBUTES or name.endswith("_t"), name
+        if name == "nosuch_t":
+            raise ValueError(name)  # (setools.exception.InvalidType)
         return Type(name)
 
     def terules(self):
@@ -555,10 +557,15 @@ case(
         "f.service": start(STUCK, " SELinuxContext = system_u:system_r:stuck_t:s0"),
         # (it runs in a domain: no advice on its program's name)
         "g.service": start(ODD, HTTPD.format("")),
+        # (systemd gives a line with + no context)
+        "h.service": start(f"+{SLEEP}", HTTPD.format("")),
+        # a type the policy does not have: systemd starts it only with a -
+        "i.service": start(SLEEP, "SELinuxContext=system_u:system_r:nosuch_t:s0"),
+        "j.service": start(NGINX, "SELinuxContext=-system_u:system_r:nosuch_t:s0"),
     },
     {
-        **{f"{c}.service": "httpd_t" for c in "abcdg"},
-        "e.service": "unconfined_service_t",
+        **{f"{c}.service": "httpd_t" for c in "abcdgj"},
+        **{f"{c}.service": "unconfined_service_t" for c in "ehi"},
         "f.service": "stuck_t",
     },
     [
@@ -566,6 +573,7 @@ case(
         "DENIED c.service: ExecStartPre: bin_t is not an entrypoint of httpd_t",
         "DENIED f.service: init_t may not transition to stuck_t",
         "DENIED g.service: bin_t is not an entrypoint of httpd_t",
+        "DENIED i.service: SELinuxContext=: the policy has no type nosuch_t",
     ],
 )
 LOGIN = {

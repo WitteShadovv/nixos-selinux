@@ -101,6 +101,12 @@ class Policy:
             self._names[t] = [t, *(str(a) for a in self.p.lookup_type(t).attributes())]
         return self._names[t]
 
+    def has_type(self, t):
+        try:
+            return bool(self.names(t))
+        except Exception:  # (setools' InvalidType)
+            return False
+
     def allowed(self, source, target, tclass, perms):
         if self._allow is None:
             # one pass over the rules for all questions; a query of setools
@@ -412,8 +418,8 @@ def instances(units_dir):
 def parse_unit(files, spec):
     """ExecStart= and the other Exec*= lines of a unit, drop-ins applied in
     order, the directories of its PATH= (under the key "PATH") and the type
-    of its SELinuxContext= (under "CONTEXT", if it has one); specifiers
-    expanded by `spec`."""
+    of its SELinuxContext= (under "CONTEXT", if it has one, with the - that
+    has systemd ignore a wrong one); specifiers expanded by `spec`."""
     execs = collections.defaultdict(list)
     for fn in files:
         with open(fn, errors="replace") as f:
@@ -423,9 +429,9 @@ def parse_unit(files, spec):
                 if m:
                     execs["PATH"] = [d for d in m.group(1).split(":") if d]
                     continue
-                m = re.match(r"\s*SELinuxContext\s*=\s*-?(\S*)", line)
+                m = re.match(r"\s*SELinuxContext\s*=\s*(-?)(\S*)", line)
                 if m:
-                    execs["CONTEXT"] = m.group(1).split(":")[2:3]
+                    execs["CONTEXT"] = [(t, m[1]) for t in m[2].split(":")[2:3]]
                     continue
                 m = re.match(
                     r"\s*(Exec(?:Condition|Start|StartPre|StartPost|Reload|Stop|StopPost))"
@@ -508,6 +514,11 @@ def program_of(cmdline):
     cmd = cmdline.lstrip("@-:+!")
     words = cmd.split()
     return words[0].strip("'\"") if words else None
+
+
+def privileged(cmdline):
+    # (+: systemd gives such a line no context)
+    return "+" in cmdline[: cmdline.find("/")]
 
 
 class NameLookup:
@@ -631,19 +642,25 @@ def main():
         main_prog = program_of(execs["ExecStart"][0])
         upath = execs.pop("PATH", [])
         # SELinuxContext= is asked for as a login's context is
-        asked = (execs.pop("CONTEXT", None) or [None])[0]
+        asked, optional = (execs.pop("CONTEXT", None) or [(None, "")])[0]
+        unknown = asked if asked and not pol.has_type(asked) else None
+        if unknown:
+            asked = None
         # A unit that runs as a login (the module's loginContextUnits): its
         # commands enter the domain the policy gives that login from init_t.
         seuser = login_units.get(name)
         forced = login_domain(args.user_contexts, seuser) if seuser else asked
-        steps = chain(pol, labels, "init_t", main_prog, args.sw, unit_path=upath, forced=forced)
+        want = None if privileged(execs["ExecStart"][0]) and not seuser else forced
+        steps = chain(pol, labels, "init_t", main_prog, args.sw, unit_path=upath, forced=want)
         # the daemon domain: the last confined domain reached, else the first
         # step's; a login's own domain, whatever it runs
         confined = [s for s in steps if s[0] not in UNCONFINED]
         domain = confined[-1][0] if confined and not seuser else steps[0][0]
         problems = [p for s in steps[:1] for p in s[1]]
-        if problems and not forced and not pol.allowed("init_t", steps[0][3], "file", ["execute"]):
+        if problems and not want and not pol.allowed("init_t", steps[0][3], "file", ["execute"]):
             problems[0] += f'; have the unit\'s script start it: script = "exec {steps[0][2]} ...";'
+        if unknown and not optional and not seuser:
+            problems.append(f"SELinuxContext=: the policy has no type {unknown}")
         if seuser and not forced:
             problems.append(f"the policy has no context for {seuser} from init_t")
         # what upstream would have started this unit's programs as (not for a
@@ -659,8 +676,7 @@ def main():
             # (the first ExecStart= is the one above; a oneshot can have more)
             for line in lines[key == "ExecStart" :]:
                 p = program_of(line)
-                # (systemd gives a line with + no context)
-                want = None if "+" in line[: line.find("/")] and not seuser else forced
+                want = None if privileged(line) and not seuser else forced
                 st = chain(pol, labels, "init_t", p, args.sw, unit_path=upath, forced=want)
                 problems += [f"{key}: {x}" for x in st[0][1]]
         results[name] = {
