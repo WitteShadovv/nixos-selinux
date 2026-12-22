@@ -164,6 +164,12 @@ command line alone you trust it for one rebuild. Without it, your machine builds
 The build stops if a service runs a program that Fedora confines, and would run it
 unconfined. `security.selinux.checks.domains = "warn"` turns that into a warning.
 
+**A small machine** (1-2 GB of memory, a Raspberry Pi) can evaluate and hold it: no more
+memory for `nixos-rebuild` than before, about 150 MB of disk, up to 40 MB of logs, some
+seconds more for every rebuild. It cannot compile systemd or, on aarch64, a kernel, and the
+cache has only NixOS' default kernel, not a board vendor's. If `dry-build` lists them, build
+on another computer of its architecture: `nixos-rebuild boot --target-host root@<machine>`.
+
 The cache only has what CI built for the nixpkgs revisions it tested. For a first try on
 unstable you can take the revision CI builds, with `inputs.nixpkgs.follows =
 "nixos-selinux/nixpkgs";` in place of your `inputs.nixpkgs.url` and of step 1's `follows`
@@ -235,6 +241,8 @@ with step 3.
 2. Or edit the entry (`e` in systemd-boot and GRUB) and add `enforcing=0 autorelabel` to
    the kernel command line. That boot is permissive and labels every file again, which
    takes minutes. If the next normal boot works, labels were missing, and you are done.
+   A board with U-Boot (Raspberry Pi) has no editor: put its card into another Linux computer
+   and add them to the first `APPEND` line of its `/boot/extlinux/extlinux.conf`.
    Where the editor is turned off or the command line is signed: boot a rescue system,
    `nixos-enter`, set `security.selinux.mode = "permissive";`, `nixos-rebuild boot`.
 3. `sudo selinux-why --all` explains what was denied, in the boot that failed too. If that
@@ -274,13 +282,14 @@ fails at every boot. Then:
 
 ### Moving to another disk, or labelling everything again
 
-- Moving to another disk, or restoring a backup: copy the labels (`rsync -aX`, `tar --selinux`).
-  A copy of the whole system without them is noticed at boot and relabelled. For files
-  restored into a running system, run `sudo restorecon -R <path>`.
-- To have everything labelled again: `sudo touch /var/lib/selinux/autorelabel`, and reboot.
+- **After any restore, copy or repair, when in doubt:** `sudo touch /var/lib/selinux/autorelabel`,
+  and reboot. Everything is labelled again; labels set by hand are lost.
   Fedora's `/.autorelabel` works too, but not on a root that is wiped at boot.
-  `autorelabel` on the kernel command line does it for that boot. A full relabel resets
-  labels set by hand.
+  `autorelabel` on the kernel command line does it for that boot.
+- For files restored into a running system, `sudo restorecon -R <path>` is enough. A copy of
+  the whole system without labels is noticed at boot, and labelled without your doing.
+- To keep the labels in a copy, as root: `rsync -aX`, `cp -a`, or `tar --xattrs
+  --xattrs-include='*'` to pack and to unpack (NixOS' tar ignores `--selinux`).
 - An overlay's `upperdir`, `workdir` and `lowerdir` in a place the policy does not know
   (`/data/home` for an overlay on `/home`) are left out, and the log names them. With
   `security.selinux.pathAliases."/data/home" = "/home";` that directory is labelled too.
