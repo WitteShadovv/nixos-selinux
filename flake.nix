@@ -493,6 +493,17 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # The initrd names what systemd must relabel (a tmpfs root, /run's
+            # mounts) before it starts what can fail, or run out of memory.
+            assert
+              let
+                unit = (minimal system).config.boot.initrd.systemd.services.selinux-relabel;
+                parts = lib.splitString "relabel-extra.d/nixos.relabel" unit.script;
+              in
+              lib.length parts == 2
+              && !(lib.hasInfix "/selinux/relabel" (lib.head parts))
+              && !(lib.hasInfix "$state" (lib.head parts))
+              && unit.serviceConfig.OOMPolicy == "continue";
             pkgs.runCommand "selinux-assertions" { } "touch $out";
           # nixpkgs' perlless profile, the usual base of an image-based system:
           # an /etc overlay, userborn, and a system build that fails if a

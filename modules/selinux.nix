@@ -3203,6 +3203,9 @@ in
                 Type = "oneshot";
                 RemainAfterExit = true;
                 StandardOutput = "journal+console";
+                # A setfiles the kernel kills when memory runs out fails its own walk
+                # (tools/relabel.py), not the rest.
+                OOMPolicy = "continue";
               };
               script = ''
                 export PATH=/bin
@@ -3216,9 +3219,44 @@ in
                     echo "SELinux: the store image carries no labels: build it with security.selinux.store.imageFileContexts (image.repart does for an erofs store)" >&2
                   fi
                 ''}
+                # First, as nothing below may keep it from being there:
+                # systemd relabels /run right after it has loaded the policy, but it does
+                # not cross mount points, and activation mounts tmpfs instances below /run
+                # (setuid wrappers, keys). Name them, so systemd does those as well.
+                mkdir -p /run/systemd/relabel-extra.d
+                {
+                  while read -r _ target fstype opts _; do
+                    # A read-only mount cannot be relabelled, and systemd would log
+                    # every entry it fails to fix: the /etc overlay's image (labelled
+                    # as /etc when it is built; at /run/nixos-etc-metadata, and seen
+                    # again through /sysroot/run, /run bind mounted), the credentials
+                    # systemd gives a service (/run/credentials/<unit>).
+                    case ",$opts," in
+                      *,ro,*) continue ;;
+                    esac
+                    case "$target" in
+                      # A tmpfs root: the labels setfiles wrote above do not survive the
+                      # policy load (on tmpfs the kernel gives every inode that existed
+                      # before it tmpfs_t; verified on a real machine). systemd relabels
+                      # it right after loading the policy, before any service runs, and
+                      # does not descend into /nix or other mounts.
+                      /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
+                      /sysroot/run/?*) echo "''${target#/sysroot}" ;;
+                      /run/systemd/*) ;;
+                      /run/?*) echo "$target" ;;
+                    esac
+                  done < /proc/mounts
+                  ${lib.optionalString config.system.nixos-init.enable ''
+                    # what nixos-init makes after this unit: /bin/sh and /usr/bin/env,
+                    # anew on every boot, and the directories, should they be missing
+                    echo /bin
+                    echo /usr
+                  ''}
+                } | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
+
                 # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
                 state=/sysroot${stateDir}
-                mkdir -p "$state"
+                mkdir -p "$state" || true # (a full disk: relabel all the same)
                 # Where no file system keeps labels across a reboot (an image with a
                 # tmpfs root), everything is new on every boot: nothing to warn of.
                 ${lib.optionalString keptLabels ''
@@ -3313,48 +3351,14 @@ in
                   src=/sysroot''${b%%=*} target=/sysroot''${b#*=}
                   [ -e "$target" ] && continue
                   if [ -d "$src" ]; then
-                    mkdir -p "$target"
+                    mkdir -p "$target" || continue
                   elif [ -e "$src" ]; then
-                    mkdir -p "''${target%/*}" && : > "$target"
+                    { mkdir -p "''${target%/*}" && : > "$target"; } || continue
                   else
                     continue
                   fi
                   chroot /sysroot ${setfiles} -F -q "$fc" "''${b#*=}" || true
                 done
-
-                # systemd relabels /run right after it has loaded the policy, but it does
-                # not cross mount points, and activation mounts tmpfs instances below /run
-                # (setuid wrappers, keys). Name them, so systemd does those as well.
-                mkdir -p /run/systemd/relabel-extra.d
-                {
-                  while read -r _ target fstype opts _; do
-                    # A read-only mount cannot be relabelled, and systemd would log
-                    # every entry it fails to fix: the /etc overlay's image (labelled
-                    # as /etc when it is built; at /run/nixos-etc-metadata, and seen
-                    # again through /sysroot/run, /run bind mounted), the credentials
-                    # systemd gives a service (/run/credentials/<unit>).
-                    case ",$opts," in
-                      *,ro,*) continue ;;
-                    esac
-                    case "$target" in
-                      # A tmpfs root: the labels setfiles wrote above do not survive the
-                      # policy load (on tmpfs the kernel gives every inode that existed
-                      # before it tmpfs_t; verified on a real machine). systemd relabels
-                      # it right after loading the policy, before any service runs, and
-                      # does not descend into /nix or other mounts.
-                      /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
-                      /sysroot/run/?*) echo "''${target#/sysroot}" ;;
-                      /run/systemd/*) ;;
-                      /run/?*) echo "$target" ;;
-                    esac
-                  done < /proc/mounts
-                  ${lib.optionalString config.system.nixos-init.enable ''
-                    # what nixos-init makes after this unit: /bin/sh and /usr/bin/env,
-                    # anew on every boot, and the directories, should they be missing
-                    echo /bin
-                    echo /usr
-                  ''}
-                } | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
               '';
             };
           };
@@ -3549,6 +3553,9 @@ in
             fi
             if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-gave-up ]; then
               echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels: touch /.autorelabel and reboot to try again" >&2
+            fi
+            if [ "$(id -u)" = 0 ] && [ -e /sys/fs/selinux/enforce ] && [ ! -e /var/lib/selinux/.relabelled ]; then
+              echo "WARNING: the SELinux relabel of all file systems is not done or could not be recorded (is the disk full?); it runs again on the next boot: journalctl -b -u selinux-relabel" >&2
             fi
             if [ ! -e /sys/fs/selinux/enforce ]; then
               echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
