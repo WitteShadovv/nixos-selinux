@@ -52,8 +52,22 @@ rec {
 
   # PART: the parts of the enforcing test to run (tests/lab.py: checks), such
   # as "core" or "core boots"; "" for all.
-  mkLabPart =
-    part: name: extraConfig:
+  mkLabPart = mkLabScript (builtins.readFile ./lab.py);
+
+  # tests/lab.py up to where it boots the machine and runs its suites: the
+  # helpers, for a test that brings checks of its own (tests/flatnix)
+  labHelpers =
+    let
+      parts = pkgs.lib.splitString "\nprepare_disk()\nboot()\n" (builtins.readFile ./lab.py);
+    in
+    assert pkgs.lib.assertMsg (
+      pkgs.lib.length parts == 2
+    ) "tests/lab.py no longer boots where its helpers end";
+    pkgs.lib.head parts;
+
+  # The machine of mkLab with another test script than lab.py
+  mkLabScript =
+    script: part: name: extraConfig:
     pkgs.testers.runNixOSTest {
       name = "selinux-${name}";
       # Without KVM a desktop takes a long time to settle, and the enforcing
@@ -133,7 +147,7 @@ rec {
             else
               ""
           }"
-          ${builtins.readFile ./lab.py}
+          ${script}
         '';
     };
 
