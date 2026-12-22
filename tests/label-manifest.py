@@ -1,6 +1,7 @@
 """The label manifest with hostile file names: what compute-labels.py writes and
 what every reader (apply-labels.py, image-file-contexts.py, selinux-why.py,
-predict-domains.py) accepts, with a fake store and fake file contexts:
+predict-domains.py) accepts; and the label compute-labels.py gives every file of
+small stores. With fake stores and fake file contexts:
 python3 -I tests/label-manifest.py tools   (just test-applier)
 
 A file name can hold any byte but / and NUL, so a store path's file can be
@@ -10,6 +11,7 @@ come out of a reader."""
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import random
 import re
@@ -116,6 +118,17 @@ for ctx in ("", "bin_t", UNIT + "\t/etc/shadow", UNIT + " ", "a:b:c", "a:b:c:s0:
     except ValueError:
         pass
 check("a context that is not plain is never written", True)
+with tempfile.TemporaryDirectory() as top:
+    m = os.path.join(top, "manifest.tsv")
+    whole = lm.line("a:b:c_t:s0-s0:c0.c5,c7", "/nix/store/a-x/y")
+    with open(m, "w") as f:
+        f.write(whole + lm.line(UNIT, "/nix/store/a-x/z")[:-1])
+    entries, bad = lm.read(m)
+    check(
+        "a last line that was cut off is rejected",
+        list(entries) == ["/nix/store/a-x/y"] and len(bad) == 1,
+        repr((entries, bad)),
+    )
 
 # Seeded random lines: a reader never returns a bad entry, keeps every line
 # that is good, and says which lines it rejected.
@@ -243,6 +256,321 @@ with tempfile.TemporaryDirectory() as top:
     )
     check("apply-labels takes the manifest", p.returncode == 0, p.stdout + p.stderr)
     check("... with every plain unit file", f" specials={len(safe)} " in p.stdout, p.stdout)
+
+# -- compute-labels.py: the label of every file of a small store ----------------
+
+# What Fedora's file contexts say (the last match wins). A type that is not in
+# KEEP becomes the store default, as in a system's manifest.
+FILE_CONTEXTS = [
+    (r"/usr/.*", "usr_t"),
+    (r"/usr/s?bin/.*", "bin_t"),
+    (r"/usr/lib/.*", "lib_t"),
+    (r"/etc/.*", "etc_t"),
+    (r"/etc/(rc\.d/)?init\.d/.*", "initrc_exec_t"),
+    (r"/etc/rc\.d/rc", "initrc_exec_t"),
+    (r"/etc/cron\.d/.*", "system_cron_spool_t"),
+    (r"/etc/rc\.dir/.*", "system_cron_spool_t"),
+    (r"/usr/lib/systemd/(system|user)/.*", "systemd_unit_file_t"),
+    (r"/usr/bin/bash", "shell_exec_t"),
+    (r"/usr/(sbin|libexec)/sshd", "sshd_exec_t"),
+    (r"/usr/(bin|libexec)/redis-server", "redis_exec_t"),
+    (r"/usr/bin/(passwd|chage)", "passwd_exec_t"),
+    (r"/usr/bin/sudo", "sudo_exec_t"),
+    (r"/usr/bin/unshadow", "john_shadow_t"),
+]
+KEEP = "initrc_exec_t shell_exec_t sshd_exec_t redis_exec_t passwd_exec_t sudo_exec_t"
+KEEP += " john_shadow_t system_cron_spool_t systemd_unit_file_t"
+
+
+class TableLabeler(FakeLabeler):
+    def lookup(self, path, mode):
+        found = [t for pattern, t in FILE_CONTEXTS if re.fullmatch(pattern, path)]
+        return CTX.format(found[-1]) if found else None
+
+
+def labels_of(files, equiv=(), units=None, args=(), wrappers=None):
+    """({path below the store: type} of what compute-labels writes, the rows of
+    its collisions) for a store with `files`: {path: text, or a link's target
+    after "->", or (text, mode)}. "@/" is the store, in every text."""
+    with tempfile.TemporaryDirectory() as top:
+        S = cl.STORE = os.path.join(os.path.realpath(top), "store")
+
+        def fill(root, tree):
+            for name, text in tree.items():
+                path = os.path.join(root, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                text, mode = text if isinstance(text, tuple) else (text, 0o755)
+                text = text.replace("@/", S + "/")
+                if text.startswith("->"):
+                    os.symlink(text[2:], path)
+                    continue
+                with open(path, "w") as f:
+                    f.write(text)
+                os.chmod(path, mode)
+
+        os.makedirs(os.path.join(top, "units"))
+        fill(S, files)
+        fill(os.path.join(top, "units"), units or {})
+        tops = sorted({name.split("/")[0] for name in files})
+        texts = {
+            # (a path that is gone, in the middle, is skipped)
+            "store-paths": "\n".join(f"{S}/{t}" for t in [*tops[:1], "gone", *tops[1:]]),
+            "keep": "# the types that are kept\n" + KEEP.replace(" ", "\n"),
+            "equiv": json.dumps([[k.replace("@/", S + "/"), v] for k, v in equiv]),
+            "wrappers": json.dumps(wrappers or {}).replace("@/", S + "/"),
+        }
+        for name, text in texts.items():
+            with open(os.path.join(top, name), "w") as f:
+                f.write(text + "\n")
+        manifest, collisions = os.path.join(top, "manifest"), os.path.join(top, "collisions")
+        sys.argv = ["compute-labels", "--libselinux=fake", "--file-contexts=fake"]
+        sys.argv += [f"--store-paths={top}/store-paths", f"--keep-types={top}/keep"]
+        sys.argv += [f"--equiv={top}/equiv", f"--wrappers={top}/wrappers", f"--units={top}/units"]
+        sys.argv += [f"--manifest-tsv={manifest}", f"--collisions={collisions}", *args]
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            cl.main()
+        entries, bad = lm.read(manifest, S)
+        assert not bad, bad
+        with open(collisions) as f:
+            rows = [line.rstrip("\n").split("\t") for line in f if not line.startswith("#")]
+        return (
+            {path[len(S) + 1 :]: ctx.split(":")[2] for path, ctx in entries.items()},
+            [[t, pname, flag, path[len(S) + 1 :]] for t, pname, flag, path in rows],
+        )
+
+
+def labels(title, files, want, **kwargs):
+    got, _ = labels_of(files, **kwargs)
+    check(title, got == want, f"got  {got}\nwant {want}")
+
+
+cl.label_manifest.Labeler = TableLabeler
+ELF = "\x7fELF"
+labels(
+    "a store path is a little /usr",
+    {
+        "a-x/bin/redis-server": ELF,
+        "a-x/bin/other": ELF,
+        "a-x/sbin/sshd": ELF,
+        "a-x/lib/systemd/system/x.service": "",
+        "a-x/share/systemd/user/y.service": "",
+        "a-x/share/systemd/user2/bin": "",
+        "a-x/etc/cron.d/job": "",
+        "a-x/etc/x.conf": "",
+        # a package's SysV scripts are never run: no way into initrc_t
+        "a-x/etc/init.d/redis": "#!/bin/sh",
+        "a-x/etc/rc.d/init.d/redis": "#!/bin/sh",
+        "a-x/etc/rc.d/rc": "#!/bin/sh",
+        "a-x/etc/rc.dir/x": "",
+        # only a regular file has a label of its own
+        "a-x/libexec/sshd": "->../sbin/sshd",
+        "a-x/libexec/redis-server/x": "",
+        "b-file": ELF,
+    },
+    {
+        "a-x/bin/redis-server": "redis_exec_t",
+        "a-x/sbin/sshd": "sshd_exec_t",
+        "a-x/lib/systemd/system/x.service": "systemd_unit_file_t",
+        "a-x/share/systemd/user/y.service": "systemd_unit_file_t",
+        "a-x/etc/cron.d/job": "system_cron_spool_t",
+        "a-x/etc/rc.dir/x": "system_cron_spool_t",
+    },
+)
+labels(
+    "what the module says a path is: the longest path that names it, the first of equals",
+    {
+        "a-unit/x.service": "",
+        "b-top/bin/redis-server": ELF,
+        "b-top/bin/sub/sshd": ELF,
+        "b-top/bin2/redis-server": ELF,
+        "c-root/usr/sbin/sshd": ELF,
+        "d-links/bin": "->@/e-real/libexec",
+        "e-real/libexec/prog": ELF,
+        "e-real/bin/redis-server": ELF,
+        "f-same": ELF,
+    },
+    {
+        "a-unit/x.service": "systemd_unit_file_t",
+        "b-top/bin/redis-server": "redis_exec_t",
+        "b-top/bin/sub/sshd": "sshd_exec_t",
+        "c-root/usr/sbin/sshd": "sshd_exec_t",
+        "e-real/libexec/prog": "sshd_exec_t",
+        "e-real/bin/redis-server": "redis_exec_t",
+        "f-same": "sshd_exec_t",
+    },
+    equiv=[
+        ("/etc/outside", "/usr/sbin/sshd"),
+        ("@/a-unit/x.service", "/usr/lib/systemd/system/x.service"),
+        ("@/b-top", "/opt"),
+        ("@/b-top/bin/", "/usr/bin/"),
+        ("@/b-top/bin/sub", "/usr/sbin"),
+        ("@/c-root", "/"),
+        ("@/d-links/bin/prog", "/usr/sbin/sshd"),  # holds for what the link leads to
+        ("@/d-links/bin/none", "/usr/sbin/sshd"),
+        ("@/f-same", "/usr/sbin/sshd"),
+        ("@/f-same", "/usr/bin/redis-server"),
+    ],
+)
+
+SCRIPT = "#!@/s-bash/bin/bash -e\nredis-cli ping\nexec redis-server --x\n"
+units = {
+    "a.service": "[Service]\nExecStart=@/a-start\n",
+    "b.service": '[Service]\n ExecStart = @-:+!"@/b-dir/bin/start" "arg"\n',
+    "c.service": "[Service]\nExecStart=\nExecStart='@/c-start' arg\n",
+    "d@.service": "[Service]\nExecStart=@/d-start %i\n",
+    # by a link; two commands
+    "e.service": "[Service]\nExecStart=@/e-link/bin/start\nExecStart=@/e-start\n",
+    # a drop-in's, as the module writes for a package's unit
+    "f.service": "[Service]\nExecStart=/usr/bin/f\n",
+    "f.service.d/overrides.conf": "[Service]\nExecStart=\nExecStart=@/f-start\n",
+    "f.service.d/overrides.conf.bak": "[Service]\nExecStart=@/n-bak\n",
+    # not a unit's script: another command, a program (the module says so), a
+    # package's, another language's, not a script, no service
+    "n.service": "[Service]\nExecStartPre=@/n-pre\nExecStart=@/n-gone\n#ExecStart=@/n-pre\n",
+    "p.service": "[Service]\nExecStart=@/n-program\n",
+    "p.service.d/overrides.conf": "[Service]\nExecStart=@/n-program2\n",
+    "q.service": "[Service]\nExecStart=@/n-package/bin/start\n",
+    "r.service": "[Service]\nExecStart=@/n-python\n",
+    "s.service": "[Service]\nExecStart=@/n-elf\n",
+    "t.service": "[Service]\nExecStart=@/n-empty\n",
+    "u.service.txt": "[Service]\nExecStart=@/n-pre\n",
+    "v.service": "->/dev/null",
+    "w.service": "->/nowhere",
+    "z.service": "[Service]\nExecStart=@/z-start\n",
+}
+files = {
+    **dict.fromkeys(("a-start", "b-dir/bin/start", "c-start", "e-start", "f-start"), SCRIPT),
+    "d-start": SCRIPT.replace("s-bash/bin/bash -e", "s-bash/bin/sh"),
+    "e-link/bin": "->@/e-dir/bin",
+    "e-dir/bin/start": SCRIPT.replace("#!", "#! ").replace("s-bash/bin/bash", "s-dash/bin/dash"),
+    **dict.fromkeys(("n-pre", "n-bak", "n-program", "n-program2", "n-package/bin/start"), SCRIPT),
+    "n-package/share/doc": "",
+    "n-python": "#!@/s-python/bin/python3\n",
+    "n-elf": ELF + "/bin/bash",
+    "n-empty": "#!\n",
+    "z-start": SCRIPT,
+}
+labels(
+    "the script that a unit starts is labelled as the shell",
+    files,
+    dict.fromkeys(
+        ("a-start", "b-dir/bin/start", "c-start", "d-start", "e-dir/bin/start", "e-start")
+        + ("f-start", "z-start"),
+        "shell_exec_t",
+    ),
+    units=units,
+    args=["--program-unit=p.service"],
+)
+labels(
+    "... but what the module says of it comes first",
+    {"a-start": SCRIPT},
+    {"a-start": "redis_exec_t"},
+    units={"a.service": "[Service]\nExecStart=@/a-start\n"},
+    equiv=[("@/a-start", "/usr/bin/redis-server")],
+)
+
+# A launcher in front of the real program (nixpkgs' wrappers): the domain is
+# entered where upstream enters it, at the program, if that has the type.
+WRAPPER = """#! @/s-bash/bin/bash -e
+# made by makeWrapper
+
+PATH=${PATH:+':'$PATH':'}
+export PATH
+export A='b'
+set -a
+unset B
+exec -a "$0" "@/r-real/bin/sshd"  "$@"
+"""
+PLAIN_LAUNCHERS = {
+    "a-wrapped/sbin/sshd": WRAPPER,
+    "a-wrapped/share/doc": "",
+    "b-bare/sbin/sshd": "#!/bin/sh\nexec @/r-real/bin/sshd\n",
+    "c-quoted/sbin/sshd": "#!/bin/dash\n  exec '@/r-real/bin/sshd' -D\n",
+    "d-setuid/bin/passwd": '#!/bin/sh\nexec /run/wrappers/bin/passwd "$@"\n',
+}
+KEPT = {
+    # the only place where the domain can be entered
+    "k-generic/bin/redis-server": "#!/bin/sh\nexec @/k-generic/bin/.redis-server-wrapped\n",
+    "k-gone/sbin/sshd": "#!/bin/sh\nexec @/k-gone/libexec/sshd\n",
+    "k-outside/sbin/sshd": "#!/bin/sh\nexec /usr/sbin/sshd\n",
+    # it does something itself, before or instead
+    "k-runs/sbin/sshd": "#!/bin/sh\nmkdir /run/sshd\nexec @/r-real/bin/sshd\n",
+    "k-word/sbin/sshd": "#!/bin/sh\nsetup x\nexec @/r-real/bin/sshd\n",
+    "k-export/sbin/sshd": "#!/bin/sh\nexport A; mkdir x\nexec @/r-real/bin/sshd\n",
+    "k-forks/sbin/sshd": "#!/bin/sh\n@/r-real/bin/sshd -t\n",
+    "k-two/sbin/sshd": "#!/bin/sh\nexec @/r-real/bin/sshd -t\nexec @/r-real/bin/sshd\n",
+    "k-nothing/sbin/sshd": "#!/bin/sh\n",
+    # no shell script
+    "k-perl/sbin/sshd": "#!/usr/bin/perl\nexec @/r-real/bin/sshd\n",
+    "k-none/sbin/sshd": "#!\nexec @/r-real/bin/sshd\n",
+    "k-binary/sbin/sshd": "x /bin/sh\nexec @/r-real/bin/sshd\n",
+    "k-large/sbin/sshd": "#!/bin/sh\nexec @/r-real/bin/sshd\n" + "#" * 4096,
+}
+launchers = {
+    **PLAIN_LAUNCHERS,
+    **KEPT,
+    "k-generic/bin/.redis-server-wrapped": ELF,
+    "k-data/sbin/sshd": ("#!/bin/sh\nexec @/r-real/bin/sshd\n", 0o644),
+    "r-real/bin/sshd": ELF,
+    "r-shadow/bin/passwd": ELF,
+    # (its mode is that of the target of a launcher that is one file)
+    "r-single": ELF,
+}
+real = {"r-real/bin/sshd": "sshd_exec_t", "r-shadow/bin/passwd": "passwd_exec_t"}
+real |= {name: "redis_exec_t" if "redis" in name else "sshd_exec_t" for name in KEPT}
+real["k-data/sbin/sshd"] = "sshd_exec_t"
+how = {
+    "equiv": [("@/r-real/bin", "/usr/sbin")],
+    "wrappers": {"/run/wrappers/bin/passwd": "@/r-shadow/bin/passwd"},
+}
+labels(
+    "a launcher leaves the domain to the program it starts, if that has it", launchers, real, **how
+)
+labels(
+    "... and one that a unit starts is labelled as the unit's script",
+    launchers,
+    {**real, "a-wrapped/sbin/sshd": "shell_exec_t"},
+    units={
+        "a.service": "[Service]\nExecStart=@/a-wrapped/sbin/sshd\n",
+        "b.service": "[Service]\nExecStart=@/b-bare/sbin/sshd\n",
+    },
+    args=["--program-unit=b.service"],
+    **how,
+)
+
+# The report of programs that got a privileged type by nothing but their name
+_, rows = labels_of(
+    {
+        "a-shadow-4.17.4/bin/passwd": ELF,
+        "a-shadow-4.17.4/bin/chage": ELF,
+        "b-fake-passwd-1/bin/passwd": ELF,
+        "c-sudo/bin/sudo": ELF,
+        "d-john-the-ripper-1.9-jumbo-1/bin/unshadow": ELF,
+        "e-openssh/sbin/sshd": ELF,
+        "f-openssh/sbin/sshd": ELF,
+        "g-redis/bin/redis-server": ELF,
+        "h-known/bin/prog": ELF,
+        "i-launcher/bin/passwd": "#!/bin/sh\nexec @/a-shadow-4.17.4/bin/passwd\n",
+    },
+    equiv=[("@/h-known/bin/prog", "/usr/sbin/sshd")],
+)
+check(
+    "the report of privileged types names packages of different names",
+    rows
+    == [
+        ["john_shadow_t", "john-the-ripper", "-", "d-john-the-ripper-1.9-jumbo-1/bin/unshadow"],
+        ["passwd_exec_t", "fake-passwd", "COLLISION", "b-fake-passwd-1/bin/passwd"],
+        ["passwd_exec_t", "shadow", "COLLISION", "a-shadow-4.17.4/bin/chage"],
+        ["passwd_exec_t", "shadow", "COLLISION", "a-shadow-4.17.4/bin/passwd"],
+        ["sshd_exec_t", "openssh", "-", "e-openssh/sbin/sshd"],
+        ["sshd_exec_t", "openssh", "-", "f-openssh/sbin/sshd"],
+        ["sudo_exec_t", "sudo", "-", "c-sudo/bin/sudo"],
+    ],
+    "\n".join(map(str, rows)),
+)
 
 # -- every reader, with seeded random manifests ---------------------------------
 

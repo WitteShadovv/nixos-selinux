@@ -162,16 +162,28 @@ def walk(top):
 SHELLS = {"sh", "bash", "dash"}
 
 
+def unit_files(units_dir):
+    """(unit, file) of every service, and of each drop-in of one: NixOS writes
+    what it sets of a package's unit into <unit>.d/overrides.conf"""
+    for name in sorted(os.listdir(units_dir)):
+        path = os.path.join(units_dir, name)
+        if name.endswith(".service"):
+            yield name, path
+        elif name.endswith(".service.d"):
+            for conf in sorted(os.listdir(path)):
+                if conf.endswith(".conf"):
+                    yield name.removesuffix(".d"), os.path.join(path, conf)
+
+
 def unit_programs(units_dir, programs=()):
     """The store files that units run as ExecStart=, but for the units in
     `programs`"""
-    for name in sorted(os.listdir(units_dir)):
-        path = os.path.join(units_dir, name)
-        if not name.endswith(".service") or not os.path.isfile(path) or name in programs:
+    for name, path in unit_files(units_dir):
+        if name in programs or not os.path.isfile(path):
             continue
         with open(path, errors="replace") as f:
             for line in f:
-                m = re.match(r"\s*ExecStart\s*=\s*[@\-:+!]*[\"']?(/nix/store/[^\s\"']+)", line)
+                m = re.match(r"\s*ExecStart\s*=\s*[@\-:+!]*[\"']?(/[^\s\"']+)", line)
                 prog = os.path.realpath(m.group(1)) if m else ""
                 if prog.startswith(STORE + "/") and os.path.isfile(prog):
                     yield prog
