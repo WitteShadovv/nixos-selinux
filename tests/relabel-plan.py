@@ -16,10 +16,10 @@ spec.loader.exec_module(relabel)
 
 
 def mountinfo(*mounts):
-    """(dev, root, mount point, fstype) -> mountinfo lines"""
+    """(dev, root, mount point, fstype, "ro" or nothing) -> mountinfo lines"""
     return "".join(
-        f"{i} 1 {dev} {root} {mp} rw,relatime shared:{i} - {fs} /dev/x rw\n"
-        for i, (dev, root, mp, fs) in enumerate(mounts, 2)
+        f"{i} 1 {dev} {root} {mp} {(*o, 'rw')[0]},relatime shared:{i} - {fs} /dev/x rw\n"
+        for i, (dev, root, mp, fs, *o) in enumerate(mounts, 2)
     )
 
 
@@ -331,6 +331,24 @@ assert got == [
     ("/var/lib/machines/c1", "/var/lib/machines/c1/etc", ()),
 ], got
 print("ok   ... nothing detached, those left out listed, --since roots in them (not in those)")
+# ... but in use: a rollback has put it in the place of /home or /var
+check(
+    "a snapshot that is /home",
+    [("0:40", "/", "/sysroot", "btrfs"), ("0:40", "/nix/store", "/sysroot/nix/store", "btrfs")],
+    {"/": ROOT_EXCLUDES, "/home": []},
+    subvols={"0:40": [("/home", relabel.SNAPSHOT), ("/home.old", relabel.SNAPSHOT)]},
+)
+# mounted read-only in a second place: walked where it can be written to
+check(
+    "a btrfs subvolume that is also mounted read-only elsewhere",
+    [
+        ("0:40", "/", "/sysroot", "btrfs"),
+        ("0:40", "/nix/store", "/sysroot/nix/store", "btrfs"),
+        ("0:40", "/home", "/sysroot/export", "btrfs", "ro"),
+    ],
+    {"/": ROOT_EXCLUDES + ["/export"], "/home": []},
+    subvols={"0:40": [("/home", None)]},
+)
 # ... for the labels it has: of one without any (from before SELinux, or received
 # from another system) the log says how to label it
 real = os.getxattr

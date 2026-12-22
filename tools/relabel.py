@@ -369,12 +369,13 @@ def subvolume_mounts(mounts, subvols):
     number of its own, where setfiles stops, and none is in mountinfo) as
     mounts of their own, at the path where they are seen: in the mount that
     shows the deepest directory above them, unless another mount hides
-    them. subvols: {dev: [(directory in the file system, why it is left
-    out or None)]}. [(mount, why it is left out or None)]"""
+    them. Not in a read-only mount: what shows there may be seen in another one,
+    where it takes labels. subvols: {dev: [(directory in the file system, why it is
+    left out or None)]}. [(mount, why it is left out or None)]"""
     found = []
     for dev, vols in subvols.items():
         for root, why in vols:
-            seen = [m for m in mounts if m.dev == dev and under(root, m.root)]
+            seen = [m for m in mounts if m.dev == dev and not m.ro and under(root, m.root)]
             # (one that is mounted is walked as that mount)
             if not seen or any(m.root == root for m in seen):
                 continue
@@ -428,7 +429,9 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
     for m, why in subvolume_mounts(mounts, subvols or {}):
         if is_store(m):
             continue
-        if not why:
+        if not why or (why == SNAPSHOT and m.path in BROAD):
+            # (a snapshot that is /home or /var is no old one, but what a rollback
+            # put back in its place, perhaps from before SELinux)
             mounts.append(m)
         elif skipped is not None and (keep is None or keep(m.parent)):
             # (not labelled either: a first boot would pull every old snapshot
