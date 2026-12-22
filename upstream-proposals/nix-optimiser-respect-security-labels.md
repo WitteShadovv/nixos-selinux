@@ -5,7 +5,7 @@
 against Nix 2.35.6; it applies to 2.36.0 too). It compiles, Nix's own tests pass, and it
 brings a VM test: files that differ only in `security.selinux` keep their labels through
 `nix-store --optimise`, files that do not differ are still linked, and `--verify
---check-contents` stays content. The same test fails on Nix 2.35.6 without the patch
+--check-contents` stays content. The attack of log §69, run in a VM against both, fails with the patch. The same test fails on Nix 2.35.6 without the patch
 (2026-12-22). The behaviour of the current code is also shown by two experiments
 (`notes/00-research-log.md` §12(d) and §18,
 `experiments/results/12-optimiser-planted-twin-strips-label.txt`).

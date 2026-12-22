@@ -3903,6 +3903,25 @@ of a file is another file's after `nix-store --optimise`. The test is a VM test 
 Nix's build sandbox refuses extended attributes. Nix 2.36.0 and Lix 2.95.4 have the same
 code.
 
+The attack itself, in an enforcing VM with two trust tiers and this module's workaround
+(the special files entered into `.links` first) switched off: a user without privileges
+adds copies of nginx to the store until one sorts before the original, then root runs
+`nix-store --optimise` and restarts nginx.
+
+| | stock Nix 2.35.6 | with the patch |
+|---|---|---|
+| nginx before | `httpd_exec_t`, 1 link | `httpd_exec_t`, 1 link |
+| nginx after | `nix_store_t`, 25 links, the inode of the user's copy | unchanged |
+| the user's copies | one inode with it | linked among themselves |
+| after a restart | not running | `httpd_t` |
+| freed | 339.6 MiB | 112.9 MiB |
+
+So with two tiers the attacker gets a service that does not start. With one tier, where a
+copy is born `bin_t`, it starts without its domain (`unconfined_service_t`,
+`experiments/results/12-*`). The patch keeps
+files with different labels apart, which costs part of what the optimiser saves; the two
+images differ slightly, so the numbers are not an exact comparison.
+
 ## 70. Options that did not do what they said (2026-12-22)
 
 A review of every option by evaluation, and one of what a year of use brings. Found and
