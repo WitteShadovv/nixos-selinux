@@ -592,6 +592,9 @@ check(
         "!setsebool",
         "(or xserver_port_t)",
         '     security.selinux.ports = [ { port = 2222; type = "ssh_port_t"; } ];\n',
+        # (a second definition of the list would be an error)
+        '     in the same list: { port = 2223; type = "ssh_port_t"; }\n',
+        "!ports = [ { port = 2223",
     ],
     [["port", "boolean"], ["port", "boolean"]],
 )
@@ -1085,7 +1088,7 @@ results = check(
         'security.selinux.ports = [ { port = 8888; type = "http_port_t"; } ];',
         "(or http_cache_port_t)",
         "!nis_enabled",
-        'security.selinux.ports = [ { port = 5353; protocol = "udp"; type = "dns_port_t"; } ];',
+        'in the same list: { port = 5353; protocol = "udp"; type = "dns_port_t"; }\n',
     ],
     [["port", "boolean"], ["port"]],
 )

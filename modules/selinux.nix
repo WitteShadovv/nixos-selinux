@@ -1729,7 +1729,7 @@ let
       ok = !config.security.apparmor.enable;
       # Both evaluate, but the kernel runs one major LSM: with SELinux
       # first, AppArmor is silently inactive.
-      message = "security.selinux and security.apparmor cannot both be enabled: the kernel runs only one of them, and AppArmor would silently be inactive.";
+      message = "security.selinux and security.apparmor cannot both be enabled: the kernel runs only one of them, and AppArmor would silently be inactive. Set security.apparmor.enable = false;, or leave SELinux out.";
     }
     {
       fatal = true;

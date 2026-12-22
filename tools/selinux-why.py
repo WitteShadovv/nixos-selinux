@@ -1296,7 +1296,8 @@ def attempt(r):
     return f"{' '.join(r['perms'])} ({r['class']} of {r['target']})"
 
 
-def render(r):
+def render(r, first_port=True):
+    """first_port: no denial before this one named a port to label"""
     r = safe(r)
     if r["verdict"] == ["selinux-error"]:
         return (
@@ -1432,7 +1433,8 @@ def render(r):
         if where in SHARED:
             where = "<that directory>"
         lines.append(
-            f'     security.selinux.pathAliases.{nix_string(where)} = "<such as /var/www>";'
+            f"     security.selinux.pathAliases.{nix_string(where)} ="
+            ' "<such as /var/www, or /home for homes>";'
             "\n     (docs/recipes.md of nixos-selinux has a table of the usual ones)"
         )
     aliases = r.get("path_aliases")
@@ -1450,7 +1452,9 @@ def render(r):
             f"  => the policy does not know {p['protocol']} port {p['port']}. Have it labelled"
             f" {p['type']}, which {r['source']} may use:"
         )
-        lines.append(f"     {p['nix']}")
+        # (one list: a second definition of the option would be an error)
+        entry = p["nix"].removeprefix("security.selinux.ports = [ ").removesuffix(" ];")
+        lines.append(f"     {p['nix']}" if first_port else f"     in the same list: {entry}")
         if len(ports) > 1:
             lines.append(f"     (or {', '.join(x['type'] for x in ports[1:])})")
     fixes = r.get("booleans", [])
@@ -1751,7 +1755,9 @@ def run(
             )
         )
     else:
-        out.write("\n\n".join(render(r) for r in results) + "\n\n" + stopgap(results))
+        first = next((r for r in results if r.get("ports")), None)
+        texts = [render(r, first_port=r is first) for r in results]
+        out.write("\n\n".join(texts) + "\n\n" + stopgap(results))
         out.write(shown(summary(results)) + "\n")
     return results
 
