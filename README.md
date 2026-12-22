@@ -29,7 +29,7 @@ complement this.
 It does not confine what Fedora has no policy for either: Traefik, Forgejo, Vaultwarden,
 Jellyfin, Prometheus and many others run unconfined. `sudo selinux-audit` counts them,
 `/run/current-system/selinux/domains/unconfined` names them; systemd's own hardening
-options still matter there. And every domain may read the Nix store: a label does not
+options still matter there (`systemd-analyze security` rates each service). And every domain may read the Nix store: a label does not
 protect a secret in it.
 
 Contents: [Status and limits](#status-and-limits) ·
