@@ -164,7 +164,7 @@ Use the machine as usual for a while. Then, before you reboot:
 ```sh
 getenforce                                 # Permissive
 ps -eZ | grep -E 'sshd|nginx'              # daemons in their Fedora domains (sshd_t, httpd_t, ...)
-sudo selinux-audit                         # services not in the domain the build predicted
+sudo selinux-audit                         # mode, labels, services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts boot     # what enforcing mode would have refused, this boot
 sudo selinux-why                           # the same, explained
 ```
@@ -656,7 +656,7 @@ What is not covered is under [Known gaps](#known-gaps). Details: `notes/02-desig
 ## When something is denied
 
 ```sh
-sudo selinux-audit                         # services not in the domain the build predicted
+sudo selinux-audit                         # mode, labels, services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
 ps -eZ | grep <service>                    # the domain the service runs in

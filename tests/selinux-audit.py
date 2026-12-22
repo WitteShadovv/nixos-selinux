@@ -57,7 +57,8 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
     with tempfile.TemporaryDirectory() as root:
         fake(root, procs, prediction, others)
         status, out = run(root)
-        got = out.splitlines()
+        first, *got = out.splitlines()
+        assert first.startswith("SELinux: "), out
         jstatus, jout = run(root, "--json")
         kinds = [f["kind"] for f in json.loads(jout)]
     want_kinds = [w.split()[0] for w in want_lines]
@@ -71,7 +72,7 @@ NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
 
 check(
-    "everything where predicted: no output",
+    "everything where predicted: only the first line",
     {
         "nginx.service": [(10, "httpd_t", NGINX), (11, "httpd_t", NGINX)],
         "sshd.service": [(20, "sshd_t", SSHD)],
@@ -152,5 +153,45 @@ with tempfile.TemporaryDirectory() as root:
     fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
     status, out = run(root)
-    assert (status, out) == (0, "UNCONFINED a.service\n"), (status, out)
+    assert (status, out.splitlines()[1:]) == (0, ["UNCONFINED a.service"]), (status, out)
     print("ok   no report: units are audited without a prediction")
+
+# the first line says what a report of a problem needs; the build's hint for a
+# service that runs unconfined comes with it
+with tempfile.TemporaryDirectory() as root:
+    fake(
+        root,
+        {"a.service": [(1, "unconfined_service_t", "/a")]},
+        {"a.service": "unconfined_service_t"},
+    )
+
+    def put(path, text=""):
+        path = os.path.join(root, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    hint = "MISPLACED a.service: /nix/store/x/bin/a would be a_exec_t as /usr/bin/a"
+    put(
+        "run/current-system/selinux/domains/report.txt",
+        f"{hint}\nMISPLACED aa.service: other\na.service\tx\n",
+    )
+    put("run/current-system/selinux/mode", "enforcing\n")
+    put("run/current-system/nixos-version", "26.11.1")
+    put("sys/fs/selinux/enforce", "0")
+    put("var/lib/selinux/.relabelled")
+    _, out = run(root)
+    lines = out.splitlines()
+    assert lines[0] == (
+        "SELinux: permissive (configured: enforcing), NixOS 26.11.1,"
+        " 1 services running, files labelled"
+    ), out
+    assert "    " + hint in lines and "other" not in out, out
+    put("var/lib/selinux/relabel-gave-up")
+    assert "relabel gave up (journalctl -u selinux-relabel)" in run(root)[1]
+    os.unlink(os.path.join(root, "var/lib/selinux/relabel-gave-up"))
+    os.unlink(os.path.join(root, "var/lib/selinux/.relabelled"))
+    assert "relabel not done" in run(root)[1]
+    os.unlink(os.path.join(root, "sys/fs/selinux/enforce"))
+    assert run(root)[1].startswith("SELinux: off (configured: enforcing)")
+print("ok   the first line: mode, version, relabel; the build's hint for an unconfined service")

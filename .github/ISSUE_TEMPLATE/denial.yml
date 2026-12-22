@@ -18,29 +18,15 @@ body:
     id: denials
     attributes:
       label: Denials
-      description: "Output of `sudo ausearch -m avc,user_avc -ts boot` (or `-ts recent`)."
+      description: "Output of `sudo selinux-why`, and of `sudo ausearch -m avc,user_avc -ts boot`."
       render: text
     validations:
       required: true
   - type: textarea
-    id: domains
+    id: audit
     attributes:
-      label: Domains of the affected services
-      description: "`ps -eZ | grep <name>` and `ls -Z` of the files involved."
+      label: The system
+      description: "Output of `sudo selinux-audit` (mode, version, services), and the nixos-selinux revision from your flake.lock."
       render: text
-  - type: input
-    id: versions
-    attributes:
-      label: Versions
-      description: "`nixos-version`, and the nixos-selinux revision from your flake.lock."
-    validations:
-      required: true
-  - type: dropdown
-    id: mode
-    attributes:
-      label: Mode
-      options:
-        - enforcing
-        - permissive
     validations:
       required: true

@@ -12,7 +12,8 @@ lost its label (a store path relabelled by hand, a copy that replaced it) is
 started in a domain without policy for it, and runs unconfined without a
 word. This reads, for every process in a service's control group below
 /sys/fs/cgroup/system.slice (nested slices included), its domain from
-/proc/<pid>/attr/current and its program from /proc/<pid>/exe, and prints:
+/proc/<pid>/attr/current and its program from /proc/<pid>/exe. It prints a line
+with the mode, the version and whether files are labelled, then:
 
   MISMATCH <unit>: predicted <X>, runs as <Y> (<exe>)
       the prediction is a confined domain and no process of the unit runs in
@@ -21,7 +22,8 @@ word. This reads, for every process in a service's control group below
       a daemon started by a script that never left the script's domain.
   UNCONFINED <unit>
       the unit runs in unconfined_service_t (informational: upstream's domain
-      for a service it has no policy for).
+      for a service it has no policy for). With the build's hint, if it had
+      one: what would confine the service.
   KERNEL <pid>: <exe> in kernel_t
       a program (anywhere, not only in a service) in the kernel's domain: it
       was started before the policy was loaded and never left it, and nothing
@@ -54,6 +56,49 @@ def read_report(path):
         print(f"selinux-audit: no prediction at {path}", file=sys.stderr)
         return {}
     return {unit: r.get("domain") for unit, r in report.items() if isinstance(r, dict)}
+
+
+def hints(path):
+    """{unit: [line]}: what the build said about services that run unconfined
+    although the policy has a domain that may be meant for them"""
+    found = {}
+    try:
+        with open(path) as f:
+            for text in f:
+                kind, _, rest = text.rstrip("\n").partition(" ")
+                if kind in ("MISPLACED", "UPSTREAM-POLICY"):
+                    found.setdefault(rest.partition(":")[0], []).append(text.rstrip("\n"))
+    except OSError:
+        pass
+    return found
+
+
+def status(root):
+    """The line that goes first: what a report of a problem has to say"""
+
+    def read(path):
+        try:
+            with open(os.path.join(root, path)) as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    def there(name):
+        return os.path.exists(os.path.join(root, "var/lib/selinux", name))
+
+    mode = {"1": "enforcing", "0": "permissive"}.get(read("sys/fs/selinux/enforce"), "off")
+    if there("relabel-gave-up"):
+        labels = "relabel gave up (journalctl -u selinux-relabel)"
+    elif there(".relabelled"):
+        labels = "files labelled"
+    else:
+        labels = "relabel not done"
+    running = len(units(os.path.join(root, CGROUP.lstrip("/"))))
+    return (
+        f"SELinux: {mode} (configured: {read('run/current-system/selinux/mode') or 'unknown'}),"
+        f" NixOS {read('run/current-system/nixos-version') or 'unknown'},"
+        f" {running} services running, {labels}"
+    )
 
 
 def units(cgroot):
@@ -201,8 +246,13 @@ def main():
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")
     else:
+        print(status(args.root))
+        why = hints(os.path.join(os.path.dirname(report), "report.txt"))
         for f in findings:
             print(line(f))
+            if f["kind"] == "UNCONFINED":
+                for hint in why.get(f["unit"], []):
+                    print(f"    {hint}")
     return 1 if any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
 
 
