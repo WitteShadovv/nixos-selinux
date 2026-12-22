@@ -1515,8 +1515,9 @@ def checks_core():
         # may forward ports, which sshd_t may not
         session = machine.succeed(f"{SSH} alice@localhost 'cat /proc/$PPID/attr/current'")
         assert ":sshd_session_t:" in session, session
-        libexec = machine.succeed("readlink -f /run/current-system/sw/bin/sshd").strip()
-        libexec = libexec.removesuffix("/bin/sshd") + "/libexec"
+        # (of the sshd that runs: the one on the PATH is the client's package)
+        sshd = machine.succeed("readlink /proc/$(systemctl show -P MainPID sshd)/exe").strip()
+        libexec = os.path.dirname(os.path.dirname(sshd)) + "/libexec"
         assert ":sshd_auth_exec_t:" in label(f"{libexec}/sshd-auth"), label(f"{libexec}/sshd-auth")
         machine.succeed(
             f"{SSH} -f -o ExitOnForwardFailure=yes -L 8088:localhost:80 alice@localhost"
@@ -1604,6 +1605,8 @@ def checks_core():
                     d for d in denials(exclude=[]) if f":{domain}:" in d and "nix_var_run_t" in d
                 ]
                 assert seen, f"{user} was refused, but not by SELinux: {out}"
+        # (started by its socket, which the refused logins do not reach)
+        machine.succeed("systemctl start nix-daemon.service")
         wait_unit_context("nix-daemon", "nix_daemon_t")
         # Something ordinary file permissions allow and only the policy forbids:
         # appending to a world-writable file of a system type. (Reading
@@ -1700,7 +1703,8 @@ def checks_core():
         provoked = [
             expect(d, "bin_t", "file", "execmod", comm="python3") for d in ("user_t", "staff_t")
         ]
-        other = denials(exclude=[], expected=provoked, since=start)
+        # (nor from a DHCP lease that is renewed meanwhile: KNOWN)
+        other = denials(exclude=KNOWN["exclude"], expected=provoked, since=start)
         SKIP.append((start, audit_offset()))
         assert seen == {
             ("bob", "off"): "execmod refused 13",
