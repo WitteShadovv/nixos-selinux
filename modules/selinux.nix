@@ -1522,7 +1522,7 @@ let
       sed -i '1r guard' $out/bin/semanage
       # audit2why is a link that audit2allow tells apart by the name it is run
       # as, which the wrapper replaces with its own
-      rm $out/bin/audit2why $out/bin/sepolgen
+      rm $out/bin/audit2why
       printf '#!%s\nexec %s "$@"\n' ${pkgs.runtimeShell} "$out/bin/audit2allow -w" > $out/bin/audit2why
       chmod +x $out/bin/audit2why
     '';
