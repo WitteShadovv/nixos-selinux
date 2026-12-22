@@ -363,6 +363,7 @@
                 [ -z "$(changes)" ] || { echo "nothing changed, and it says something"; exit 1; }
                 echo "STATE a.service: x" > new/selinux/domains/problems
                 [ "$(changes | tail -n 1)" = "  STATE a.service: x" ] || { echo "a finding is not said"; exit 1; }
+                [ -z "$(IN_NIXOS_SYSTEMD_STAGE1=true changes)" ] || { echo "a finding is said at every boot"; exit 1; }
                 echo "STATE a.service: x" > old/selinux/domains/problems
                 [ -z "$(changes)" ] || { echo "a finding is said again"; exit 1; }
                 echo "OUTSIDE b.service: y" >> new/selinux/domains/problems

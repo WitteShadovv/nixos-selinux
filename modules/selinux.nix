@@ -1416,12 +1416,13 @@ let
     # /nix/store/.links. The lock is the state directory itself, so that no
     # new (unlabelled, in the initrd) file is created for it. The descriptor
     # stays open across exec, so the lock is held until the labeller exits.
-    ${pkgs.coreutils}/bin/mkdir -p /nix/var/nix/selinux
-    exec 9</nix/var/nix/selinux
-    ${pkgs.util-linux}/bin/flock -n 9 || {
-      echo "SELinux: waiting for another run of the store labeller to finish" >&2
-      ${pkgs.util-linux}/bin/flock 9
-    }
+    # (Where /nix/var is read-only there is nothing to lock.)
+    if ${pkgs.coreutils}/bin/mkdir -p /nix/var/nix/selinux && exec 9</nix/var/nix/selinux; then
+      ${pkgs.util-linux}/bin/flock -n 9 || {
+        echo "SELinux: waiting for another run of the store labeller to finish" >&2
+        ${pkgs.util-linux}/bin/flock 9
+      }
+    fi
     exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
@@ -4248,11 +4249,12 @@ in
                 # it is computed from the labels, which are computed from what this
                 # script refers to (labelRoots), so naming its store path here is a loop.
                 lib.optionalString (cfg.checks.domains != "off") ''
-                  # What the build found, once: not again at the next switch.
+                  # What the build found, once: not again at the next switch, and
+                  # not at every boot (in the initrd there is no current system).
                   _selinux_was=/run/current-system/selinux/domains/problems
                   [ -e "$_selinux_was" ] || _selinux_was=/dev/null
                   _selinux_new=$(${pkgs.gnugrep}/bin/grep -vxF -f "$_selinux_was" "$systemConfig/selinux/domains/problems" || true)
-                  if [ -n "$_selinux_new" ]; then
+                  if [ -n "$_selinux_new" ] && [ -z "''${IN_NIXOS_SYSTEMD_STAGE1:-}" ]; then
                     echo "warning: SELinux: these services may be refused something they need, or run unconfined although Fedora confines them. Take the suggestion, or accept it: security.selinux.checks.ignoreUnits. (Said once; all of them: /run/current-system/selinux/domains/problems)" >&2
                     printf '%s\n' "$_selinux_new" | ${pkgs.gnused}/bin/sed 's/^/  /' >&2
                   fi
