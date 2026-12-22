@@ -19,6 +19,23 @@ Switch SELinux on in NixOS the way other distributions have it.
 A *label* is the type of a file, a *domain* that of a process. A *denial* is an access
 the policy refuses: *permissive* mode only logs it, *enforcing* blocks it.
 
+**What a service that is broken into still reaches**, by the policy's rules (owner and mode
+count as well; all of them read most of `/etc` and the Nix store):
+
+| | Files | Connects to |
+|---|---|---|
+| nginx, Caddy, Apache and all PHP applications, together | the data of all of them; what unconfined services keep in `/var/lib` | DNS and Kerberos only, until you set a boolean |
+| PostgreSQL, Redis, Grafana, Samba | their own | a few kinds of ports |
+| MariaDB, BIND, Dovecot | their own; Dovecot also homes and what unconfined services keep in `/var/lib` | nearly all ports |
+| containers of docker and podman | their volumes | all ports |
+| what Fedora has no policy for (Jellyfin, Home Assistant, ...), or one that allows everything (docker, libvirtd and cron themselves) | what their user may | all ports |
+
+But for the last row and Dovecot's homes, none of them reads homes, `/root`, password hashes,
+ssh host keys or another's database, or talks to docker's socket or the Nix daemon. So it is
+worth most where a web server with PHP, databases, Samba or containers face others, and little
+on a machine that only has services of the last row. For yours: `sudo selinux-audit` and
+`sudo selinux-why --service nginx`.
+
 **What it does not do:** it does not sandbox desktop applications one by one. Fedora
 does not either. By default the programs you start are not confined at all. With a
 [confined login](#confining-your-own-login) they share one domain: the system is protected from
@@ -26,10 +43,9 @@ them, but each may read all of that user's files, SSH and GPG keys included, and
 camera, the microphone and the network. Flatpak-style sandboxes are for that; they
 complement this.
 
-It does not confine what Fedora has no policy for either: Traefik, Forgejo, Vaultwarden,
-Jellyfin, Prometheus and many others run unconfined
-(`/run/current-system/selinux/domains/unconfined` names them); systemd's own hardening
-options matter there ([recipe](docs/recipes.md#a-service-that-runs-unconfined)). Nor the
+For the services of the last row (`/run/current-system/selinux/domains/unconfined` names
+them) systemd's own hardening options matter
+([recipe](docs/recipes.md#a-service-that-runs-unconfined)). Nor does it confine the
 setup scripts NixOS gives a confined service (`preStart`): one that uses files the service
 may write is a way out of the domain at its next start. And every domain may read the Nix
 store: a label does not protect a secret in it.
@@ -395,7 +411,7 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
 
 | You run | Line |
 |---|---|
-| nginx or Caddy in front of an application's port; PHP that uses the network (Nextcloud's apps, mail) | `booleans.httpd_can_network_connect = true;` |
+| nginx or Caddy in front of an application's port; PHP that uses the network (Nextcloud's apps, mail) | `booleans.httpd_can_network_connect = true;`, or less: see below |
 | Caddy, for its admin port | `ports = [ { port = 2019; type = "http_port_t"; } ];` |
 | HAProxy in front of an application's port | `booleans.haproxy_connect_any = true;` |
 | Redis with a name (`services.redis.servers.<name>`, as Nextcloud, Immich and Paperless make one) | the two `pathAliases` that `sudo selinux-audit` prints (`STATE`) |
@@ -409,10 +425,13 @@ Samba, DNS and mail servers, Grafana, containers. These may need a line (below
 | unbound or dnsmasq on another port, behind AdGuard Home | `ports = [ { port = 5335; type = "dns_port_t"; } ];` |
 | a confined service whose data is on another disk or in an unusual place | `pathAliases."/tank/mysql" = "/var/lib/mysql";`, see [the recipe](docs/recipes.md#data-in-another-place) |
 
-- **nginx:** if all your applications are on 8080, 8123, 8443 or 9000,
-  `httpd_can_network_relay` is enough, and does not open databases or mail. An application
-  that runs unconfined behind a unix socket is refused with every boolean; use a port
-  (PHP-FPM runs in nginx's domain and is not affected).
+- **nginx:** `httpd_can_network_connect` lets the web server and all PHP connect to every port
+  of every machine: databases, mail, ssh. `httpd_can_network_relay` opens web ports only
+  (80, 443, 8080, 8123, 8443, 9000, those from 32768, and a few more). It is enough if you
+  label the port of each unconfined application that is not among them:
+  `ports = [ { port = 8096; type = "http_port_t"; } ];`. PHP's mail needs
+  `httpd_can_sendmail`. An application that runs unconfined behind a unix socket is refused
+  with every boolean; use a port (PHP-FPM runs in nginx's domain and is not affected).
 - **Samba and rsync:** `samba_export_all_rw` and `rsync_export_all_ro` spare you the label, but
   open nearly every file of the system to the daemon, `/root` and the ssh host keys included:
   one that is broken into is then hardly confined. Samba on a directory that containers use
@@ -455,6 +474,19 @@ What to know:
 - **External disks, and a home that is only opened at login**, keep the labels they have,
   or none. Your own login does not mind. A confined one (`staff_u`) may be refused there:
   `sudo restorecon -R <directory>`.
+
+### A machine for computing
+
+CUDA, ROCm, ollama, llama.cpp, Jupyter, Slurm's jobs, huge pages, and `perf`, bpftrace and
+bcc as root need nothing: they run unconfined, NVIDIA's own services too. (By the policy's
+rules; no test here has a GPU.) What to know:
+
+- **Containers with a GPU:** nothing with docker or podman as root. In podman without root,
+  NVIDIA needs `booleans.container_use_xserver_devices = true;`, ROCm
+  `booleans.container_use_devices = true;` (which allows every device node your user may use).
+- **Builds with a GPU** (`programs.nix-required-mounts`): `nixBuildDomain = false;`.
+- **PostgreSQL** does not start with `io_method = "io_uring"`; its default is not affected.
+- **A confined login** may use NVIDIA's devices, not `/dev/kfd` (ROCm).
 
 ### Your own services
 

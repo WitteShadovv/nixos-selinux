@@ -31,9 +31,9 @@ What changes for her:
 - Developing: gdb, strace, JITs, and what pip, npm or cargo put into her home are allowed.
   Dev shells and `nix build` need `nixForConfinedLogins = true` (below), virtual machines of
   her own `booleans.staff_use_svirt = true`, `perf` needs `sudo`. Refused, as on Fedora: USB
-  serial adapters (`/dev/ttyUSB0`), the unix socket of a service that Fedora has no policy
-  for (`tailscale status`), and starting `postgres` or another confined daemon of the
-  system's packages herself.
+  serial adapters (`/dev/ttyUSB0`), ROCm's `/dev/kfd`, the unix socket of a service that
+  Fedora has no policy for (`tailscale status`), and starting `postgres` or another confined
+  daemon of the system's packages herself.
 - `sudo` takes her to `sysadm_t`, `staff_u`'s administrator role. The module gives sudo
   `Defaults:alice role=sysadm_r, type=sysadm_t`.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step
