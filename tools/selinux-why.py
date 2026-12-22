@@ -37,6 +37,8 @@ count, and prints for each only what it checked:
             not the domain alone: it allows every domain of that attribute.
   verdict   when neither a label, an alias, a port nor a boolean changes
             anything: the policy denies this on purpose, or has a gap.
+  harmless  for the few denials reviewed as such (HARMLESS below): why, and
+            nothing else.
   stopgap   last, unless the access is allowed now or the domain is already
             permissive: security.selinux.permissiveDomains for this domain
             alone, in place of the whole system permissive. Not for PID 1,
@@ -113,6 +115,39 @@ UNKNOWN = {"default_t", "mnt_t", "var_t", "var_lib_t"}
 CONTAINERS = {"container_t", "container_init_t", "container_userns_t"}
 HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
 
+# Denials of a system without a fault, which the VM tests expect too (KNOWN in
+# tests/lab.py): (domains, type, class, permissions, programs, file name, why)
+HARMLESS = [
+    (
+        {"mysqld_t"},
+        "io_uring_t",
+        "anon_inode",
+        {"create"},
+        {"mariadbd", "mysqld"},
+        None,
+        "nixpkgs' MariaDB asks for io_uring at each start, which Fedora's policy does not give"
+        " it, and runs without native AIO (innodb_use_native_aio=OFF)",
+    ),
+    (
+        {"rabbitmq_t"},
+        "rabbitmq_t",
+        "process",
+        {"execmem"},
+        {"beam.smp"},
+        None,
+        "Erlang asks once, at start, whether it may have writable and executable memory, and"
+        " uses shared memory instead",
+    ),
+    (
+        {"staff_t", "user_t"},
+        "dma_device_t",
+        "chr_file",
+        {"read", "write"},
+        None,
+        "udmabuf",
+        "programs of a GNOME session try /dev/udmabuf, and work without it",
+    ),
+]
 # the types the file contexts give paths they have no entry of their own for
 GENERIC = {
     "default_t",
@@ -973,6 +1008,16 @@ def foreign_categories(scontext, tcontext):
     return not categories(tcontext) <= categories(scontext)
 
 
+def harmless(g, source, target):
+    """Why the denial is known to be harmless; None if it is not."""
+    name = os.path.basename(g["path"] or g["name"] or "")
+    for domains, t, tclass, perms, comms, file, why in HARMLESS:
+        if source in domains and (target, g["tclass"]) == (t, tclass) and perms >= set(g["perms"]):
+            if (not comms or comms >= set(g["comms"])) and file in (None, name):
+                return why
+    return None
+
+
 def explain(g, files, policy, values):
     s, t, c, perms = type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"], g["perms"]
     r = {
@@ -1014,6 +1059,10 @@ def explain(g, files, policy, values):
     if policy.allows(s, t, c, perms, values):
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
+        return r
+    r["harmless"] = harmless(g, s, t)
+    if r["harmless"]:
+        r["verdict"] = ["harmless"]
         return r
     label = r.get("label", {})
     if label.get("changed_since") and "relabel" not in r["verdict"]:
@@ -1146,6 +1195,9 @@ def render(r):
             "  => allowed now: something changed since (a boolean, the policy). Try again. If it"
             " is refused again, report it: a constraint or an ioctl filter"
         )
+        return "\n".join(lines)
+    if r.get("harmless"):
+        lines.append(f"  => harmless, nothing to do: {r['harmless']}")
         return "\n".join(lines)
     if "fixed" in r["verdict"]:
         lines.append("  => with its label of now the policy allows this: try again")

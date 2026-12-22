@@ -685,6 +685,26 @@ check(
     [["policy"]],
 )
 
+mysqld = avc(750, "create", "mysqld_t", "io_uring_t", "anon_inode", "")
+beam = avc(751, "execmem", "rabbitmq_t", "rabbitmq_t", "process", "")
+udmabuf = avc(752, "read write", "staff_t", "dma_device_t", "chr_file", 'name="udmabuf" ino=9')
+check(
+    "denials known to be harmless: why, and no advice to give up the confinement",
+    [mysqld.replace("bash", "mariadbd"), beam.replace("bash", "beam.smp"), udmabuf],
+    FakeFiles(),
+    FakePolicy([]),
+    ["without native AIO", "Erlang asks once", "work without it", "!permissiveDomains", "!report"],
+    [["harmless"]] * 3,
+)
+check(
+    "the same access by another program, or to another device: not known",
+    [mysqld, beam, udmabuf.replace("udmabuf", "dma_heap")],
+    FakeFiles(),
+    FakePolicy([]),
+    ["!harmless", "permissiveDomains"],
+    [["policy"], ["policy"], ["no-boolean"]],
+)
+
 # ausearch exits 1 both when nothing matches and when it may not read the log
 with tempfile.TemporaryDirectory() as tmp:
     fake = os.path.join(tmp, "ausearch")

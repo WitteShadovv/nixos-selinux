@@ -314,6 +314,7 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 - the booleans that would allow that access, with their values now. One whose rule is for a
   group of domains (`nis_enabled` opens most ports to most services) is marked broad;
 - otherwise, that no label or boolean allows it;
+- that a denial is known to be harmless (MariaDB's io_uring, for one), and why;
 - last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
@@ -491,10 +492,6 @@ Not available here:
 - **Image-based systems:** no squashfs store; specialisations inside an image carry the
   default system's labels only; a read-only root holding `/etc` together with
   `system.etc.overlay` is untested; no `/usr/share/zoneinfo` on a verity store.
-- **MariaDB without native AIO:** nixpkgs builds it with liburing instead of Fedora's
-  libaio, and `mysqld_t` may not use io_uring. Each start logs a denial and InnoDB runs with `innodb_use_native_aio=OFF`.
-- **GNOME's programs are refused `/dev/udmabuf`** (`dma_device_t`, Fedora's own denial). They work
-  without it.
 - **Encrypted disk and the first boot:** the full relabel runs in the initrd. On that
   boot, what uses the passphrase systemd caches after unlocking (for about two and a
   half minutes) misses it: GDM's
