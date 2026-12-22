@@ -2046,7 +2046,8 @@ in
     };
 
     logins = mkOption {
-      type = types.attrsOf types.str;
+      # SELinux user names end in _u: "staff" fails here, not after a link
+      type = types.attrsOf (types.strMatching "[A-Za-z0-9_]+_u");
       default = { };
       example = {
         alice = "staff_u";

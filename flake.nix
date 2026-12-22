@@ -366,6 +366,35 @@
                     { security.selinux.policy.packageModules.cockpit = null; }
                   ];
                 }).config.security.selinux.policy.package;
+              # A misspelled boolean, permissive domain, port type or SELinux
+              # user fails the build right after the first link, one line per
+              # name naming the option, with the closest name the policy has.
+              # A login's SELinux user without _u fails evaluation.
+              typos = (minimal system).extendModules {
+                modules = [
+                  {
+                    users.users.alice = {
+                      isNormalUser = true;
+                      uid = 1000;
+                    };
+                    security.selinux = {
+                      booleans.httpd_can_network_conect = true;
+                      permissiveDomains = [ "httpd" ];
+                      ports = [
+                        {
+                          port = 2222;
+                          type = "ssh_port";
+                        }
+                      ];
+                      logins.alice = "staf_u";
+                    };
+                  }
+                ];
+              };
+              failed = pkgs.testers.testBuildFailure typos.config.security.selinux.policy.package;
+              staff = (minimal system).extendModules {
+                modules = [ { security.selinux.logins.alice = "staff"; } ];
+              };
               python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
               portType = pkgs.writeText "port-type.py" ''
                 import sys
@@ -379,6 +408,7 @@
                         break
               '';
             in
+            assert !(builtins.tryEval (builtins.deepSeq staff.config.security.selinux.logins true)).success;
             pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ]; } ''
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
               seinfo "$p" --portcon 2222 | tee ports
@@ -401,6 +431,12 @@
               if grep -qx '   cockpit_ws_t' types; then exit 1; fi
               # the build-dir set above, labelled as new store paths are (two tiers)
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              log=${failed}/testBuildFailure.log
+              grep -F 'security.selinux.' $log
+              grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
+              grep -qF 'security.selinux.permissiveDomains: the policy has no type httpd (did you mean httpd_t' $log
+              grep -qF 'security.selinux.ports (port 2222): the policy has no type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.logins.alice: the policy has no user staf_u (did you mean staff_u' $log
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal

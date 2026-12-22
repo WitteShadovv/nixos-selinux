@@ -327,6 +327,7 @@ let
           libselinux.bin
           libsepol.bin
           setools
+          python3
         ];
         passthru = {
           inherit
@@ -363,12 +364,6 @@ let
         ${lib.optionalString isFedora ''
           args+=(-i $pp/permissivedomains.cil)
         ''}
-        # `semanage permissive -a <type>`: a module of its own per type, named as
-        # semanage names it, with nothing in it but the type's permissive flag
-        ${lib.concatMapStrings (t: ''
-          echo '(typepermissive ${t})' > permissive_${t}.cil
-          args+=(-i permissive_${t}.cil)
-        '') permissiveDomains}
 
         # libsemanage derives file_contexts.homedirs from the login mappings and
         # the password database: generic entries for /home/*, and specific ones
@@ -392,6 +387,31 @@ let
         # "Error obtaining file context handle" printed here is harmless: libsemanage
         # tries to relabel its own output using the build host's file contexts.
         semod -X 100 ${lib.optionalString disableDontaudit "-D"} "''${args[@]}"
+
+        # Every boolean, type and SELinux user the configuration names must be
+        # in the policy just linked: a misspelled boolean would be accepted
+        # without a word, the others fail in the next link with libsemanage's
+        # messages. One line per unknown name, with the closest the policy has.
+        python3 -I ${./check-names.py} $out/etc/selinux/${name}/policy/policy.* <<'EOF'
+        ${lib.concatStrings (
+          lib.mapAttrsToList (n: _: "boolean	security.selinux.booleans.${n}	${n}
+") booleans
+          ++ map (t: "type	security.selinux.permissiveDomains	${t}
+") permissiveDomains
+          ++ map (p: "type	security.selinux.ports (port ${toString p.port})	${p.type}
+") ports
+          ++ lib.mapAttrsToList (u: s: "user	security.selinux.logins.${u}	${s}
+") logins
+        )}
+        EOF
+
+        # `semanage permissive -a <type>`: a module of its own per type, named as
+        # semanage names it, with nothing in it but the type's permissive flag
+        perm=()
+        ${lib.concatMapStrings (t: ''
+          echo '(typepermissive ${t})' > permissive_${t}.cil
+          perm+=(-i permissive_${t}.cil)
+        '') permissiveDomains}
 
         # Local customisations go where `setsebool -P` and `semanage login -a`
         # put them, and the policy is rebuilt from the module store.
@@ -418,9 +438,16 @@ let
           EOF
           sed -i 's/^ *//' $active/ports.local
         ''}
-        ${lib.optionalString (booleans != { } || logins != { } || ports != [ ]) ''
-          semod ${lib.optionalString disableDontaudit "-D"} -B
+        # (installing the permissive modules rebuilds the policy, with these)
+        ${lib.optionalString (permissiveDomains != [ ]) ''
+          semod -X 100 ${lib.optionalString disableDontaudit "-D"} "''${perm[@]}"
         ''}
+        ${lib.optionalString
+          (permissiveDomains == [ ] && (booleans != { } || logins != { } || ports != [ ]))
+          ''
+            semod ${lib.optionalString disableDontaudit "-D"} -B
+          ''
+        }
 
         fc=$out/etc/selinux/${name}/contexts/files
         cat > $fc/file_contexts.subs <<'EOF'
