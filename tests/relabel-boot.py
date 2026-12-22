@@ -8,7 +8,10 @@ python3 -I tests/relabel-boot.py tools/relabel.py   (just test-applier)
 - else: what activation rewrites (--label) with -F, then --since, then the
   home directories (--home) that exist and have no label yet
 - a full pass counts an attempt; the others do not
-- bind mounts whose paths hold '=' and newlines are kept apart"""
+- bind mounts whose paths hold '=' and newlines are kept apart
+- the mount points of later bind mounts are made and labelled, not through
+  a symbolic link; the bind mount is made from and onto what was opened
+  without following one"""
 
 import importlib.util
 import os
@@ -191,4 +194,62 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write("/p/a=/a\n/p/b=/b\n")
     assert relabel.recorded_binds(applied) == {("/p/a", "/a"), ("/p/b", "/b")}
     print("ok   bind mounts with '=' and newlines in their paths")
+
+    # the mount points of bind mounts made later: made (a directory or a
+    # file, as the source is) and labelled; not through a symbolic link a
+    # user put on the way, nor for a source that is a link
+    state = os.path.join(tmp, "s3")
+    os.makedirs(state)
+    open(os.path.join(state, ".relabelled"), "w").close()
+    p = os.path.join(tmp, "p")
+    os.makedirs(os.path.join(p, "dir"))
+    open(os.path.join(p, "file"), "w").close()
+    os.symlink("/", os.path.join(p, "link"))
+    outside = os.path.join(tmp, "outside")
+    os.makedirs(outside)
+    os.makedirs(os.path.join(tree, "u"))
+    os.symlink(outside, os.path.join(tree, "u", "evil"))
+    t = {k: os.path.join(tree, "m", k) for k in ("dir", "file", "link")}
+    binds = [(os.path.join(p, k), t[k]) for k in t]
+    binds.append((os.path.join(p, "dir"), os.path.join(tree, "u", "evil", "x")))
+    full, runs, out = boot(state, extra=[x for b in binds for x in ("--bind", *b)])
+    assert not full
+    assert os.path.isdir(t["dir"]) and os.path.isfile(t["file"]), os.listdir(tree)
+    assert not os.path.lexists(t["link"]) and os.listdir(outside) == [], out
+    assert f"F {t['dir']} {t['file']}" in runs, runs
+    print("ok   mount points of later bind mounts made without following links, labelled")
+
+    # the bind mount itself, from and onto what was opened without following
+    # a link (a user namespace, where unshare works: CI and most machines)
+    check = (
+        "import importlib.util, os, subprocess, sys\n"
+        "spec = importlib.util.spec_from_file_location('relabel', sys.argv[1])\n"
+        "r = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(r)\n"
+        "d = sys.argv[2]\n"
+        "bind = r.detached([], (d + '/src', d + '/dst'))\n"
+        "out = subprocess.run(['ls', d + '/dst'], preexec_fn=bind,"
+        " capture_output=True, text=True).stdout\n"
+        "assert out == 'f\\n', out\n"
+        "try:\n"
+        "    subprocess.run(['true'], preexec_fn=r.detached([], (d + '/lnk', d + '/dst')))\n"
+        "    sys.exit('bound through a link')\n"
+        "except subprocess.SubprocessError:\n"
+        "    pass\n"
+    )
+    d = os.path.join(tmp, "b")
+    os.makedirs(os.path.join(d, "src"))
+    os.makedirs(os.path.join(d, "dst"))
+    open(os.path.join(d, "src", "f"), "w").close()
+    os.symlink(os.path.join(d, "src"), os.path.join(d, "lnk"))
+    if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0:
+        r = subprocess.run(
+            ["unshare", "-Urm", sys.executable, "-I", "-c", check, relabel_py, d],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        print("ok   a bind mount made from what was opened; none through a link")
+    else:
+        print("skip a bind mount (no user namespaces here)")
 print("OK")

@@ -3564,7 +3564,6 @@ in
                 export PATH=/bin
                 ${findClosure}
                 [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
-                fc=$closure/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
                 ${lib.optionalString (!labelStore) ''
                   # A store image got its labels when it was built; without them
                   # no program in it enters its domain.
@@ -3593,7 +3592,8 @@ in
                 # else what activation (re)writes on every boot (it does so here,
                 # in the initrd, so whatever it creates has no label at all; /etc:
                 # etcRelabel), what a change of the file contexts touches
-                # (--since), and the home directories it has just created. Which
+                # (--since), and the home directories it has just created; then the
+                # mount points of the bind mounts made later (laterBinds). Which
                 # file systems, what each walk leaves out, immutable files, and
                 # when a pass counts as done: tools/relabel.py. (A failure does
                 # not stop the boot: what is not labelled shows up as denials.)
@@ -3615,34 +3615,6 @@ in
                   --boots-fd 3 < /proc/self/mountinfo \
                   3< <(${config.boot.initrd.systemd.package}/bin/journalctl \
                     -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true
-
-                # The mount points of the bind mounts the system makes later. systemd
-                # would create a missing one itself, with the label the file contexts
-                # name, and is not allowed to make some of those (/var/lib/selinux:
-                # semanage_store_t), so that the mount fails, and with it
-                # local-fs.target. On a tmpfs root they are missing on every boot.
-                # Here no policy is loaded yet; a new one is labelled like the rest.
-                set -- ${
-                  lib.escapeShellArgs (
-                    lib.concatMap (b: [
-                      b.what
-                      b.where
-                    ]) laterBinds
-                  )
-                }
-                while [ $# -gt 0 ]; do
-                  where=$2 src=/sysroot$1 target=/sysroot$2
-                  shift 2
-                  [ -e "$target" ] && continue
-                  if [ -d "$src" ]; then
-                    mkdir -p "$target"
-                  elif [ -e "$src" ]; then
-                    mkdir -p "''${target%/*}" && : > "$target"
-                  else
-                    continue
-                  fi
-                  chroot /sysroot ${setfiles} -F -q "$fc" "$where" || true
-                done
 
                 # systemd relabels /run right after it has loaded the policy, but it does
                 # not cross mount points, and activation mounts tmpfs instances below /run

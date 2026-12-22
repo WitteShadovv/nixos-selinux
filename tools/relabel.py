@@ -105,6 +105,7 @@ import os
 import re
 import resource
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -630,12 +631,49 @@ def since_runs(walks, roots, skipped=()):
     return runs
 
 
+# open_tree(2) and move_mount(2): the same numbers on every architecture
+OPEN_TREE, MOVE_MOUNT = 428, 429
+OPEN_TREE_CLONE, AT_EMPTY_PATH = 1, 0x1000
+MOVE_MOUNT_F_EMPTY, MOVE_MOUNT_T_EMPTY = 0x4, 0x40
+
+
+def open_nofollow(path):
+    """An O_PATH descriptor of path, opened a name at a time from /, none of
+    them a symbolic link (OSError ELOOP if one is, as any other error)."""
+    fd = os.open("/", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for name in path.split("/"):
+            if name in ("", "."):
+                continue
+            if name == "..":
+                raise OSError(22, f"{path}: not a plain path")
+            below = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = below
+            # (O_PATH | O_NOFOLLOW opens a link itself)
+            if stat.S_ISLNK(os.fstat(fd).st_mode):
+                raise OSError(40, f"{path}: reached through a symbolic link")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def linked(path):
+    """Why path cannot be opened without following a symbolic link, or None"""
+    try:
+        os.close(open_nofollow(path))
+        return None
+    except OSError as e:
+        return e.strerror or str(e)
+
+
 def detached(paths, bind=None):
     """For the child about to run setfiles: a mount namespace of its own,
     private (so that nothing below propagates back), without these mounts,
     and with the bind mount bind = (source, target) made."""
     libc = ctypes.CDLL(None, use_errno=True)
-    ms_bind, ms_rec, ms_private, mnt_detach = 0x1000, 0x4000, 0x40000, 2
+    ms_rec, ms_private, mnt_detach = 0x4000, 0x40000, 2
 
     def call(r):
         if r != 0:
@@ -648,8 +686,31 @@ def detached(paths, bind=None):
         for p in paths:
             call(libc.umount2(os.fsencode(p), mnt_detach))
         if bind:
-            source, target = (os.fsencode(x) for x in bind)
-            call(libc.mount(source, target, None, ms_bind, None))
+            # Source and target opened without following a symbolic link on
+            # the way (a user's persisted directory, swapped for a link to /
+            # or /etc/ssh, would have that labelled as the target), and the
+            # mount made from and onto what was opened: nothing to swap in
+            # between (mount(2) takes paths, and the chroot has no /proc).
+            source, target = (open_nofollow(x) for x in bind)
+            try:
+                tree = libc.syscall(OPEN_TREE, source, b"", OPEN_TREE_CLONE | AT_EMPTY_PATH)
+                call(-1 if tree < 0 else 0)
+                try:
+                    call(
+                        libc.syscall(
+                            MOVE_MOUNT,
+                            tree,
+                            b"",
+                            target,
+                            b"",
+                            MOVE_MOUNT_F_EMPTY | MOVE_MOUNT_T_EMPTY,
+                        )
+                    )
+                finally:
+                    os.close(tree)
+            finally:
+                os.close(source)
+                os.close(target)
 
     return prepare
 
@@ -776,7 +837,41 @@ def main():
         help="--boot, unless a full pass: label PATH if it has no label yet (a new home)",
     )
     args = ap.parse_args()
+    if not args.boot:
+        return run(args)
+    try:
+        return run(args)
+    finally:
+        mount_points(args)
 
+
+def mount_points(args):
+    """--boot: the mount points of the bind mounts the system makes later.
+    systemd would create a missing one itself, with the label the file
+    contexts name, and is not allowed to make some of those
+    (/var/lib/selinux: semanage_store_t), so that the mount fails, and with
+    it local-fs.target. On a tmpfs root they are missing on every boot. Made
+    without following a symbolic link (as the source is looked at), and
+    labelled: here no policy is loaded yet."""
+    made = []
+    for source, target in args.bind:
+        if os.path.lexists(target):
+            continue
+        try:
+            fd = open_nofollow(source)
+        except OSError:
+            # gone, or a link (a full pass lists that)
+            continue
+        try:
+            directory = stat.S_ISDIR(os.fstat(fd).st_mode)
+        finally:
+            os.close(fd)
+        if make(target, directory):
+            made.append(target)
+    labelled(args, made)
+
+
+def run(args):
     t0 = time.time()
     if args.boot:
         if boot_full(args):
@@ -1014,22 +1109,32 @@ def report(args, runs, cpus, went_through, attempt, t0):
 
 def prepare(walk, problems=None):
     """The walk with its excludes that exist, and the mount point of a bind
-    mount not made yet created; None if its source is gone, or if that
-    cannot be made (added to problems, a list)."""
+    mount not made yet created; None if its source is gone, or if it or its
+    mount point is (reached through) a symbolic link or cannot be made
+    (added to problems, a list)."""
     path, excludes, detach, source = walk
     # (setfiles warns about one that does not exist: a deleted bind source)
     excludes = [e for e in excludes if os.path.lexists(e)]
-    if source:
-        if not os.path.lexists(source):
-            return None
-        # what the mount goes on (on a tmpfs root, often not there yet)
-        if not os.path.lexists(path) and not make(path, os.path.isdir(source)):
-            problem = f"{path}: not relabelled, its mount point cannot be made"
-            print(shown(f"SELinux: {problem}"), file=sys.stderr)
-            if problems is not None:
-                problems.append(problem)
-            return None
-    return (path, excludes, detach, source)
+    if not source:
+        return (path, excludes, detach, source)
+    if not os.path.lexists(source):
+        return None
+    # A link (a user's persisted directory, swapped for one to / or
+    # /etc/ssh) would have what it leads to labelled as the target. And
+    # what the mount goes on (on a tmpfs root, often not there yet).
+    why = linked(source)
+    if why:
+        problem = f"{path}: not relabelled, its bind mount source {source}: {why}"
+    elif not os.path.lexists(path) and not make(path, os.path.isdir(source)):
+        problem = f"{path}: not relabelled, its mount point cannot be made"
+    elif linked(path):
+        problem = f"{path}: not relabelled, its mount point: {linked(path)}"
+    else:
+        return (path, excludes, detach, source)
+    print(shown(f"SELinux: {problem}"), file=sys.stderr)
+    if problems is not None:
+        problems.append(problem)
+    return None
 
 
 def reachable(p):

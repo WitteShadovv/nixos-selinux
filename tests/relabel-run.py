@@ -361,6 +361,38 @@ with tempfile.TemporaryDirectory() as tmp:
     assert read(state, "relabel-failures").count("btrfs subvolume") == 2, r.stderr
     print("ok   a btrfs subvolume that cannot be placed is listed in relabel-failures")
 
+    # A bind mount's source that is a symbolic link, or is reached through
+    # one (a user's persisted directory, which the user swapped for a link to
+    # / or /etc/ssh): not mounted and not walked (it would label what the
+    # link leads to as the target), listed in relabel-failures; the pass
+    # goes through. (A real bind mount needs root: here only the refusal.)
+    state = os.path.join(tmp, "s13")
+    persist = os.path.join(tree, "persist")
+    os.makedirs(os.path.join(persist, "real"))
+    os.symlink("/", os.path.join(persist, "link"))
+    os.symlink(persist, os.path.join(tree, "plink"))
+    binds = [
+        ("--bind", os.path.join(persist, "link"), os.path.join(tree, "t1")),
+        ("--bind", os.path.join(tree, "plink", "real"), os.path.join(tree, "t2")),
+    ]
+    cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
+    cmd += ["--lsattr", true, "--chattr", true, "--state", state]
+    r = subprocess.run(
+        cmd + [x for b in binds for x in b],
+        input=mountinfo,
+        capture_output=True,
+        text=True,
+        env={"FAKE": "ok", "TREE": tree, "PATH": os.environ["PATH"]},
+    )
+    assert r.returncode == 0 and "cannot bind" not in r.stderr, (r.returncode, r.stderr)
+    failures = read(state, "relabel-failures")
+    assert "persist/link" in failures and "plink/real" in failures, failures
+    assert "symbolic link" in failures, failures
+    assert not os.path.lexists(os.path.join(tree, "t1")), "mount point made"
+    shutil.rmtree(persist)
+    os.unlink(os.path.join(tree, "plink"))
+    print("ok   a bind mount whose source is (or is reached through) a link is left out")
+
     # --late: a setfiles that logs what it walks; /home is a file system the
     # initrd does not mount
     home = os.path.join(tmp, "home")
