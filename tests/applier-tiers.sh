@@ -510,4 +510,16 @@ for f in state state.links state.redo tiers; do
     }
   done
 done
+
+echo "== --brief: a sentence if something changed, else nothing"
+two > /dev/null
+echo new > "$S"/aaa-sys/bin/new
+setfattr -h -n security.selinux -v "$E" "$S"/aaa-sys/bin/svc
+for want in "SELinux: labelled 1 file(s) in the store" ""; do
+  got=$(two --brief)
+  [ "$got" = "$want" ] || {
+    echo "FAIL: '$got', wanted '$want'"
+    exit 1
+  }
+done
 echo "OK"

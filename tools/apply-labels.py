@@ -338,6 +338,11 @@ def main():
     )
     ap.add_argument("--dry-run", "-n", action="store_true")
     ap.add_argument("--verbose", "-v", action="store_true")
+    ap.add_argument(
+        "--brief",
+        action="store_true",
+        help="no counters: one sentence if a label was changed, else nothing (for a switch)",
+    )
     args = ap.parse_args()
 
     if args.hash_file:
@@ -761,7 +766,11 @@ def main():
 
     stats["deferred"] = len(deferred)
     stats["seconds"] = round(time.time() - t0, 2)
-    print("selinux-apply-labels: " + " ".join(f"{k}={v}" for k, v in stats.items()))
+    changed = stats["bulk_files"] + stats["special_set"] + stats["stale_reset"]
+    if not args.brief:
+        print("selinux-apply-labels: " + " ".join(f"{k}={v}" for k, v in stats.items()))
+    elif changed:
+        print(f"SELinux: labelled {changed} file(s) in the store")
     if deferred:
         types = sorted({type_of(c) for c in deferred.values()})
         print(
