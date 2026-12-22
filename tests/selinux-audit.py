@@ -60,7 +60,8 @@ def run(root, *extra):
     return r.returncode, r.stdout
 
 
-def check(name, procs, prediction, want_lines, want_status, others=()):
+def check(name, procs, prediction, want_lines, want_status, others=(), normal=()):
+    """normal: the kinds of findings that have no line of their own"""
     with tempfile.TemporaryDirectory() as root:
         fake(root, procs, prediction, others)
         status, out = run(root)
@@ -68,7 +69,9 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
         assert first.startswith("SELinux: "), out
         jstatus, jout = run(root, "--json")
         kinds = [f["kind"] for f in json.loads(jout)]
-    want_kinds = [w.split()[0] for w in want_lines if w != FINE]
+    want_kinds = [w.split()[0] for w in want_lines if w not in (FINE, REST) and "Not" not in w] + [
+        *normal
+    ]
     if got != want_lines or status != want_status or jstatus != want_status or kinds != want_kinds:
         print(
             f"FAIL {name}:\n  got  {status} {jstatus} {got} {kinds}"
@@ -78,7 +81,9 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
     print(f"ok   {name}")
 
 
-FINE = "selinux-audit: all fine: every service runs where predicted, no program in kernel_t"
+FINE = "Every service is confined as the build predicted."
+REST = FINE.replace("Every", "Every other")
+FREE = "Not confined, as without SELinux; normal for what Fedora has no policy for "
 NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
 
@@ -93,12 +98,17 @@ check(
     0,
 )
 
+EARLY = (
+    " was started before the policy was loaded, and nothing confines it. Reboot; if it is here"
+    " again, please report it"
+)
 check(
     "the name of a program is printed harmlessly",
-    {"a.service": [(10, "initrc_t", "/tmp/a\x1b[2J")]},
-    {"a.service": "initrc_t"},
-    ["INITRC a.service: /tmp/a\\x1b[2J in initrc_t"],
-    0,
+    {},
+    {},
+    ["KERNEL 300: /tmp/a\\x1b[2J" + EARLY],
+    1,
+    others=[(300, "kernel_t", "/tmp/a\x1b[2J")],
 )
 
 check(
@@ -130,10 +140,11 @@ check(
     },
     {"foo.service": "initrc_t", "bar.service": "unconfined_service_t"},
     [
-        "UNCONFINED bar.service (as without SELinux)",
-        "INITRC foo.service: /nix/store/cccc-foo/bin/food in initrc_t",
+        FREE + "(2): bar, foo",
+        REST,
     ],
     0,
+    normal=["UNCONFINED", "INITRC"],
 )
 
 check(
@@ -146,9 +157,10 @@ check(
     {"web.service": "httpd_t", "db.service": "postgresql_t", "x.service": "unresolved"},
     [
         "MISMATCH web.service: predicted httpd_t, runs as unconfined_service_t (/w)",
-        "UNCONFINED x.service (as without SELinux)",
+        FREE + "(1): x",
     ],
     1,
+    normal=["UNCONFINED"],
 )
 
 check(
@@ -171,7 +183,7 @@ check(
     "a program left in kernel_t, outside any service; kernel threads run none",
     {"sshd.service": [(20, "sshd_t", SSHD)]},
     {"sshd.service": "sshd_t"},
-    ["KERNEL 300: /nix/store/ffff-early/bin/early in kernel_t"],
+    ["KERNEL 300: /nix/store/ffff-early/bin/early" + EARLY],
     1,
     others=[(2, "kernel_t", None), (300, "kernel_t", "/nix/store/ffff-early/bin/early")],
 )
@@ -211,7 +223,7 @@ with tempfile.TemporaryDirectory() as root:
     fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
     status, out = run(root)
-    assert (status, out.splitlines()[1:]) == (0, ["UNCONFINED a.service (as without SELinux)"]), (
+    assert (status, out.splitlines()[1:]) == (0, [FREE + "(1): a", REST]), (
         status,
         out,
     )
@@ -248,7 +260,7 @@ with tempfile.TemporaryDirectory() as root:
         "SELinux: permissive (configured: enforcing), NixOS 26.11.1,"
         " nixos-selinux 0123456789ab-dirty, 1 services running, files labelled"
     ), out
-    assert "    " + hint in lines and "other" not in out, out
+    assert hint in lines and "aa.service" not in out, out
     # what a build says once, and `nixos-rebuild boot` where nobody reads it
     assert "STATE r.service: r_t may not" in lines, out
     # domains the configuration keeps permissive: said, and no failure
@@ -269,7 +281,9 @@ with tempfile.TemporaryDirectory() as root:
     put("sys/fs/selinux/booleans/a_bool", "1 1")
     put("sys/fs/selinux/booleans/b_bool", "1 1")
     _, out = run(root)
-    assert "BOOLEAN a_bool: on, configured off" in out and "b_bool" not in out, out
+    assert (
+        "BOOLEAN a_bool: on until the next boot, configured off" in out and "b_bool" not in out
+    ), out
     put("sys/fs/selinux/enforce", "1")
     assert run(root)[0] == 0
     # permissive as configured is no alarm
@@ -309,10 +323,10 @@ with tempfile.TemporaryDirectory() as root:
         # without their labels
         labelled = "files labelled" in out.splitlines()[0]
         assert status == (0 if labelled else 1), (status, out)
-        assert labelled or "all fine" not in out, out
+        assert labelled or REST not in out, out
         assert " safe" not in out, out
         json.loads(run(root, "--why", why, "--json")[1])
-        return out.partition("(as without SELinux)\n")[2]
+        return out.partition(FREE + "(1): a\n")[2].removeprefix(REST + "\n")
 
     def denial(**more):
         return dict({"source": "httpd_t", "verdict": ["boolean"], "last": 1765530000}, **more)
@@ -435,4 +449,4 @@ with tempfile.TemporaryDirectory() as root:
     fake(root, {}, {}, others=[(2, "kernel_t", None), (3, "kernel_t", None)])
     status, out, err = main_as(0, root, False)
     assert (status, out.splitlines()[1:], err) == (0, [FINE], ""), (status, out, err)
-print("ok   root, only kernel threads in kernel_t: all fine, exits 0")
+print("ok   root, only kernel threads in kernel_t: nothing to report, exits 0")

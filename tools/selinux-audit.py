@@ -19,12 +19,11 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
   MISMATCH <unit>: predicted <X>, runs as <Y> (<exe>)
       the prediction is a confined domain and no process of the unit runs in
       it. Exit status 1.
-  INITRC <unit>: <exe> in initrc_t
-      a daemon started by a script that never left the script's domain.
-  UNCONFINED <unit>
-      the unit runs in unconfined_service_t (informational: upstream's domain
-      for a service it has no policy for). With the build's hint, if it had
-      one: what would confine the service.
+  Not confined, as without SELinux; ... (<n>): <unit>, ...
+      one line for all units that run in unconfined_service_t (upstream's
+      domain for a service it has no policy for: UNCONFINED in --json) or have
+      a program in initrc_t, that of a script (INITRC). That is normal. After
+      it the build's hints, if it had any: what would confine one of them.
   KERNEL <pid>: <exe> in kernel_t
       a program (anywhere, not only in a service) in the kernel's domain: it
       was started before the policy was loaded and never left it, and nothing
@@ -42,7 +41,8 @@ that security.selinux.permissiveDomains names, if any (not Fedora's own), then:
 
   STATE, OUTSIDE <unit>: what the build said about it
 
-With no finding at all, and all files labelled, it says that all is fine.
+With no other finding, and all files labelled, it says that every service runs
+in the domain the build predicted.
 
 Exit status 1 also when not all files have their labels (the first line says
 why: the relabel gave up, or is still to be done), and when the system is
@@ -74,6 +74,8 @@ REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
 LABELLED = "files labelled"
 # Domains that mean "not confined"; the same set as tools/predict-domains.py.
+FREE = "Not confined, as without SELinux; normal for what Fedora has no policy for"
+NORMAL = {"INITRC", "UNCONFINED"}  # findings that are nothing to act on
 UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
 
 
@@ -168,7 +170,7 @@ def on_record(why):
 def before_enforcing(root, kinds, why):
     """The answer to "may this system enforce?", as far as there is one"""
     todo = [] if label_state(root) == LABELLED else [label_state(root)]
-    kinds = sorted(set(kinds) - {"INITRC", "UNCONFINED", "CONTAINER"})
+    kinds = sorted(set(kinds) - NORMAL - {"CONTAINER"})
     if kinds:
         todo.append(f"{', '.join(kinds)} above")
     todo += denied(root, why)
@@ -370,10 +372,11 @@ def line(f):
         return (
             f"MISMATCH {f['unit']}: predicted {f['predicted']}, runs as {f['domain']} ({f['exe']})"
         )
-    if f["kind"] == "INITRC":
-        return f"INITRC {f['unit']}: {f['exe']} in initrc_t"
     if f["kind"] == "KERNEL":
-        return f"KERNEL {f['pid']}: {f['exe']} in kernel_t"
+        return (
+            f"KERNEL {f['pid']}: {f['exe']} was started before the policy was loaded, and nothing"
+            " confines it. Reboot; if it is here again, please report it"
+        )
     if f["kind"] == "CONTAINER":
         return (
             f"CONTAINER {f['name']} in spc_t, which nothing confines: --privileged, label=disable,"
@@ -381,8 +384,8 @@ def line(f):
         )
     if f["kind"] == "BOOLEAN":
         now, then = ("on", "off") if f["configured"] == "0" else ("off", "on")
-        return f"BOOLEAN {f['name']}: {now}, configured {then}"
-    return f"UNCONFINED {f['unit']} (as without SELinux)"
+        return f"BOOLEAN {f['name']}: {now} until the next boot, configured {then}"
+    raise ValueError(f["kind"])
 
 
 def main():
@@ -406,10 +409,15 @@ def main():
         print(status(args.root))
         built = hints(os.path.join(os.path.dirname(report), "report.txt"))
         for f in findings:
-            print(shown(line(f)))
-            if f["kind"] == "UNCONFINED":
-                for hint in built.get(f["unit"], []):
-                    print(f"    {hint}")
+            if f["kind"] not in NORMAL:
+                print(shown(line(f)))
+        free = dict.fromkeys(f["unit"] for f in findings if f["kind"] in NORMAL)
+        if free:
+            names = ", ".join(u.removesuffix(".service") for u in free)
+            print(f"{FREE} ({len(free)}): {shown(names)}")
+        for unit in free:
+            for hint in built.get(unit, []):
+                print(hint)
         for text in built.get("", []):
             print(text)
         if any(f["kind"] == "MISMATCH" for f in findings):
@@ -431,8 +439,10 @@ def main():
             f" {why}",
             file=sys.stderr,
         )
-    elif not args.json and labelled and not findings and not built.get(""):
-        print("selinux-audit: all fine: every service runs where predicted, no program in kernel_t")
+    elif not args.json and labelled and not built.get(""):
+        if all(f["kind"] in NORMAL for f in findings):
+            other = "other " if findings else ""
+            print(f"Every {other}service is confined as the build predicted.")
     enforce = read(args.root, "sys/fs/selinux/enforce")
     sys.stdout.flush()
     if not args.json and not unreadable and enforce == "0":
