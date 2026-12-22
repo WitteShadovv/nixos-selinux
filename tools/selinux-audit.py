@@ -76,7 +76,7 @@ import time
 # which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from selinux_lib import UNCONFINED, ctx_type, shown  # noqa: E402
+from selinux_lib import UNCONFINED, domain_of, read_below, shown, units  # noqa: E402
 
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
@@ -113,18 +113,10 @@ def hints(path):
     return found
 
 
-def read(root, path):
-    try:
-        with open(os.path.join(root, path), errors="surrogateescape") as f:
-            return f.read().strip()
-    except OSError:
-        return None
-
-
 def as_declared(root):
     """Whether the system enforces if it says so (no SELinux at all: it does not)"""
-    declared = read(root, "run/current-system/selinux/mode")
-    return declared != "enforcing" or read(root, "sys/fs/selinux/enforce") == "1"
+    declared = read_below(root, "run/current-system/selinux/mode")
+    return declared != "enforcing" or read_below(root, "sys/fs/selinux/enforce") == "1"
 
 
 def label_state(root):
@@ -191,57 +183,24 @@ def before_enforcing(root, kinds, why):
 def status(root):
     """What goes first: what a report of a problem has to say, and the domains
     that the configuration keeps permissive, lest one is forgotten"""
-    mode = {"1": "enforcing", "0": "permissive"}.get(read(root, "sys/fs/selinux/enforce"), "off")
-    revision, _, dirty = (read(root, "run/current-system/selinux/revision") or "unknown").partition(
-        "-"
+    mode = {"1": "enforcing", "0": "permissive"}.get(
+        read_below(root, "sys/fs/selinux/enforce"), "off"
     )
-    configured = read(root, "run/current-system/selinux/mode") or "unknown"
+    revision, _, dirty = (
+        read_below(root, "run/current-system/selinux/revision") or "unknown"
+    ).partition("-")
+    configured = read_below(root, "run/current-system/selinux/mode") or "unknown"
     running = len(units(os.path.join(root, CGROUP.lstrip("/"))))
     text = (
         f"SELinux: {mode} (configured: {configured}),"
-        f" NixOS {read(root, 'run/current-system/nixos-version') or 'unknown'},"
+        f" NixOS {read_below(root, 'run/current-system/nixos-version') or 'unknown'},"
         f" nixos-selinux {revision[:12]}{dirty and '-' + dirty},"
         f" {running} services running, {label_state(root)}"
     )
-    domains = (read(root, "run/current-system/selinux/permissive-domains") or "").split()
+    domains = (read_below(root, "run/current-system/selinux/permissive-domains") or "").split()
     if domains:
         text += "\nPermissive in enforcing mode too (security.selinux.permissiveDomains): "
     return text + ", ".join(domains)
-
-
-def units(cgroot):
-    """{unit: [pid, ...]} for every service below cgroot, nested slices
-    included. A unit's processes are those of its cgroup and of every cgroup
-    below it (a unit may delegate sub-cgroups)."""
-    found = {}
-    for dirpath, dirnames, _ in os.walk(cgroot):
-        dirnames.sort()
-        name = os.path.basename(dirpath)
-        if not name.endswith(".service"):
-            continue
-        pids = []
-        for sub, subdirs, _ in os.walk(dirpath):
-            subdirs.sort()
-            try:
-                with open(os.path.join(sub, "cgroup.procs")) as f:
-                    pids += [int(p) for p in f.read().split()]
-            except OSError:
-                pass  # the cgroup went away meanwhile
-        # walk no further below a service: its sub-cgroups are its own
-        dirnames.clear()
-        if pids:
-            found[name] = sorted(pids)
-    return found
-
-
-def domain_of(proc, pid):
-    """The type of a process's context, or None if it is gone."""
-    try:
-        with open(os.path.join(proc, str(pid), "attr", "current")) as f:
-            ctx = f.read().strip("\0\n ")
-    except OSError:
-        return None
-    return ctx_type(ctx) or ctx
 
 
 def exe_of(proc, pid):
@@ -342,7 +301,7 @@ def containers(proc):
         if domain_of(proc, pid) == "spc_t":
             m = re.search(
                 r"([\w-]*[0-9a-f]{12})[0-9a-f]{52}\b|(lxc\.payload\.[^/\n]+)",
-                read(proc, f"{pid}/cgroup") or "",
+                read_below(proc, f"{pid}/cgroup") or "",
             )
             names[m[1] or m[2] if m else f"{pid} ({exe_of(proc, pid)})"] = None
     return [{"kind": "CONTAINER", "name": n, "domain": "spc_t"} for n in names]
@@ -385,13 +344,36 @@ def line(f):
     raise ValueError(f["kind"])
 
 
+EPILOG = """\
+lines:
+  MISMATCH <unit>        runs in another domain than the build predicted
+  KERNEL <pid>           a program in the kernel's domain: nothing confines it
+  CONTAINER <name>       a container that nothing confines
+  BOOLEAN <name>         changed at run time, until the next boot
+  STATE, OUTSIDE <unit>  what the build found about it
+
+examples:
+  sudo selinux-audit          check every running service
+  sudo selinux-audit --json   the findings as a JSON list
+
+exit status:
+  0  confined as the build predicted
+  1  a MISMATCH or KERNEL line, or this could not be checked (run it with sudo);
+     files are not labelled yet, or the mode is not the configured one
+  2  a wrong option
+"""
+
+
 def main():
     ap = argparse.ArgumentParser(
-        description="Compare the domains services run in with the build-time prediction."
+        prog="selinux-audit",
+        description="Compare the domains services run in with the build-time prediction.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--json", action="store_true", help="print a JSON list of the findings")
-    ap.add_argument("--root", default="/", help="read /proc, /sys and the report below this")
-    ap.add_argument("--why", default="selinux-why", help="the program selinux-why")
+    ap.add_argument("--root", default="/", help=argparse.SUPPRESS)
+    ap.add_argument("--why", default="selinux-why", help=argparse.SUPPRESS)
     ap.add_argument("--report", default=None, help=f"the prediction (default: {REPORT})")
     args = ap.parse_args()
 
@@ -440,7 +422,7 @@ def main():
         if all(f["kind"] in NORMAL for f in findings):
             other = "other " if findings else ""
             print(f"Every {other}service is confined as the build predicted.")
-    enforce = read(args.root, "sys/fs/selinux/enforce")
+    enforce = read_below(args.root, "sys/fs/selinux/enforce")
     sys.stdout.flush()
     if not args.json and not unreadable and enforce == "0":
         kinds = [f["kind"] for f in findings] + [x.split()[0] for x in built.get("", [])]

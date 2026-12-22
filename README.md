@@ -364,6 +364,8 @@ harmless. Its last resort is to stop confining that one service (`permissiveDoma
 also shows a pending or failed relabel, and contexts and logins the policy refused without a
 denial (a bad `SELinuxContext=`, a `logins` entry with a role its SELinux user may not have).
 It reads a file too (`selinux-why FILE`, or `-` for stdin), and `--json` prints JSON.
+`selinux-why --service nginx` lists what nginx may do now: its ports, the directories it
+may write, and the booleans that would give it more.
 
 Denials hidden by the policy's `dontaudit` rules are not logged at all.
 `security.selinux.policy.disableDontaudit = true` shows them.
@@ -377,7 +379,8 @@ service runs in that service's domain: a backup's `rsync` may not read home dire
 (`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is
 still logged; `selinux-audit` names those domains. Please report it with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-template: the output of `sudo selinux-why` is usually enough to tell a wrong label from a known gap.
+template: `sudo selinux-why --report` prints what it asks for, without your file names,
+host name and accounts.
 
 ### What servers usually need
 

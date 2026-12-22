@@ -22,7 +22,9 @@ the git history.
   `selinux=0` or a last `lsm=` without `selinux` in `boot.kernelParams`, `nix.daemonUser`, and Nix's
   `build-dir` in `/tmp` or `/var/tmp`. `nix.extraOptions` is read as well.
 - `selinux-audit` ends with what to look at before you enforce, and
-  `selinux-why <service>` shows what concerns one service.
+  `selinux-why <service>` shows what concerns one service. `selinux-why --service <unit>`
+  lists what a service may do, and `selinux-why --report` prints a block for a denial
+  report, without your file names, host name and accounts.
 - A directory in `pathAliases` that has a tmpfiles rule of its own gets the owner and mode
   of that rule. Until now it became root's, 0755, if the rule was read after the module's:
   look at yours if a service complains.

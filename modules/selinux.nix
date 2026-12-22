@@ -1449,7 +1449,7 @@ let
 
   # The domains services really run in, against domainReport's prediction
   # (tools/selinux-audit.py); a command for people, no service. Through
-  # `tool` so that --help names it selinux-audit.py, not a store hash.
+  # `tool` so that the file is selinux-audit.py, not a store hash.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
     exec ${pkgs.python3}/bin/python3 -I ${tool "selinux-audit.py"} \
       --why ${whyTool}/bin/selinux-why "$@"
@@ -3915,7 +3915,7 @@ in
                   exit 0
                 fi
 
-                # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
+                # /var/lib/selinux, where it is now (stateDir above: the source of an impermanence bind mount)
                 state=/sysroot${stateDir}
                 mkdir -p "$state" || true # (a full disk: relabel all the same)
 

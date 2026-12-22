@@ -378,6 +378,53 @@ def parse_mountinfo(text):
     return out
 
 
+# --- services and their processes ---------------------------------------------
+
+
+def read_below(root, path):
+    """The text of path below root, stripped; None when it cannot be read."""
+    try:
+        with open(os.path.join(root, path.lstrip("/")), errors="surrogateescape") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def units(cgroot):
+    """{unit: [pid, ...]} for every service below cgroot, nested slices
+    included. A unit's processes are those of its cgroup and of every cgroup
+    below it (a unit may delegate sub-cgroups)."""
+    found = {}
+    for dirpath, dirnames, _ in os.walk(cgroot):
+        dirnames.sort()
+        name = os.path.basename(dirpath)
+        if not name.endswith(".service"):
+            continue
+        pids = []
+        for sub, subdirs, _ in os.walk(dirpath):
+            subdirs.sort()
+            try:
+                with open(os.path.join(sub, "cgroup.procs")) as f:
+                    pids += [int(p) for p in f.read().split()]
+            except OSError:
+                pass  # the cgroup went away meanwhile
+        # walk no further below a service: its sub-cgroups are its own
+        dirnames.clear()
+        if pids:
+            found[name] = sorted(pids)
+    return found
+
+
+def domain_of(proc, pid):
+    """The type of a process's context, or None if it is gone."""
+    try:
+        with open(os.path.join(proc, str(pid), "attr", "current")) as f:
+            ctx = f.read().strip("\0\n ")
+    except OSError:
+        return None
+    return ctx_type(ctx) or ctx
+
+
 # --- state files -----------------------------------------------------------------
 
 

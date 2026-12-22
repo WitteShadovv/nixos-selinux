@@ -272,6 +272,35 @@
                 exit 1
               fi
             '';
+          # Evaluation only: the minimal system with each option away from its
+          # default, one at a time. A nixpkgs change that makes an assertion
+          # (the fall-open checks above all) fire on a valid configuration
+          # fails here, not on a user's machine.
+          # drvPath evaluates the whole system and builds nothing. (Part of
+          # checks.assertions.)
+          optionMatrix =
+            let
+              variants = {
+                mode-permissive = [ { security.selinux.mode = "permissive"; } ];
+                nnp-init = [ { security.selinux.policy.nnpTransitions = "init"; } ];
+                nnp-all = [ { security.selinux.policy.nnpTransitions = "all"; } ];
+                disable-dontaudit = [ { security.selinux.policy.disableDontaudit = true; } ];
+                no-nix-daemon-domain = [ { security.selinux.nixDaemonDomain = false; } ];
+                no-nix-build-domain = [ { security.selinux.nixBuildDomain = false; } ];
+                no-relabel-after-setup = [ { security.selinux.relabelAfterSetup = false; } ];
+                nix-for-confined-logins = [ { security.selinux.nixForConfinedLogins = true; } ];
+                trust-everything = [ { security.selinux.store.trust = "everything"; } ];
+                no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
+                read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
+                domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
+                domains-off = [ { security.selinux.checks.domains = "off"; } ];
+              };
+              drvPath =
+                modules:
+                builtins.unsafeDiscardStringContext
+                  ((minimal system).extendModules { inherit modules; }).config.system.build.toplevel.drvPath;
+            in
+            lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") variants);
         in
         {
           # evaluates and builds a whole system with SELinux (no VM)
@@ -1026,6 +1055,7 @@
             '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
           # (only one of them would run), and a policy type that is not built.
+          # And none fires on a valid configuration (optionMatrix).
           assertions =
             # nixos-rebuild switches in a transient unit of this name, and the
             # module adds the relabelling to it by that name. The VM tests start
@@ -1729,7 +1759,10 @@
               !(lib.hasInfix "plymouth" (script { }))
               && lib.length parts == 2
               && lib.hasInfix "relabelling all file systems" (lib.last parts);
-            pkgs.runCommand "selinux-assertions" { } "touch $out";
+            pkgs.runCommand "selinux-assertions" { inherit optionMatrix; } ''
+              echo "$optionMatrix"
+              touch $out
+            '';
           # nixpkgs' perlless profile, the usual base of an image-based system:
           # an /etc overlay, userborn, and a system build that fails if a
           # store path of the closure is named after perl. What SELinux adds

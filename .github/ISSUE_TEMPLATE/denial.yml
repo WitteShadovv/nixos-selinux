@@ -8,9 +8,9 @@ body:
         Thanks for testing. (If it just works: the form "It works" is shorter.)
 
         Every denial is either a label this module gets wrong or a known gap; the
-        output of `sudo selinux-why` is usually all it takes to tell which. Please
-        leave out user names, host names and paths you would rather not share.
-        Issues are public.
+        output of `sudo selinux-why --report` is usually all it takes to tell which.
+        It leaves out paths, file names, the host's name and accounts; please check
+        the rest of what you write for them. Issues are public.
   - type: textarea
     id: what
     attributes:
@@ -23,8 +23,7 @@ body:
     id: denials
     attributes:
       label: Denials
-      description: "Output of `sudo selinux-why`, and of `sudo ausearch -m avc,user_avc -ts boot`. Empty if there are none."
-      render: text
+      description: "Output of `sudo selinux-why --report`. Empty if there are none. (After a boot that failed: `sudo selinux-why --all --report`.)"
   - type: textarea
     id: audit
     attributes:
