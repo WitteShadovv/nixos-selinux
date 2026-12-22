@@ -250,6 +250,13 @@ runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SEL
 on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
 it). Nothing is enforced or labelled until that is fixed.
 
+The evaluation refuses what it can see in the configuration: `selinux=0` or an `lsm=`
+without selinux in `boot.kernelParams`, and a systemd, PAM or D-Bus package built without
+SELinux (a PAM without `pam_selinux.so` would stop every login). It warns about
+`enforcing=0` in `boot.kernelParams` while `security.selinux.mode = "enforcing"` (set the
+mode instead), and about sudo or OpenSSH built without SELinux. Each message names the
+option to fix.
+
 ### Turning it off
 
 Boot a generation without SELinux. Or rebuild with `security.selinux.enable = false`

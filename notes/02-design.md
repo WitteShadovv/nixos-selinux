@@ -620,6 +620,15 @@ cannot be assessed without SMART devices, plus console login and scripted networ
   what the targeted policy controls on Fedora does not happen; and sudo with
   `--with-selinux` (`security.sudo.package`), so that a confined administrator's sudo
   changes role (`Defaults:<user> role=sysadm_r, type=sysadm_t`, as Fedora documents);
+- these are `mkDefault`, so another module or the configuration can replace them. The
+  module's `fallOpen` list checks the result at evaluation, without building: a package
+  counts as built with SELinux when libselinux is among its build inputs. Fatal (an
+  assertion): PAM (no `pam_selinux.so`, every login fails), systemd (no policy is
+  loaded), the bus that runs (the `dbus` class is never checked), and `selinux=0` or an
+  `lsm=` without selinux in `boot.kernelParams` (the kernel runs without SELinux). A
+  warning: sudo and OpenSSH without SELinux (a confined administrator's sudo stays in their own role;
+  logins depend on pam_selinux alone), and `enforcing=0` with mode `"enforcing"`, which
+  may be deliberate for a while but should be `mode = "permissive"`;
 - still missing: SELinux-enabled coreutils/procps in the system path (`ls -Z`, `id -Z`,
   `ps -Z`; both evaluate with the right overrides, neither was built), `shadow` and
   `util-linux` flags (login contexts come from pam_selinux either way), and a cron that
