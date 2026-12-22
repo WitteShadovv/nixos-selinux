@@ -689,6 +689,11 @@ Denials hidden by the policy's `dontaudit` rules are not logged at all.
 `security.selinux.policy.disableDontaudit = true` shows them. The enforcing tests switch
 to such a policy and check that it logs only denials reviewed as harmless (log §48).
 
+**Your own scripts** (a unit's `script`): a program in them that Fedora confines as a
+service runs in that service's domain. The usual case is a backup with `rsync`, which may
+not read home directories as `rsync_t`; `security.selinux.booleans.rsync_full_access =
+true` lets it.
+
 **A lasting workaround:** make the refused domain permissive
 (`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system
 (`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is

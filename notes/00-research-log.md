@@ -3902,3 +3902,29 @@ entry in `.links`, and leaves the file alone if one differs. Its VM test
 of a file is another file's after `nix-store --optimise`. The test is a VM test because
 Nix's build sandbox refuses extended attributes. Nix 2.36.0 and Lix 2.95.4 have the same
 code.
+
+## 70. Options that did not do what they said (2026-12-22)
+
+A review of every option by evaluation, and one of what a year of use brings. Found and
+fixed, each with a check now (flake checks `assertions`, `domain-check`,
+`policy-options`):
+
+- sudo's administrator role was written for the entries of `logins`, not for users:
+  `"%wheel" = "staff_u"` with one member mapped to `unconfined_u` gave that member a role
+  `unconfined_u` does not have, and sudo refuses such a context. `__default__` was read as
+  a user's name.
+- libselinux applies one line of `file_contexts.subs`, not a chain: an alias of a
+  bind-mounted directory did not reach the source of the mount.
+- semodule names a `.cil` module after its file, and a name may not start with a digit:
+  3 in 10 store hashes do.
+- sshd on another port than 22 could not bind it (`unreserved_port_t`). Its ports are in
+  the configuration, so they are labelled. Not 80 and 443: every client of a web server
+  elsewhere would then meet `ssh_port_t`.
+- NixOS' auditd.conf sets no limits, and auditd's own default is no rotation. The "8 MB by
+  default" said earlier in this log is Fedora's file, not NixOS'.
+
+A copy of a system made without extended attributes brought `.relabelled` along and
+booted without labels. The file now holds the label it has; in such a copy the two differ.
+
+Not done: running every timer's script in `unconfined_service_t`, which would spare
+backup scripts `rsync_t`. NixOS' own timers would lose the domains they have (`locate_t`).
