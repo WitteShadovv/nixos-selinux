@@ -751,4 +751,50 @@ after --manifest manifest-new --live --deep
 after --manifest manifest-old --add-only --deep # what nix-optimise.service runs
 S=$O want "$O"/shared/bin/tool su_exec_t
 
+# Nix makes identical files one inode (nix.optimise, auto-optimise-store), so
+# what a path of its own is labelled as is also the label of every copy.
+echo "== a user's copy of a daemon's program: the running daemon keeps its label"
+rm -rf "$S" state state.links state.redo tiers
+mkdir -p "$S"/g1-pg/bin "$S"/g2-pg/bin "$S"/.links
+echo pg1 > "$S"/g1-pg/bin/postgres
+echo pg2 > "$S"/g2-pg/bin/postgres
+printf '%s\t%s\n' "$PG" "$S"/g1-pg/bin/postgres > manifest
+echo "$S"/g1-pg > trusted
+two --register-links --allow-lower > /dev/null
+twin "$S"/g1-pg/bin/postgres "$S"/u-pg # (`nix-store --add`: a file, no directory)
+one "$S"/g1-pg/bin/postgres "$S"/u-pg
+printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres > manifest
+echo "$S"/g2-pg > trusted
+two --register-links --deep --add-only > /dev/null # the pre-switch, also of `boot`
+want "$S"/g1-pg/bin/postgres postgresql_exec_t
+# ... also when the next generation has such a copy, with no label for it
+echo "$S"/u-pg >> trusted
+two --register-links --deep --add-only > /dev/null
+want "$S"/g1-pg/bin/postgres postgresql_exec_t
+
+echo "== a boot without a script that had a label: a copy of it in the system stays the system's"
+mkdir -p "$S"/g3-sys/bin
+echo hook > "$S"/g1-hook
+echo hook > "$S"/g3-sys/bin/hook
+printf '%s\t%s\n' "$HOOK" "$S"/g1-hook > manifest
+printf '%s\n' "$S"/g1-hook "$S"/g3-sys > trusted
+two --register-links --allow-lower > /dev/null
+one "$S"/g1-hook "$S"/g3-sys/bin/hook
+want "$S"/g3-sys/bin/hook xdm_exec_t
+: > manifest
+echo "$S"/g3-sys > trusted
+two --register-links --allow-lower > /dev/null
+want "$S"/g3-sys/bin/hook bin_t
+
+echo "== the power goes when a path on record has just got another label: still reset"
+echo job > "$S"/g3-sys/bin/job
+printf '%s\t%s\n' "$HOOK" "$S"/g3-sys/bin/job > manifest
+two > /dev/null
+printf '%s\t%s\n' "$INIT" "$S"/g3-sys/bin/job > manifest
+CUT=1 broken "" --untrusted-context "$U" --trusted-paths trusted > /dev/null 2>&1 || :
+want "$S"/g3-sys/bin/job init_exec_t # (cut off after this label)
+: > manifest
+two --allow-lower > /dev/null
+want "$S"/g3-sys/bin/job bin_t
+
 echo "OK"

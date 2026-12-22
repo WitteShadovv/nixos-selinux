@@ -230,6 +230,11 @@ def look(f, path):
     return GONE
 
 
+def inode(path):
+    st = os.lstat(path)
+    return st.st_dev, st.st_ino
+
+
 def walk(top):
     """Yield every path below top (not top itself), without following symlinks.
     A directory that is gone (the garbage collector got there first) is
@@ -514,6 +519,20 @@ def main():
         for p, ctx in old.items():
             if look(getcon, p) == ctx:
                 own.add(p)
+    # The labels of these are for steps 2 and 3 to set, also where another path
+    # has them: a user's copy that the optimiser made one inode with a daemon's
+    # program is labelled like it, and to repair the copy would take the daemon's.
+    own_inodes = {look(inode, p) for p in (*old, *manifest)}
+    own_labels = {*old.values(), *manifest.values()}
+
+    def foreign(p, ctx, is_trusted):
+        """Whether ctx, the label of p, is neither tier's nor one of this tool's.
+        (On a live switch the new closure's labels are the manifest's alone.)"""
+        if ctx is None or type_of(ctx) in (default_type, untrusted_type):
+            return False
+        if args.live and is_trusted:
+            return True
+        return ctx not in own_labels or look(inode, p) not in own_inodes
 
     # Store paths with entries an earlier run had to leave out: looked at again.
     redo_state = args.state + ".redo"
@@ -562,11 +581,7 @@ def main():
         # of the file system through another way to the store, by file
         # contexts that know nothing of it: default_t). Its contents are
         # suspect as well.
-        repair = (
-            cur is not None
-            and top not in own
-            and type_of(cur) not in (default_type, untrusted_type)
-        )
+        repair = top not in own and foreign(top, cur, is_trusted)
         # (with the entries of a wrong type, as in a repair)
         retry = top in redo
         deep = ((is_trusted or not two_tier) and args.deep) or retry
@@ -611,7 +626,7 @@ def main():
             if (
                 c is None
                 or ((is_trusted or not two_tier) and type_of(c) == untrusted_type)
-                or ((repair or retry) and type_of(c) not in (default_type, untrusted_type))
+                or ((repair or retry) and foreign(p, c, is_trusted))
                 or (lower_ and not shared and type_of(c) == default_type)
             ):
                 set_label(p, want)
@@ -633,7 +648,7 @@ def main():
                 continue
             if (tst.st_dev, tst.st_ino) in trusted_inodes:
                 continue
-        if top not in own and (cur is None or type_of(cur) != type_of(want)):
+        if top not in own and (cur is None or raise_ or lower_ or repair):
             set_label(top, want)
             stats["bulk_files"] += 1
     # New store paths inherit the label of /nix/store.
@@ -647,7 +662,7 @@ def main():
 
     # 2. reset specials applied earlier that the current manifest no longer wants
     reset = set()
-    for p, ctx in old.items():
+    for p in old:
         if p in manifest or not below(args.store, p):
             continue
         cur = look(getcon, p)
@@ -657,9 +672,10 @@ def main():
         if args.add_only and cur is not None and not (args.live and top in trusted):
             continue
         # None: the loaded policy no longer knows the type this tool gave it
-        # (a switch back to a policy without it), which reads as unlabeled
-        # And never from the untrusted type to the trusted: that is step 1's.
-        if (cur == ctx or cur is None) and type_of(cur) != untrusted_type and set_label(p, default):
+        # (a switch back to a policy without it), which reads as unlabeled.
+        # Not only the type on record: a run that was cut off may have given it
+        # another. And never from the untrusted type to the trusted: that is step 1's.
+        if type_of(cur) not in (default_type, untrusted_type) and set_label(p, default):
             stats["stale_reset"] += 1
             reset.add(p)
 
