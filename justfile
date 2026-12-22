@@ -52,7 +52,9 @@ test name="enforcing":
 # selinux-audit on fake /proc and /sys trees, of policy-diff on fake policy
 # packages, of selinux-why with a fake policy and fake files, of the labels
 # of the /etc overlay's image on a fake dump, of the file contexts a store
-# image is built with, and of the label manifest with hostile file names.
+# image is built with, of the label manifest with hostile file names, of the
+# tools' shared helpers (the file contexts lookup with the dev shell's
+# libselinux), of the store labelling decision and of the domain prediction.
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
     python3 -I tests/relabel-plan.py tools/relabel.py
@@ -64,3 +66,6 @@ test-applier:
     python3 -I tests/label-etc-image.py tools/label-etc-image.py
     python3 -I tests/image-file-contexts.py tools/image-file-contexts.py
     python3 -I tests/label-manifest.py tools
+    python3 -I tests/selinux-lib.py tools/selinux_lib.py
+    python3 -I tests/compute-labels.py tools/compute-labels.py
+    python3 -I tests/predict-domains.py tools/predict-domains.py

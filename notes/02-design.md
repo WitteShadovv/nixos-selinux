@@ -169,7 +169,7 @@ Then decide what to keep:
 - everything else gets the default type, `bin_t`.
 
 Output: `manifest.tsv` (`context<TAB>path`, only the non-default entries; a path with a
-control character or a byte that is not UTF-8 is never one, see `tools/label_manifest.py`) and
+control character or a byte that is not UTF-8 is never one, see `tools/selinux_lib.py`) and
 `trusted-paths` (the closure itself). For the base test system the manifest has about
 8,100 lines, 7,294 of them kernel modules; the rest are about 800 unit files and entrypoints.
 Computing it takes ~2 s.
