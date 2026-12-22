@@ -673,8 +673,9 @@ system's docker run in `container_t`, libvirt's guests in `svirt_t`, each with c
 of its own. A volume given with `:Z` is labelled for its container alone. **Containers
 made before SELinux was on stay unconfined** until you make them anew
 (`docker compose up -d --force-recreate`): `selinux-audit` lists them, and those that run
-with `--privileged`. Not confined either: the containers of rootless docker, the pods of
-k3s and NixOS containers (`containers.<name>`).
+with `--privileged`. Not confined either: the containers of rootless docker, NixOS
+containers (`containers.<name>`), and the pods of k3s, containerd and CRI-O, whose own
+SELinux setting is off by default (`enable_selinux`, `selinux`).
 
 **Guests run as root on NixOS**, on Fedora as the user `qemu`. Fedora's policy lets a guest's
 process write to FAT file systems (`virt_use_usb`), and `/boot` is usually one: a guest that
