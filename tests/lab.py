@@ -2049,6 +2049,12 @@ def checks_switches():
             after = mismatched()
             print("running system's labels not its manifest's, before and after:", before, after)
             assert after == before, f"running system's labels changed: {after}"
+            # one that has never heard of the module cannot stop enforcing itself
+            other = machine.succeed("readlink -f /etc/selinux-lab-no-module").strip()
+            for action, mode in (("dry-activate", "Enforcing"), ("test", "Permissive")):
+                machine.succeed(f"{REBUILD} {other}/bin/switch-to-configuration {action}")
+                assert machine.succeed("getenforce").strip() == mode, action
+            machine.succeed("setenforce 1")
 
     with subtest("switching generations switches policy, booleans and labels"):
         postgres = postgres_bin()

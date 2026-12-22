@@ -4,21 +4,20 @@
 [![Policy update](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/policy-update.yml/badge.svg)](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/policy-update.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Status: experimental](https://img.shields.io/badge/status-experimental-orange.svg)](#status-and-limits)
-[![Nix flake](https://img.shields.io/badge/nix-flake-5277C3.svg?logo=nixos&logoColor=white)](https://wiki.nixos.org/wiki/Flakes)
-[![NixOS module](https://img.shields.io/badge/NixOS-module-5277C3.svg?logo=nixos&logoColor=white)](#try-it)
 [![nixpkgs: unstable | 26.11](https://img.shields.io/badge/nixpkgs-unstable%20%7C%2026.11-5277C3.svg?logo=nixos&logoColor=white)](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/ci.yml)
 [![Policy: Fedora targeted](https://img.shields.io/badge/policy-Fedora%20targeted-51A2DA.svg?logo=fedora&logoColor=white)](https://github.com/fedora-selinux/selinux-policy)
-[![Platforms](https://img.shields.io/badge/platforms-x86__64%20%7C%20aarch64-lightgrey.svg)](#status-and-limits)
 [![Binary cache: nixos-selinux.cachix.org](https://img.shields.io/badge/cachix-nixos--selinux-blue.svg)](https://nixos-selinux.cachix.org)
-[![Built with Nix](https://builtwithnix.org/badge.svg)](https://builtwithnix.org)
 
 Switch SELinux on in NixOS the way other distributions have it.
 
-- The policy is Fedora's targeted policy, unmodified.
-- The labels of the Nix store are computed at build time.
-- Daemons run in the domains Fedora has for them. The D-Bus buses ask the policy who may
-  talk to whom.
-- No FUSE, no kernel patch, no policy to write.
+- A service that is broken into (nginx, sshd, PostgreSQL) reaches only what Fedora's
+  policy gives it, even as root. Your own programs run as before.
+- The policy is Fedora's targeted policy, unmodified. No policy to write, no kernel patch.
+- It costs a reboot that labels every file (minutes), and builds of systemd, PAM and sudo
+  with SELinux: from this project's cache, or on your machine after nixpkgs updates.
+
+A *label* is the type of a file, a *domain* that of a process. A *denial* is an access
+the policy refuses: *permissive* mode only logs it, *enforcing* blocks it.
 
 **What it does not do:** it does not sandbox desktop applications one by one. Fedora
 does not either. With a confined login all of that user's applications share one
@@ -95,7 +94,8 @@ focused review of these parts is the most useful help:
 
 Before you start:
 
-- You need a way to the boot menu (on a server: the provider's console).
+- You need NixOS 26.11 or unstable, and a way to the boot menu (on a server: the
+  provider's console).
 - To try it in a VM, install NixOS in one. `nixos-rebuild build-vm`, ISO and netboot
   images keep the store in an overlay, which cannot take labels well.
 - Not together with AppArmor: the kernel runs one of the two.
@@ -151,7 +151,8 @@ nix.settings = {
 ```
 
 The setting takes effect after the first rebuild. For that one, pass it on the command
-line:
+line. Run it with `dry-build` in place of `boot` first: what it lists as "will be built"
+your machine compiles (`systemd-` 10-30 minutes, on aarch64 `linux-` about an hour).
 
 ```sh
 sudo nixos-rebuild boot \
@@ -165,30 +166,28 @@ Without it, your machine builds them.
 The build stops if a service runs a program that Fedora confines, and would run it
 unconfined. `security.selinux.checks.domains = "warn"` turns that into a warning.
 
-The cache only has what CI built for the nixpkgs revisions it tested. With another
-nixpkgs revision your machine compiles these itself: systemd takes 10-30 minutes, the
-aarch64 kernel about an hour. `nixos-rebuild dry-build` shows it beforehand: look for
-`systemd-` and `linux-` under "will be built". For a first try on unstable you can take
-the revision CI builds: `inputs.nixpkgs.follows = "nixos-selinux/nixpkgs";`.
+The cache only has what CI built for the nixpkgs revisions it tested. For a first try on
+unstable you can take the revision CI builds: `inputs.nixpkgs.follows = "nixos-selinux/nixpkgs";`.
 That is for a first try: it moves once a month, and so do your security updates.
 
 ### 3. Reboot
 
 Reboot into the generation step 2 built. The kernel needs SELinux enabled at boot. The first
 boot labels the store and all other files before anyone can log in. That takes from under
-a minute to several minutes, by the disk and the number of files. Do not power off.
+a minute to several minutes, by the disk and the number of files. Do not power off. A
+splash screen may hide the progress, and a server does not answer SSH until it is done.
 
 ### 4. Check it
 
-Use the machine as usual for a while. Then, before you reboot:
+Use the machine as usual for a few days. Then:
 
 ```sh
-getenforce                                 # Permissive
-ps -eZ | grep -E 'sshd|nginx'              # daemons in their Fedora domains (sshd_t, httpd_t, ...)
-sudo selinux-audit                         # mode, labels, services not in the domain the build predicted
-sudo ausearch -m avc,user_avc -ts boot     # what enforcing mode would have refused, this boot
-sudo selinux-why                           # the same, explained
+sudo selinux-audit        # the mode, and services not in the domain the build predicted
+sudo selinux-why --all    # what enforcing mode would have refused, and why
 ```
+
+You can enforce when the first shows no `MISMATCH` or `KERNEL` line, and the second
+nothing that you need.
 
 What servers usually need:
 
@@ -243,7 +242,8 @@ please report it. It is a missing label in this module, or a known gap.
 2. Or edit the entry (`e` in systemd-boot and GRUB) and add `enforcing=0` to the kernel
    command line. That boot is permissive. This is not possible where the editor is turned
    off or the command line is signed.
-3. `sudo ausearch -m avc,user_avc -ts boot` shows what was denied, `sudo selinux-why` why.
+3. `sudo selinux-why --all` explains what was denied, in the boot that failed too. If that
+   one died early: `sudo journalctl -k -b -1 | sudo selinux-why -`.
 4. Fix the configuration, and `nixos-rebuild switch`. If you cannot find the cause, set
    `security.selinux.mode = "permissive";`, rebuild, and
    [report it](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml).
@@ -304,8 +304,12 @@ it). Nothing is enforced or labelled until that is fixed.
 
 Rebuild with `security.selinux.enable = false` (`nixos-rebuild boot`, not `switch`) and
 reboot. Or boot a generation without SELinux. A live `switch` leaves the kernel running
-SELinux, in permissive mode, until you reboot. Do not switch live to a generation from
-before this module was added: that one cannot do this for itself.
+SELinux, in permissive mode, until you reboot. deploy-rs, colmena and others that do not
+use `nixos-rebuild` or `nh`: do not switch live to a generation from before this module
+was added; it stays enforcing, and nobody may be able to log in.
+
+After that reboot you can remove the module and its options. What stays does no harm: the
+labels, `/var/lib/selinux`, `/var/log/audit` and `/.autorelabel`.
 
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything

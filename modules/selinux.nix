@@ -1376,6 +1376,12 @@ let
       trap '${pkgs.coreutils}/bin/rm -rf "$labels"' EXIT
       : > "$labels/manifest.tsv"
       ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths" || exit
+      # Without the module's `enable = false` nothing in it would stop enforcing,
+      # with PAM and labels that know nothing of SELinux: nobody could log in.
+      if [[ $exec_start =~ argv\[\]=[^\;]*\ (switch|test)\ \; ]] && [ "$(${pkgs.coreutils}/bin/cat /sys/fs/selinux/enforce)" = 1 ]; then
+        echo 0 > /sys/fs/selinux/enforce
+        echo "SELinux: the new system runs without it: permissive from now on, off after a reboot"
+      fi
     fi
     echo "SELinux: labelling $toplevel before switching to it"
     SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
@@ -2336,7 +2342,12 @@ in
           };
 
           systemd.package = lib.mkDefault (pkgs.systemd.override { withSelinux = true; });
-          security.pam.package = lib.mkDefault (pkgs.linux-pam.override { withSelinux = true; });
+          # (an older nixpkgs fails here first, and says nothing one could act on)
+          security.pam.package = lib.mkDefault (
+            lib.throwIf (lib.versionOlder lib.trivial.release "26.11")
+              "nixos-selinux needs NixOS 26.11 or newer; this is ${lib.trivial.release}."
+              (pkgs.linux-pam.override { withSelinux = true; })
+          );
           services.openssh.package = lib.mkDefault (pkgs.openssh.override { withSelinux = true; });
 
         }
@@ -3257,7 +3268,7 @@ in
             # switches root, and makes only /bin/sh and /usr/bin/env there: systemd
             # labels them, nixos.relabel below.)
             services.selinux-relabel = {
-              description = "SELinux: label what activation created";
+              description = "SELinux: label files (the first boot takes minutes)";
               unitConfig.DefaultDependencies = false;
               after = [
                 "initrd-nixos-activation.service"
@@ -3383,7 +3394,7 @@ in
                 if [ "$full" = 1 ]; then
                   # First boot with SELinux, or explicitly requested: everything, like
                   # other distributions' autorelabel.
-                  echo "relabelling all file systems (one-off)..."
+                  echo "relabelling all file systems (one-off): this takes minutes, do not power off"
                   # Which file systems, what each walk leaves out (the store, also
                   # through the directory a bind mount of it comes from), immutable
                   # files, and when the pass counts as done: tools/relabel.py.

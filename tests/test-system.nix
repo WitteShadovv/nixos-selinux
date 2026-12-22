@@ -1,6 +1,11 @@
 # The system used for experiments: small, but with the things that make SELinux
 # interesting (sshd, a normal user, sudo, a couple of typical daemons).
-{ lib, modulesPath, ... }:
+{
+  lib,
+  modulesPath,
+  pkgs,
+  ...
+}:
 {
   imports = [
     "${modulesPath}/profiles/minimal.nix"
@@ -25,6 +30,8 @@
       privateKeyFile = "/root/wg-lab.key";
     };
   };
+  # What the pre-switch sees of a system built without this module (tests/lab.py)
+  environment.etc.selinux-lab-no-module.source = pkgs.writeShellScriptBin "switch-to-configuration" "exit 0";
   services = {
 
     openssh.enable = true;

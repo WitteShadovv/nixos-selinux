@@ -111,7 +111,7 @@ check(
     },
     {"foo.service": "initrc_t", "bar.service": "unconfined_service_t"},
     [
-        "UNCONFINED bar.service",
+        "UNCONFINED bar.service (as without SELinux)",
         "INITRC foo.service: /nix/store/cccc-foo/bin/food in initrc_t",
     ],
     0,
@@ -127,7 +127,7 @@ check(
     {"web.service": "httpd_t", "db.service": "postgresql_t", "x.service": "unresolved"},
     [
         "MISMATCH web.service: predicted httpd_t, runs as unconfined_service_t (/w)",
-        "UNCONFINED x.service",
+        "UNCONFINED x.service (as without SELinux)",
     ],
     1,
 )
@@ -161,7 +161,10 @@ with tempfile.TemporaryDirectory() as root:
     fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
     status, out = run(root)
-    assert (status, out.splitlines()[1:]) == (0, ["UNCONFINED a.service"]), (status, out)
+    assert (status, out.splitlines()[1:]) == (0, ["UNCONFINED a.service (as without SELinux)"]), (
+        status,
+        out,
+    )
     print("ok   no report: units are audited without a prediction")
 
 # the first line says what a report of a problem needs; the build's hint for a

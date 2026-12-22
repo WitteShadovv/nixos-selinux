@@ -2,7 +2,7 @@
 """selinux-why: what the system can say for certain about an SELinux denial.
 
 Reads AVC and USER_AVC denials (default: this boot's, from
-`ausearch -m avc,user_avc -ts boot`; or audit records in `ausearch` output,
+`ausearch -m avc,user_avc -ts boot`; --all: every boot's; or audit records in `ausearch` output,
 interpreted (-i) or raw, or audit.log lines, from files or `-` for stdin),
 groups identical denials with a count, and prints for each only what it
 checked:
@@ -894,7 +894,9 @@ def render(r):
 
 def read_input(args):
     if not args.files:
-        cmd = [args.ausearch, "-m", "avc,user_avc", "-ts", "boot", "--raw"]
+        cmd = [args.ausearch, "-m", "avc,user_avc", "--raw"]
+        if not args.all:
+            cmd += ["-ts", "boot"]
         r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
         # ausearch exits 1 when nothing matches, but also when it may not read
         # the log
@@ -923,7 +925,7 @@ def read_input(args):
     return lines
 
 
-def run(lines, files, policy, as_json=False, out=sys.stdout):
+def run(lines, files, policy, as_json=False, out=sys.stdout, one_boot=False):
     values = policy.booleans()
     groups = group(denials(lines), files)
     policy.prepare({g["tclass"] for g in groups})
@@ -933,7 +935,9 @@ def run(lines, files, policy, as_json=False, out=sys.stdout):
         out.write("\n")
     elif not results:
         out.write(
-            "no denials. Denials that dontaudit rules hide are not logged:"
+            "no denials in this boot. In all boots on record: sudo selinux-why --all\n"
+            if one_boot
+            else "no denials. Denials that dontaudit rules hide are not logged:"
             " security.selinux.policy.disableDontaudit = true links the policy without them.\n"
         )
     else:
@@ -951,6 +955,9 @@ def main():
         help="audit records (ausearch output or audit.log); - for stdin."
         " Default: this boot's denials, from ausearch",
     )
+    ap.add_argument(
+        "--all", action="store_true", help="the denials of all boots on record, not of this one"
+    )
     ap.add_argument("--json", action="store_true", help="print a JSON list")
     ap.add_argument("--policy", help="a binary policy (default: the one the kernel has loaded)")
     ap.add_argument("--ausearch", default="ausearch")
@@ -963,7 +970,8 @@ def main():
         sys.path.insert(0, args.setools)
     lines = read_input(args)
     files = Files(args.matchpathcon, args.restorecon, args.manifest)
-    run(lines, files, SetoolsPolicy(args.policy), args.json)
+    one_boot = not (args.files or args.all)
+    run(lines, files, SetoolsPolicy(args.policy), args.json, one_boot=one_boot)
     return 0
 
 

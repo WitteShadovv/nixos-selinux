@@ -597,7 +597,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with open(fake, "w") as f:
             f.write(f"#!/bin/sh\necho '{err}' >&2\nexit 1\n")
         os.chmod(fake, 0o755)
-        return why.read_input(argparse.Namespace(files=[], ausearch=fake))
+        return why.read_input(argparse.Namespace(all=False, files=[], ausearch=fake))
 
     assert ausearch("<no matches>") == [""]
     try:
@@ -613,14 +613,14 @@ with tempfile.TemporaryDirectory() as tmp:
             with open(path, "w") as f:
                 f.write(text)
         try:
-            why.read_input(argparse.Namespace(files=[path], ausearch=fake))
+            why.read_input(argparse.Namespace(all=False, files=[path], ausearch=fake))
         except SystemExit as e:
             assert path in str(e), e
         else:
             raise AssertionError(f"{name} passes for no denials")
     empty = os.path.join(tmp, "empty")
     open(empty, "w").close()
-    assert why.read_input(argparse.Namespace(files=[empty], ausearch=fake)) == [""]
+    assert why.read_input(argparse.Namespace(all=False, files=[empty], ausearch=fake)) == [""]
 print("ok   an audit log that cannot be read is not taken for no denials")
 
 out = io.StringIO()
@@ -630,3 +630,17 @@ assert (
 assert "disableDontaudit = true" in out.getvalue(), out.getvalue()
 assert "semodule" not in out.getvalue() and "-P" not in out.getvalue()
 print("ok   no denials: points to disableDontaudit, not semodule -DB")
+
+# a laptop is shut down every evening: "none" is about this boot, and says so
+out = io.StringIO()
+why.run([""], FakeFiles(), FakePolicy([]), out=out, one_boot=True)
+assert "in this boot" in out.getvalue() and "--all" in out.getvalue(), out.getvalue()
+with tempfile.TemporaryDirectory() as tmp:
+    fake = os.path.join(tmp, "ausearch")
+    with open(fake, "w") as f:
+        f.write('#!/bin/sh\necho "$@"\n')
+    os.chmod(fake, 0o755)
+    for every, boot in ((False, True), (True, False)):
+        args = argparse.Namespace(all=every, files=[], ausearch=fake)
+        assert ("-ts boot" in why.read_input(args)[0]) == boot
+print("ok   --all: the denials of every boot")

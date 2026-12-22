@@ -229,7 +229,7 @@ def line(f):
         return f"INITRC {f['unit']}: {f['exe']} in initrc_t"
     if f["kind"] == "KERNEL":
         return f"KERNEL {f['pid']}: {f['exe']} in kernel_t"
-    return f"UNCONFINED {f['unit']}"
+    return f"UNCONFINED {f['unit']} (as without SELinux)"
 
 
 def main():
