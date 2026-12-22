@@ -252,7 +252,8 @@ A full relabel that fails or never finishes (out of memory, power loss) is count
 After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and new shells
 of root and `wheel` members warn. Then:
 
-- `/var/lib/selinux/relabel-failures` lists the files it could not label;
+- `/var/lib/selinux/relabel-failures` lists the files it could not label, and btrfs
+  subvolumes it could not find;
 - `/var/lib/selinux/relabel-report.json` has how long it took and how much memory it
   used.
 

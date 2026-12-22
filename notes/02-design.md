@@ -291,7 +291,11 @@ Stock tools and the unmodified contexts:
   and is not in mountinfo: the pass lists the subvolumes (the ioctls `btrfs subvolume
   list` uses) and walks each at the path where it is seen; a read-only one cannot take
   labels, and a snapshot (one with a parent UUID) keeps the labels of what it was taken
-  of, as on Fedora: both are left out, with a line in the log (log §59). File systems
+  of, as on Fedora: both are left out, with a line in the log (log §59). Users can
+  make and nest subvolumes, so a subvolume whose place cannot be found is logged and
+  listed in `relabel-failures` instead of stopping the pass, and the planning grows with
+  the number of subvolumes, not with its square. The attempt is counted before
+  anything else runs, so a pass that crashes counts too. File systems
   mounted only after the initrd (a `/home` partition not needed for boot, ZFS datasets
   that `zfs-mount.service` mounts) are walked by `selinux-relabel-mounts.service` in
   the same boot, after `local-fs.target` and before `sysinit.target`, where Fedora's
