@@ -1,0 +1,245 @@
+{
+  "nodes": {
+    "cockpit": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797419623,
+        "narHash": "sha256-AsY2OdsNnEcpHQhoCLRaqRRA6553CN5V8wrs9lx//S8=",
+        "owner": "cockpit-project",
+        "repo": "cockpit",
+        "rev": "eef5145fe0caaf1a312ec8f3b5d300fb8a242a0b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cockpit-project",
+        "ref": "375",
+        "repo": "cockpit",
+        "type": "github"
+      }
+    },
+    "container-selinux": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1788891386,
+        "narHash": "sha256-TN1mRYGYYLLTroZnNkoJvbvUnCB60BZOD+XV6yF5Fyc=",
+        "owner": "containers",
+        "repo": "container-selinux",
+        "rev": "4ac019955c8885496ffbd978520c905434d4273e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "containers",
+        "ref": "v2.251.0",
+        "repo": "container-selinux",
+        "type": "github"
+      }
+    },
+    "fedora-fail2ban": {
+      "flake": false,
+      "locked": {
+        "allRefs": true,
+        "lastModified": 1784155801,
+        "narHash": "sha256-CWw/z6DnvCoZBFs/hXOWzfXvHFQC2FTTyY2e5oZkRAU=",
+        "ref": "f45",
+        "rev": "36927bc2e4c50f101c2ee7288034903ecc40e451",
+        "revCount": 257,
+        "shallow": false,
+        "type": "git",
+        "url": "https://src.fedoraproject.org/rpms/fail2ban"
+      },
+      "original": {
+        "allRefs": true,
+        "ref": "f45",
+        "rev": "36927bc2e4c50f101c2ee7288034903ecc40e451",
+        "shallow": false,
+        "type": "git",
+        "url": "https://src.fedoraproject.org/rpms/fail2ban"
+      }
+    },
+    "fedora-frr": {
+      "flake": false,
+      "locked": {
+        "allRefs": true,
+        "lastModified": 1786430702,
+        "narHash": "sha256-WVyHmEQNDtsXXRtW2ZdlRcci/ZMnXyViFZRXOcu7pt8=",
+        "ref": "f45",
+        "rev": "fdf21f893f94aafc4a6a3c1eb6f25bd66f27e662",
+        "revCount": 139,
+        "shallow": false,
+        "type": "git",
+        "url": "https://src.fedoraproject.org/rpms/frr"
+      },
+      "original": {
+        "allRefs": true,
+        "ref": "f45",
+        "rev": "fdf21f893f94aafc4a6a3c1eb6f25bd66f27e662",
+        "shallow": false,
+        "type": "git",
+        "url": "https://src.fedoraproject.org/rpms/frr"
+      }
+    },
+    "fedora-grafana": {
+      "flake": false,
+      "locked": {
+        "allRefs": true,
+        "lastModified": 1796243058,
+        "narHash": "sha256-gJoLPfIp0geT1sr4mNwHj+KmaK3IVpN4w3dTUlncS1o=",
+        "ref": "f45",
+        "rev": "cdcc158bbc7f9ad26d3e056760882a1d79a8ac73",
+        "revCount": 142,
+        "shallow": false,
+        "type": "git",
+        "url": "https://src.fedoraproject.org/rpms/grafana"
+      },
+      "original": {
+        "allRefs": true,
+        "ref": "f45",
+        "rev": "cdcc158bbc7f9ad26d3e056760882a1d79a8ac73",
+        "shallow": false,
+        "type": "git",
+        "url": "https://src.fedoraproject.org/rpms/grafana"
+      }
+    },
+    "fedora-selinux-policy": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797527684,
+        "narHash": "sha256-D0P1DtqmWCBXpSNVjzJaGJcEUExoDdbHhumMUtATeR0=",
+        "owner": "fedora-selinux",
+        "repo": "selinux-policy",
+        "rev": "0bc1f569f730774761087e08377b1a6cc29f33a4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "fedora-selinux",
+        "repo": "selinux-policy",
+        "rev": "0bc1f569f730774761087e08377b1a6cc29f33a4",
+        "type": "github"
+      }
+    },
+    "flatnix": {
+      "inputs": {
+        "home-manager": [],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797940485,
+        "narHash": "sha256-8CPXbnmtAU/heusY30PFdVcxmC9MXrNxJBzTPmDhIzk=",
+        "owner": "WitteShadovv",
+        "repo": "flatnix",
+        "rev": "4d0fff4dddfb3f60998dd645ba775ef31243c830",
+        "type": "github"
+      },
+      "original": {
+        "owner": "WitteShadovv",
+        "repo": "flatnix",
+        "rev": "4d0fff4dddfb3f60998dd645ba775ef31243c830",
+        "type": "github"
+      }
+    },
+    "flatpak": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795529424,
+        "narHash": "sha256-KJMyZfKeLOrSKW3gFzLCHaa4TwO5P67HrDa9PTOcET8=",
+        "owner": "flatpak",
+        "repo": "flatpak",
+        "rev": "7a986ba376d9e2fd8857b0afcdf5d171ef733b1f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "flatpak",
+        "ref": "1.18.6",
+        "repo": "flatpak",
+        "type": "github"
+      }
+    },
+    "mysql-selinux": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1784116116,
+        "narHash": "sha256-iOecBUAc6qMqHMX1zRQL2lXIUwL4D8cGsXeJwzrl/20=",
+        "owner": "devexp-db",
+        "repo": "mysql-selinux",
+        "rev": "1014b7fb9162426d7c771b30fd3812dc6b4a8d45",
+        "type": "github"
+      },
+      "original": {
+        "owner": "devexp-db",
+        "ref": "1.0.18",
+        "repo": "mysql-selinux",
+        "type": "github"
+      }
+    },
+    "nixos-selinux": {
+      "inputs": {
+        "cockpit": "cockpit",
+        "container-selinux": "container-selinux",
+        "fedora-fail2ban": "fedora-fail2ban",
+        "fedora-frr": "fedora-frr",
+        "fedora-grafana": "fedora-grafana",
+        "fedora-selinux-policy": "fedora-selinux-policy",
+        "flatpak": "flatpak",
+        "mysql-selinux": "mysql-selinux",
+        "nixpkgs": "nixpkgs",
+        "usbguard-selinux": "usbguard-selinux"
+      },
+      "locked": {
+        "path": "../..",
+        "type": "path"
+      },
+      "original": {
+        "path": "../..",
+        "type": "path"
+      },
+      "parent": []
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "flatnix": "flatnix",
+        "nixos-selinux": "nixos-selinux",
+        "nixpkgs": [
+          "nixos-selinux",
+          "nixpkgs"
+        ]
+      }
+    },
+    "usbguard-selinux": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1776238952,
+        "narHash": "sha256-7LT67syWtqQ60g85T6O5gjRtOILrFISxukUEqACRmFI=",
+        "owner": "USBGuard",
+        "repo": "usbguard-selinux",
+        "rev": "26f532df527592115940b202f8e819a309f4fae8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "USBGuard",
+        "ref": "master",
+        "repo": "usbguard-selinux",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
