@@ -642,6 +642,28 @@ for t in ("var_lib_t", "user_home_t"):
         [["volume"]],
     )
 
+# the rule is there, but the file has the categories of another container (:Z)
+check(
+    "a volume that another container was given with :Z",
+    [
+        avc(744, "read", "container_t", "container_file_t", "file", 'path="/data/x" ino=9')
+        .replace("container_t:s0", "container_t:s0:c100,c200")
+        .replace("container_file_t:s0", "container_file_t:s0:c300,c400")
+    ],
+    FakeFiles({"/data/x": (9, "container_file_t", "container_file_t", None)}),
+    FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
+    ["another container's", "`:z`", "!Try again"],
+    [["categories"]],
+)
+check(
+    "a container that is refused something else: not all containers permissive",
+    [avc(745, "connectto", "container_t", "container_runtime_t", "unix_stream_socket", "")],
+    FakeFiles(),
+    FakePolicy([]),
+    ["--security-opt label=disable", "!permissiveDomains"],
+    [["policy"]],
+)
+
 # ausearch exits 1 both when nothing matches and when it may not read the log
 with tempfile.TemporaryDirectory() as tmp:
     fake = os.path.join(tmp, "ausearch")

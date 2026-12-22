@@ -1126,11 +1126,9 @@ Known defects and limits of the prototype:
   practice (an update gives a program a new store path); not tested. The optimiser's
   `selinux-relabel-store` after a `boot` resets the labels that only the system to be
   booted wants; that boot labels them again in the initrd.
-- **The store labeller's robustness** (found in review, log §56, not fixed): a labeller killed between the two steps of making a file a link to its canonical
-  copy leaves a `.tmp-selinux-link-<pid>` in that store path; it walks the store by path
-  name, so with `--force` a build that swaps a directory of its own output for a symlink
-  while the walk runs could redirect a label outside the store; and an I/O or permission
-  error on one store entry stops the whole run.
+- **The store labeller's robustness** (found in review, log §56, not fixed): it walks the
+  store by path name, so with `--force` a build that swaps a directory of its own output
+  for a symlink while the walk runs could redirect a label outside the store.
 - **Inner store labels are re-checked only in part.** Every run of the labeller looks
   at each store path's top-level label (the "done" marker) and at every manifest entry;
   the entries inside a path whose top-level label is right are looked at only with two

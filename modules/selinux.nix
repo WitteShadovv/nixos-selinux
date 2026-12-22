@@ -57,10 +57,14 @@ let
   # Builds in a confined domain of their own (nix_build_t).
   nixBuildDomain = nixDomain && cfg.nixBuildDomain;
   # Where the daemon makes the builds' directories (Nix's build-dir setting).
-  nixBuildDir = config.nix.settings.build-dir or "/nix/var/nix/builds";
+  nixBuildDir =
+    let
+      dir = nixConfLast "build-dir";
+    in
+    if dir == "" then "/nix/var/nix/builds" else lib.removeSuffix "/" dir;
   # Hooks the daemon runs itself, outside any build.
   nixHooks = lib.filter (hook: hook != "") (
-    map (key: toString (config.nix.settings.${key} or "")) [
+    map nixConfLast [
       "pre-build-hook"
       "post-build-hook"
       "diff-hook"
@@ -115,6 +119,13 @@ let
       lib.toList (config.nix.settings.${key} or [ ])
     )
     ++ lib.concatMap fromLine (lib.splitString "\n" config.nix.extraOptions);
+  # A nix.conf setting of one word, "" if it is not set. (Splitting a string
+  # loses which store paths it names.)
+  nixConfLast =
+    key:
+    lib.addContextFrom (config.nix.extraOptions + toString (config.nix.settings.${key} or "")) (
+      lib.last ([ "" ] ++ nixConfWords key)
+    );
   # A boolean nix.conf setting; Nix reads true, yes and 1 as true.
   nixConfBool =
     key: default:
@@ -1538,7 +1549,8 @@ let
   # pathAliases (and fileAliases), and what they mean for the source of a bind
   # mount: libselinux applies one line of file_contexts.subs, not a chain.
   aliases = lib.mapAttrs' (
-    from: to: lib.nameValuePair (lib.removeSuffix "/" from) (lib.removeSuffix "/" to)
+    from: to:
+    lib.nameValuePair (lib.removeSuffix "/" from) (if to == "/" then to else lib.removeSuffix "/" to)
   ) (cfg.pathAliases // cfg.fileAliases);
   persistedAliases = lib.concatMapAttrs (
     what: where:
@@ -1550,7 +1562,13 @@ let
       from = lib.head above;
     in
     {
-      ${what} = if above == [ ] then where else aliases.${from} + lib.removePrefix from where;
+      ${what} =
+        if above == [ ] then
+          where
+        else if aliases.${from} == "/" && from != where then
+          lib.removePrefix from where
+        else
+          aliases.${from} + lib.removePrefix from where;
     }
     # and those below the mount point
     // lib.mapAttrs' (from: lib.nameValuePair (what + lib.removePrefix where from)) (
@@ -2358,6 +2376,20 @@ in
               message = "security.selinux.pathAliases: the paths must be absolute, not /, and contain no spaces (file_contexts.subs cannot hold them).";
             }
             {
+              assertion =
+                nixBuildDomain
+                -> !lib.elem nixBuildDir [
+                  ""
+                  "/tmp"
+                  "/var/tmp"
+                ];
+              message = "security.selinux: Nix's build-dir must be a directory of its own, not ${nixBuildDir}: it is labelled for builds, and only root may write to it.";
+            }
+            {
+              assertion = nixDomain -> (config.nix.daemonUser or "root") == "root";
+              message = "security.selinux.nixDaemonDomain needs a Nix daemon that runs as root (nix.daemonUser): SELinux lets nothing else than nix-daemon itself enter its domain.";
+            }
+            {
               assertion = nixBuildDomain -> !(nixConfBool "allow-new-privileges" false);
               message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false, in nix.settings and nix.extraOptions: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
@@ -3034,7 +3066,7 @@ in
                 "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."
             ++ map (
               hook:
-              "security.selinux.nixBuildDomain: the Nix daemon would run ${hook} (a hook in nix.settings, not a store path) as a build, in nix_build_t: it could read no home directory and no file outside the store and the build directory, and a hook in /etc would not run at all. Give it as a store path (pkgs.writeShellScript, say), which runs unconfined as the build hook does, or set security.selinux.nixBuildDomain = false."
+              "security.selinux.nixBuildDomain: the Nix daemon would run ${hook} (a hook in nix.settings or nix.extraOptions, not a store path) as a build, in nix_build_t: it could read no home directory and no file outside the store and the build directory, and a hook in /etc would not run at all. Give it as a store path (pkgs.writeShellScript, say), which runs unconfined as the build hook does, or set security.selinux.nixBuildDomain = false."
             ) (lib.optionals nixBuildDomain (lib.filter (hook: !isStorePath hook) nixHooks))
             ++
               map
@@ -3448,7 +3480,7 @@ in
                   echo "the last boot ($prev) ran without SELinux"
                   # first: from here on it is a relabel not done yet, whatever happens
                   rm -f "$state/.relabelled"
-                  echo "$prev" > "$state/boot-without"
+                  echo "$prev" > "$state/boot-without" || true # (a full disk: once more, then)
                 }
 
                 full=0

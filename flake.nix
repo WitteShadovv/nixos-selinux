@@ -307,6 +307,10 @@
                 ran bb || { echo "a boot without SELinux is not noticed"; exit 1; }
                 [ ! -e state/.relabelled ]
                 ran bb && { echo "the same boot is noticed twice"; exit 1; }
+                # (nor does a full disk keep it from being answered)
+                mv state/boot-without state/kept && mkdir state/boot-without
+                ran dd || { echo "not noticed with a full disk"; exit 1; }
+                rmdir state/boot-without && mv state/kept state/boot-without
                 ran cc || { echo "a later boot without SELinux is not noticed"; exit 1; }
                 touch $out
               ''
@@ -736,6 +740,7 @@
                   ((minimal system).extendModules { modules = [ extra ]; }).config.assertions;
               noNewPrivs = trips "needs nix.settings.allow-new-privileges = false";
               seccomp = trips "needs nix.settings.filter-syscalls";
+              buildDir = trips "build-dir must be a directory of its own";
               sudoRs = trips "needs sudo, not sudo-rs";
             in
             assert fails { security.apparmor.enable = true; };
@@ -744,6 +749,10 @@
             assert !(noNewPrivs { }) && !(seccomp { });
             assert noNewPrivs { nix.settings.allow-new-privileges = true; };
             assert noNewPrivs { nix.extraOptions = "allow-new-privileges = true"; };
+            assert buildDir { nix.settings.build-dir = "/var/tmp/"; };
+            assert buildDir { nix.extraOptions = "build-dir = /tmp"; };
+            assert !(buildDir { nix.settings.build-dir = "/scratch/nix/"; });
+            assert trips "needs a Nix daemon that runs as root" { nix.daemonUser = "nix-daemon"; };
             assert
               !(noNewPrivs {
                 nix.settings.allow-new-privileges = true;
@@ -803,6 +812,15 @@
               map (lib.hasInfix etcHook) (hookWarnings {
                 nix.settings.post-build-hook = etcHook;
               }) == [ true ]
+              &&
+                lib.length (hookWarnings {
+                  nix.extraOptions = "post-build-hook = ${etcHook}";
+                }) == 1
+              &&
+                lib.any (e: lib.hasSuffix "-hook" e.path)
+                  (with' {
+                    nix.extraOptions = "post-build-hook = ${pkgs.writeShellScript "hook" "true"}";
+                  }).security.selinux.fhsEquivalents
               && hookWarnings { nix.settings.post-build-hook = pkgs.writeShellScript "hook" "true"; } == [ ]
               &&
                 hookWarnings {
@@ -996,6 +1014,15 @@
                 "/persist/srv/www /var/www"
                 "/srv/www /var/www"
               ];
+            # another system's root, labelled as this one's
+            assert
+              let
+                c =
+                  ((minimal system).extendModules {
+                    modules = [ { security.selinux.pathAliases."/srv/root/" = "/"; } ];
+                  }).config;
+              in
+              lib.elem "/srv/root /" (lib.splitString "\n" c.security.selinux.policy.package.extraSubs);
             assert fails { security.selinux.pathAliases."/srv/my data" = "/var/www"; };
             assert fails { security.selinux.pathAliases."/srv/www" = "var/www"; };
             assert fails { security.selinux.pathAliases."/" = "/var/www"; };

@@ -769,6 +769,16 @@ def group(found, files):
     return list(groups.values())
 
 
+def foreign_categories(scontext, tcontext):
+    """whether a file has categories that the source has not: each
+    container has two of its own, and what `:Z` gave it has the same"""
+
+    def categories(context):
+        return set(":".join(context.split(":")[4:]).split(",")) - {""}
+
+    return not categories(tcontext) <= categories(scontext)
+
+
 def explain(g, files, policy, values):
     s, t, c, perms = type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"], g["perms"]
     r = {
@@ -800,6 +810,13 @@ def explain(g, files, policy, values):
         return r
     if policy.permissive(s):
         r["permissive_domain"] = True
+    if (
+        s in CONTAINERS
+        and t == "container_file_t"
+        and foreign_categories(g["scontext"], g["tcontext"])
+    ):
+        r["verdict"].append("categories")
+        return r
     if policy.allows(s, t, c, perms, values):
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
@@ -911,6 +928,12 @@ def render(r):
             " the policy was not consulted"
         )
         return "\n".join(lines)
+    if "categories" in r["verdict"]:
+        lines.append(
+            "  => this is another container's (its categories are not those of this one). A"
+            " volume that several containers use needs `:z`, not `:Z`"
+        )
+        return "\n".join(lines)
     if r.get("allowed_now"):
         lines.append(
             "  => allowed now: something changed since (a boolean, the policy). Try again. If it"
@@ -991,7 +1014,11 @@ def render(r):
         lines.append(f"  => {VERDICT_POLICY}")
         # (PID 1 permissive would be a system without most of SELinux)
         if r["source"] != "init_t":
-            lines.append(f"     {UNTIL_THEN.format(r['source'])}")
+            lines.append(
+                "     To run this container without confinement: --security-opt label=disable"
+                if r["source"] in CONTAINERS
+                else f"     {UNTIL_THEN.format(r['source'])}"
+            )
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this; the file's label was not checked")
     return "\n".join(lines)

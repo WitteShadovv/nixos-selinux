@@ -367,7 +367,7 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
   Look for them in `selinux-why` before you enforce.
 - **SFTP:** NixOS' default works. `internal-sftp` in a `ChrootDirectory` may not transfer
   files: Fedora's policy gives sshd's own process no access to them. Stay permissive, or
-  add the rules `selinux-why` shows to be missing (`policy.extraRules`). Without a chroot
+  add the rules that `sudo audit2allow -a -r` prints to `policy.extraRules`. Without a chroot
   it may write to home directories only.
 - **A forwarded ssh agent** works for a login that has a `~/.ssh` directory, not for
   confined logins.
@@ -419,14 +419,14 @@ installed policy do not work. Declare under `security.selinux` what they would r
 | `fixfiles onboot` | `touch /var/lib/selinux/autorelabel`, or `/.autorelabel` (or `autorelabel` on the kernel command line) |
 | `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value or its default in the policy |
 
-`extraRules` takes policy text as `audit2allow` prints it. Keep it to what you
+`extraRules` takes policy text as `audit2allow -r` or `-R` prints it. Keep it to what you
 understand.
 
 Fedora's tools for looking are installed. They read this system's policy and store:
 
 ```sh
 sudo audit2why -a                          # each denial: missing rule, boolean, or constraint
-sudo audit2allow -a                        # the rules that would allow them
+sudo audit2allow -a -r                     # the rules that would allow them
 sudo audit2allow -a -M local               # ... as local.pp, for policy.extraModules
 sudo audit2allow -a -R                     # ... as calls of the policy's interfaces
 sudo semanage boolean -l                   # booleans, their values and descriptions
@@ -470,7 +470,7 @@ Not available here:
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
   lays out its files differently, and mapping that would need upkeep. `selinux-audit`
   names it.
-- **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on the author's
+- **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on one
   machine); Plasma with a
   `staff_u` login; systemd-sysusers in place of userborn.
 - **The protection against the store optimiser is a stopgap.** `nix-store --optimise`
@@ -746,7 +746,7 @@ What changes for her:
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
   `notes/02-design.md` §8).
 - Tested enforcing with GNOME (VM test `desktop-staff`), and with `staff_t` permissive on
-  the author's Niri desktop. Plasma
+  one Niri desktop. Plasma
   as `staff_u` is not tested.
 
 Beyond Fedora, the module lets her use the D-Bus services of her profile, watch files in
