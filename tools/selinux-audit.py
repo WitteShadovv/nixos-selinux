@@ -29,7 +29,9 @@ word. This reads, for every process in a service's control group below
       Exit status 1 (Debian's check-selinux-installation looks for these too).
       Not root, it cannot read /proc/<pid>/exe of other users' processes
       (kernel threads included), so it says that it could not make this
-      check, and exits 1.
+      check, and exits 1 (as root, the same when the policy refuses it).
+
+With no finding at all it prints one line that all is fine.
 
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
@@ -226,11 +228,19 @@ def main():
         for f in findings:
             print(shown(line(f)))
     if unreadable:
+        # as root, only the policy (or a security module) refuses the read
+        why = (
+            "the policy denies root reading /proc/<pid>/exe (selinux-why shows the denial)"
+            if os.geteuid() == 0
+            else "run it with sudo"
+        )
         print(
             f"selinux-audit: cannot read the program of {unreadable} processes in kernel_t:"
-            " the KERNEL check was not made; run it with sudo",
+            f" the KERNEL check was not made; {why}",
             file=sys.stderr,
         )
+    elif not findings and not args.json:
+        print("selinux-audit: all fine: every service runs where predicted, no program in kernel_t")
     return 1 if unreadable or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
 
 

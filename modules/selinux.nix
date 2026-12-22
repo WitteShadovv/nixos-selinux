@@ -1347,6 +1347,7 @@ let
       --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
       --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
       --restorecon ${pkgs.policycoreutils}/bin/restorecon \
+      --known ${../tools/known-denials.txt} \
       "$@"
   '';
 

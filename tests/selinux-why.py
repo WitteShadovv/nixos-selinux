@@ -817,3 +817,126 @@ assert [r["count"] for r in errs] == [2, 1], results
 assert errs[0]["source"] == "sshd_t" and errs[0]["class"] == "process", errs
 assert errs[1]["source"] is None and "\x1b[2J" in errs[1]["record"], errs
 print("ok   SELINUX_ERR and USER_SELINUX_ERR: shown as they are, counted, not judged")
+
+# records of one error from other processes and sessions (pid=, uid=, auid=,
+# ses=, and auditd's enriched names after 0x1d) count as one
+user_err2 = (
+    "type=USER_SELINUX_ERR msg=audit(1765530000.100:910): pid=77 uid=1000 auid=1000"
+    " ses=3 subj=system_u:system_r:init_t:s0 msg='op=setexeccon"
+    ' context=system_u:system_r:nope_t:s0 exe="/nix/store/x-systemd/lib/systemd"'
+    ' res=failed\'\x1dUID="alice" AUID="alice"'
+)
+errs = why.selinux_errors(
+    [user_err2, user_err2.replace(":910)", ":911)").replace("pid=77 uid=1000", "pid=78 uid=0")]
+)
+assert [e["count"] for e in errs] == [2], errs
+assert "pid=77" in errs[0]["record"] and "\x1d" not in errs[0]["record"], errs
+assert "alice" not in errs[0]["record"], errs
+print("ok   USER_SELINUX_ERR from other processes and sessions: one group")
+
+# --- known and harmless, next steps, the summary -------------------------------
+
+with tempfile.TemporaryDirectory() as tmp:
+    kf = os.path.join(tmp, "known")
+    with open(kf, "w") as f:
+        f.write(
+            "# comment\n"
+            "rabbitmq_t rabbitmq_t process execmem comm=beam.smp : the JIT probes\n"
+            "* * process rlimitinh,siginh : checked at every transition\n"
+            "not a line\n"
+        )
+    err = io.StringIO()
+    import contextlib
+
+    with contextlib.redirect_stderr(err):
+        known = why.read_known(kf)
+    assert len(known) == 2 and ":4: not a known denial" in err.getvalue(), (known, err.getvalue())
+    assert why.read_known(os.path.join(tmp, "none")) == []
+    # the shipped list reads without a warning
+    with contextlib.redirect_stderr(err := io.StringIO()):
+        shipped = why.read_known(why.KNOWN)
+    assert len(shipped) > 30 and err.getvalue() == "", err.getvalue()
+
+beam = 'comm="beam.smp"'
+lines = [
+    avc(2000, "execmem", "rabbitmq_t", "rabbitmq_t", "process", "", ctx("rabbitmq_t")).replace(
+        'comm="bash"', beam
+    ),
+    avc(2002, "siginh", "sshd_t", "user_t", "process", "", ctx("sshd_t")),
+    avc(2003, "read", "user_t", "x_t", "file", ""),
+    avc(2004, "read", "user_t", "shadow_t", "file", 'path="/etc/shadow" ino=50'),
+]
+out = io.StringIO()
+res = why.run(
+    lines,
+    FakeFiles({"/etc/shadow": (50, "shadow_t", "shadow_t", None)}),
+    FakePolicy([("user_t", "x_t", "file", "read", None)]),
+    out=out,
+    known=known,
+)
+text = out.getvalue()
+assert [r.get("known") for r in res] == [
+    "the JIT probes",
+    "checked at every transition",
+    None,
+    None,
+], res
+assert "known and harmless: the JIT probes" in text and "=> nothing to do" in text, text
+assert "stopgap" not in res[0] and "stopgap" in res[3], res
+assert "=> nothing to change now" in text, text
+assert text.rstrip().split("\n")[-1] == (
+    "4 kinds of denial: 2 known and harmless, 1 allowed now, 1 unresolved"
+), text
+# the same pair from another program as well is not the reviewed one
+mixed = [
+    lines[0],
+    avc(2001, "execmem", "rabbitmq_t", "rabbitmq_t", "process", "", ctx("rabbitmq_t")),
+]
+res = why.run(mixed, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=known)
+assert res[0]["comms"] == ["beam.smp", "bash"] and "known" not in res[0], res
+assert why.summary([{"verdict": ["alias"]}, {"verdict": ["port"]}, {"verdict": ["policy"]}]) == (
+    "3 kinds of denial: 1 fixable by alias, 1 by port, 1 unresolved"
+)
+assert why.summary([{"verdict": ["selinux-error"]}]) == "0 kinds of denial; 1 SELinux error"
+print("ok   known and harmless denials, next steps, the summary line")
+
+# --- the status header ------------------------------------------------------------
+
+with tempfile.TemporaryDirectory() as root:
+
+    def put(path, text):
+        p = os.path.join(root, path)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+    assert why.status(root)[0] == "SELinux: not active"
+    put("sys/fs/selinux/enforce", "1")
+    put("run/current-system/selinux/mode", "enforcing\n")
+    put("run/current-system/selinux/policy/booleans", "a=0\nb=1\nc=1\nd\x1b=0\n")
+    put("sys/fs/selinux/booleans/a", "1 1")
+    put("sys/fs/selinux/booleans/b", "1 1")
+    put("sys/fs/selinux/booleans/c", "0 0")
+    put("sys/fs/selinux/booleans/d\x1b", "1 1")
+    head = why.status(root)
+    assert head[0] == "SELinux: enforcing", head
+    assert not any("relabel" in x for x in head), head
+    assert "audit log: read (this boot's denials)" in head, head
+    assert (
+        "boolean a is on, the configuration says off;"
+        " to keep it: security.selinux.booleans.a = true;" in head
+    ), head
+    assert any(x.startswith("boolean c is off") and "c = false;" in x for x in head), head
+    assert not any(x.startswith("boolean b ") for x in head), head
+    assert all(x.isprintable() for x in head) and any("d\\x1b" in x for x in head), head
+    put("sys/fs/selinux/enforce", "0")
+    put("var/lib/selinux/relabel-pending", "")
+    put("var/lib/selinux/relabel-gave-up", "")
+    head = why.status(root)
+    assert head[0] == (
+        "SELinux: permissive (the configuration says enforcing;"
+        ' to keep it: security.selinux.mode = "permissive";)'
+    ), head
+    assert any(x.startswith("relabel: pending") for x in head), head
+    assert any(x.startswith("relabel: failed") for x in head), head
+print("ok   status header: mode, relabel, booleans that differ, with the Nix line")
