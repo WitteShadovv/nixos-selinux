@@ -257,8 +257,13 @@ def label_audit(paths):
     err = machine.succeed("cat /tmp/restorecon-err").strip()
     errors = [x for x in err.split("\n") if x and "No such file or directory" not in x]
     assert not errors and (status == 0 or err), f"restorecon: {status}: {errors[:20]}"
-    # a socket PID 1 creates for systemd-oomd before that runs
-    known = ("/run/systemd/io.systemd.ManagedOOM",)
+    known = (
+        # a socket PID 1 creates for systemd-oomd before that runs
+        "/run/systemd/io.systemd.ManagedOOM",
+        # PHP's: right as httpd_t creates it (httpd_var_run_t), but Fedora's file
+        # contexts know only /run/php-fpm
+        "/run/phpfpm/lab.sock",
+    )
     differing = [
         line
         for line in out.split("\n")
