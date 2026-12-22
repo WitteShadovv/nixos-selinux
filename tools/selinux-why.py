@@ -43,6 +43,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
 SELINUXFS = "/sys/fs/selinux"
@@ -67,9 +68,13 @@ MODES = [
 ]
 
 VERDICT_POLICY = (
-    "no label or boolean allows this; the policy denies it on purpose"
-    " (or needs a policy change, which this module does not make)"
+    "no label or boolean allows this; the policy denies it on purpose, or has a gap:"
+    " report that, and security.selinux.permissiveDomains lets one domain do everything"
+    " until it is closed"
 )
+# Types that say no more than where a file is: a service's data with one of
+# these is in a directory the policy knows nothing of.
+GENERIC = {"default_t", "mnt_t", "var_t", "var_lib_t"}
 
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
@@ -146,11 +151,19 @@ def denials(lines):
             if not m:
                 continue
             f = fields(m.group(2).rstrip("'\""))
+            perms = m.group(1).split()
+            # (seconds since 1970; a date in ausearch's interpreted output)
+            event = re.search(r"msg=audit\((\d+)[.:]", line)
+            # (the kernel's src= is the port bound, dest= the one connected to)
+            port = f.get("src") if "name_bind" in perms else None
+            port = f.get("dest") if "name_connect" in perms else port
             if "scontext" not in f or "tcontext" not in f or "tclass" not in f:
                 continue
             found.append(
                 {
-                    "perms": sorted(m.group(1).split()),
+                    "perms": sorted(perms),
+                    "port": port,
+                    "time": int(event.group(1)) if event else None,
                     "scontext": f["scontext"],
                     "tcontext": f["tcontext"],
                     "tclass": f["tclass"],
@@ -324,6 +337,15 @@ class PolicyQuery:
         """[Rule] of every allow rule granting `perm`"""
         raise NotImplementedError
 
+    def switches(self, boolean):
+        """How many allow rules the boolean turns on or off"""
+        raise NotImplementedError
+
+    def port_types(self, source, tclass, perm, values):
+        """The port types that rules name for `source` themselves (not
+        through an attribute of many)"""
+        raise NotImplementedError
+
     def prepare(self, classes):
         """Called once with every class that will be asked about."""
 
@@ -346,6 +368,7 @@ class SetoolsPolicy(PolicyQuery):
         self._rules = {}
         self._index = {}  # class -> [(source, target, perms, Rule)]
         self._attrs = {}
+        self._switches = None
 
     def has_type(self, name):
         try:
@@ -380,15 +403,27 @@ class SetoolsPolicy(PolicyQuery):
             return
         for c in classes:
             self._index[c] = []
+        count = self._switches is None
+        if count:
+            self._switches = collections.Counter()
         for r in self.p.terules():
-            if r.ruletype != self.st.TERuletype.allow or str(r.tclass) not in classes:
+            if r.ruletype != self.st.TERuletype.allow:
+                continue
+            wanted = str(r.tclass) in classes
+            if not (wanted or count):
                 continue
             try:
                 cond = r.conditional
             except Exception:
+                if not wanted:
+                    continue
                 rule = Rule(text=str(r))
             else:
                 names = [str(b) for b in cond.booleans]
+                if count:
+                    self._switches.update(names)
+                if not wanted:
+                    continue
                 block = bool(r.conditional_block)
 
                 def test(values, cond=cond, names=names, block=block):
@@ -398,6 +433,23 @@ class SetoolsPolicy(PolicyQuery):
             self._index[str(r.tclass)].append(
                 (str(r.source), str(r.target), frozenset(str(p) for p in r.perms), rule)
             )
+
+    def switches(self, boolean):
+        return (self._switches or {}).get(boolean, 0)
+
+    def port_types(self, source, tclass, perm, values):
+        self.prepare([tclass])
+        src = self._names(source)
+        return sorted(
+            {
+                t
+                for s, t, perms, rule in self._index[tclass]
+                if perm in perms
+                and s in src
+                and rule.active(values)
+                and "port_type" in self._names(t)
+            }
+        )
 
     def _names(self, t):
         """A type and every attribute it has: what a rule may name it by."""
@@ -596,7 +648,7 @@ def group(found, files):
     groups = collections.OrderedDict()
     for d in found:
         path, note = resolve(d, files)
-        ident = path or (d["name"], d["ino"], d["dev"])
+        ident = path or (d["name"], d["ino"], d["dev"], d["port"])
         key = (
             type_of(d["scontext"]),
             type_of(d["tcontext"]),
@@ -609,6 +661,7 @@ def group(found, files):
             g = groups[key] = dict(d, count=0, comms=[], resolved=path, path_note=note)
             g["permissive_values"] = []
         g["count"] += 1
+        g["last"] = max(g.get("last") or 0, d["time"] or 0)
         if d["comm"] and d["comm"] not in g["comms"]:
             g["comms"].append(d["comm"])
         if d["permissive"] is not None and d["permissive"] not in g["permissive_values"]:
@@ -630,6 +683,8 @@ def explain(g, files, policy, values):
         "permissive": g["permissive_values"] == ["1"],
         "path": g["resolved"],
         "name": g["name"] or g["path"],
+        "port": g["port"],
+        "last": g["last"],
         "verdict": [],
     }
     if g["path_note"]:
@@ -649,8 +704,19 @@ def explain(g, files, policy, values):
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
         return r
+    if g["port"] and len(perms) == 1:
+        # the types closest to the daemon's name first: ssh_port_t for sshd_t
+        near = policy.port_types(s, c, perms[0], values)
+        r["port_types"] = sorted(
+            near, key=lambda x: (-len(os.path.commonprefix([x, s])), len(x), x)
+        )
+        if near:
+            r["verdict"].append("port")
+    if c in FILE_CLASSES and t in GENERIC and "relabel" not in r["verdict"]:
+        r["verdict"].append("path")
     fixes = boolean_fixes(policy, s, t, c, perms, values)
     r["booleans"] = [{b: {"set": v, "now": values[b]} for b, v in f.items()} for f in fixes]
+    r["switches"] = {b: policy.switches(b) for f in fixes for b in f}
     if fixes:
         r["verdict"].append("boolean")
     if not r["verdict"]:
@@ -668,9 +734,13 @@ def onoff(v):
 
 def render(r):
     perms = " ".join(r["perms"])
+    about = [f"by {', '.join(r['comms'])}"] if r["comms"] else []
+    if r["last"]:
+        about.append(time.strftime("last at %Y-%m-%d %H:%M", time.localtime(r["last"])))
     lines = [
         f"denied {r['count']}x: {r['source']} -> {r['target']} {r['class']} {{ {perms} }}"
-        + (f" (by {', '.join(r['comms'])})" if r["comms"] else "")
+        + (f" port {r['port']}" if r["port"] else "")
+        + (" (" + "; ".join(about) + ")" if about else "")
     ]
     if r["permissive"]:
         lines.append("  logged, not refused (permissive=1)")
@@ -726,6 +796,25 @@ def render(r):
             " filter, or a boolean or policy that has changed since)"
         )
         return "\n".join(lines)
+    if "port" in r["verdict"]:
+        kinds = r["port_types"]
+        more = f" and {len(kinds) - 6} more" if len(kinds) > 6 else ""
+        lines.append(
+            f"  => {r['source']} may use ports of these types: {', '.join(kinds[:6])}{more};"
+            " to give this port one:"
+        )
+        proto = ' protocol = "udp";' if r["class"].startswith("udp") else ""
+        lines.append(
+            f"     security.selinux.ports = [ {{ port = {r['port']};{proto}"
+            f' type = "{kinds[0]}"; }} ]'
+        )
+    if "path" in r["verdict"]:
+        where = os.path.dirname(r["path"]) if r["path"] else "<directory>"
+        lines.append(
+            f"  => {r['target']}: nothing tells the policy what this is. If it is the"
+            " service's data, name the directory Fedora's policy has for that:"
+        )
+        lines.append(f'     security.selinux.pathAliases."{where}" = "<such as /var/www>";')
     for fix in r.get("booleans", []):
         names = " ".join(f"{b} {onoff(v['set'])}" for b, v in fix.items())
         now = ", ".join(f"{b} is {onoff(v['now'])}" for b, v in fix.items())
@@ -737,6 +826,8 @@ def render(r):
             "     until the next boot, or a switch that changes its value or default;"
             f" to keep it: {keep}"
         )
+        for b in fix:
+            lines.append(f"     {b} switches {r['switches'][b]} rules in all, not only this one")
     if "booleans" in r and not r["booleans"]:
         lines.append("  booleans: none would allow this")
     if "policy" in r["verdict"]:
@@ -750,9 +841,13 @@ def read_input(args):
     if not args.files:
         cmd = [args.ausearch, "-m", "avc,user_avc", "-ts", "boot", "--raw"]
         r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
-        # ausearch exits 1 when nothing matches
-        if r.returncode not in (0, 1):
-            sys.exit(f"selinux-why: {' '.join(cmd)} failed: {r.stderr.strip()}")
+        # ausearch exits 1 when nothing matches, but also when it may not read
+        # the log
+        err = r.stderr.strip()
+        if r.returncode and (r.returncode != 1 or err not in ("", "<no matches>")):
+            sys.exit(
+                f"selinux-why: {' '.join(cmd)} failed: {err}\n(run it as root: sudo selinux-why)"
+            )
         return r.stdout.split("\n")
     lines = []
     for name in args.files:

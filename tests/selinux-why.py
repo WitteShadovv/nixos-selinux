@@ -1,10 +1,13 @@
 """What tools/selinux-why.py says about denials, with fake files, file contexts
 and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-applier)"""
 
+import argparse
 import importlib.util
 import io
 import json
+import os
 import sys
+import tempfile
 
 spec = importlib.util.spec_from_file_location("why", sys.argv[1])
 why = importlib.util.module_from_spec(spec)
@@ -79,6 +82,16 @@ class FakePolicy(why.PolicyQuery):
     def booleans(self):
         return dict(self.values)
 
+    def switches(self, boolean):
+        return sum(1 for *_, c in self.allow if c and boolean in c[0])
+
+    def port_types(self, source, tclass, perm, values):
+        return [
+            t
+            for s, t, c, p, cond in self.allow
+            if (s, c, p) == (source, tclass, perm) and t.endswith("_port_t") and cond is None
+        ]
+
     def rules(self, source, target, tclass, perm):
         out = []
         for s, t, c, p, cond in self.allow:
@@ -138,7 +151,7 @@ results = check(
     FakeFiles({PROBE: (77, "etc_t", "etc_t", None)}),
     FakePolicy([("user_t", "etc_t", "file", "read", None)]),
     [
-        "denied 2x: user_t -> etc_t file { append } (by bash)",
+        "denied 2x: user_t -> etc_t file { append } (by bash; last at ",
         f"file: {PROBE}",
         "label: system_u:object_r:etc_t:s0, what the file contexts give it",
         "booleans: none would allow this",
@@ -456,6 +469,65 @@ check(
     ["logged, not refused (permissive=1)", "dhcpc_hook_t is a permissive domain"],
     [["policy"]],
 )
+
+check(
+    "a port: the types the daemon may use, before a boolean that opens much more",
+    [
+        avc(730, "name_bind", "sshd_t", "unreserved_port_t", "tcp_socket", "src=2222"),
+        avc(731, "name_bind", "sshd_t", "unreserved_port_t", "tcp_socket", "src=2223"),
+    ],
+    FakeFiles(),
+    FakePolicy(
+        [
+            ("sshd_t", "xserver_port_t", "tcp_socket", "name_bind", None),
+            ("sshd_t", "ssh_port_t", "tcp_socket", "name_bind", None),
+            ("sshd_t", "unreserved_port_t", "tcp_socket", "name_bind", (["nis"], lambda b: b)),
+            ("other_t", "x_t", "file", "read", (["nis"], lambda b: b)),
+        ],
+        {"nis": False},
+    ),
+    [
+        "{ name_bind } port 2222",
+        "{ name_bind } port 2223",
+        "sshd_t may use ports of these types: ssh_port_t, xserver_port_t",
+        'security.selinux.ports = [ { port = 2222; type = "ssh_port_t"; } ]',
+        "nis switches 2 rules in all",
+        "(by bash; last at ",
+    ],
+    [["port", "boolean"], ["port", "boolean"]],
+)
+
+for t in ("default_t", "var_lib_t"):
+    check(
+        f"data in a directory the policy knows nothing of ({t})",
+        [avc(740, "read", "httpd_t", t, "file", 'path="/data/www/x" ino=9')],
+        FakeFiles({"/data/www/x": (9, t, t, None)}),
+        FakePolicy([]),
+        [
+            "nothing tells the policy what this is",
+            'security.selinux.pathAliases."/data/www" = "<',
+        ],
+        [["path"]],
+    )
+
+# ausearch exits 1 both when nothing matches and when it may not read the log
+with tempfile.TemporaryDirectory() as tmp:
+    fake = os.path.join(tmp, "ausearch")
+
+    def ausearch(err):
+        with open(fake, "w") as f:
+            f.write(f"#!/bin/sh\necho '{err}' >&2\nexit 1\n")
+        os.chmod(fake, 0o755)
+        return why.read_input(argparse.Namespace(files=[], ausearch=fake))
+
+    assert ausearch("<no matches>") == [""]
+    try:
+        ausearch("Error opening /var/log/audit/audit.log (Permission denied)")
+    except SystemExit as e:
+        assert "Permission denied" in str(e) and "sudo" in str(e), e
+    else:
+        raise AssertionError("an audit log that cannot be read passes for no denials")
+print("ok   an audit log that cannot be read is not taken for no denials")
 
 out = io.StringIO()
 assert (
