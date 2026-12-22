@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as tmp:
     missing_home = os.path.join(tree, "home", "gone")
     label = [os.path.join(tree, "etc"), os.path.join(tree, "bin")]
 
-    def boot(state, cmdline="", boots=None, extra=(), **env):
+    def boot(state, cmdline="", boots=None, extra=(), code=0, **env):
         if os.path.exists(walked):
             os.unlink(walked)
         cmd = [sys.executable, "-I", wrapped, relabel_py, "--boot"]
@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
         r = subprocess.run(cmd, input=mountinfo, capture_output=True, text=True, **kw)
         if boots is not None:
             os.close(r_fd)
-        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+        assert r.returncode == code, (r.returncode, r.stdout, r.stderr)
         runs = []
         if os.path.exists(walked):
             with open(walked) as f:
@@ -211,6 +211,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert fails("autorelabel") == "1\n"
     assert boot(state)[0] and not os.path.exists(attempts)
     print("ok   a full pass at boot counts an attempt")
+
+    # given up on a disk so full that not even that goes on record (here: a
+    # directory where the record's .tmp goes): no boot walks, until it is asked
+    # for anew, as the notice says; then three times again, not for ever
+    os.unlink(os.path.join(state, ".relabelled"))
+    in_the_way = os.path.join(state, ".relabelled.tmp")
+    os.mkdir(in_the_way)
+    trigger = os.path.join(state, "autorelabel")
+    for _ in range(2):
+        open(trigger, "w").close()
+        assert [fails("") for _ in range(3)] == ["1\n", "2\n", "3\n"]
+        assert os.path.exists(os.path.join(state, "relabel-gave-up")), os.listdir(state)
+        assert not os.path.exists(trigger), os.listdir(state)
+        assert boot(state, code=1)[1] == []
+    os.rmdir(in_the_way)
+    open(trigger, "w").close()
+    full, runs, out = boot(state)
+    assert f"F {tree}" in runs, (runs, out)
+    assert not os.path.exists(os.path.join(state, "relabel-gave-up")), os.listdir(state)
+    print("ok   given up on a full disk: asked for again, it runs again")
 
     # bind mounts made later, with '=' and a newline in their paths: kept
     # apart, in the plan and in the record of them (and one in the form

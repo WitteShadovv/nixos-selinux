@@ -1196,7 +1196,13 @@ def boot_full(args):
         remove(at(".relabel-attempts"))
         return True
     done = at(".relabelled")
-    if not os.path.exists(done) or os.path.exists(at("autorelabel")) or os.path.exists(AUTORELABEL):
+    asked = os.path.exists(at("autorelabel")) or os.path.exists(AUTORELABEL)
+    if asked and os.path.exists(at("relabel-gave-up")):
+        # asked for since it was given up: three attempts again (the count is
+        # still there where the disk was too full for .relabelled)
+        remove(at(".relabel-attempts"))
+        remove(at("relabel-gave-up"))
+    if asked or not os.path.exists(done):
         return True
     # The record of the relabel holds its own label (label_state). Another one,
     # or none: a copy, made without the labels.
@@ -1256,6 +1262,9 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
     )
     say(msg, file=sys.stderr)
     keep(write, gave_up, msg + "\n")
+    # (also where nothing can be recorded: one that is there later is a new one)
+    for asked in (AUTORELABEL, os.path.join(args.state, "autorelabel")):
+        remove(asked)
     finish(args, mounts, binds, attempts_file)
     label_state(args)
     return 1
