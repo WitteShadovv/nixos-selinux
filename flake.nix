@@ -296,7 +296,8 @@
                 done
                 # a boot without SELinux is noticed once, not at every boot for as long
                 # as the journal on disk ends with it (Storage=volatile)
-                sed -n '/^ran_without_selinux() {/,/^}/p' ${pkgs.writeText "relabel" (builtins.unsafeDiscardStringContext scripts.initrd-selinux-relabel)} > f
+                cp ${pkgs.writeText "relabel" (builtins.unsafeDiscardStringContext scripts.initrd-selinux-relabel)} relabel
+                sed -n '/^ran_without_selinux() {/,/^}/p' relabel > f
                 grep -q . f && . ./f
                 state=$PWD/state
                 mkdir state
@@ -312,6 +313,37 @@
                 ran dd || { echo "not noticed with a full disk"; exit 1; }
                 rmdir state/boot-without && mv state/kept state/boot-without
                 ran cc || { echo "a later boot without SELinux is not noticed"; exit 1; }
+                # A full relabel, whatever asked for it, is not done from its start
+                # on: cut off or failed, the next boot does it again.
+                sed -n '/^full=0/,/^  echo "relabelling all file systems/p' relabel |
+                  sed "s#/proc/cmdline#$PWD/cmdline#; s#/sysroot/#$PWD/root/#g; s#[^ ]*/bin/journalctl#fake_journalctl#" > f
+                echo fi >> f
+                grep -q 'relabelling all' f
+                chroot() { [ -z "$label" ] || printf '%s\0' "$label"; }
+                fake_journalctl() { echo "$2" > asked; }
+                decide() { # CMDLINE LABEL
+                  echo "quiet $1" > cmdline
+                  label=$2
+                  echo a_label > state/.relabelled
+                  . ./f
+                }
+                decide "" a_label
+                [ -e state/.relabelled ] && [ "$full" = 0 ] || { echo "relabels for no reason"; exit 1; }
+                for why in "autorelabel a_label" " "; do
+                  decide "''${why% *}" "''${why#* }"
+                  [ "$full" = 1 ] || { echo "no relabel: $why"; exit 1; }
+                  [ ! -e state/.relabelled ] || { echo "counts as done before it is: '$why'"; exit 1; }
+                done
+                # only this machine's journal: a container's can be in there too
+                mkdir -p root/var/log/journal/{aaaa,bbbb} root/etc
+                decide "" a_label
+                [ "$(cat asked)" -ef root/var/log/journal ] || { echo "wrong journal: $(cat asked)"; exit 1; }
+                echo aaaa > root/etc/machine-id
+                decide "" a_label
+                [ "$(cat asked)" -ef root/var/log/journal/aaaa ] || { echo "wrong journal: $(cat asked)"; exit 1; }
+                echo cccc > root/etc/machine-id
+                decide "" a_label
+                [ "$(cat asked)" -ef root/var/log/journal ] || { echo "wrong journal: $(cat asked)"; exit 1; }
                 touch $out
               ''
             );

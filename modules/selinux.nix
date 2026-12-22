@@ -2305,18 +2305,12 @@ in
         unitConfig = {
           DefaultDependencies = false;
           ConditionSecurity = "!selinux";
-          ConditionPathExists = [
-            "/var/lib/selinux/.relabelled"
-            "!/.autorelabel"
-          ];
+          ConditionPathExists = "/var/lib/selinux/.relabelled";
         };
         serviceConfig.Type = "oneshot";
-        # /.autorelabel as Fedora has it; and the record that the relabel is done
-        # goes, for a root that does not keep /.autorelabel (a tmpfs).
-        script = ''
-          touch /.autorelabel
-          rm -f /var/lib/selinux/.relabelled
-        '';
+        # The record that the relabel is done goes: that also works on a full disk
+        # and where / is read-only or a tmpfs (Fedora's /.autorelabel does not).
+        script = "rm -f /var/lib/selinux/.relabelled";
       };
     }
     (lib.mkIf (!cfg.enable) {
@@ -3145,6 +3139,9 @@ in
               # a large /home takes minutes
               TimeoutStartSec = "infinity";
               StandardOutput = "journal+console";
+              # as in the initrd: a setfiles the kernel kills fails its own walk only,
+              # and that goes on record, or it would be tried again at every boot
+              OOMPolicy = "continue";
             };
             restartIfChanged = false;
             # (the policy is built from the units: not this generation's path)
@@ -3494,6 +3491,10 @@ in
                     full=1
                     ;;
                 esac
+                # this machine's journal: that of a container can lie next to it
+                journal=/sysroot/var/log/journal id=
+                [ ! -r /sysroot/etc/machine-id ] || read -r id < /sysroot/etc/machine-id || true
+                [ ! -d "$journal/$id" ] || journal+=/$id
                 # (autorelabel: as Fedora's /.autorelabel, which a tmpfs root loses)
                 # The record of the relabel holds its own label (tools/relabel.py).
                 # Another one, or none: a copy, made without the labels.
@@ -3506,12 +3507,14 @@ in
                   -n security.selinux ${stateDir}/.relabelled 2>/dev/null | tr -d '\0')" ]; then
                   echo "this system was copied or restored without labels"
                   full=1
-                elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ] \
-                  && ${config.boot.initrd.systemd.package}/bin/journalctl -D /sysroot/var/log/journal \
+                elif [ -s $state/boots ] && [ -d "$journal" ] \
+                  && ${config.boot.initrd.systemd.package}/bin/journalctl -D "$journal" \
                     --list-boots --no-pager -q 2>/dev/null | ran_without_selinux; then
                   full=1
                 fi
                 if [ "$full" = 1 ]; then
+                  # not done from here on: the next boot does it again if this is cut off
+                  rm -f "$state/.relabelled"
                   # First boot with SELinux, or explicitly requested: everything, like
                   # other distributions' autorelabel.
                   echo "relabelling all file systems (one-off): this takes minutes, do not power off"

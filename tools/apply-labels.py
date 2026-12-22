@@ -335,8 +335,9 @@ def main():
     ap.add_argument(
         "--deep",
         action="store_true",
-        help="two tiers: look at every entry of every trusted path, not only at paths whose "
-        "top-level entry says they are new (after `nix-store --optimise`, which can replace "
+        help="look at every entry of every trusted path (with one tier: of every path), not "
+        "only at paths whose top-level entry says they are new (after "
+        "`nix-store --optimise`, which can replace "
         "a file of a trusted path by a hard link to an identical untrusted one)",
     )
     ap.add_argument(
@@ -577,7 +578,7 @@ def main():
         )
         # (with the entries of a wrong type, as in a repair)
         retry = top in redo
-        deep = (is_trusted and args.deep) or retry
+        deep = ((is_trusted or not two_tier) and args.deep) or retry
         if not (args.force or cur is None or raise_ or lower_ or repair or deep):
             continue
         if repair:
@@ -672,6 +673,13 @@ def main():
             stats["stale_reset"] += 1
             reset.add(p)
 
+    # On record before the first is set: if this run is cut off, an older system
+    # that shares a store path with this one can still reset the label (step 2).
+    if not args.dry_run and manifest.keys() - old.keys():
+        save(
+            args.state,
+            "".join(f"{ctx}\t{p}\n" for p, ctx in sorted({**manifest, **old}.items())),
+        )
     # 3. apply specials
     for p, ctx in manifest.items():
         try:
@@ -793,9 +801,12 @@ def main():
             file=sys.stderr,
         )
     if errors:
+        after = "the next run tries them again"
+        if redo_state in errors:
+            after = "once that is solved: sudo selinux-relabel-store /run/current-system --deep"
         print(
             f"selinux-apply-labels: {len(errors)} path(s) could not be read, labelled or "
-            "written (a full disk, a damaged file system?); the next run tries them again",
+            f"written (a full disk, a damaged file system?); {after}",
             file=sys.stderr,
         )
         return 1

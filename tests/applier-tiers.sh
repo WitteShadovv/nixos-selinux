@@ -413,6 +413,18 @@ def refuse(f, e):
     return g
 
 
+real_setxattr = os.setxattr
+
+
+def cut(path, name, value, *a, **kw):
+    """The power goes right after the first label that is not a default one."""
+    real_setxattr(path, name, value, *a, **kw)
+    if b"init_exec_t" in value:
+        os._exit(9)
+
+
+if os.environ.get("CUT"):
+    os.setxattr = cut
 os.getxattr = refuse(os.getxattr, errno.EIO)
 os.setxattr = refuse(os.setxattr, errno.ENOSPC)
 os.lstat = refuse(os.lstat, errno.EUCLEAN)
@@ -493,6 +505,39 @@ two > /dev/null 2>&1 || :
 want "$S"/h4-new/x init_exec_t
 want "$S"/h4-new bin_t
 rmdir state.tmp
+
+echo "== the power goes between a label and its record: an older system resets it"
+mkdir -p "$S"/h5-both/bin
+echo d > "$S"/h5-both/bin/daemon
+echo "$S"/h5-both > trusted
+: > manifest
+two > /dev/null
+printf '%s\t%s\n' "$INIT" "$S"/h5-both/bin/daemon > manifest
+CUT=1 broken "" --untrusted-context "$U" --trusted-paths trusted > /dev/null 2>&1 || :
+want "$S"/h5-both/bin/daemon init_exec_t # (cut off after this label)
+: > manifest
+two > /dev/null
+want "$S"/h5-both/bin/daemon bin_t
+
+echo "== what failed is not on record either (a full disk): the message says what to do"
+mkdir -p "$S"/h6-new/bin state.redo.tmp
+echo x > "$S"/h6-new/bin/enospc
+for f in "$S"/h6-new{,/bin,/bin/enospc}; do # (whatever this machine gives new files)
+  setfattr -h -n security.selinux -v "$U" "$f"
+done
+out=$(broken enospc 2>&1 || :)
+case $out in
+  *"selinux-relabel-store /run/current-system --deep"*) ;;
+  *)
+    echo "FAIL: no way out named: $out"
+    exit 1
+    ;;
+esac
+rmdir state.redo.tmp
+run > /dev/null
+want "$S"/h6-new/bin/enospc nix_store_t # (nothing looks again by itself)
+run --deep > /dev/null # (what that command runs)
+want "$S"/h6-new/bin/enospc bin_t
 
 # --register-links: the labeller enters the system's files into .links itself,
 # as the optimiser would, so that no copy a user adds can take their place (and

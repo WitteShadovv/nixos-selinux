@@ -919,7 +919,13 @@ def main():
 
 
 def finish(args, marker):
-    """The marker of a pass under way becomes that of one done."""
+    """The marker of a pass under way becomes that of one done. What the pass
+    before it walked goes first: the caller may not get to write the new list
+    (a full disk, the power), and by the old one --late would take a later
+    /home as done. Without one, the next boot's --since makes it."""
+    trees_file = os.path.join(args.state, "relabelled-mounts")
+    if os.path.exists(trees_file):
+        keep(os.unlink, trees_file)
     done = os.path.join(args.state, ".relabelled")
     if os.path.exists(marker):
         return keep(os.replace, marker, done)

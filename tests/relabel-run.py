@@ -330,6 +330,13 @@ with tempfile.TemporaryDirectory() as tmp:
     os.unlink(os.path.join(state, ".relabelled"))
     assert go() == [f"-F {tree}"]
     assert late() == [f"-F {home}"]
+    # its record cannot be written (a full disk; the power goes before it is): the
+    # one of the pass before does not pass for it, or /home is never walked
+    os.unlink(os.path.join(state, ".relabelled"))
+    os.mkdir(os.path.join(state, "relabelled-mounts.tmp"))
+    assert go() == [f"-F {tree}"]
+    os.rmdir(os.path.join(state, "relabelled-mounts.tmp"))
+    assert late() + go("--since") + late() == [f"-F {home}"]
     # an installation from before the record: the initrd's --since makes it,
     # --late walks the rest once
     os.unlink(os.path.join(state, "relabelled-mounts"))

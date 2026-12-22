@@ -2820,8 +2820,8 @@ def checks_boots():
             "cp -L /etc/systemd/system/selinux-autorelabel-mark.service"
             " /run/systemd/system/mark-probe.service",
             "systemctl daemon-reload && systemctl start mark-probe",
-            "test -e /.autorelabel && test ! -e /var/lib/selinux/.relabelled",
-            "rm /.autorelabel && mv /var/lib/selinux/kept /var/lib/selinux/.relabelled",
+            "test ! -e /var/lib/selinux/.relabelled",
+            "mv /var/lib/selinux/kept /var/lib/selinux/.relabelled",
         )
         machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
         # What a real home holds, unlabelled: names with a newline and with
