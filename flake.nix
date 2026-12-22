@@ -991,8 +991,49 @@
             assert fails { security.selinux.logins."%wheel" = "staff_u"; };
             assert fails { security.selinux.logins.nobody-here = "staff_u"; };
             # packages set without their SELinux support
-            assert fails { systemd.package = pkgs.systemd; };
-            assert fails { security.pam.package = pkgs.linux-pam; };
+            assert trips "systemd.package is built without SELinux" { systemd.package = pkgs.systemd; };
+            assert trips "security.pam.package is built without SELinux" {
+              security.pam.package = pkgs.linux-pam;
+            };
+            # only the bus that runs
+            assert
+              let
+                broker = trips "services.dbus.brokerPackage is built without SELinux";
+                dbus = trips "services.dbus.dbusPackage is built without SELinux";
+                old.services.dbus.implementation = "dbus";
+              in
+              !(broker { })
+              && !(dbus old)
+              && broker { services.dbus.brokerPackage = pkgs.dbus-broker; }
+              && !(broker {
+                services.dbus.brokerPackage = pkgs.symlinkJoin {
+                  name = "wrapped";
+                  paths = [ pkgs.dbus-broker ];
+                };
+              })
+              && !(dbus { services.dbus.dbusPackage = pkgs.dbus; })
+              && dbus (lib.recursiveUpdate old { services.dbus.dbusPackage = pkgs.dbus; });
+            # kernel parameters: the last lsm= is the one that counts
+            assert
+              let
+                lsm = trips "The last lsm= in boot.kernelParams leaves selinux out";
+                warns =
+                  infix: extra:
+                  lib.any (lib.hasInfix infix)
+                    ((minimal system).extendModules { modules = [ extra ]; }).config.warnings;
+                off = warns "selinux=0 in boot.kernelParams";
+                permissive = warns "enforcing=0 in boot.kernelParams";
+                enforcing0.boot.kernelParams = [ "enforcing=0" ];
+              in
+              !(lsm { })
+              && lsm { boot.kernelParams = lib.mkAfter [ "lsm=landlock,yama" ]; }
+              && !(lsm { boot.kernelParams = lib.mkBefore [ "lsm=landlock,yama" ]; })
+              && lsm { security.lsm = lib.mkForce [ "landlock" ]; }
+              && !(off { })
+              && off { boot.kernelParams = [ "selinux=0" ]; }
+              && !(permissive { })
+              && permissive enforcing0
+              && !(permissive (lib.recursiveUpdate enforcing0 { security.selinux.mode = "permissive"; }));
             # a port range as the option's type allows it
             assert
               !(fails {

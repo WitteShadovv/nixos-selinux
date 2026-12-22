@@ -928,6 +928,18 @@ let
   ) loginUserUnits;
   loginUnitPam = "selinux-login-unit";
 
+  # the bus that runs, and whether a package has SELinux support (evaluation only)
+  busOption =
+    if config.services.dbus.implementation == "broker" then "brokerPackage" else "dbusPackage";
+  withLibselinux =
+    pkg:
+    # (a wrapped package has no build inputs: nothing is known of it)
+    (pkg.buildInputs or [ ]) == [ ]
+    || lib.any (p: lib.isDerivation p && lib.getName p == "libselinux") pkg.buildInputs;
+  lsmParams = map (lib.removePrefix "lsm=") (
+    lib.filter (lib.hasPrefix "lsm=") config.boot.kernelParams
+  );
+
   # "NixOS already knows the FHS name" equivalences, as a list of
   # { path = <store path or path below one>; fhs = <what it is on an FHS system>; }
   equivalences =
@@ -2363,6 +2375,15 @@ in
               message = "security.pam.package is built without SELinux: it has no pam_selinux.so, and nobody could log in, in permissive mode either. Add to your package: .override { withSelinux = true; }";
             }
             {
+              assertion = !config.services.dbus.enable || withLibselinux config.services.dbus.${busOption};
+              message = "services.dbus.${busOption} is built without SELinux: the bus would not ask the policy who may own a name or send a message. Leave the option unset, or build the package with libselinux.";
+            }
+            {
+              # (the kernel takes the last lsm= it is given)
+              assertion = lsmParams == [ ] || lib.elem "selinux" (lib.splitString "," (lib.last lsmParams));
+              message = "The last lsm= in boot.kernelParams leaves selinux out: the kernel would run without SELinux. Remove it, and list the LSMs in security.lsm.";
+            }
+            {
               assertion = cfg.nixForConfinedLogins -> cfg.nixDaemonDomain;
               message = "security.selinux.nixForConfinedLogins needs nixDaemonDomain: without it the policy does not know the Nix daemon, and confined logins cannot connect to it.";
             }
@@ -2399,6 +2420,12 @@ in
               else
                 "security.selinux.logins.${name}: set users.users.${name}.uid to the uid ${name} has now (id -u ${name}): the user's file contexts name /run/user/<uid>.";
           }) userLogins;
+
+          warnings =
+            lib.optional (lib.elem "selinux=0" config.boot.kernelParams) "selinux=0 in boot.kernelParams turns SELinux off at every boot of this generation, where the kernel honours it. To log without enforcing: security.selinux.mode = \"permissive\"."
+            ++
+              lib.optional (cfg.mode == "enforcing" && lib.elem "enforcing=0" config.boot.kernelParams)
+                "security.selinux.mode is \"enforcing\", but enforcing=0 in boot.kernelParams boots this generation permissive. Remove it, or set security.selinux.mode = \"permissive\".";
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
