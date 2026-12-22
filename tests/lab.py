@@ -1306,7 +1306,7 @@ def checks_core():
         assert got == "system_u:object_r:semanage_store_t:s0", got
         # and no file is born trusted where a user or a service owns a directory
         got = label("/nix/var/nix/gcroots")
-        assert type_of(got) == NEW_PATH_TYPE, got
+        assert got == BORN, got
         # and the check does see a wrong label
         machine.succeed("touch /root/mislabelled && chcon -t tmp_t /root/mislabelled")
         try:
