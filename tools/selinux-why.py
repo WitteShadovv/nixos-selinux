@@ -125,10 +125,11 @@ def unhex(k, v):
     return v
 
 
-def fields(text):
+def fields(text, interpreted=False):
     out = {}
     for k, v in FIELD.findall(text):
-        out.setdefault(k, unhex(k, v))
+        # (ausearch -i has decoded the names, and writes them without quotes)
+        out.setdefault(k, v.strip("\"'") if interpreted else unhex(k, v))
     return out
 
 
@@ -160,20 +161,22 @@ def denials(lines):
     for records in events(lines):
         paths = []
         cwd = None
+        # (ausearch -i writes a date where the record has seconds)
+        interpreted = bool(re.search(r"\baudit\(\d+/", records[0][1]))
         for rtype, line in records:
             if rtype == "PATH":
-                f = fields(EVENT.sub("", line))
+                f = fields(EVENT.sub("", line), interpreted)
                 if "name" in f:
                     paths.append((f["name"], f.get("inode"), f.get("nametype")))
             elif rtype == "CWD":
-                cwd = fields(EVENT.sub("", line)).get("cwd")
+                cwd = fields(EVENT.sub("", line), interpreted).get("cwd")
         for rtype, line in records:
             if rtype not in ("AVC", "USER_AVC"):
                 continue
             m = DENIED.search(line)
             if not m:
                 continue
-            f = fields(m.group(2).rstrip("'\""))
+            f = fields(m.group(2).rstrip("'\""), interpreted)
             perms = m.group(1).split()
             # (seconds since 1970; a date in ausearch's interpreted output)
             event = re.search(r"\baudit\((\d+)[.:]", line)
@@ -532,6 +535,7 @@ class Files:
         self.manifest_path = manifest
         self._manifest = None
         self._found = {}
+        self.wanted = set()  # what search() may be asked for, to look for at once
 
     def inode(self, path):
         try:
@@ -553,7 +557,7 @@ class Files:
             return None
         kind = next((k for test, k in MODES if test(mode)), None)
         cmd = [self.matchpathcon, "-n"] + (["-m", kind] if kind else []) + [path]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
         out = r.stdout.strip()
         if r.returncode != 0 or "<<none>>" in out or not type_of(out):
             return None
@@ -561,7 +565,8 @@ class Files:
 
     def restorecon(self, path):
         """The context restorecon would give the file, if it would change it."""
-        r = subprocess.run([self.restorecon_cmd, "-n", "-v", path], capture_output=True, text=True)
+        cmd = [self.restorecon_cmd, "-n", "-v", path]
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
         m = re.search(r"Would relabel .* from \S+ to (\S+)", r.stdout)
         return m.group(1) if m else None
 
@@ -616,49 +621,54 @@ class Files:
         first file with inode `ino` (the first under that name, if any); None
         if dev names no mounted file system. Breadth first, the store last:
         it is the biggest directory, and has its own labels anyway."""
-        key = (ino, dev, name)
-        if key in self._found:
-            return self._found[key]
-        points = self.mounts(dev)
-        if points is None:
-            self._found[key] = None
-            return None
-        hits = []
+        if (ino, dev, name) not in self._found:
+            wants = {(i, n) for i, d, n in self.wanted if d == dev} | {(ino, name)}
+            points = self.mounts(dev)
+            hits = None if points is None else self.walk(points, wants)
+            for i, n in wants:
+                self._found[i, dev, n] = hits and hits[i, n]
+        return self._found[ino, dev, name]
+
+    @staticmethod
+    def walk(points, wants):
+        """search() for all of `wants`, (inode, name), at once: a walk of a
+        whole disk takes a while, and what is gone is found by none."""
+        names = collections.defaultdict(set)
+        for i, n in wants:
+            names[i].add(n)
+        hits = {w: [] for w in wants}
         for top in points:
             try:
                 st = os.lstat(top)
             except OSError:
                 continue
-            if st.st_ino == ino:
-                hits.append((top, os.path.basename(top) == name))
-                continue
-            queue, later, other = collections.deque([top]), [], None
-            while queue or later:
+            missing, other = set(wants), {}
+            for n in names.get(st.st_ino, ()):
+                hits[st.st_ino, n].append((top, os.path.basename(top) == n))
+                missing.discard((st.st_ino, n))
+            queue, later = collections.deque([top]), []
+            while missing and (queue or later):
                 d = queue.popleft() if queue else later.pop()
                 try:
                     entries = list(os.scandir(d))
                 except OSError:
                     continue
-                match = None
                 for e in entries:
                     try:
-                        if e.inode() == ino:
-                            if e.name == name:
-                                match = e.path
-                                break
-                            other = other or e.path
+                        i = e.inode()
+                        for n in names.get(i, ()):
+                            if e.name != n:
+                                other.setdefault((i, n), e.path)
+                            elif (i, n) in missing:
+                                hits[i, n].append((e.path, True))
+                                missing.discard((i, n))
                         if e.is_dir(follow_symlinks=False):
                             if e.stat(follow_symlinks=False).st_dev == st.st_dev:
                                 (later if e.path == "/nix/store" else queue).append(e.path)
                     except OSError:
                         continue
-                if match:
-                    hits.append((match, True))
-                    break
-            else:
-                if other:
-                    hits.append((other, False))
-        self._found[key] = hits
+            for w in missing & other.keys():
+                hits[w].append((other[w], False))
         return hits
 
 
@@ -669,6 +679,11 @@ def group(found, files):
     """Identical denials (same source and target type, class, permissions and
     file) together, with a count."""
     groups = collections.OrderedDict()
+    files.wanted = {
+        (int(d["ino"]), d["dev"], os.path.basename(d["path"] or d["name"] or ""))
+        for d in found
+        if d["tclass"] in FILE_CLASSES and (d["ino"] or "").isdigit()
+    }
     for d in found:
         path, note = resolve(d, files)
         ident = path or (d["name"], d["ino"], d["dev"], d["port"])
@@ -917,7 +932,8 @@ def read_input(args):
             )
         except OSError:
             pass  # not root
-        cmd = [args.ausearch, "-m", "avc,user_avc", "--raw"]
+        # (--input-logs: not our standard input, where that is a pipe)
+        cmd = [args.ausearch, "--input-logs", "-m", "avc,user_avc", "--raw"]
         if not args.all:
             cmd += ["-ts", "boot"]
         r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
@@ -994,6 +1010,7 @@ def main():
     args = ap.parse_args()
     if args.setools:
         sys.path.insert(0, args.setools)
+    sys.stdin.reconfigure(errors="surrogateescape")
     lines = read_input(args)
     files = Files(args.matchpathcon, args.restorecon, args.manifest)
     one_boot = not (args.files or args.all)

@@ -87,7 +87,7 @@ Established by running it (details and raw logs: `02-design.md` §7):
   rules at boot against 6).
 
 Not established: bare metal beyond one desktop, large stores, desktops other than
-GNOME, Plasma, Xfce and Niri, nixos-container, image-based NixOS beyond an erofs store
+GNOME, Plasma, Xfce and Niri, image-based NixOS beyond an erofs store
 built by `image.repart` (and that only in VMs), systemd-sysusers in place of userborn,
 use by many people over weeks, confined users who also use Nix (`nixForConfinedLogins =
 true`, which undoes much of their confinement). "No denials" always means "none during

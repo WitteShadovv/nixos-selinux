@@ -780,6 +780,9 @@ def load(path):
 
 
 def main():
+    # names of files are whatever bytes somebody chose
+    for f in (sys.stdin, sys.stdout, sys.stderr):
+        f.reconfigure(errors="surrogateescape")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--file-contexts", required=True)
     ap.add_argument("--setfiles", required=True)
@@ -1335,6 +1338,8 @@ def since(args, walks, binds, cpus, mounts, skipped=()):
         if source in new_sources:
             # never labelled where it is used: all of it
             print(f"a new bind mount: relabelling {path} (from {source})")
+            # (not a part of it a second time, for contexts that changed too)
+            runs = [r for r in runs if r[0] is not walk]
             runs += [(walk, d, ex, True) for d, ex in split(path, excludes, cpus, source)]
     went_through = execute(args, runs, cpus, full=False)
 

@@ -672,4 +672,35 @@ with tempfile.TemporaryDirectory() as tmp:
     for every, boot in ((False, True), (True, False)):
         args = argparse.Namespace(all=every, files=[], ausearch=fake)
         assert ("-ts boot" in why.read_input(args)[0]) == boot
+        # or it reads our standard input where that is a pipe (`... | while
+        # read host`), and finds nothing there
+        assert "--input-logs" in why.read_input(args)[0]
+    # a file name that is not UTF-8
+    with open(fake, "w") as f:
+        f.write("#!/bin/sh\nprintf '%s system_u:object_r:etc_t:s0\\n' \"$1\"\n")
+    odd = os.path.join(tmp, "bad\udcff")
+    files = why.Files(fake, fake, os.path.join(tmp, "none"))
+    open(odd, "w").close()
+    files.expected(odd), files.restorecon(odd)
+    # files that are gone: one walk of the file system for all of them
+    for n in ("a", "b"):
+        os.mkdir(os.path.join(tmp, n))
+    files.mounts = lambda dev: [tmp]
+    files.wanted = {(1, "vda", "x"), (2, "vda", "y"), (os.stat(tmp + "/b").st_ino, "vda", "b")}
+    walked, scandir = [], os.scandir
+    os.scandir = lambda d: walked.append(d) or scandir(d)
+    try:
+        assert files.search(1, "vda", "x") == [] and files.search(2, "vda", "y") == []
+        assert files.search(os.stat(tmp + "/b").st_ino, "vda", "b") == [(tmp + "/b", True)]
+    finally:
+        os.scandir = scandir
+    assert len(walked) == len(set(walked)) == 3, walked
+# names as ausearch -i prints them are no hex
+text = (
+    "type=AVC msg=audit(12/22/2026 07:00:00.100:1) : avc:  denied  { read } for name=2025 ino=4"
+    " scontext=a:b:c_t:s0 tcontext=a:b:d_t:s0 tclass=file"
+)
+assert why.denials([text])[0]["name"] == "2025"
+assert why.denials([text.replace("12/22/2026 07:00:00", "1765530000")])[0]["name"] == " %"
+print("ok   ausearch's input, odd names, one walk for all files that are gone")
 print("ok   --all: the denials of every boot")

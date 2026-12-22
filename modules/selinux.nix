@@ -2000,8 +2000,8 @@ in
       default = false;
       description = ''
         Whether logins mapped to a confined SELinux user (by
-        {option}`security.selinux.logins`: their own entry, a `%group` of
-        theirs or `__default__`; anything but `unconfined_u`) may use the Nix
+        {option}`security.selinux.logins`: their own entry or
+        `__default__`; anything but `unconfined_u`) may use the Nix
         daemon.
 
         What the daemon runs for a user runs in the daemon's domains, not in
@@ -2161,7 +2161,8 @@ in
           installed where nothing labels it (MISPLACED), or that would be
           refused (DENIED). "error" fails the build on those (accept single
           units with {option}`security.selinux.checks.ignoreUnits`); "warn"
-          lists them when the system is activated. The report is kept in
+          lists them when the system is activated. A service that would be
+          refused its own directories (STATE) is only listed. The report is kept in
           `$toplevel/selinux/domains` either way.
         '';
       };

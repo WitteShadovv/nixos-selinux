@@ -1186,7 +1186,7 @@ Not tested at all:
 - **Containers**: podman and docker are verified enforcing (`container_t`, per-container
   MCS, `:Z`, a host file not given refused; podman rootless too, log §25), libvirt's
   guests too (`svirt_tcg_t` with categories, VM test `containers`, log §42);
-  `nixos-container` open.
+  `nixos-container` runs unconfined, as on Fedora (same test).
 - **File systems**: ext4, XFS, btrfs subvolumes, separate `/nix`, ZFS and a tmpfs root
   are verified on a real machine (log §26); an erofs store image in a VM (3.13); btrfs
   subvolumes that are not mount points, and an ext4 `/home` and a btrfs file system

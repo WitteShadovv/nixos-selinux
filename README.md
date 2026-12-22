@@ -167,8 +167,9 @@ The build stops if a service runs a program that Fedora confines, and would run 
 unconfined. `security.selinux.checks.domains = "warn"` turns that into a warning.
 
 The cache only has what CI built for the nixpkgs revisions it tested. For a first try on
-unstable you can take the revision CI builds: `inputs.nixpkgs.follows = "nixos-selinux/nixpkgs";`.
-That is for a first try: it moves once a month, and so do your security updates.
+unstable you can take the revision CI builds, with `inputs.nixpkgs.follows =
+"nixos-selinux/nixpkgs";` in place of your `inputs.nixpkgs.url` and of step 1's `follows`
+line. It moves once a month, and so do your security updates.
 
 ### 3. Reboot
 
@@ -444,7 +445,7 @@ Not available here:
   names it.
 - **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on the author's
   machine); Plasma with a
-  `staff_u` login; nixos-container; systemd-sysusers in place of userborn.
+  `staff_u` login; systemd-sysusers in place of userborn.
 - **The protection against the store optimiser is a stopgap.** `nix-store --optimise`
   hard-links identical files, and a hard link has one label. Any user could add a copy
   of a daemon's program to the store and strip its confinement that way. The labeller
@@ -635,7 +636,7 @@ unmodified, whether the service is enabled or not (`policy.packageModules`).
 They are kept apart as on Fedora. The containers of podman (also rootless) and of the
 system's docker run in `container_t`, libvirt's guests in `svirt_t`, each with categories
 of its own. A volume given with `:Z` is labelled for its container alone. Not confined:
-the containers of rootless docker and the pods of k3s.
+the containers of rootless docker, the pods of k3s and NixOS containers (`containers.<name>`).
 
 With SELinux enabled, the module turns on docker's SELinux support (`selinux-enabled`)
 and builds libvirt with its SELinux driver, which nixpkgs leaves out. libvirt then comes

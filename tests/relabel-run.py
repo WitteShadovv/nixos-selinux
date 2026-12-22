@@ -24,6 +24,17 @@ import subprocess
 import sys
 import tempfile
 
+# relabel.py that says which directories it would walk, and walks none
+PLANNED = """
+import importlib.util, sys
+del sys.argv[0]
+spec = importlib.util.spec_from_file_location("relabel", sys.argv[0])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.execute = lambda args, runs, *a, **k: [print("planned", r[1]) for r in runs] and False
+m.main()
+"""
+
 relabel_py = os.path.abspath(sys.argv[1])
 true = shutil.which("true")
 
@@ -373,6 +384,22 @@ with tempfile.TemporaryDirectory() as tmp:
         text=True,
     )
     assert f"a new bind mount: relabelling /later (from {tree}/a)" in r.stdout, (r.stdout, r.stderr)
+    # ... once, also when the file contexts changed for it in the same system
+    # (two walks of one directory at a time ended in a KeyError)
+    with open(fc, "a") as f:
+        f.write(f"{tree}/later2(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+    os.mkdir(f"{tree}/later2")
+    os.mkdir(f"{tree}/persisted")
+    r = subprocess.run(
+        [sys.executable, "-I", "-c", PLANNED, relabel_py, "--file-contexts", fc]
+        + ["--setfiles", logger, "--lsattr", true, "--chattr", true, "--state", state]
+        + ["--since", "--bind", f"{tree}/a=/later", "--bind", f"{tree}/persisted={tree}/later2"],
+        input=initrd,
+        capture_output=True,
+        text=True,
+    )
+    planned = [x for x in r.stdout.split("\n") if x == f"planned {tree}/later2"]
+    assert len(planned) == 1, (r.stdout, r.stderr)
     late()
     print("ok   setfiles' arguments; a broad change is noted; a new bind mount is walked")
 

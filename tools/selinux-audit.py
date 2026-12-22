@@ -162,7 +162,7 @@ def exe_of(proc, pid):
     except OSError:
         pass
     try:
-        with open(os.path.join(proc, str(pid), "comm")) as f:
+        with open(os.path.join(proc, str(pid), "comm"), errors="replace") as f:
             return f"[{f.read().strip()}]"
     except OSError:
         return "?"

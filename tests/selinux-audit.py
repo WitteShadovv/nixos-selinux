@@ -30,8 +30,9 @@ def fake(root, procs, prediction, others=()):
             f.write(ctx(dom) + "\0")
         if exe:
             os.symlink(exe, os.path.join(p, "exe"))
-        with open(os.path.join(p, "comm"), "w") as f:
-            f.write(os.path.basename(exe or "zombie") + "\n")
+        # (the kernel cuts it at 15 bytes, also inside a character)
+        with open(os.path.join(p, "comm"), "wb") as f:
+            f.write(b"zombie\xc3\n")
     rep = os.path.join(root, "run/current-system/selinux/domains")
     os.makedirs(rep)
     with open(os.path.join(rep, "report.json"), "w") as f:
@@ -152,7 +153,7 @@ check(
     "an unreadable exe falls back to the command name",
     {"nginx.service": [(10, "init_t", None)]},
     {"nginx.service": "httpd_t"},
-    ["MISMATCH nginx.service: predicted httpd_t, runs as init_t ([zombie])"],
+    ["MISMATCH nginx.service: predicted httpd_t, runs as init_t ([zombie\ufffd])"],
     1,
 )
 
