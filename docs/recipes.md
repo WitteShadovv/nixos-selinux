@@ -12,6 +12,7 @@ Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Container volumes](#container-volumes) · [Backups with rsync](#backups-with-rsync) ·
 [SSH keys in another place](#ssh-keys-in-another-place) ·
 [A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
+[A service that runs unconfined](#a-service-that-runs-unconfined) ·
 [A machine you only reach over ssh](#a-machine-you-only-reach-over-ssh) ·
 [A machine nobody watches](#a-machine-nobody-watches).
 Nobody can log in: the README's
@@ -216,6 +217,36 @@ other store programs itself. The same program works from a unit's `script =`.
   software (see the README, "What differs from Fedora").
 
 **Check:** `systemctl status <unit>` is running.
+
+## A service that runs unconfined
+
+**What you see:** the build's list names your service. SELinux does not limit it, as on
+Fedora. systemd can; this rates each service on the list (10 is worst):
+
+```sh
+systemd-analyze security --no-pager |
+  grep -Ff <(cut -f1 /run/current-system/selinux/domains/unconfined)
+```
+
+Start with those that listen on the network and rate above 7. Many of nixpkgs' modules set
+all they can. For the others, and for your own:
+
+```nix
+systemd.services.myapp.serviceConfig = {
+  DynamicUser = true;            # not root (or a User of its own); /tmp of its own; the
+                                 # system is read-only
+  StateDirectory = "myapp";      # the one place it may write to
+  ProtectHome = true;
+  PrivateDevices = true;
+  ProtectKernelTunables = true;
+  CapabilityBoundingSet = "";    # CAP_NET_BIND_SERVICE for a port below 1024
+  RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" ];
+};
+```
+
+**Check:** the service still works, and `systemd-analyze security myapp` gives a lower
+number. For a domain of its own see the README's
+[Your own services](../README.md#your-own-services).
 
 ## A machine you only reach over ssh
 

@@ -467,7 +467,7 @@ def directories(files, spec):
     and those it may write to (ReadWritePaths=, where nixpkgs' modules name a
     database's directory on another disk)"""
     found = {key: [] for key in [*DIRECTORIES, "ReadWritePaths"]}
-    private = ""
+    private, kept = "", False
     for fn in files:
         with open(fn, errors="replace") as f:
             for line in f:
@@ -475,12 +475,16 @@ def directories(files, spec):
                 key, val = key.strip(), val.strip()
                 if sep and key == "DynamicUser":
                     private = "/private" if val.lower() in ("yes", "true", "on", "1") else ""
+                elif sep and key == "RuntimeDirectoryPreserve":
+                    kept = val.lower() in ("yes", "true", "on", "1", "restart")
                 elif sep and key in found:
                     # (NAME or NAME:SYMLINK; an empty value resets)
                     names = [v.strip("'\"").split(":")[0] for v in val.split()]
                     found[key] = found[key] + names if names else []
     others = [p.lstrip("-+").rstrip("/") for p in found.pop("ReadWritePaths")]
-    return [f"{DIRECTORIES[k]}{private}/{n}" for k, names in found.items() for n in names] + [
+    # (the one below /run is private only if it outlives the service)
+    below = {k: d + ("" if d == "/run" and not kept else private) for k, d in DIRECTORIES.items()}
+    return [f"{below[k]}/{n}" for k, names in found.items() for n in names] + [
         p for p in others if p.startswith("/") and not p.startswith(("/dev/", "/proc/", "/sys/"))
     ]
 

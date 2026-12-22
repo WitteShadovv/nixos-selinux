@@ -29,7 +29,7 @@ complement this.
 It does not confine what Fedora has no policy for either: Traefik, Forgejo, Vaultwarden,
 Jellyfin, Prometheus and many others run unconfined
 (`/run/current-system/selinux/domains/unconfined` names them); systemd's own hardening
-options still matter there (`systemd-analyze security` rates each service). And every
+options matter there ([recipe](docs/recipes.md#a-service-that-runs-unconfined)). And every
 domain may read the Nix store: a label does not protect a secret in it.
 
 Contents: [Status and limits](#status-and-limits) ·
@@ -810,8 +810,11 @@ What changes for her:
 Beyond Fedora, the module lets her use the D-Bus services of her profile, watch files in
 the store, run programs there that change their own code pages (`execmod`;
 `security.selinux.booleans.selinuxuser_execmod = false` takes that away), and lower the
-limits of a user namespace of her own. `staff_t` may also sandbox its user units. Why:
-`notes/00-research-log.md` §38, §66 and §67.
+limits of a user namespace of her own. `staff_t` may also sandbox its user units
+(`PrivateTmp=`, `ProtectSystem=`, `ProtectHome=yes`), but not with `PrivateDevices=`,
+`ProtectKernelTunables=`, `ProtectKernelLogs=`, `ProtectHome=tmpfs` or
+`TemporaryFileSystem=`: such a unit (Home Manager's `davmail`, `radicle`) fails with
+`226/NAMESPACE` until the option is off. Why: `notes/00-research-log.md` §38, §66 and §67.
 
 What stays closed:
 
