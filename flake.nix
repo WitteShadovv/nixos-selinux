@@ -388,7 +388,7 @@
                 sed 's/^expand-check = 0$/expand-check = 1/' ${policy.semanageConf} > semanage.conf
                 grep -qx 'expand-check = 1' semanage.conf
                 # -v: every rule broken, and where the allow rules that break it are
-                fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${(minimal system).config.security.selinux.type} -v -B > out.txt 2>&1 || true
+                fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s targeted -v -B > out.txt 2>&1 || true
                 echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
                 if grep -E 'allow at .*/modules/[0-9]+/(nixos|nixos_builds)/' out.txt; then
                   echo "the module's own policy breaks a neverallow rule:" >&2
