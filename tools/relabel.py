@@ -72,7 +72,8 @@ change of the file contexts touches, as Fedora's fixfiles -C does after a
 policy update. A copy of the contexts the last pass applied is kept in
 /var/lib/selinux/applied; the specs that differ name the directories to
 walk (the regex up to its first metacharacter), plus their aliases
-(file_contexts.subs), plus bind mounts that are new. Those runs keep
+(file_contexts.subs), plus bind mounts that are new, plus a root, /home or
+the like that is (wiped before every boot). Those runs keep
 customizable types (no -F), like fixfiles -C. A change that can match
 anywhere or below a whole tree such as /home, and the same specs in
 another order (the last of equal ones wins), are not walked at boot: it is
@@ -912,6 +913,21 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
     return r.returncode, lines
 
 
+def anew(path):
+    """Whether what is mounted at path was made since the last boot, whatever
+    the record says: impermanence on btrfs or ZFS wipes / (or /home) before
+    every boot. It has no label then, which the file contexts give to every
+    mount point directly below /. (Deeper ones may have none for good.)"""
+    if path.count("/") != 1:
+        return False
+    try:
+        label = os.getxattr(path, "security.selinux", follow_symlinks=False)
+    except OSError as e:
+        return e.errno == errno.ENODATA
+    # what the kernel says instead, once a policy is loaded
+    return b":unlabeled_t:" in label
+
+
 def writable(path):
     """Whether the file system of path still takes changes: one with errors
     turns read-only, or refuses everything, under the walk"""
@@ -1463,15 +1479,24 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     """In the running system, after local-fs.target: the one-off relabel of
     the file systems the initrd did not mount (a /home partition not needed
     for boot, ZFS datasets that zfs-mount.service mounts), each once after
-    every full pass; and what a change of the file contexts touches in them
-    that the initrd could not reach (relabel-late-roots, from --since).
-    Exit status 1 when that fails, and at every boot while a full pass has
-    given up (relabel-gave-up): the unit fails, and the system shows it."""
+    every full pass, and again when it was made anew; and what a change of
+    the file contexts touches in them that the initrd could not reach
+    (relabel-late-roots, from --since).
+    Exit status 1 when that fails, when this boot's full pass did, and at every
+    boot while one has given up (relabel-gave-up): the unit fails, and the system
+    shows it."""
     problems = [] if problems is None else problems
     done_file = os.path.join(args.state, "relabelled-mounts")
     roots_file = os.path.join(args.state, "relabel-late-roots")
     if not os.path.exists(os.path.join(args.state, ".relabelled")):
-        return 0  # the next boot relabels everything
+        # the full pass of this boot failed: the unit fails with it, which is what
+        # monitoring sees of a machine that nobody logs in to
+        print(
+            "SELinux: not all files are labelled; the next boot tries again"
+            " (journalctl -b -u selinux-relabel)",
+            file=sys.stderr,
+        )
+        return 1
     done = load(done_file)
     if done is None:
         return 0  # made by the initrd: not this module's at that boot
@@ -1480,7 +1505,7 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
 
     def new(m):
         if m not in later:
-            later[m] = m.path != "/" and tree_key(m) not in done
+            later[m] = m.path != "/" and (tree_key(m) not in done or anew(m.path))
         return later[m]
 
     skipped = []
@@ -1583,7 +1608,10 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
     except FileNotFoundError:
         old_binds = set()
     new_sources = {a for a, b in binds if (a, b) not in old_binds}
-    if not roots and not broad and not new_sources:
+    # (on a tmpfs no label would last: systemd labels that once the policy is loaded)
+    lasting = {m.path for m in mounts if m.fstype in LABELLED}
+    wiped = {w[0] for w in walks if initrd and w[0] in lasting and not w[3] and anew(w[0])}
+    if not roots and not broad and not new_sources and not wiped:
         return 0
 
     runs = []
@@ -1609,9 +1637,10 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
         print("file contexts changed: relabelling " + (" ".join(r[1] for r in runs) or "nothing"))
     for walk in prepared:
         path, excludes, _, source = walk
-        if source in new_sources:
+        if source in new_sources or path in wiped:
             # never labelled where it is used: all of it
-            print(f"a new bind mount: relabelling {path} (from {source})")
+            what = f"a new bind mount: relabelling {path} (from {source})"
+            print(what if source else f"{path} is new and has no label: relabelling it")
             # (not a part of it a second time, for contexts that changed too)
             runs = [r for r in runs if r[0] is not walk]
             runs += [(walk, d, ex, True) for d, ex in split(path, excludes, cpus, source)]

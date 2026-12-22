@@ -415,7 +415,8 @@ rec {
   # that are not mount points, one of them read-only; /home (ext4) and /data
   # (btrfs, a nested subvolume in it) mounted only after the initrd, as a
   # /home partition usually is. alice logs in with the key in her home.
-  # tests/lab.py: relabel_mounts_checks.
+  # On an older kernel than NixOS' default, which loads no policy newer than
+  # version 33. tests/lab.py: relabel_mounts_checks.
   relabelMountsImages =
     pkgs.runCommand "relabel-mounts-images"
       {
@@ -456,9 +457,35 @@ rec {
   mkRelabelMounts =
     name:
     mkLab name (
-      { pkgs, ... }:
+      { lib, pkgs, ... }:
       {
         security.selinux.mode = "enforcing";
+        # (on aarch64 the module builds the kernel itself)
+        boot.kernelPackages = lib.mkIf pkgs.stdenv.hostPlatform.isx86_64 pkgs.linuxPackages_6_12;
+        # What a root and a /home wiped before every boot look like (impermanence
+        # on btrfs or ZFS): their directory has no label. Possible only before the
+        # policy is loaded.
+        boot.initrd.systemd = {
+          extraBin.setfattr = "${pkgs.attr}/bin/setfattr";
+          services.lab-wipe = {
+            unitConfig = {
+              DefaultDependencies = false;
+              ConditionPathExists = "/sysroot/root/lab-wipe";
+            };
+            after = [ "initrd-fs.target" ];
+            before = [ "initrd-nixos-activation.service" ];
+            requiredBy = [ "initrd-nixos-activation.service" ];
+            serviceConfig.Type = "oneshot";
+            script = ''
+              rm /sysroot/root/lab-wipe
+              mkdir -p /run/lab-home
+              mount /dev/disk/by-label/home /run/lab-home
+              setfattr -x security.selinux /sysroot
+              setfattr -x security.selinux /run/lab-home
+              umount /run/lab-home
+            '';
+          };
+        };
         users.users.alice.uid = 1000;
         # (by label: the order of the disks does not matter)
         virtualisation.emptyDiskImages = [

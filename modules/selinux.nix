@@ -3402,7 +3402,6 @@ in
             # for good (chrony's NetworkManager dispatcher script ran as
             # NetworkManager_dispatcher_custom_t, and chronyd may not answer it).
             script = ''
-              /run/current-system/selinux/relabel --late --sysroot / < /proc/self/mountinfo
               mapfile -t mounts < <(
                 ${etcMounts}
               )
@@ -3410,6 +3409,8 @@ in
                 ${setfiles} -F -q ${fileContexts} "''${mounts[@]}" \
                   || echo "SELinux: labelling the mounts below /etc failed" >&2
               fi
+              # last: its status is the unit's
+              /run/current-system/selinux/relabel --late --sysroot / < /proc/self/mountinfo
             '';
           };
         }
@@ -3699,6 +3700,14 @@ in
                     echo /usr
                   ''}
                 } | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
+
+                # A kernel without SELinux (selinux-inactive reports it) has no use for
+                # labels, and selinux-autorelabel-mark would have every such boot set them
+                # all, for minutes. The next boot with SELinux does.
+                if [ ! -d /sys/fs/selinux ]; then
+                  echo "SELinux: not in this kernel, files are not labelled"
+                  exit 0
+                fi
 
                 # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
                 state=/sysroot${stateDir}

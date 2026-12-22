@@ -1,6 +1,7 @@
 """What tools/relabel.py walks, for the mount layouts it has to get right:
 python3 -I tests/relabel-plan.py tools/relabel.py   (just test-applier)"""
 
+import errno
 import importlib.util
 import os
 import struct
@@ -788,4 +789,32 @@ with tempfile.TemporaryDirectory() as top:
     os.makedirs(f"{top}/etc/x")
     assert not relabel.reachable(f"{top}/home/x")
 print("ok   no exclude of another file system; mount points made without following links")
+
+# a mount point without a label was made anew (impermanence): what the kernel says
+# of one, before a policy is loaded and after; not where none can be, nor deeper
+# down, where the file contexts may give none for good
+real, labels = os.getxattr, {}
+
+
+def getxattr(path, name, follow_symlinks=True):
+    if isinstance(labels[path], int):
+        raise OSError(labels[path], "injected")
+    return labels[path]
+
+
+try:
+    relabel.os.getxattr = getxattr
+    labels["/home"] = errno.ENODATA
+    assert relabel.anew("/home")
+    labels["/home"] = b"system_u:object_r:unlabeled_t:s0\0"
+    assert relabel.anew("/home")
+    labels["/home"] = b"system_u:object_r:home_root_t:s0\0"
+    assert not relabel.anew("/home")
+    labels["/home"] = errno.EOPNOTSUPP
+    assert not relabel.anew("/home")
+    labels["/mnt/a"] = errno.ENODATA
+    assert not relabel.anew("/mnt/a")
+finally:
+    relabel.os.getxattr = real
+print("ok   a mount made anew has no label")
 print("OK")

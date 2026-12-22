@@ -15,6 +15,7 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   through (unless it is gone)
 - a garbage attempt counter counts as none
 - --since: a setfiles that fails makes it exit 1 and record nothing
+- --since: a root or /home made anew before the boot, without a label
 - a setfiles that cannot be started (an argument list too long) fails the
   pass; relabel.py does not crash
 - a pass that crashes is counted first, and given up after ATTEMPTS (exit
@@ -27,6 +28,7 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   and root's logins say so (relabel-gave-up); while a pass has given up it
   exits 1 (the unit fails); btrfs subvolumes it cannot place are listed"""
 
+import errno
 import itertools
 import json
 import os
@@ -56,6 +58,21 @@ def utime(*a, **k):
     raise OSError(errno.EROFS, os.strerror(errno.EROFS))
 os.utime = utime
 runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+# relabel.py where the label of a mount point is that of the environment
+# (path=label ...; a number is the error that reading it gives)
+MOUNT_LABELS = """
+import os
+labels = dict(x.split("=") for x in os.environ["LABELS"].split())
+real = os.getxattr
+def getxattr(p, *a, **k):
+    if p not in labels:
+        return real(p, *a, **k)
+    if labels[p].isdigit():
+        raise OSError(int(labels[p]), "injected")
+    return labels[p].encode()
+os.getxattr = getxattr
 """
 
 relabel_py = os.path.abspath(sys.argv[1])
@@ -421,6 +438,36 @@ with tempfile.TemporaryDirectory() as tmp:
         os.rmdir(os.path.join(tree, n))
     print("ok   --since: only directories that exist count as too many")
 
+    # a root or /home wiped before every boot (impermanence on btrfs or ZFS) has no
+    # label, whatever the record says: walked; not one that has a label or cannot
+    # have any, nor a tmpfs, whose labels would not last
+    fine, none, no_labels = "u:r:root_t:s0", errno.ENODATA, errno.EOPNOTSUPP
+    state = os.path.join(tmp, "anew")
+    assert run(state, "ok", since=True).returncode == 0
+    for root, home, fstype, walks in (
+        (none, fine, "xfs", ["/"]),
+        (fine, none, "xfs", ["/home"]),
+        (fine, fine, "xfs", []),
+        (no_labels, no_labels, "xfs", []),
+        (none, fine, "tmpfs", []),
+    ):
+        r = subprocess.run(
+            [sys.executable, "-I", "-c", MOUNT_LABELS + PLANNED, relabel_py]
+            + ["--file-contexts", fc, "--setfiles", true, "--lsattr", true, "--chattr", true]
+            + ["--state", state, "--since"],
+            input=f"2 1 8:1 / /sysroot rw,relatime - {fstype} /dev/x rw\n"
+            "3 2 8:2 / /sysroot/home rw,relatime - xfs /dev/y rw\n",
+            env={"PATH": os.environ["PATH"], "LABELS": f"/={root} /home={home}"},
+            capture_output=True,
+            text=True,
+        )
+        out = r.stdout.split("\n")
+        assert [x.split()[0] for x in out if "is new and has no label" in x] == walks, (walks, r)
+        # (/ in parts, the last of them what is directly in it)
+        assert all(f"planned {w}" in out for w in walks), (walks, r)
+        assert walks or "planned" not in r.stdout, (walks, r)
+    print("ok   --since: a root or /home made anew before the boot is walked")
+
     # relabel.py with a bug planted: the planning crashes ("crash"), or the
     # btrfs file system's subvolume references loop (ioctls stubbed)
     wrapped = os.path.join(tmp, "wrapped.py")
@@ -506,8 +553,9 @@ with tempfile.TemporaryDirectory() as tmp:
     def late():
         return go("--late", "--sysroot", "/", mounts=system)
 
-    # before any full pass: nothing (the next boot's does it all)
-    assert late() == []
+    # no full pass went through: nothing (the next boot's does it all), and the
+    # unit fails, as nothing else does that monitoring looks at
+    assert go("--late", "--sysroot", "/", mounts=system, code=1) == []
     assert go() == [f"-F {tree}"]
     assert late() == [f"-F {home}"], late
     assert late() == []

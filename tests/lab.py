@@ -3350,6 +3350,9 @@ def relabel_mounts_checks():
 
     with subtest("the first boot labels nested subvolumes and what is mounted after the initrd"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
+        if machine.succeed("uname -m").strip() == "x86_64":
+            # a kernel older than the newest policy version (tests/lib.nix)
+            assert machine.succeed("cat /sys/fs/selinux/policyvers").strip() == "33"
         print(
             machine.succeed(
                 "for d in /srv /data /home; do findmnt -no TARGET,FSTYPE,SOURCE $d; done;"
@@ -3396,6 +3399,18 @@ def relabel_mounts_checks():
         machine.succeed("umount /srv/hand && rmdir /srv/hand && rm /root/hand.img")
         assert ":tmp_t:" in got, got
         assert after == before, (before, after)
+
+    with subtest("a root and a /home wiped before the boot are labelled, whatever the record says"):
+        machine.succeed("touch /root/lab-wipe")
+        machine.shutdown()
+        boot()
+        machine.fail("test -e /root/lab-wipe")
+        log = relabel_log()
+        print(log)
+        assert "relabelling all file systems" not in log, log
+        assert "/ is new and has no label" in log and "/home" in walked(log), log
+        assert ":root_t:" in label("/") and ":home_root_t:" in label("/home")
+        assert alice_login()[0] == 0
 
     with subtest("a full pass asked for (/.autorelabel) relabels them again, not a snapshot"):
         machine.succeed(
