@@ -264,7 +264,7 @@ let
       	attribute domain;
       	type init_t, initrc_t;
       	type ${storeType};
-      	class process2 { nnp_transition nosuid_transition };
+      	class process2 nnp_transition;
       ')
 
       ########################################
@@ -582,12 +582,12 @@ let
       # Every permission is named, so that one a later kernel or policy adds
       # to these classes is not granted without review.
       allow nix_build_t self:process { execheap execmem execstack fork getattr getcap getpgid getrlimit getsched getsession noatsecure ptrace rlimitinh setcap setpgid setrlimit setsched share sigchld siginh sigkill signal signull sigstop };
-      allow nix_build_t self:fifo_file { append audit_access create execmod execute getattr ioctl link lock map mounton open quotaon read relabelfrom relabelto rename setattr swapon unlink watch watch_mount watch_mountns watch_reads watch_sb watch_with_perm write };
+      allow nix_build_t self:fifo_file { append audit_access create execmod execute getattr ioctl link lock map mounton open quotaon read rename setattr swapon unlink watch watch_mount watch_mountns watch_reads watch_sb watch_with_perm write };
       allow nix_build_t self:{ sem shm msgq } { associate create destroy getattr read setattr unix_read unix_write write };
       allow nix_build_t self:shm lock;
       allow nix_build_t self:msgq enqueue;
       allow nix_build_t self:msg { receive send };
-      allow nix_build_t self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket icmp_socket netlink_route_socket } { accept append bind connect create getattr getopt ioctl listen lock map name_bind read recv_msg recvfrom relabelfrom relabelto send_msg sendto setattr setopt shutdown write };
+      allow nix_build_t self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket icmp_socket netlink_route_socket } { accept append bind connect create getattr getopt ioctl listen lock map name_bind read recv_msg recvfrom send_msg sendto setattr setopt shutdown write };
       allow nix_build_t self:{ unix_stream_socket tcp_socket } { acceptfrom connectto newconn };
       allow nix_build_t self:tcp_socket name_connect;
       allow nix_build_t self:{ tcp_socket udp_socket icmp_socket } node_bind;
@@ -750,8 +750,9 @@ let
   # owns. bubblewrap's --disable-userns lowers max_user_namespaces to 1 in
   # the sandbox's namespace (flatpak, flatnix). Fedora gives them sysctl_t,
   # the type of what is left of /proc/sys (abi/, debug/, ...), which a login
-  # may not write: a type of their own, writable by logins; every domain
-  # reads and searches it as it does sysctl_t, and sysctl_type's rules hold.
+  # may not write: a type of their own, writable by logins. Every domain may
+  # read it: the values are harmless, and what Fedora lets read sysctl_t by
+  # name (xdm_t, virsh_t, ...) would else lose them. sysctl_type's rules hold.
   # A CIL module: genfscon.
   sysctlUser = pkgs.writeTextDir "nixos_sysctl_user.cil" ''
     (type nixos_sysctl_user_t)
@@ -3989,7 +3990,7 @@ in
                       # boot tries again). Lenient by design (notes/02-design.md 3.4):
                       # single files that refuse their label (listed in
                       # /var/lib/selinux/relabel-failures), and changes too broad to
-                      # walk on a switch (relabel-pending, a notice at root's logins).
+                      # walk on a switch (relabel-pending, a notice at logins).
                       $systemConfig/selinux/relabel --since --sysroot / < /proc/self/mountinfo || {
                         echo "SELinux: relabelling what the new file contexts change failed" >&2
                         _selinux_failed=1

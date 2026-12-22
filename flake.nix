@@ -379,6 +379,16 @@
                 echo cccc > root/etc/machine-id
                 decide "" a_label
                 [ "$(cat asked)" -ef root/var/log/journal ] || { echo "wrong journal: $(cat asked)"; exit 1; }
+                # a relabel that has given up fails selinux-relabel-mounts at every
+                # boot; the mounts below /etc are labelled all the same
+                sed "s#/run/current-system/selinux/relabel#false#; s#/proc/mounts#$PWD/mounts#; s#[^ ]*/bin/setfiles#echo walked#" \
+                  ${pkgs.writeText "mounts" (builtins.unsafeDiscardStringContext scripts.unit-selinux-relabel-mounts)} > late
+                echo '/dev/sda1 /etc/NetworkManager ext4 rw,relatime 0 0' > mounts
+                if bash -e late > said; then
+                  echo "a relabel that failed passes for one that did not"
+                  exit 1
+                fi
+                grep -q '^walked .* /etc/NetworkManager$' said || { echo "the mounts below /etc are not labelled"; exit 1; }
                 touch $out
               ''
             );

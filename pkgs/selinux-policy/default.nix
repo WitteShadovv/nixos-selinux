@@ -357,6 +357,7 @@ let
           if [ "''${file%.cil}" != "$file" ]; then
             name=$(basename "$file" | sed -E 's/^[0-9a-z]{32}-//')
             if [ -e "cil/$name" ] || [ -e "$pp/''${name%.cil}.pp" ] \
+              || [ -e "${packageModulesPp}/''${name%.cil}.pp" ] \
               || [ -e "${extraModulesPp}/''${name%.cil}.pp" ]; then
               echo "policy.extraModules: there is a module ''${name%.cil} already; rename $name" >&2
               exit 1
