@@ -306,6 +306,10 @@ rec {
       assert failed.strip() == "", failed
       out = machine.succeed("journalctl -b -o cat -u selinux-inactive -u selinux-store-suid")
       assert "SELinux is active from the next boot on" in out, out
+      # a login says so as expected, not as a warning
+      out = machine.succeed("su - root -c true 2>&1")
+      assert "SELinux is configured and starts with the next boot: reboot to activate it" in out, out
+      assert "WARNING" not in out, out
     '';
   };
 

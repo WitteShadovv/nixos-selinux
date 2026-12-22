@@ -228,19 +228,24 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # or switch
 ### The relabel gave up
 
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
-After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and root's
-shells warn. Then:
+After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, and the login
+shells of root and of `wheel` members warn. Then:
 
 - `/var/lib/selinux/relabel-failures` lists the files it could not label;
 - `/var/lib/selinux/relabel-report.json` has how long it took and how much memory it
   used;
-- `touch /.autorelabel` and a reboot ask for a new pass. `autorelabel` on the kernel
-  command line does the same, for that boot only, as on Fedora.
+- `sudo touch /var/lib/selinux/autorelabel` and a reboot ask for a new pass.
+  `/.autorelabel` works too, as on Fedora, but not on a tmpfs root (impermanence): it is
+  gone before the next boot looks for it. `autorelabel` on the kernel command line asks
+  for a pass for that boot only.
 
 ### `SELinux is configured but not active`
 
-If this shows at login (and the unit `selinux-inactive` failed), the kernel runs without
-SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SELINUX`, or an `lsm=`
+After the first `nixos-rebuild switch` to SELinux (instead of `boot`), logins say
+`SELinux is configured and starts with the next boot`. That is expected: reboot.
+
+If the warning shows after a reboot (and the unit `selinux-inactive` failed), the kernel
+runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SELINUX`, or an `lsm=`
 on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
 it). Nothing is enforced or labelled until that is fixed.
 
@@ -353,8 +358,10 @@ It is merged by hand, after a look at the new rules.
 - When a policy update changes the file contexts, each switch and boot relabels only
   the directories the changed specs can match. A change that can match too much (`/`,
   `/home`, `/var` and the like, or more than 50 directories) is not applied by itself.
-  The switch says so, and root's shells warn (from `/var/lib/selinux/relabel-pending`),
-  until `touch /.autorelabel` and a reboot apply it.
+  The switch says so, and the login shells of root and of `wheel` members warn (from
+  `/var/lib/selinux/relabel-pending`), until `sudo touch /var/lib/selinux/autorelabel`
+  and a reboot apply it. That full relabel resets labels set by hand and the labels
+  podman or docker gave volumes (`:z`, `:Z`); see below.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
 
@@ -381,9 +388,9 @@ The first boot with SELinux does the same pass.
   `selinux-relabel-mounts.service` in the same boot, after `local-fs.target` and before
   `sysinit.target`. It walks each one once after every full pass (and once on systems
   upgraded from a version without it). `/var/lib/selinux/relabelled-mounts` records what
-  has been walked. If a walk fails, it is not retried, and root's shells warn until a
-  full pass goes through. A file system first mounted later is walked at the next boot
-  that has it mounted by then.
+  has been walked. If a walk fails, it is not retried, and the shells of root and
+  `wheel` warn until a full pass goes through. A file system first mounted later is
+  walked at the next boot that has it mounted by then.
 
 ### Impermanence
 
@@ -684,7 +691,7 @@ installed policy do not work. Declare under `security.selinux` what they would r
 | `semodule -i local.pp` | `policy.extraModules = [ ./local.pp ];`, or the rules in `policy.extraRules` |
 | `dnf install mysql-selinux` (a policy module in source form) | `policy.packageModules.foo = ./dir;` (`./dir/foo.te`, and `foo.if`, `foo.fc` if it has them) |
 | `semodule -DB` | `policy.disableDontaudit = true;` |
-| `fixfiles onboot` | `touch /.autorelabel` (or `autorelabel` on the kernel command line) |
+| `fixfiles onboot` | `touch /var/lib/selinux/autorelabel` (also on a tmpfs root), or `/.autorelabel` (or `autorelabel` on the kernel command line) |
 | `setsebool httpd_can_network_connect 1` | the same: until the next boot, or a switch that changes the boolean's declared value or its default in the policy |
 
 `extraRules` takes policy text as `audit2allow` prints it. Keep it to what you

@@ -270,8 +270,9 @@ It runs in three places, always the same code:
 
 Stock tools and the unmodified contexts:
 
-- first boot (or `/.autorelabel`): `setfiles` over all filesystems except the store, from
-  the initrd after activation has run (`tools/relabel.py`). One run per file system
+- first boot (or `/.autorelabel`, or `/var/lib/selinux/autorelabel`, which a tmpfs root
+  keeps): `setfiles` over all filesystems except the store, from the initrd after
+  activation has run (`tools/relabel.py`). One run per file system
   tree, planned from mountinfo's device and root: setfiles stops only where the device
   number changes, and a bind mount of the same file system has the same one. So each run
   leaves out the store wherever it can be reached (also through the directory a store
@@ -299,7 +300,7 @@ Stock tools and the unmodified contexts:
   mounted by hand since), once after every full pass, kept
   track of by statvfs' fsid and path (`/var/lib/selinux/relabelled-mounts`), so that a
   file system mounted for the first time is walked once too. A walk that fails is not
-  tried again; it writes `relabel-gave-up`, which root's logins warn about. The store labeller in turn
+  tried again; it writes `relabel-gave-up`, which the logins of root and wheel warn about. The store labeller in turn
   treats a store path whose label is neither tier's type as not done, and relabels it;
 - every boot: `setfiles` over what activation re-creates before any policy exists, where
   a new file gets no label at all: `/etc`, `/var/lib/nixos`, `/bin/sh`, `/usr/bin/env`,

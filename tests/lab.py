@@ -1146,6 +1146,24 @@ def checks_core():
         cond = machine.succeed("systemctl show -p ConditionResult --value selinux-inactive")
         assert cond.strip() == "no", cond
 
+    with subtest("the relabel notices reach the logins of root and wheel, no one else's"):
+        state = "/var/lib/selinux"
+        machine.succeed(f"touch {state}/relabel-pending {state}/relabel-gave-up")
+        try:
+            # alice is in wheel, bob is not
+            for user, shown in (("root", True), ("alice", True), ("bob", False)):
+                out = machine.succeed(f"su - {user} -c true 2>&1")
+                print(user, out)
+                pending = "To apply them: sudo touch /var/lib/selinux/autorelabel and reboot"
+                assert (pending in out) == shown, (user, out)
+                assert ("relabel-gave-up" in out) == shown, (user, out)
+                # what the full pass it asks for resets
+                assert ("container volume labels (:z/:Z)" in out) == shown, (user, out)
+                assert "/.autorelabel" not in out, (user, out)
+                assert "not active" not in out, (user, out)
+        finally:
+            machine.succeed(f"rm -f {state}/relabel-pending {state}/relabel-gave-up")
+
     with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
         out = machine.succeed("ls -Z /etc/passwd")
         assert out.startswith("system_u:object_r:"), out
@@ -2563,6 +2581,10 @@ def checks_boots():
         finally:
             del os.environ["QEMU_KERNEL_PARAMS"]
         machine.fail("selinuxenabled")
+        # booted a generation with SELinux, without it: a warning, not the
+        # note of the first switch (tests/lib.nix: firstSwitch)
+        out = machine.succeed("su - alice -c true 2>&1")
+        assert "WARNING: SELinux is configured but not active" in out, out
         machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
         # What a real home holds, unlabelled: names with a newline and with
         # bytes that are not UTF-8, a FIFO, a socket, a file hard linked from
@@ -2860,7 +2882,9 @@ def impermanence_checks():
         machine.succeed(f"chcon -t NetworkManager_dispatcher_script_t {hook}")
         assert ":NetworkManager_dispatcher_script_t:" in label(hook), label(hook)
 
-    with subtest("the next boot has nothing to relabel"):
+    with subtest("the next boot has nothing to relabel (a /.autorelabel is lost)"):
+        # Fedora's trigger, on the tmpfs root: gone before the initrd looks
+        machine.succeed("touch /.autorelabel")
         machine.shutdown()
         boot()
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -2881,6 +2905,22 @@ def impermanence_checks():
 
     with subtest("the bound home keeps its label across a boot (tmpfiles' z ran again)"):
         assert label("/home/carol") == wanted("/home/carol"), label("/home/carol")
+
+    with subtest("the trigger in /var/lib/selinux asks for a full pass on a tmpfs root"):
+        # what the relabel notices name: the persisted directory keeps it
+        machine.succeed("touch /var/lib/selinux/autorelabel")
+        machine.shutdown()
+        boot()
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "relabelling all file systems" in log, log
+        # used up, at the path the initrd wrote it (the bind mount's source)
+        machine.succeed(
+            "test ! -e /var/lib/selinux/autorelabel",
+            "test ! -e /persist/var/lib/selinux/autorelabel",
+            "test -e /var/lib/selinux/.relabelled",
+        )
+        wait_running()
 
     with subtest("nothing outside the store is without a label"):
         unlabeled_scan()

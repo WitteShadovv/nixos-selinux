@@ -3345,7 +3345,10 @@ in
                     full=1
                     ;;
                 esac
-                if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] || [ -e /sysroot/.autorelabel ]; then
+                # A full pass asked for: /.autorelabel as on Fedora, or the
+                # trigger in the state directory, which a tmpfs root keeps
+                # (persisted) where /.autorelabel is lost at shutdown.
+                if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] || [ -e $state/autorelabel ] || [ -e /sysroot/.autorelabel ]; then
                   full=1
                 elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ]; then
                   # A boot without SELinux since the last one with it leaves files
@@ -3649,15 +3652,27 @@ in
               '';
             };
           };
+          # The relabel notices go to root and to administrators (wheel), who
+          # use sudo and seldom open a root login shell. The trigger they name
+          # is the one a tmpfs root keeps (/.autorelabel is lost at shutdown).
           environment.extraInit = ''
-            if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-pending ]; then
-              echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending); to apply them: touch /.autorelabel and reboot" >&2
-            fi
-            if [ "$(id -u)" = 0 ] && [ -e /var/lib/selinux/relabel-gave-up ]; then
-              echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels: touch /.autorelabel and reboot to try again" >&2
-            fi
+            case "$(id -u) $(id -Gn 2>/dev/null) " in
+              "0 "* | *" wheel "*)
+                if [ -e /var/lib/selinux/relabel-pending ]; then
+                  echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
+                fi
+                if [ -e /var/lib/selinux/relabel-gave-up ]; then
+                  echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+                fi
+                ;;
+            esac
             if [ ! -e /sys/fs/selinux/enforce ]; then
-              echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
+              # as selinux-inactive: after the first switch to SELinux, expected
+              if [ ! -e /run/booted-system/selinux/apply-labels ]; then
+                echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
+              else
+                echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
+              fi
             elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
               echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode}" >&2
             fi
