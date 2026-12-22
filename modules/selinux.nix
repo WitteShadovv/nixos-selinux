@@ -123,6 +123,17 @@ let
     "jfs"
   ];
 
+  # Those that carry one label for everything, and the boolean of Fedora's
+  # policy that lets logins have their home there.
+  networkHomes = {
+    nfs = "use_nfs_home_dirs";
+    nfs4 = "use_nfs_home_dirs";
+    cifs = "use_samba_home_dirs";
+    smb3 = "use_samba_home_dirs";
+    sshfs = "use_fusefs_home_dirs";
+    "fuse.sshfs" = "use_fusefs_home_dirs";
+  };
+
   # Shell text that runs `command` (shell text in single quotes, whose
   # arguments follow it as "$0" "$@") with the store writable, in a private
   # mount namespace, as the Nix daemon does. On a bind mount of its own: the
@@ -159,6 +170,13 @@ let
     name: user:
     name != "root" && (cfg.logins ? ${name} || user.isNormalUser) && seuserOf name != "unconfined_u";
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
+  # What starts logins (by its PAM service) and has no domain in Fedora's
+  # policy: it runs as any unconfined service, from which staff_u's context is
+  # unconfined_t and user_u has none (getconlist), pam_selinux or not.
+  openersWithoutDomain =
+    lib.optional (config.services.displayManager.ly.enable or false) "ly"
+    ++ lib.optional (config.services.displayManager.lemurs.enable or false) "lemurs"
+    ++ lib.optional (config.services.xrdp.enable or false) "xrdp-sesman";
   # Those whose sudo takes them to the administrator role.
   staffLogins = lib.filter (n: seuserOf n == "staff_u") confinedLogins;
   # The words of a nix.conf setting as the daemon reads them: nix.settings,
@@ -290,8 +308,6 @@ let
         }
         .${cfg.policy.nnpTransitions}
       }
-    ''
-    + ''
 
       # Uniform store labelling: shared libraries carry the store type too, and
       # upstream lets every domain map libraries (libs_use_shared_libs(domain)).
@@ -299,8 +315,6 @@ let
       # Watching immutable directories is harmless (dbus-broker watches its
       # configuration directories, which are store paths here).
       allow domain ${storeType}:dir watch;
-    ''
-    + ''
 
       ########################################
       # Two tiers of store content. ${storeType} is installed software: the
@@ -371,8 +385,6 @@ let
       delete_lnk_files_pattern(init_t, tmpfile, tmpfile)
       delete_fifo_files_pattern(init_t, tmpfile, tmpfile)
       delete_sock_files_pattern(init_t, tmpfile, tmpfile)
-    ''
-    + ''
 
       ########################################
       # Programs that change their own code pages (text relocations; a runtime
@@ -449,8 +461,6 @@ let
       ')
       logging_send_syslog_msg(journalctl_t)
       allow journalctl_t { user_t staff_t sysadm_t }:unix_dgram_socket sendto;
-    ''
-    + ''
 
       ########################################
       # A login's session buses (<role>_dbusd_t). Fedora's session bus is
@@ -683,8 +693,6 @@ let
       	type lastlog_t;
       ')
       allow login_pgm lastlog_t:dir read;
-    ''
-    + ''
 
       ########################################
       # Rules contributed by NixOS modules (security.selinux.policy.extraRules)
@@ -1735,6 +1743,35 @@ let
     }
     {
       fatal = false;
+      # (the kernel: an audit=1 after it does not undo it)
+      ok = !lib.elem "audit=0" params && !lib.elem "audit=off" params;
+      message = "security.selinux: audit=0 in boot.kernelParams (or audit=off) turns the kernel's audit off until the next boot: no denial is logged anywhere, and permissive mode looks as if nothing were denied. Remove it (security.audit.enable = false leaves the denials in the kernel log).";
+    }
+    {
+      fatal = false;
+      ok =
+        storeFileSystem == null
+        || !lib.elem storeFileSystem.fsType [
+          "9p"
+          "virtiofs"
+          "nfs"
+          "nfs4"
+          "cifs"
+          "vfat"
+        ];
+      message = "security.selinux: the Nix store is on ${storeFileSystem.fsType}, which does not keep SELinux labels unless its server is set up for them: without them programs enter no domains, and enforcing mode does not boot. Use a store on a disk of its own, or an erofs image (security.selinux.store.imageFileContexts).";
+    }
+    {
+      fatal = false;
+      ok =
+        !nixDomain
+        || !lib.hasInfix "determinate-nixd" (
+          toString (config.systemd.services.nix-daemon.serviceConfig.ExecStart or "")
+        );
+      message = "security.selinux: nix-daemon.service starts determinate-nixd, which may not enter the Nix daemon's domain: enforcing, there would be no Nix daemon. Set security.selinux.nixDaemonDomain = false.";
+    }
+    {
+      fatal = false;
       ok = !lib.elem otherMode params;
       message = "security.selinux.mode is \"${cfg.mode}\", but ${otherMode} in boot.kernelParams boots every generation ${
         if cfg.mode == "enforcing" then "permissive" else "enforcing"
@@ -2514,7 +2551,8 @@ in
         script = "rm -f /var/lib/selinux/.relabelled";
       };
     }
-    (lib.mkIf (!cfg.enable) {
+    # (not in a container: what it would write to is its host's)
+    (lib.mkIf (!cfg.enable && !config.boot.isContainer) {
       # A live switch to a system without SELinux, on a kernel that runs it:
       # nothing labels that system's files, and PID 1 may not execute a systemd
       # without a label, which switch-to-configuration has it do next.
@@ -2916,8 +2954,14 @@ in
           };
         })
         # Only the daemon runs in nix_daemon_t (see the policy text).
+        # Lix starts one nix-daemon@ per connection, and nix-daemon.service not at all.
         (lib.mkIf nixDomain {
-          systemd.services.nix-daemon.serviceConfig.SELinuxContext = "system_u:system_r:nix_daemon_t:s0";
+          systemd.services =
+            lib.genAttrs
+              ([ "nix-daemon" ] ++ lib.optional (lib.getName config.nix.package == "lix") "nix-daemon@")
+              (_: {
+                serviceConfig.SELinuxContext = "system_u:system_r:nix_daemon_t:s0";
+              });
         })
         # updatedb runs in locate_t, which may write its database only in
         # Fedora's directory for it (locate_var_lib_t), not in /var/cache, NixOS'
@@ -3279,13 +3323,33 @@ in
                     "security.selinux: the PAM service ${name} starts sessions without pam_selinux, so they do not get the login's SELinux context: the confined logins (${lib.concatStringsSep ", " confinedLogins}) are not confined as their SELinux user there. Add it to security.selinux.pamServices for them to get it, as on Fedora, or keep them from logging in through it."
                   )
                   (
-                    lib.attrNames (
-                      lib.filterAttrs (
-                        _: s: (s.enable or true) && s.startSession && !lib.hasInfix "pam_selinux.so" (toString s.text)
-                      ) config.security.pam.services
+                    lib.subtractLists openersWithoutDomain (
+                      lib.attrNames (
+                        lib.filterAttrs (
+                          _: s: (s.enable or true) && s.startSession && !lib.hasInfix "pam_selinux.so" (toString s.text)
+                        ) config.security.pam.services
+                      )
                     )
                   )
               )
+            ++ map (
+              name:
+              "security.selinux: Fedora's policy has no domain for ${name}, so the sessions it starts are not those of a confined login: ${lib.concatStringsSep ", " confinedLogins} would be unconfined in them, or could not log in. Use greetd, GDM, SDDM or LightDM for them, or keep them from logging in through ${name}."
+            ) (lib.optionals (confinedLogins != [ ]) openersWithoutDomain)
+            ++
+              map
+                (
+                  fs:
+                  "security.selinux: ${fs.mountPoint} is on ${fs.fsType}: sshd may not read the authorized_keys of homes there, nor confined logins their homes, unless security.selinux.booleans.${networkHomes.${fs.fsType}} = true."
+                )
+                (
+                  lib.filter (
+                    fs:
+                    networkHomes ? ${fs.fsType}
+                    && !(cfg.booleans.${networkHomes.${fs.fsType}} or false)
+                    && lib.any (u: u.isNormalUser && covers fs.mountPoint u.home) (lib.attrValues config.users.users)
+                  ) (lib.attrValues config.fileSystems)
+                )
             ++
               lib.optional (config.nix.enable && !nixDomain)
                 "security.selinux.nixDaemonDomain is off: builds run in unconfined_service_t, where the policy cannot stop a build from giving its output any label it likes (an entrypoint type, or the trusted store type)."

@@ -938,6 +938,9 @@
                 permissive = warns "enforcing=0 in boot.kernelParams";
                 sudo = warns "security.sudo.package is built without SELinux";
                 openssh = warns "services.openssh.package is built without SELinux";
+                audit = warns "audit=0 in boot.kernelParams";
+                store = warns "does not keep SELinux labels";
+                determinate = warns "starts determinate-nixd";
               };
               sshd = {
                 services.openssh.enable = true;
@@ -956,6 +959,46 @@
                   paths = [ pkgs.dbus-broker ];
                 };
               });
+            # (an audit=1 after it does not undo it)
+            assert fallOpen.audit { boot.kernelParams = lib.mkBefore [ "audit=0" ]; };
+            assert !(fallOpen.audit { security.audit.enable = false; });
+            assert fallOpen.store {
+              fileSystems."/nix/store" = {
+                device = "store";
+                fsType = "9p";
+              };
+            };
+            assert fallOpen.determinate {
+              systemd.services.nix-daemon.serviceConfig.ExecStart = [
+                ""
+                "@${pkgs.hello}/bin/determinate-nixd determinate-nixd"
+              ];
+            };
+            # homes on a network file system need a boolean
+            assert
+              let
+                home = {
+                  users.users.alice.isNormalUser = true;
+                  fileSystems."/home" = {
+                    device = "server:/home";
+                    fsType = "nfs";
+                  };
+                };
+                homes = warns "security.selinux.booleans.use_nfs_home_dirs = true";
+              in
+              homes home
+              && !(homes (lib.recursiveUpdate home { security.selinux.booleans.use_nfs_home_dirs = true; }));
+            # a display manager without a domain is named while anyone is confined
+            assert
+              let
+                ly = {
+                  services.displayManager.ly.enable = true;
+                };
+                named = config: lib.any (lib.hasInfix "no domain for ly") config.warnings;
+              in
+              named (confined ly)
+              && !(named (confined { }))
+              && !(named ((minimal system).extendModules { modules = [ ly ]; }).config);
             # only the bus that runs (broker by default)
             assert !(fallOpen.dbus { services.dbus.dbusPackage = pkgs.dbus; });
             assert fallOpen.dbus {
@@ -1006,6 +1049,20 @@
               services.locate.enable = true;
               services.locate.output = "/var/cache/locatedb";
             };
+            # Lix runs a nix-daemon@ per connection: in the daemon's domain too
+            assert
+              let
+                contextOf =
+                  extra: unit:
+                  ((minimal system).extendModules { modules = [ extra ]; })
+                  .config.systemd.services.${unit}.serviceConfig.SELinuxContext or null;
+                lix = {
+                  nix.package = pkgs.lix;
+                };
+              in
+              contextOf lix "nix-daemon@" != null
+              && contextOf lix "nix-daemon@" == contextOf { } "nix-daemon"
+              && !((minimal system).config.systemd.services ? "nix-daemon@");
             # Builds keep no_new_privs and the seccomp filter, set through
             # nix.settings or nix.extraOptions (its lines come later and win).
             assert !(noNewPrivs { }) && !(seccomp { });
