@@ -233,7 +233,13 @@ def label(path):
 def label_audit(paths):
     """restorecon in dry-run mode lists everything whose label differs from
     what the file contexts say. Nothing should."""
-    out = machine.succeed(f"restorecon -R -n -v {paths} 2>/dev/null || true")
+    paths = machine.succeed(f"ls -d {paths} 2>/dev/null || true").split()
+    assert paths, "nothing to check"
+    status, out = machine.execute(f"restorecon -R -n -v {' '.join(paths)} 2>/tmp/restorecon-err")
+    # A walk that failed has checked nothing. (A file may go while it runs.)
+    err = machine.succeed("cat /tmp/restorecon-err").strip()
+    errors = [x for x in err.split("\n") if x and "No such file or directory" not in x]
+    assert not errors and (status == 0 or err), f"restorecon: {status}: {errors[:20]}"
     # a socket PID 1 creates for systemd-oomd before that runs
     known = ("/run/systemd/io.systemd.ManagedOOM",)
     differing = [
@@ -866,6 +872,7 @@ def exercise_timers(allow=frozenset(TIMER_ALLOW), timeout=1800):
         exercised.append(unit)
     print("timers exercised:", exercised)
     print("timers not exercised:", skipped)
+    assert exercised, "no timer's unit was run"
     return exercised
 
 
@@ -1054,6 +1061,8 @@ def no_unknown_denials():
     assert not unexpected, explain(unexpected)
     assert machine.succeed("systemctl --failed --no-legend").strip() == ""
     relabel_failures()
+    # for the record: invalid contexts and transitions the policy refused
+    print(machine.succeed("grep -a type=SELINUX_ERR /var/log/audit/audit.log | tail -20 || true"))
     # for the record: what bob was denied
     bobs = set()
     for line in denials(exclude=[]):
@@ -1156,8 +1165,9 @@ def checks_core():
         assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
         wait_running()
         # the warning for a kernel without SELinux stays quiet
-        cond = machine.succeed("systemctl show -p ConditionResult --value selinux-inactive")
-        assert cond.strip() == "no", cond
+        # (systemctl says "no" for a unit that does not exist, too)
+        out = machine.succeed("systemctl show -p LoadState -p ConditionResult selinux-inactive")
+        assert out.split() == ["LoadState=loaded", "ConditionResult=no"], out
 
     with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
         out = machine.succeed("ls -Z /etc/passwd")
@@ -1285,11 +1295,21 @@ def checks_core():
             " < /run/current-system/selinux/labels/trusted-paths; true"
         ).split()
         print(f"SysV init scripts in the store: {sysv}")
+        assert sysv, "no SysV init script in the store: nothing was checked"
         for p in sysv:
             assert "initrc_exec_t" not in label(p), f"{p}: {label(p)}"
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
+        # and the check does see a wrong label
+        machine.succeed("touch /root/mislabelled && chcon -t tmp_t /root/mislabelled")
+        try:
+            label_audit("/root")
+        except AssertionError as e:
+            assert "/root/mislabelled" in str(e), e
+        else:
+            raise AssertionError("label_audit does not see a wrong label")
+        machine.succeed("rm /root/mislabelled")
 
     with subtest("labels: exact paths special, everything else the store default"):
         sshd = machine.succeed("readlink -f /run/current-system/sw/bin/sshd").strip()
@@ -2151,11 +2171,23 @@ def checks_switches():
         launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
         machine.succeed(f"{rebuild} {launcher}{perm}/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Permissive"
-        machine.succeed("mv /var/lib/selinux/.relabelled /var/lib/selinux/kept")
-        out = machine.fail("/run/booted-system/bin/switch-to-configuration test 2>&1")
-        assert "stays permissive for now" in out, out
-        assert machine.succeed("getenforce").strip() == "Permissive"
-        machine.succeed("mv /var/lib/selinux/kept /var/lib/selinux/.relabelled")
+        al = machine.succeed("readlink -f /run/booted-system/selinux/apply-labels").strip()
+        state = "/var/lib/selinux"
+        for why, undo in (
+            # the first boot's relabel is not done
+            (f"mv {state}/.relabelled {state}/kept", f"mv {state}/kept {state}/.relabelled"),
+            # it was given up
+            (f"touch {state}/relabel-gave-up", f"rm {state}/relabel-gave-up"),
+            # this switch could not label the new system
+            (f"mount --bind /run/current-system/sw/bin/false {al}", f"umount {al}"),
+        ):
+            machine.succeed(why)
+            try:
+                out = machine.fail("/run/booted-system/bin/switch-to-configuration test 2>&1")
+                assert "stays permissive for now" in out, (why, out)
+                assert machine.succeed("getenforce").strip() == "Permissive", why
+            finally:
+                machine.succeed(undo)
         # the next switch sets it, and says so
         out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
         assert "SELinux: now enforcing" in out, out
@@ -2500,11 +2532,33 @@ def checks_boots():
     without SELinux, a change of the store's trust."""
     if PART == "boots":
         core_setup()
+    with subtest("a boot into a generation with a newer policy (nixos-rebuild boot)"):
+        # gen2's policy has a type this one does not know. Its program gets it
+        # in the initrd, before any policy is loaded.
+        gen2 = machine.succeed("readlink -f /run/booted-system/specialisation/gen2").strip()
+        # what `nixos-rebuild boot` runs besides the boot loader's part
+        machine.succeed(f"{REBUILD} {gen2}/bin/switch-to-configuration dry-activate")
+        machine.shutdown()
+        os.environ["QEMU_KERNEL_PARAMS"] = f"init={gen2}/init"
+        try:
+            boot()
+        finally:
+            del os.environ["QEMU_KERNEL_PARAMS"]
+        assert machine.succeed("readlink -f /run/booted-system").strip() == gen2
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert context_of(1) == "system_u:system_r:init_t:s0", context_of(1)
+        probe = machine.succeed(
+            "ls -d /nix/store/*-selinux-lab-new-type/bin/selinux-lab-new-type"
+        ).strip()
+        assert label(probe) == "system_u:object_r:selinux_lab_new_exec_t:s0", label(probe)
+        wait_unit_context("postgresql", "postgresql_t")
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+
     with subtest("booting an older generation resets what the newer one labelled"):
-        # Leave the newer generation (gen2, with PostgreSQL) active, then boot. The
-        # VM's kernel command line still names the original system, exactly like
+        # The newer generation (gen2, with PostgreSQL) is active; boot. The
+        # VM's kernel command line names the original system again, exactly like
         # the boot-loader entry of an older generation would.
-        machine.succeed("/run/current-system/specialisation/gen2/bin/switch-to-configuration test")
         postgres = postgres_bin()
         assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         machine.shutdown()
@@ -2627,6 +2681,20 @@ def checks_boots():
         finally:
             del os.environ["QEMU_KERNEL_PARAMS"]
         machine.fail("selinuxenabled")
+        # it says so: a failed unit, and a line at every login
+        machine.wait_until_succeeds("systemctl is-failed selinux-inactive", timeout=600)
+        out = machine.succeed("bash -lc true 2>&1")
+        assert "SELinux is configured but not active" in out, out
+        # and the marker unit does ask for a relabel: under another name, as
+        # it is masked (undone: this boot is to be noticed without it)
+        machine.succeed(
+            "ln /var/lib/selinux/.relabelled /var/lib/selinux/kept",
+            "cp -L /etc/systemd/system/selinux-autorelabel-mark.service"
+            " /run/systemd/system/mark-probe.service",
+            "systemctl daemon-reload && systemctl start mark-probe",
+            "test -e /.autorelabel && test ! -e /var/lib/selinux/.relabelled",
+            "rm /.autorelabel && mv /var/lib/selinux/kept /var/lib/selinux/.relabelled",
+        )
         machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
         # What a real home holds, unlabelled: names with a newline and with
         # bytes that are not UTF-8, a FIFO, a socket, a file hard linked from
@@ -3867,7 +3935,7 @@ def container_checks():
     with subtest("services run in the domains the build predicted (selinux-audit)"):
         status, out = machine.execute("selinux-audit")
         print(out)
-        assert "MISMATCH" not in out, out
+        assert status == 0 and "MISMATCH" not in out, out
 
 
 def package_module_checks():
@@ -3951,7 +4019,7 @@ def package_module_checks():
     with subtest("services run in the domains the build predicted (selinux-audit)"):
         status, out = machine.execute("selinux-audit")
         print(out)
-        assert "MISMATCH" not in out, out
+        assert status == 0 and "MISMATCH" not in out, out
 
 
 prepare_disk()
