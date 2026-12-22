@@ -1,6 +1,9 @@
 """What tools/selinux-audit.py reports, on fake /proc and /sys trees:
 python3 -I tests/selinux-audit.py tools/selinux-audit.py   (just test-applier)"""
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -162,3 +165,29 @@ check(
     ["MISMATCH x.service: predicted httpd_t, runs as init_t (/tmp/a\\x0a\\x1b[2J\\xff)"],
     1,
 )
+
+# Not root: /proc/<pid>/exe of another user's process cannot be read, kernel
+# threads' included, so the KERNEL check cannot tell a program from a thread.
+spec = importlib.util.spec_from_file_location("audit", TOOL)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {}, others=[(2, "kernel_t", None), (300, "kernel_t", "/early")])
+    readlink = os.readlink
+
+    def denied(path, *a, **k):
+        if os.path.basename(path) == "exe":
+            raise PermissionError(13, "Permission denied", path)
+        return readlink(path, *a, **k)
+
+    os.readlink = denied
+    out, err = io.StringIO(), io.StringIO()
+    sys.argv = ["selinux-audit", "--root", root]
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = mod.main()
+    finally:
+        os.readlink = readlink
+    assert status == 1, (status, out.getvalue(), err.getvalue())
+    assert "KERNEL check" in err.getvalue() and "sudo" in err.getvalue(), err.getvalue()
+print("ok   not root: says the KERNEL check was not made, exits 1")

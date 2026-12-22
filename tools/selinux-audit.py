@@ -27,6 +27,9 @@ word. This reads, for every process in a service's control group below
       was started before the policy was loaded and never left it, and nothing
       confines it. The kernel's own threads run no program and are left out.
       Exit status 1 (Debian's check-selinux-installation looks for these too).
+      Not root, it cannot read /proc/<pid>/exe of other users' processes
+      (kernel threads included), so it says that it could not make this
+      check, and exits 1.
 
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
@@ -107,6 +110,8 @@ def exe_of(proc, pid):
 
 
 def audit(root, report_path):
+    """(findings, the number of kernel_t processes whose program cannot be
+    read)"""
     proc = os.path.join(root, "proc")
     predicted = read_report(report_path)
     findings = []
@@ -156,22 +161,27 @@ def audit(root, report_path):
                     "domain": "unconfined_service_t",
                 }
             )
-    return findings + kernel_programs(proc)
+    kernel, unreadable = kernel_programs(proc)
+    return findings + kernel, unreadable
 
 
 def kernel_programs(proc):
     """Processes in kernel_t that run a program. A kernel thread has none:
-    its /proc/<pid>/exe cannot be read."""
-    found = []
+    its /proc/<pid>/exe does not exist. ([finding], the number of those
+    whose exe this may not read)"""
+    found, unreadable = [], 0
     for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
         if domain_of(proc, name) != "kernel_t":
             continue
         try:
             exe = os.readlink(os.path.join(proc, name, "exe"))
+        except PermissionError:
+            unreadable += 1
+            continue
         except OSError:
             continue
         found.append({"kind": "KERNEL", "pid": int(name), "domain": "kernel_t", "exe": exe})
-    return found
+    return found, unreadable
 
 
 def shown(s):
@@ -208,14 +218,20 @@ def main():
     args = ap.parse_args()
 
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
-    findings = audit(args.root, report)
+    findings, unreadable = audit(args.root, report)
     if args.json:
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")
     else:
         for f in findings:
             print(shown(line(f)))
-    return 1 if any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
+    if unreadable:
+        print(
+            f"selinux-audit: cannot read the program of {unreadable} processes in kernel_t:"
+            " the KERNEL check was not made; run it with sudo",
+            file=sys.stderr,
+        )
+    return 1 if unreadable or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
 
 
 if __name__ == "__main__":

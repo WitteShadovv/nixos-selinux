@@ -631,6 +631,7 @@ What is not covered is under [Known gaps](#known-gaps). Details: `notes/02-desig
 ```sh
 sudo selinux-audit                         # services not in the domain the build predicted
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
+sudo ausearch -m selinux_err,user_selinux_err -ts recent   # contexts the policy refused
 sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
@@ -643,6 +644,13 @@ sudo setenforce 0                          # permissive until reboot (see Recove
   give it, with the `restorecon` that would fix it;
 - the booleans that would allow exactly that access, with their values now;
 - otherwise, that no label or boolean allows it.
+
+It also prints the SELinux errors that are not denials (`SELINUX_ERR`,
+`USER_SELINUX_ERR`), as they were logged. The policy refused a context or a transition:
+an invalid context, a `logins` entry with a role its SELinux user may not have, a bad
+`SELinuxContext=`, or a refused bounded transition. A login or a service then fails with
+no denial in the log. Without `sudo` it cannot read the audit log: it says so and exits
+with an error.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
 stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it

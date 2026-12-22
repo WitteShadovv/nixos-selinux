@@ -2,10 +2,10 @@
 """selinux-why: what the system can say for certain about an SELinux denial.
 
 Reads AVC and USER_AVC denials (default: this boot's, from
-`ausearch -m avc,user_avc -ts boot`; or audit records in `ausearch` output,
-interpreted (-i) or raw, or audit.log lines, from files or `-` for stdin),
-groups identical denials with a count, and prints for each only what it
-checked:
+`ausearch -m avc,user_avc,selinux_err,user_selinux_err -ts boot`; or audit
+records in `ausearch` output, interpreted (-i) or raw, or audit.log lines,
+from files or `-` for stdin), groups identical denials with a count, and
+prints for each only what it checked:
 
   label     for a denial on a file: the file (from the record's path=, an
             absolute name=, or the event's PATH and CWD records, accepted only
@@ -23,6 +23,14 @@ checked:
   verdict   when neither a label nor a boolean changes anything: the policy
             denies this on purpose, or it needs a policy change, which this
             module does not make.
+
+SELINUX_ERR and USER_SELINUX_ERR records are not denials: the policy refused
+a context or a transition (an invalid context, a login mapped to a role its
+SELinux user may not have, a bad SELinuxContext=, a bounded transition).
+They are printed as they were logged, with a count, and not checked.
+
+Not root, ausearch cannot read the audit log: it says so and exits 1, rather
+than report no denials.
 
 Nothing here is a heuristic: a line is printed only for what a lookup in the
 file contexts, on the file or in the policy confirmed. What it cannot check
@@ -76,6 +84,11 @@ FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
 EVENT = re.compile(r"msg=audit\(([^)]*)\)")
 TYPE = re.compile(r"^(?:node=\S+\s+)?type=(\w+)")
+HEADER = re.compile(r"^(?:node=\S+\s+)?type=\w+\s+msg=audit\([^)]*\)\s*:\s*")
+# what the kernel and programs log when the policy refuses a context or a
+# transition (an invalid context, a login mapped to a role its SELinux user
+# may not have, a bad SELinuxContext=, a bounded transition): not denials
+ERRORS = ("SELINUX_ERR", "USER_SELINUX_ERR")
 
 
 def type_of(ctx):
@@ -198,6 +211,30 @@ def denials(lines):
                 }
             )
     return found
+
+
+def selinux_errors(lines):
+    """Every SELINUX_ERR and USER_SELINUX_ERR record, identical ones together
+    with a count: the record as it was logged, and the types it names."""
+    groups = collections.OrderedDict()
+    for records in events(lines):
+        for rtype, line in records:
+            if rtype in ERRORS:
+                text = HEADER.sub("", line)
+                if text not in groups:
+                    f = fields(text)
+                    groups[text] = {
+                        "source": type_of(f.get("scontext")),
+                        "target": type_of(f.get("tcontext")),
+                        "class": f.get("tclass"),
+                        "perms": [],
+                        "count": 0,
+                        "type": rtype,
+                        "record": text,
+                        "verdict": ["selinux-error"],
+                    }
+                groups[text]["count"] += 1
+    return list(groups.values())
 
 
 # --- the file a denial is about ---------------------------------------------
@@ -479,9 +516,17 @@ def boolean_fixes(policy, source, target, tclass, perms, values, limit=3):
 # --- the files ----------------------------------------------------------------
 
 
+def unescape(field):
+    """A mountinfo field (bytes) as a file name: the kernel writes space, tab,
+    newline and backslash as \\ooo, and every other byte as it is."""
+    return os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), field))
+
+
 class Files:
     """The questions this asks of the file system and the file contexts.
     Replaced by a fake in tests/selinux-why.py."""
+
+    mountinfo = "/proc/self/mountinfo"
 
     def __init__(self, matchpathcon="matchpathcon", restorecon="restorecon", manifest=MANIFEST):
         self.matchpathcon = matchpathcon
@@ -549,17 +594,16 @@ class Files:
             pass
         found = {}
         try:
-            with open("/proc/self/mountinfo") as f:
+            with open(self.mountinfo, "rb") as f:
                 lines = f.read().splitlines()
         except OSError:
             return None
         for line in lines:
-            left, _, right = line.partition(" - ")
+            left, _, right = line.partition(b" - ")
             a, b = left.split(), right.split()
             if len(a) < 5 or len(b) < 2:
                 continue
-            fs, root, point = a[2], a[3], a[4].encode().decode("unicode_escape")
-            fstype, source = b[0], b[1]
+            fs, root, point, fstype, source = map(unescape, (a[2], a[3], a[4], b[0], b[1]))
             if majmin:
                 ours = fs == majmin or source == f"/dev/{dev}"
             else:
@@ -700,6 +744,12 @@ def onoff(v):
 
 def render(r):
     r = safe(r)
+    if r["verdict"] == ["selinux-error"]:
+        return (
+            f"SELinux error {r['count']}x ({r['type']}): not a denial; the policy refused"
+            " a context or a transition. As logged, not checked here:\n"
+            f"  {r['record']}"
+        )
     perms = " ".join(r["perms"])
     lines = [
         f"denied {r['count']}x: {r['source']} -> {r['target']} {r['class']} {{ {perms} }}"
@@ -781,11 +831,18 @@ def render(r):
 
 def read_input(args):
     if not args.files:
-        cmd = [args.ausearch, "-m", "avc,user_avc", "-ts", "boot", "--raw"]
+        types = "avc,user_avc,selinux_err,user_selinux_err"
+        cmd = [args.ausearch, "-m", types, "-ts", "boot", "--raw"]
         r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
-        # ausearch exits 1 when nothing matches
-        if r.returncode not in (0, 1):
-            sys.exit(f"selinux-why: {' '.join(cmd)} failed: {r.stderr.strip()}")
+        err = shown(r.stderr.strip())
+        # ausearch exits 1 both when nothing matches and when it cannot read
+        # the log: only its stderr tells them apart
+        if r.returncode == 1 and err in ("", "<no matches>"):
+            return r.stdout.split("\n")
+        if r.returncode != 0 and "Permission denied" in err:
+            sys.exit(f"selinux-why: cannot read the audit log: run it with sudo ({err})")
+        if r.returncode != 0:
+            sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
         return r.stdout.split("\n")
     lines = []
     for name in args.files:
@@ -801,13 +858,13 @@ def run(lines, files, policy, as_json=False, out=sys.stdout):
     values = policy.booleans()
     groups = group(denials(lines), files)
     policy.prepare({g["tclass"] for g in groups})
-    results = [explain(g, files, policy, values) for g in groups]
+    results = [explain(g, files, policy, values) for g in groups] + selinux_errors(lines)
     if as_json:
         json.dump(results, out, indent=1)
         out.write("\n")
     elif not results:
         out.write(
-            "no denials. Denials that dontaudit rules hide are not logged:"
+            "no denials and no SELinux errors. Denials that dontaudit rules hide are not logged:"
             " security.selinux.policy.disableDontaudit = true links the policy without them.\n"
         )
     else:
