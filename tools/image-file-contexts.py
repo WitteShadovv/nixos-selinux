@@ -25,6 +25,12 @@ import shutil
 import stat
 import sys
 
+# the manifest's format (label_manifest.py, next to this file); no bytecode
+# cache, which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import label_manifest  # noqa: E402
+
 STORE = "/nix/store"
 # the store's line in the policy (the NixOS add-on module's file contexts)
 STORE_LINE = re.compile(r"/nix/store/\.\+\s+<<none>>\s*")
@@ -41,18 +47,6 @@ def literal(path):
     still matches nothing else)."""
     escaped = SPECIAL.sub(r"\\\1", path)
     return WHITESPACE.sub(lambda m: f"\\x{ord(m.group()):02x}", escaped)
-
-
-def read_manifest(path):
-    """ctx \\t path per line (compute-labels.py --manifest-tsv) -> {path: ctx}"""
-    out = {}
-    with open(path, encoding="utf-8", errors="surrogateescape") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if line and not line.startswith("#"):
-                ctx, p = line.split("\t", 1)
-                out[p] = ctx
-    return out
 
 
 def empty_file(path):
@@ -78,9 +72,13 @@ def main():
         help="give PATH the manifest label of LIKE (as apply-labels.py --alias)",
     )
     ap.add_argument("--out", required=True, help="directory to write the context files to")
+    ap.add_argument("--store", default=STORE, help="the store's directory (tests use another)")
     args = ap.parse_args()
 
-    manifest = read_manifest(args.manifest)
+    manifest, bad = label_manifest.read(args.manifest, args.store)
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        sys.exit(f"{args.manifest} is not a valid label manifest")
     for a in args.alias:
         path, like = a.split("=", 1)
         if like in manifest:

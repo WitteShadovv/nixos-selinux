@@ -436,6 +436,15 @@ Store files get their type from their name. So any package that ships a program 
 (those programs' exec types and the `*shadow*` types). It marks `COLLISION` where
 packages of different names got the same one. It is a report; nothing fails on it.
 
+A file whose name has a control character (a line break, a tab), a Unicode line
+separator or a byte that is not UTF-8 never gets a type of its own: it keeps the store
+default. Such a name could not be written as one line of the label manifest. Every tool
+that reads the manifest takes a line only if it is one context and one path below the
+store. Any other line is refused: the build or the labelling run stops and labels
+nothing, and `selinux-why` ignores the line. The labeller drops such a line from its own
+record of earlier runs and leaves that path alone.
+The format is in `tools/label_manifest.py`.
+
 ### Fedora's per-package policy modules
 
 Fedora keeps the policy of some services in a package of its own: `mysql-selinux` for

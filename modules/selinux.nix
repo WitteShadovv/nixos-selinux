@@ -67,6 +67,20 @@ let
   );
   isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" path;
 
+  # A tool that reads or writes the label manifest, with the manifest's format
+  # (tools/label_manifest.py) next to it, and nothing else of tools/.
+  manifestTool =
+    name:
+    "${
+      lib.fileset.toSource {
+        root = ../tools;
+        fileset = lib.fileset.unions [
+          (../tools + "/${name}")
+          ../tools/label_manifest.py
+        ];
+      }
+    }/${name}";
+
   # login mappings that name a user (not `__default__`, not a `%group`)
   userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
 
@@ -1021,7 +1035,7 @@ let
         grep -v -x -F -f generic functional > $out/keep-types
         echo "functional types kept: $(wc -l < $out/keep-types)"
 
-        python3 -I ${../tools/compute-labels.py} \
+        python3 -I ${manifestTool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --store-paths $closure/store-paths \
@@ -1063,7 +1077,7 @@ let
       ''
         mkdir -p $out
         PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
-        python3 ${../tools/predict-domains.py} \
+        python3 ${manifestTool "predict-domains.py"} \
           --policy $(echo ${policyRoot}/policy/policy.*) \
           --manifest ${labels}/manifest.tsv \
           --default-type ${storeType} \
@@ -1145,7 +1159,7 @@ let
     ${pkgs.coreutils}/bin/mkdir -p /nix/var/nix/selinux
     exec 9</nix/var/nix/selinux
     ${pkgs.util-linux}/bin/flock 9
-    exec ${pkgs.python3}/bin/python3 -I ${../tools/apply-labels.py} "''${args[@]}" "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
   # The store is mounted read-only; work in a private mount namespace, like the
@@ -1211,7 +1225,7 @@ let
   imageFileContexts =
     pkgs.runCommand "selinux-image-file-contexts" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
-        python3 -I ${../tools/image-file-contexts.py} \
+        python3 -I ${manifestTool "image-file-contexts.py"} \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --manifest ${labels}/manifest.tsv \
           --default-context ${storeContext} \
@@ -1276,7 +1290,7 @@ let
   # (tools/selinux-why.py); setools from its own store path (-I ignores
   # PYTHONPATH), the tools by store path so that it works without them on PATH.
   whyTool = pkgs.writeShellScriptBin "selinux-why" ''
-    exec ${pkgs.python3}/bin/python3 -I ${../tools/selinux-why.py} \
+    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-why.py"} \
       --setools ${pkgs.setools}/${pkgs.python3.sitePackages} \
       --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
       --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
