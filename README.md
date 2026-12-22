@@ -66,7 +66,7 @@ template, also when it just works.
 
 Much of the code, the tests and the notes were written with an AI coding assistant
 (Claude Code), under human direction. The notes name the test or experiment behind each
-claim; the raw output of most is in the repository. CI runs about 30 VM test jobs on
+claim; the raw output of most is in the repository. CI runs about 35 VM test jobs on
 every change.
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main` and
@@ -135,7 +135,7 @@ The setting takes effect after the first rebuild. For that one, pass it on the c
 line:
 
 ```sh
-sudo nixos-rebuild boot \
+sudo nixos-rebuild boot --flake .#myhost \
   --option extra-substituters https://nixos-selinux.cachix.org \
   --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
 ```
@@ -160,8 +160,15 @@ options on the command line as above and leave them out of `nix.settings`.
 
 ### 3. Reboot
 
-Run `nixos-rebuild boot` and reboot. The kernel needs SELinux enabled at boot. The first
-boot labels the file systems once (about 20 s for 150,000 files).
+Run `sudo nixos-rebuild boot --flake .#myhost` and reboot. The kernel needs SELinux
+enabled at boot.
+
+The first boot labels every file once, before the login screen. In our tests that took
+about 15 s for 400,000 files on an SSD, plus up to a few minutes for the store. A big
+`/home` (millions of files: source trees, game libraries, mail) or a hard disk takes
+minutes. A boot splash or `quiet` hides the progress lines: press Esc to see them. Do
+not power off during this pass: the next boot starts it again, and after three tries it
+gives up ([The relabel gave up](#the-relabel-gave-up)).
 
 ### 4. Check it
 
@@ -170,19 +177,27 @@ Use the machine as usual for a while, then:
 ```sh
 getenforce                      # Permissive
 ps -eZ | grep -E 'sshd|nginx'   # daemons in their Fedora domains (sshd_t, httpd_t, ...)
-ausearch -m avc -ts boot        # what enforcing mode would have denied
+sudo selinux-why                # what enforcing mode would have denied, and what fixes it
+sudo selinux-audit              # services that do not run in the domain predicted for them
 ```
+
+`selinux-why` groups the denials of this boot. Each ends with a next step; denials
+reviewed as harmless (such as GNOME's `/dev/udmabuf`) are marked "known and harmless".
+See [When something is denied](#when-something-is-denied).
 
 ### 5. Enforce
 
-If `ausearch` shows nothing for the services you use:
+When every denial `selinux-why` shows for the services you use is marked known and
+harmless:
 
 1. remove the `mode` line (the default is enforcing);
-2. `nixos-rebuild switch`;
-3. `setenforce 1`, or reboot.
+2. `sudo nixos-rebuild switch --flake .#myhost`. The switch enforces at once; use
+   `boot` and reboot if you prefer.
 
-If it shows denials, please open an issue with them. Each one is either a missing label
-in this module or a known gap.
+For any other denial, please open a
+[denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
+with the output of `sudo selinux-why`. Each one is either a missing label in this module
+or a known gap.
 
 ## Recovery
 
@@ -192,8 +207,8 @@ If it boots but nobody can log in, see [docs/recipes.md](docs/recipes.md#nobody-
 
 1. In the boot menu, edit the entry and add `enforcing=0` to the kernel command line.
    That boot is permissive. Or boot the previous generation.
-2. `ausearch -m avc -ts boot` shows what was denied.
-3. Fix the configuration, and `nixos-rebuild switch`.
+2. `sudo selinux-why` shows what this boot would have denied, and what fixes it.
+3. Fix the configuration, and `sudo nixos-rebuild switch`.
 
 ### Why a fix stays permissive until the next boot
 
@@ -279,6 +294,17 @@ option to fix.
 Boot a generation without SELinux. Or rebuild with `security.selinux.enable = false`
 (`nixos-rebuild boot`) and reboot.
 
+What stays behind:
+
+- the labels, as `security.selinux` extended attributes on every file. A kernel without
+  SELinux ignores them;
+- `/var/lib/selinux`, the module's state (relabel records and reports). Delete it if you
+  do not turn SELinux on again;
+- the flake input and the binary cache settings, until you remove them from your
+  configuration.
+
+Turning it on again later relabels everything at the first boot, as the first time.
+
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything
 again. Turn it on in the configuration you boot, in permissive mode.
@@ -327,9 +353,9 @@ labels of the system closure at build time, by looking every store file up under
 FHS-equivalent path. Write them as ordinary xattrs from the initrd, before the policy is
 loaded.
 
-The NixOS-specific policy for the base system is small: 12 rule statements, 13 lines
-giving the Nix daemon a domain of its own, 67 confining its builds (`nix_build_t`,
-`nix_hook_t`), and 16 file-context lines.
+The NixOS-specific policy is small: a few dozen rule statements for the base system and
+a few services, about a dozen giving the Nix daemon a domain of its own, about 70
+confining its builds (`nix_build_t`, `nix_hook_t`), and about 15 file-context lines (more with some options).
 
 ### What differs from Fedora
 
@@ -727,7 +753,8 @@ to such a policy and check that it logs only denials reviewed as harmless (log �
 (`security.selinux.mode = "permissive"`). Everything keeps working, and every denial is
 still logged. Please report it with the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-template: the `ausearch` output is usually enough to tell a wrong label from a known gap.
+template: the output of `sudo selinux-why` is usually enough to tell a wrong label from a
+known gap.
 
 ### Fedora's commands and their options here
 
@@ -879,8 +906,8 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 - an unattended first boot labels the store and the rest, and reaches enforcing
   multi-user with no failed units;
 - 25 services exercised; those Fedora has policy for land in Fedora's domains. A
-  build-time check predicts the domain of each service (204 units of ~75 modules) and
-  flags those that would silently run unconfined. It currently reports tomcat (see
+  build-time check predicts the domain of each service (over 200 units of about 75
+  modules) and flags those that would silently run unconfined. It currently reports tomcat (see
   [Known gaps](#known-gaps)); it cannot catch every such case (`notes/02-design.md`
   §8). haproxy, which it cannot resolve (NixOS starts it through a symlink in `/run`),
   runs in `haproxy_t`, and rabbitmq in `rabbitmq_t` (VM tests);

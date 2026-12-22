@@ -1,33 +1,41 @@
 name: Denial report
-description: Something is denied (or broke) with SELinux enabled
+description: Something is denied or broke with SELinux enabled, or it just works
 labels: ["denial"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing. Every denial is either a label this module gets wrong
-        or a known gap; the output below is usually all it takes to tell which.
+        Thanks for testing. Reports that it just works help too: say what you run,
+        and leave the denials empty if there are none.
+
+        Every denial is either a label this module gets wrong or a known gap; the
+        output of `sudo selinux-why` is usually all it takes to tell which. Please
+        leave out user names, host names and paths you would rather not share.
   - type: textarea
     id: what
     attributes:
       label: What did you do, and what happened?
-      placeholder: "Enabled services.foo; it fails to start in enforcing mode."
+      placeholder: "Enabled services.foo; it fails to start in enforcing mode. Or: it just works."
     validations:
       required: true
   - type: textarea
     id: denials
     attributes:
       label: Denials
-      description: "Output of `sudo ausearch -m avc,user_avc -ts boot` (or `-ts recent`)."
+      description: "Output of `sudo selinux-why` (this boot's denials, what fixes them, and the mode). Empty if there are none."
       render: text
-    validations:
-      required: true
   - type: textarea
     id: domains
     attributes:
       label: Domains of the affected services
-      description: "`ps -eZ | grep <name>` and `ls -Z` of the files involved."
+      description: "`ps -eZ | grep <name>` and `ls -Z` of the files involved; or `sudo selinux-audit`."
       render: text
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: "Desktop or none, file systems (ext4, btrfs, ZFS, ...), impermanence or a tmpfs root, bare metal or VM, x86_64 or aarch64."
+      placeholder: "GNOME, btrfs root with a separate /home, impermanence, bare metal, x86_64"
   - type: input
     id: versions
     attributes:

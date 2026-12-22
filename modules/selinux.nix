@@ -1844,7 +1844,18 @@ in
         "permissive"
       ];
       default = "enforcing";
-      description = "SELinux mode written to /etc/selinux/config.";
+      description = ''
+        `permissive` logs what would be denied and blocks nothing; `enforcing`
+        blocks it. Start with `permissive`, use the machine for a while, and
+        switch to `enforcing` once `sudo selinux-why` shows only denials marked
+        known and harmless.
+
+        Written to /etc/selinux/config, so it holds from the next boot. A
+        switch also sets the running mode, but only when this value differs
+        from the one of the generation it replaces: after `setenforce 0` or a
+        boot with `enforcing=0`, the system stays permissive until the next
+        boot.
+      '';
     };
 
     type = mkOption {
@@ -2042,11 +2053,12 @@ in
       description = ''
         Run the Nix daemon in a domain of its own (`nix_daemon_t`) instead of
         the generic `unconfined_service_t`. It stays unconfined; the point is
-        that the policy can then say who may connect to it. The policy lets
-        confined login users (`user_u`, `staff_u`) connect, but with the
-        default {option}`security.selinux.nixForConfinedLogins` = `false`
-        the daemon itself refuses them (through
-        {option}`nix.settings.allowed-users`).
+        that the policy can then say who may connect to it. With the default
+        {option}`security.selinux.nixForConfinedLogins` = `false` it refuses
+        the confined login domains (`user_t`, `staff_t`), and the daemon
+        refuses those users as well (through
+        {option}`nix.settings.allowed-users`). With `true`, both let them in.
+        Root through sudo (`sysadm_t`) keeps the daemon either way.
       '';
     };
 
