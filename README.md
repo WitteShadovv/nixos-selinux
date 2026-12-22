@@ -40,9 +40,9 @@ What has been tested:
 - NixOS VM tests in CI, on x86_64, for nixos-unstable and nixos-26.11: a server system,
   two store-trust settings, GNOME, KDE Plasma and Xfce desktops (with printing and
   Bluetooth), containers, impermanence, the `/etc` overlay, image-based systems.
-- Fresh installs on cloud machines (Hetzner, x86_64 and aarch64) with ext4, XFS, btrfs,
+- Fresh installs on cloud machines (x86_64 and aarch64) with ext4, XFS, btrfs,
   ZFS, a separate `/nix` and a tmpfs root. Deploys with deploy-rs and colmena.
-- One desktop on bare metal (the author's: GDM and Niri, impermanence, a `staff_u`
+- One desktop on bare metal (GDM and Niri, impermanence, a `staff_u`
   login), since December 2026.
 
 What has not:
@@ -250,7 +250,7 @@ again. Turn it on in the configuration you boot, in permissive mode.
 - **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
   lays out its files differently, and mapping that would need upkeep. The build-time
   check names it.
-- **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on the author's
+- **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on one bare-metal
   machine); Plasma with a
   `staff_u` login; nixos-container; systemd-sysusers in place of userborn.
 - **The protection against the store optimiser is a stopgap.** `nix-store --optimise`
@@ -500,7 +500,7 @@ What changes for her:
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
   `notes/02-design.md` §8).
-- Tested with GNOME (VM test `desktop-staff`) and on the author's Niri desktop. Plasma
+- Tested with GNOME (VM test `desktop-staff`) and on one bare-metal Niri desktop. Plasma
   as `staff_u` is not tested.
 
 What the module allows a confined login beyond Fedora, and why:
@@ -786,11 +786,11 @@ LAB=/tmp/selinux-lab experiments/lab/try-subtest "part of a subtest's name"
 The build-time domain check over ~75 service modules at once, without booting anything:
 `nix build .#service-matrix-domains` (report in `result/report.txt`).
 
-The real-machine tests used `nixosConfigurations.hetzner-*` (one per file system
+The real-machine tests used `nixosConfigurations.cloud-*` (one per file system
 layout), installed with [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
-They need your SSH public key in `prototype/hetzner-key.pub` (git-ignored) and, so that
+They need your SSH public key in `prototype/ssh-key.pub` (git-ignored) and, so that
 Nix sees that untracked file, a `path:` flake reference, e.g. `nixos-anywhere --flake
-"path:$PWD#hetzner-selinux" --target-host root@<server>`.
+"path:$PWD#cloud-selinux" --target-host root@<server>`.
 
 ### What is and is not established
 

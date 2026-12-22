@@ -1,6 +1,6 @@
 # What a user writes: nixos-selinux from GitHub with nixpkgs followed, one line
-# to enable it. Installed with nixos-anywhere on a Hetzner Cloud arm machine
-# (CAX, UEFI), to boot the importable flake on real aarch64 hardware.
+# to enable it. Installed with nixos-anywhere on an arm64 cloud machine
+# (UEFI), to boot the importable flake on real aarch64 hardware.
 #
 #   nixos-anywhere --phases kexec,disko --flake "path:$PWD#arm" --target-host root@<ip>
 #   then on the machine: nixos-install --flake path:/root/user-flake#arm

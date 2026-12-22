@@ -4,12 +4,12 @@
 # (Log §28; the question raised on Discourse: existing hard links on migration.)
 #   usage: migrate-optimised.sh <target-host>
 # Runs on a builder with root ssh to the target (e.g. its rescue system) and your
-# SSH public key in prototype/hetzner-key.pub (git-ignored).
-# Output: experiments/results/26-hetzner-migrate-optimised-store.txt
+# SSH public key in prototype/ssh-key.pub (git-ignored).
+# Output: experiments/results/26-cloud-migrate-optimised-store.txt
 set -u
 T=$1
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-out=$repo/experiments/results/26-hetzner-migrate-optimised-store.txt
+out=$repo/experiments/results/26-cloud-migrate-optimised-store.txt
 flake="path:$repo?dir=prototype"
 ssh_t() { ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$T" "$@"; }
 bootid() { ssh_t -o BatchMode=yes cat /proc/sys/kernel/random/boot_id </dev/null 2>/dev/null; }
@@ -62,10 +62,10 @@ fi
 '
 
 {
-echo "# hetzner-plain, store fully optimised with user copies of system programs,"
-echo "# then switched to hetzner-selinux and rebooted"
+echo "# cloud-plain, store fully optimised with user copies of system programs,"
+echo "# then switched to cloud-selinux and rebooted"
 echo "# $(date -Is)"
-nix run github:nix-community/nixos-anywhere -- --flake "$flake#hetzner-plain" --target-host "root@$T" > install-migrate.log 2>&1
+nix run github:nix-community/nixos-anywhere -- --flake "$flake#cloud-plain" --target-host "root@$T" > install-migrate.log 2>&1
 tail -1 install-migrate.log
 ssh-keygen -R "$T" >/dev/null 2>&1
 wait_up || { echo "plain system not reachable"; exit 1; }
@@ -87,8 +87,8 @@ nix-store --optimise 2>&1 | tail -1
 EOF
 ssh_t 'bash -s' <<<"$check"
 
-echo "## 3. switch to hetzner-selinux (boot), reboot"
-sys=$(nix build --no-link --print-out-paths "$flake#nixosConfigurations.hetzner-selinux.config.system.build.toplevel")
+echo "## 3. switch to cloud-selinux (boot), reboot"
+sys=$(nix build --no-link --print-out-paths "$flake#nixosConfigurations.cloud-selinux.config.system.build.toplevel")
 NIX_SSHOPTS="-o StrictHostKeyChecking=accept-new" nix copy --to "ssh://root@$T" "$sys"
 ssh_t "nix-env -p /nix/var/nix/profiles/system --set $sys && $sys/bin/switch-to-configuration boot" </dev/null 2>&1 | tail -2
 reboot_wait || { echo "SELinux system not reachable after 15 min ($(date +%T))"; exit 1; }
