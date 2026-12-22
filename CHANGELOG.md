@@ -10,7 +10,9 @@ the git history.
 - **Security, if somebody you do not trust can log in, or a service can write to a home
   directory:** update. They could have the relabel at boot give other files the labels of that
   home (with `/home` or the home a file system or btrfs subvolume of its own, or bound from a
-  persistent volume), or make every relabel fail. No way to become root is known. After the
+  persistent volume), or make every relabel fail. With a copy of a daemon's program in the
+  store and `nix.optimise`, a switch could take the label off that program, and the daemon did
+  not start again before a reboot. No way to become root is known. After the
   update, have everything labelled once more: `sudo touch /var/lib/selinux/autorelabel`, and
   reboot. It takes minutes, and resets labels set by hand. Others have nothing to do.
 - **If `/home`, `/var/www` or the like is bind mounted into another place too** (NFS'
