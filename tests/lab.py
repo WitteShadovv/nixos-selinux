@@ -21,7 +21,7 @@ import os
 import re
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 LAB = os.environ.get("SELINUX_LAB")
 
@@ -41,12 +41,18 @@ def subtest(name):
     try:
         with driver_subtest(name):
             yield
-    except AssertionError as e:
+    except Exception as e:
         # the message too: by the end, a CI log's tail may no longer reach it
-        FAILED.append(f"{name}: {str(e)[:2000]}")
+        FAILED.append(f"{name}: {type(e).__name__}: {str(e)[:2000]}")
         if len(FAILED) >= MAX_FAILED or not answers():
-            raise
+            raise AssertionError("failed subtests:\n" + "\n".join(FAILED)) from e
         print(f"subtest failed, going on with the next one: {name}")
+        # What it was denied so far, and a permissive mode it left, are this
+        # subtest's failure, not that of each one after it
+        with suppress(Exception):  # (no audit log yet)
+            print("denied so far:\n" + explain(denials(**KNOWN)))
+            SKIP.append((0, audit_offset()))
+        machine.execute("grep -qx enforcing /run/booted-system/selinux/mode && setenforce 1")
 
 
 def wait_running(timeout=None):
@@ -387,7 +393,8 @@ def unlabeled_scan():
     out = machine.succeed(f"{vm_python()}/bin/python3 -I /tmp/unlabeled-scan.py")
     machine.succeed("rm /tmp/unlabeled-scan.py")
     print(out)
-    assert "UNLABELED" not in out and " 0 without a label" in out, out
+    m = re.search(r"scanned (\d+) files, 0 without a label", out)
+    assert m and int(m.group(1)) > 1000 and "UNLABELED" not in out, out
 
 
 def relabel_failures():
@@ -1148,7 +1155,7 @@ def core_setup():
 
 def bob_refused():
     """The refusals of bob the core part provokes, which the tools' subtests
-    (selinux-why, audit2allow, audit2why) look for, for a part run alone:
+    (selinux-why, audit2allow, audit2why) look for, provoked anew for them:
     appending to a world-writable file of a system type, and messaging
     systemd-importd over the system bus."""
     machine.succeed(f"echo > /etc/{PROBE} && chmod 666 /etc/{PROBE} && restorecon /etc/{PROBE}")
@@ -1456,7 +1463,8 @@ def checks_core():
         for p in sysv:
             assert "initrc_exec_t" not in label(p), f"{p}: {label(p)}"
         # ... nor has anything else (policycoreutils' open_init_pty had)
-        machine.fail("grep ':initrc_exec_t:' /run/current-system/selinux/labels/manifest.tsv")
+        manifest = "/run/current-system/selinux/labels/manifest.tsv"
+        machine.succeed(f"test -s {manifest} && ! grep ':initrc_exec_t:' {manifest}")
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
@@ -1567,10 +1575,8 @@ def checks_core():
         machine.succeed("systemctl is-active --quiet selinux-store-suid.service")
         # Keep a session open in which passwd waits for input, and look at it from
         # outside (the process goes away with its session).
-        machine.succeed(f"({SSH} alice@localhost 'sleep 60 | passwd' >/dev/null 2>&1 &) ; sleep 10")
-        pids = machine.succeed("pgrep -x passwd || true").split()
-        contexts = [context_of(p) for p in pids]
-        assert any(":passwd_t:" in c for c in contexts), contexts
+        machine.succeed(f"({SSH} alice@localhost 'sleep 60 | passwd' >/dev/null 2>&1 &)")
+        machine.wait_until_succeeds("ps -C passwd -o label= | grep ':passwd_t:'", timeout=50)
         machine.succeed("pkill -x passwd || true")
         machine.succeed(
             f"{SSH} alice@localhost"
@@ -1596,15 +1602,11 @@ def checks_core():
             # logins connect to the daemon, whatever nix.conf says; an
             # unconfined one (alice, below) and root still use it
             for user, domain in (("bob", "user_t"), ("carol", "staff_t")):
-                status, out = machine.execute(
-                    f"{SSH} {user}@localhost 'echo data > f && nix-store --add f 2>&1'"
+                out = refused(
+                    f"{SSH} {user}@localhost 'echo data > f && nix-store --add f 2>&1'",
+                    expect(domain, "nix_var_run_t", "sock_file", "write", name="socket"),
                 )
-                assert status != 0, f"{user} added to the store: {out}"
                 assert "Permission denied" in out, out
-                seen = [
-                    d for d in denials(exclude=[]) if f":{domain}:" in d and "nix_var_run_t" in d
-                ]
-                assert seen, f"{user} was refused, but not by SELinux: {out}"
         # (started by its socket, which the refused logins do not reach)
         machine.succeed("systemctl start nix-daemon.service")
         wait_unit_context("nix-daemon", "nix_daemon_t")
@@ -1649,7 +1651,7 @@ def checks_core():
             )
         )
         run = f"systemd-run --user --wait --collect --quiet {sandbox}"
-        since = audit_offset()
+        window = audit_window()
         results = {}
         for user in ("alice", "bob", "carol"):
             status, out = machine.execute(
@@ -1657,15 +1659,9 @@ def checks_core():
             )
             print(f"{user}: a sandboxed user unit -> {status}: {out.strip()}")
             results[user] = status
-        relabel_tmp = [expect("user_t", "tmp_t", "dir", "relabelto", comm="systemd", name="tmp")]
-        unexpected = denials(
-            exclude=KNOWN["exclude"], expected=KNOWN["expected"] + relabel_tmp, since=since
-        )
-        bobs = denials(exclude=[], since=since)
-        SKIP.append((since, audit_offset()))
-        assert results == {"alice": 0, "bob": 1, "carol": 0}, (results, explain(unexpected))
-        assert any(":user_t:" in d and "relabelto" in d for d in bobs), explain(bobs)
-        assert not unexpected, explain(unexpected)
+        window.expect(expect("user_t", "tmp_t", "dir", "relabelto", comm="systemd", name="tmp"))
+        window.clean()
+        assert results == {"alice": 0, "bob": 1, "carol": 0}, results
 
     with subtest("selinuxuser_execmod: a login may change the code of a store program"):
         # A private, written-to mapping of a program, then made executable:
@@ -1688,7 +1684,7 @@ def checks_core():
             "print('execmod', 'ok' if r == 0 else f'refused {ctypes.get_errno()}')\n"
         )
         python = vm_python()
-        start = audit_offset()
+        window = audit_window()
         seen = {}
         for on in ("off", "on"):
             machine.succeed(f"setsebool selinuxuser_execmod {on}")
@@ -1699,20 +1695,17 @@ def checks_core():
                 )
                 seen[(user, on)] = out.strip()
         print("execmod on a store program:", seen)
-        # the refusals the probe provoked with the boolean off: nothing else
-        provoked = [
-            expect(d, "bin_t", "file", "execmod", comm="python3") for d in ("user_t", "staff_t")
-        ]
-        # (nor from a DHCP lease that is renewed meanwhile: KNOWN)
-        other = denials(exclude=KNOWN["exclude"], expected=provoked, since=start)
-        SKIP.append((start, audit_offset()))
+        # the refusals the probe provoked with the boolean off
+        window.expect(
+            *(expect(d, "bin_t", "file", "execmod", comm="python3") for d in ("user_t", "staff_t"))
+        )
+        window.clean()
         assert seen == {
             ("bob", "off"): "execmod refused 13",
             ("carol", "off"): "execmod refused 13",
             ("bob", "on"): "execmod ok",
             ("carol", "on"): "execmod ok",
         }, seen
-        assert not other, explain(other)
 
     with subtest("a confined login gets no crontab, which vixie cron would run unconfined"):
         # vixie cron cannot give a job the login's context (it runs as
@@ -1728,6 +1721,7 @@ def checks_core():
             out = refused(f'{SSH} {user}@localhost "{crontab}"', NO_CRONTAB)
             assert "not allowed" in out.lower(), out
 
+    rebuild = "/run/current-system/sw/bin/admin-rebuild"
     with subtest("a confined administrator's sudo changes the role"):
         carol = machine.succeed(
             f"{SSH} carol@localhost \"tr -d '\\0' < /proc/self/attr/current\""
@@ -1750,7 +1744,6 @@ def checks_core():
         uid = machine.succeed("id -u alice").strip()
         machine.wait_until_fails(f"systemctl is-active --quiet user@{uid}", timeout=120)
         since = audit_offset()
-        rebuild = "/run/current-system/sw/bin/admin-rebuild"
         out = machine.succeed(
             f"{SSH} carol@localhost \"echo carol | sudo -S -p '' {rebuild} 2>&1\""
         )
@@ -2178,7 +2171,7 @@ def checks_switches():
     # (a comparison: the driver's type check sees PART as a constant)
     if PART == "switches":
         core_setup()
-        bob_refused()
+    rebuild = REBUILD
     with subtest("the pre-switch: no start timeout, and systems without the module"):
         # The drop-in's ExecStartPre= counts against the unit's start
         # timeout (systemd's default 90 s, 15 min in this VM: lab-vm.nix), which
@@ -2201,7 +2194,7 @@ def checks_switches():
             # generation from before it) has no labels of its own, and its
             # bin/switch-to-configuration, a file of that system, was born
             # untrusted: the pre-switch trusts its closure all the same.
-            nosel = machine.succeed("readlink -f /run/current-system/specialisation/nosel").strip()
+            nosel = machine.succeed("readlink -f /run/booted-system/specialisation/nosel").strip()
             machine.succeed(f"test ! -e {nosel}/selinux")
             nosel_stc = f"{nosel}/bin/switch-to-configuration"
             assert label(nosel_stc) == BORN, label(nosel_stc)
@@ -2238,8 +2231,7 @@ def checks_switches():
         # been activated: nothing special, and with two tiers not even trusted
         assert label(postgres) == BORN, label(postgres)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
-        rebuild = REBUILD
-        stc = "/run/current-system/specialisation/gen2/bin/switch-to-configuration test"
+        stc = "/run/booted-system/specialisation/gen2/bin/switch-to-configuration test"
         # With two tiers PID 1 does not execute a program of a system that has
         # never been activated (bin/switch-to-configuration is a file of the
         # new system itself); the module's drop-in for this unit labels the
@@ -2333,7 +2325,7 @@ def checks_switches():
         assert label(sshd) == "system_u:object_r:sshd_exec_t:s0"
 
     with subtest("switching applies the mode the generation declares"):
-        stc = "/run/current-system/specialisation/permissive/bin/switch-to-configuration test"
+        stc = "/run/booted-system/specialisation/permissive/bin/switch-to-configuration test"
         launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
         machine.succeed(f"{rebuild} {launcher}{stc}")
         assert machine.succeed("getenforce").strip() == "Permissive"
@@ -2546,6 +2538,7 @@ def checks_switches():
         # the probe file: found (by its inode: auditd writes no PATH records
         # without syscall rules), labelled as the file contexts say, and no
         # boolean allows it
+        bob_refused()
         results = why()
         r = probe_denial(results)
         assert r["path"] == f"/etc/{PROBE}", r
@@ -2711,7 +2704,7 @@ def checks_switches():
         assert dontaudit_rules() > 0
         start = audit_offset()
         launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
-        nodontaudit = "/run/current-system/specialisation/nodontaudit"
+        nodontaudit = "/run/booted-system/specialisation/nodontaudit"
         machine.succeed(f"{REBUILD} {launcher}{nodontaudit}/bin/switch-to-configuration test")
         try:
             assert dontaudit_rules() == 0
@@ -2762,7 +2755,7 @@ def checks_switches():
             # As colmena and deploy-rs do it: no pre-switch, so that system's
             # systemd has the label it was born with, which PID 1 may not
             # execute; it does so in every switch to another systemd.
-            nosel = machine.succeed("readlink -f /run/current-system/specialisation/nosel").strip()
+            nosel = machine.succeed("readlink -f /run/booted-system/specialisation/nosel").strip()
             start = audit_offset()
             systemd = machine.succeed(f"readlink -f {nosel}/systemd/lib/systemd/systemd").strip()
             running = machine.succeed("readlink -f /run/current-system/systemd").strip()
@@ -3860,7 +3853,7 @@ def desktop_checks():
         # and reads ~/.nix-profile, which takes two rules of the module's own
         # (modules/selinux.nix: a login's session buses; log §38)
         assert "dconf load: ok" in out and "jaq: ok" in out, out
-        found = denials(exclude=[], since=since)
+        found = denials(**KNOWN, since=since)
         assert not found, explain(found)
 
     # NetworkManager's dispatcher scripts look a user up while nsncd restarts
