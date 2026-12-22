@@ -700,12 +700,12 @@ check(
     [["harmless"]] * 4,
 )
 check(
-    "the same access by another program, or to another device: not known",
-    [mysqld, beam, udmabuf.replace("udmabuf", "dma_heap")],
+    "the same access by another program or domain, or to another device: not known",
+    [mysqld, beam, udmabuf.replace("udmabuf", "dma_heap"), udmabuf.replace("staff_t", "sshd_t")],
     FakeFiles(),
     FakePolicy([]),
     ["!harmless", "permissiveDomains"],
-    [["policy"], ["policy"], ["no-boolean"]],
+    [["policy"], ["policy"], ["no-boolean"], ["no-boolean"]],
 )
 
 # ausearch exits 1 both when nothing matches and when it may not read the log
