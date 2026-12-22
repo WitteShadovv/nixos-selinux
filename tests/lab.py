@@ -2809,10 +2809,19 @@ def checks_switches():
             machine.succeed("systemd-run --wait --quiet /run/current-system/sw/bin/true")
             status, out = own_switch("/run/booted-system/bin/switch-to-configuration")
             print(f"switch back -> {status}: {out}")
-            assert machine.succeed("getenforce").strip() == "Enforcing"
+            # That system's systemd labels nothing, and has marked the files as
+            # in need of it (selinux-autorelabel-mark): the next boot labels
+            # them and enforces, this switch does not.
+            assert status != 0 and "stays permissive for now" in out, (status, out)
+            assert machine.succeed("getenforce").strip() == "Permissive"
             confined = context_of("1").split(":")[2] == "init_t"
             assert confined != ("PID 1 is not in its domain" in out), out
             SKIP.append((start, audit_offset()))
+            machine.shutdown()
+            boot()
+            assert machine.succeed("getenforce").strip() == "Enforcing"
+            log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+            assert "relabelling all file systems" in log, log
 
 
 def checks_boots():
@@ -3282,6 +3291,8 @@ def impermanence_checks():
         hook = machine.succeed(
             "grep -l chronyc /etc/NetworkManager/dispatcher.d/03userscript*"
         ).strip()
+        # (not while the dispatcher runs it: it goes when it has nothing to do)
+        machine.wait_until_fails("systemctl is-active NetworkManager-dispatcher", timeout=300)
         machine.succeed(f"chcon -t NetworkManager_dispatcher_script_t {hook}")
         assert ":NetworkManager_dispatcher_script_t:" in label(hook), label(hook)
 
