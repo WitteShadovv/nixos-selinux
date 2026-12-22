@@ -172,6 +172,8 @@ def write_state(path, text):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text)
+        f.flush()
+        os.fsync(f.fileno())  # or a crash can leave the new name with no contents
     os.replace(tmp, path)
     ctx = getcon(os.path.dirname(path))
     if ctx is not None and getcon(path) != ctx:
@@ -189,6 +191,33 @@ def read_manifest(path):
             ctx, p = line.split("\t", 1)
             m[p] = ctx
     return m
+
+
+def read_record(path):
+    """(first field, path) per line of a file this tool keeps itself. A line
+    that is damaged is left out: a record is worth less than the labels of the
+    system about to start, and it is written anew at the end of the run."""
+    entries = []
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            for line in f:
+                first, tab, p = line.rstrip("\n").partition("\t")
+                if tab and first and p and "\0" not in line:
+                    entries.append((first, p))
+                else:
+                    print(f"warning: {path}: a damaged line is ignored", file=sys.stderr)
+    except FileNotFoundError:
+        pass
+    return entries
+
+
+def below(store, path):
+    """Whether path is an entry below store itself, not by way of `..` or of a
+    link that leads out."""
+    if not path.startswith(store + "/") or os.path.normpath(path) != path:
+        return False
+    real = os.path.realpath(store) + path[len(store) :]
+    return os.path.realpath(os.path.dirname(path)) == os.path.dirname(real)
 
 
 # path -> why it could not be read or labelled (a damaged file system, a full
@@ -334,7 +363,7 @@ def main():
     # lowered once, unless the closure being activated contains it.
     previous_mode = None
     if os.path.exists(args.tiers_state):
-        with open(args.tiers_state, encoding="utf-8") as f:
+        with open(args.tiers_state, encoding="utf-8", errors="replace") as f:
             previous_mode = f.read().strip() or None
     lower = two_tier and previous_mode != "two" and args.allow_lower
     # the mode is recorded once what it implies is done
@@ -447,9 +476,7 @@ def main():
             return None
 
     # labels applied by earlier runs (step 2)
-    old = {}
-    if os.path.exists(args.state):
-        old = read_manifest(args.state)
+    old = {p: ctx for ctx, p in read_record(args.state)}
     # Step 1 leaves alone what has a label of its own: the manifest's paths,
     # and with --add-only also those of the record that still carry the
     # recorded label (the running system's, which a raising or a repair would
@@ -480,7 +507,8 @@ def main():
     if two_tier:
         # Untrusted paths first: where the optimiser has hard-linked a file
         # across the tiers, the trusted label must be the one that stays (the
-        # contents are identical, so nothing is given away).
+        # contents are identical; only a script that loads files next to itself
+        # would load the user's when it is started from there).
         tops.sort(key=lambda p: p in trusted)
     # Lowering leaves alone a file that is one inode with a file of a trusted
     # path (the optimiser made it so): that file's label must stay, and its
@@ -608,7 +636,7 @@ def main():
 
     # 2. reset specials applied earlier that the current manifest no longer wants
     for p, ctx in old.items():
-        if p in manifest or args.add_only:
+        if p in manifest or args.add_only or not below(args.store, p):
             continue
         try:
             cur = getcon(p)
@@ -619,7 +647,8 @@ def main():
             continue
         # None: the loaded policy no longer knows the type this tool gave it
         # (a switch back to a policy without it), which reads as unlabeled
-        if (cur == ctx or cur is None) and set_label(p, default):
+        # And never from the untrusted type to the trusted: that is step 1's.
+        if (cur == ctx or cur is None) and type_of(cur) != untrusted_type and set_label(p, default):
             stats["stale_reset"] += 1
 
     # 3. apply specials
@@ -673,12 +702,7 @@ def main():
     # 4. make the special files the optimiser's canonical copies
     if register:
         reg_state = args.state + ".links"
-        registered = {}
-        if os.path.exists(reg_state):
-            with open(reg_state, encoding="utf-8", errors="surrogateescape") as f:
-                for line in f:
-                    ino, p = line.rstrip("\n").split("\t", 1)
-                    registered[p] = int(ino)
+        registered = {p: int(ino) for ino, p in read_record(reg_state) if ino.isdecimal()}
         now = {}
         if args.add_only:
             now = {p: ino for p, ino in registered.items() if p not in manifest}

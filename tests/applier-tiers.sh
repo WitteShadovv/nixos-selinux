@@ -471,4 +471,38 @@ case "$out" in *" links_made=0 links_adopted=0"*) ;; *)
   exit 1
   ;;
 esac
+# The record of earlier runs is a file on disk: cut off by a crash, or written
+# by someone who should not. The labeller runs as root and must do no more
+# than reset special labels inside the store.
+echo "== a record that names what this tool never labelled"
+ln -s "$PWD"/outside "$S"/aaa-sys/lead-out
+echo planted > "$S"/bbb-user/bin/planted
+setfattr -h -n security.selinux -v "$U" "$S"/bbb-user/bin/planted
+E=system_u:object_r:etc_t:s0
+{
+  cat state
+  printf '%s\t%s\n' "$E" "$PWD"/outside/f "$E" "$S"/../outside/f \
+    "$E" "$S"/aaa-sys/lead-out/f "$E" "$S"/.. "$U" "$S"/bbb-user/bin/planted
+} > state.new
+mv state.new state
+setfattr -h -n security.selinux -v "$E" "$PWD"
+two
+want "$PWD" etc_t
+want "$PWD"/outside/f etc_t
+want "$S"/bbb-user/bin/planted nix_store_t
+
+echo "== damaged records"
+for f in state state.links state.redo tiers; do
+  for bad in 'no tab here\n' '\0\0\0\0' "x\t$S/a\0b\n" 'x\t/y\n' '\377\376\n'; do
+    # shellcheck disable=SC2059 # the escapes are the point
+    printf "$bad" > "$f"
+    python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
+      --manifest manifest --default-context "$T" --untrusted-context "$U" \
+      --trusted-paths trusted --register-links > out 2>&1 || {
+      echo "FAIL: $f with '$bad'"
+      tail -3 out
+      exit 1
+    }
+  done
+done
 echo "OK"

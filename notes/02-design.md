@@ -852,7 +852,9 @@ choosing then runs attacker-supplied code in its own domain, where on Fedora it 
 only run what root installed. Tested, as a statement of fact: PostgreSQL told to run a
 script that a user added to the store (`COPY ... FROM PROGRAM`) runs it, in
 `postgresql_t`. With two tiers the same statement is refused, while a program of the
-system runs; that is also tested. The price of two tiers: activation relabels the new
+system runs; that is also tested. What two tiers do not stop is an interpreter: every
+domain may read the store, so `sh /nix/store/<the user's script>` runs it, in the
+daemon's domain. Programs and libraries (native code) stay refused. The price of two tiers: activation relabels the new
 paths of a closure (and hashes them once unless `auto-optimise-store` already has), and
 PID 1 does not execute a never-activated system's `switch-to-configuration`: the module's
 drop-in for nixos-rebuild's transient unit labels the new closure first

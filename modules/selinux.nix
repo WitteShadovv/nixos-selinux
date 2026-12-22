@@ -116,7 +116,13 @@ let
     # systemd like any socket under /run.
     /nix/var(/.*)?			gen_context(system_u:object_r:var_lib_t,s0)
     /nix/var/nix/profiles(/.*)?	gen_context(system_u:object_r:${storeType},s0)
-    /nix/var/nix/gcroots(/.*)?	gen_context(system_u:object_r:${storeType},s0)
+    # Not trusted: these can hold directories that a user or a service owns
+    # (per-user profiles of older Nix versions, Hydra's roots), and a file
+    # put there takes the directory's label.
+    /nix/var/nix/profiles/per-user(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
+    /nix/var/nix/gcroots(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
+    # the labeller's records, as private as the policy store: it acts on them as root
+    /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
     /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
       if nixDomain then "nix_var_run_t" else "var_run_t"
     },s0)

@@ -1301,6 +1301,12 @@ def checks_core():
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
+        # the labeller's record, which it acts on as root, is no daemon's to write
+        got = label("/nix/var/nix/selinux/applied")
+        assert got == "system_u:object_r:semanage_store_t:s0", got
+        # and no file is born trusted where a user or a service owns a directory
+        got = label("/nix/var/nix/gcroots")
+        assert type_of(got) == NEW_PATH_TYPE, got
         # and the check does see a wrong label
         machine.succeed("touch /root/mislabelled && chcon -t tmp_t /root/mislabelled")
         try:
