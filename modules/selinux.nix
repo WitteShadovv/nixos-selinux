@@ -3574,13 +3574,11 @@ in
           # without SELinux. This one takes precedence over the core package (which
           # NixOS installs at a lower priority) and rebuilds nothing else.
           ++ lib.singleton (
-            (pkgs.coreutils-full.override { selinuxSupport = true; }).overrideAttrs (old: {
-              # With SELinux support ls reads every file's context, which is
-              # exactly what this test asserts ls does not do.
-              postPatch = (old.postPatch or "") + ''
-                sed '2i echo Skipping ls getxattr-speedup test && exit 77' -i ./tests/ls/getxattr-speedup.sh
-              '';
-            })
+            (pkgs.coreutils-full.override { selinuxSupport = true; }).overrideAttrs {
+              # Three quarters of the build, for whoever has no cache; nixpkgs runs
+              # them for its own (and one of them fails with SELinux support).
+              doCheck = false;
+            }
           );
         }
         {

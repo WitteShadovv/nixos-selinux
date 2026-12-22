@@ -24,8 +24,9 @@ Not:
 
 ## Whom you trust with it
 
-- **nixpkgs**, your own if you use `follows`, and **Fedora's policy sources**, unmodified, each
-  pinned by its hash in `flake.lock`. A person merges their updates, after CI has booted them.
+- **nixpkgs**, your own (the module builds with it, `follows` or not), and **Fedora's policy
+  sources**, unmodified, each pinned by its hash in `flake.lock`. A person merges their
+  updates, after CI has booted them.
 - **This repository**, at the revision in your `flake.lock`: the module, its few rules, and the
   tools that run as root. One person maintains it.
 - **The binary cache, if you add it.** Nix cannot limit a key to some paths: with this one,

@@ -13,8 +13,8 @@ Switch SELinux on in NixOS the way other distributions have it.
 - A service that is broken into (nginx, PostgreSQL) reaches only what Fedora's
   policy gives it, even as root. Your own programs run as before.
 - The policy is Fedora's targeted policy, unmodified. No policy to write, no kernel patch.
-- It costs a reboot that labels every file (minutes), and builds of systemd, PAM and sudo
-  with SELinux: from this project's cache, or on your machine after nixpkgs updates.
+- It costs a reboot that labels every file (minutes), and builds of PAM, sudo, D-Bus and
+  coreutils with SELinux after nixpkgs updates (about ten minutes, or this project's cache).
 
 A *label* is the type of a file, a *domain* that of a process. A *denial* is an access
 the policy refuses: *permissive* mode only logs it, *enforcing* blocks it.
@@ -87,7 +87,7 @@ Before you start:
 - You need NixOS 26.11 or unstable, and a way to the boot menu (on a server: the
   provider's console).
 - A new machine can have it from its first boot: `nixos-install` and nixos-anywhere take the
-  two `--option` lines of step 2. The installer itself needs no SELinux.
+  two `--option` lines of step 2, if you want them. The installer itself needs no SELinux.
 - To try it in a VM, install NixOS in one. `nixos-rebuild build-vm`, ISO and netboot
   images keep the store in an overlay, which cannot take labels well. If you use `build-vm`
   for other tests, leave SELinux out of it:
@@ -133,10 +133,36 @@ imports = [
 With npins, `${(import ./npins).nixos-selinux.revision}` in place of `<commit>` takes the
 one it keeps (niv: `.rev`). A commit written by hand gets no fixes, and nothing tells you.
 
-### 2. Use the binary cache
+### 2. Build it
 
-systemd, PAM, OpenSSH, sudo, D-Bus and coreutils are rebuilt with SELinux support. On aarch64 the
-kernel is too. CI builds them and pushes them to a binary cache. Add it:
+systemd, PAM, OpenSSH, sudo, D-Bus and coreutils are needed with SELinux support, on aarch64
+the kernel too. NixOS' own cache has this systemd and OpenSSH (December 2026: for unstable and
+26.11), and the small ones compile in about ten minutes. See whether a large one is left (leave
+out `--flake` if your system has none):
+
+```sh
+nixos-rebuild dry-build --flake .#myhost 2>&1 | grep -E 'error|/.{32}-(systemd|linux)-[0-9.]+\.drv'
+```
+
+If that prints nothing, you need no other cache:
+
+```sh
+sudo nixos-rebuild boot --flake .#myhost
+```
+
+If it prints one of the two, your machine compiles that (`systemd-` 10-30 minutes, on aarch64
+`linux-` about an hour), or takes it from this project's binary cache, which has what CI built
+for the nixpkgs revisions it tested:
+
+```sh
+sudo nixos-rebuild boot --flake .#myhost \
+  --option extra-substituters https://nixos-selinux.cachix.org \
+  --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+```
+
+Using the cache means trusting this project's key as you trust NixOS' own: Nix cannot
+limit a key to certain packages, and what it signs may be installed as root. The command line
+trusts it for one rebuild, these lines for every one:
 
 ```nix
 nix.settings = {
@@ -147,20 +173,6 @@ nix.settings = {
 };
 ```
 
-The setting takes effect after the first rebuild. For that one, pass it on the command
-line. Run it with `dry-build` in place of `boot` first: what it lists as "will be built"
-your machine compiles (`systemd-` 10-30 minutes, on aarch64 `linux-` about an hour).
-Leave out `--flake` if your system has none.
-
-```sh
-sudo nixos-rebuild boot --flake .#myhost \
-  --option extra-substituters https://nixos-selinux.cachix.org \
-  --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
-```
-
-Using the cache means trusting this project's key as you trust NixOS' own: Nix cannot
-limit a key to certain packages, and what it signs may be installed as root. With the
-command line alone you trust it for one rebuild. Without it, your machine builds them.
 What counts is the machine that builds: if that is your laptop (`--target-host`, colmena,
 deploy-rs, nixos-anywhere), the setting belongs there. From a user who is not in its
 `trusted-users`, Nix ignores the two options with a warning.
@@ -173,11 +185,6 @@ memory for `nixos-rebuild` than before, about 150 MB of disk, up to 40 MB of log
 seconds more for every rebuild. It cannot compile systemd or, on aarch64, a kernel, and the
 cache has only NixOS' default kernel, not a board vendor's. If `dry-build` lists them, build
 on another computer of its architecture: `nixos-rebuild boot --target-host root@<machine>`.
-
-The cache only has what CI built for the nixpkgs revisions it tested. For a first try on
-unstable you can take the revision CI builds, with `inputs.nixpkgs.follows =
-"nixos-selinux/nixpkgs";` in place of your `inputs.nixpkgs.url` and of step 1's `follows`
-line. It moves once a month, and so do your security updates.
 
 ### 3. Reboot
 
