@@ -458,6 +458,25 @@ check(
 )
 
 check(
+    "systemd starting a program outside the store: where to put it, not a permissive PID 1",
+    [avc(630, "execute", "init_t", "var_t", "file", 'path="/srv/app" ino=3', ctx("init_t"))],
+    FakeFiles({"/srv/app": (3, "var_t", "var_t", None)}),
+    FakePolicy([]),
+    ["systemd does not start programs from here", 'script = "exec /srv/app"', "!permissiveDomains"]
+    + ["!pathAliases"],
+    [["start"]],
+)
+
+check(
+    "any other denial of PID 1: no permissive line either",
+    [avc(631, "write", "init_t", "shadow_t", "file", 'path="/x" ino=3', ctx("init_t"))],
+    FakeFiles({"/x": (3, "shadow_t", "shadow_t", None)}),
+    FakePolicy([]),
+    ["report that", "!permissiveDomains"],
+    [["policy"]],
+)
+
+check(
     "allowed by the allow rules as they are now (a constraint, or changed since)",
     [avc(700, "transition", "user_t", "sysadm_t", "process", "")],
     FakeFiles(),

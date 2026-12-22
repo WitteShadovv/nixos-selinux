@@ -70,9 +70,10 @@ MODES = [
 
 AUDITD_PID = "/run/audit/auditd.pid"
 VERDICT_POLICY = (
-    "no label or boolean allows this; the policy denies it on purpose, or has a gap:"
-    ' report that. Until it is closed: security.selinux.permissiveDomains = [ "{}" ];'
-    " (it may then do everything)"
+    "no label or boolean allows this; the policy denies it on purpose, or has a gap: report that"
+)
+UNTIL_THEN = (
+    'Until it is closed: security.selinux.permissiveDomains = [ "{}" ]; (it may then do everything)'
 )
 # Types that say no more than where a file is: a service's data with one of
 # these is in a directory the policy knows nothing of.
@@ -754,7 +755,10 @@ def explain(g, files, policy, values):
         )
         if near:
             r["verdict"].append("port")
-    if c in FILE_CLASSES and s in CONTAINERS and t in GENERIC | HOMES:
+    if s == "init_t" and c == "file" and "execute" in perms and t != "nix_store_t":
+        if "relabel" not in r["verdict"]:
+            r["verdict"].append("start")
+    elif c in FILE_CLASSES and s in CONTAINERS and t in GENERIC | HOMES:
         r["verdict"].append("volume")
     elif c in FILE_CLASSES and t in GENERIC and "relabel" not in r["verdict"]:
         r["verdict"].append("path")
@@ -913,8 +917,18 @@ def render(r):
             " nix copy): services may not run those. Add it to the configuration; ExecStart="
             " with its package is enough"
         )
+    if "start" in r["verdict"]:
+        program = shlex.quote(r["path"] or "<program>")
+        lines.append(
+            "  => systemd does not start programs from here. Put it into the configuration"
+            " (ExecStart= with its package), or have the unit's script start it:"
+            f' script = "exec {program}"; (it runs unconfined then)'
+        )
     if "policy" in r["verdict"]:
-        lines.append(f"  => {VERDICT_POLICY.format(r['source'])}")
+        lines.append(f"  => {VERDICT_POLICY}")
+        # (PID 1 permissive would be a system without most of SELinux)
+        if r["source"] != "init_t":
+            lines.append(f"     {UNTIL_THEN.format(r['source'])}")
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this; the file's label was not checked")
     return "\n".join(lines)

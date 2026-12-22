@@ -1047,15 +1047,16 @@ let
         # where nothing gives its program the label. UNRESOLVED (a unit
         # naming a program that does not exist) cannot start at all.
         # STATE: right domain, but its own directory has a label it may not write
-        # to. (New, 2026-12-22: a switch says so, it does not stop the build yet.)
-        grep -E '^(UNCONFINED|DENIED|MISPLACED|STATE) ' $out/report.txt | tee $out/problems || true
+        # to. OUTSIDE: a program that systemd may not start where it is (or a link
+        # into the store, which it may). A switch says so; neither stops the build.
+        grep -E '^(UNCONFINED|DENIED|MISPLACED|STATE|OUTSIDE) ' $out/report.txt | tee $out/problems || true
         # Information, not a problem: every service that runs unconfined, in
         # the domain of a service the policy has nothing for or as an init
         # script (unit, domain, type, program)
         awk -F '\t' 'NF == 4 && ($2 == "unconfined_service_t" || $2 == "initrc_t")' \
           $out/report.txt > $out/unconfined
         echo "selinux: $(wc -l < $out/unconfined) service(s) run unconfined (unconfined_service_t, initrc_t): $out/unconfined"
-        n=$(grep -vc '^STATE ' $out/problems || true)
+        n=$(grep -vcE '^(STATE|OUTSIDE) ' $out/problems || true)
         ${lib.optionalString (cfg.checks.domains == "error") ''
           if [ "$n" != 0 ]; then
             cat $out/problems >&2
@@ -2162,7 +2163,8 @@ in
           refused (DENIED). "error" fails the build on those (accept single
           units with {option}`security.selinux.checks.ignoreUnits`); "warn"
           lists them when the system is activated. A service that would be
-          refused its own directories (STATE) is only listed. The report is kept in
+          refused its own directories (STATE), or whose program systemd may
+          not start where it is (OUTSIDE), is only listed. The report is kept in
           `$toplevel/selinux/domains` either way.
         '';
       };

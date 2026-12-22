@@ -495,9 +495,16 @@ def state_problems(pol, names, domain, dirs):
         ftype, ok = writes(path)
         if ok:
             continue
-        # one instance of several: redis-lab is what upstream calls redis
-        general = os.path.join(os.path.dirname(path), re.split("[-@.]", os.path.basename(path))[0])
-        known = general if general != path and writes(general)[1] else "<the one upstream uses>"
+        # DynamicUser= has it below private/, and one instance of several,
+        # redis-lab, is what upstream calls redis
+        public = path.replace("/private/", "/", 1)
+        general = os.path.join(
+            os.path.dirname(public), re.split("[-@.]", os.path.basename(public))[0]
+        )
+        known = next(
+            (p for p in (public, general) if p != path and writes(p)[1]),
+            "<the one upstream uses>",
+        )
         yield (
             f"{domain} may not write to {path} ({ftype}); suggested:"
             f' security.selinux.pathAliases."{path}" = "{known}";'
@@ -735,7 +742,20 @@ def main():
         # service's own name (rabbitmq_t, tomcat_t, ...), installed somewhere
         # neither the label nor the name lookup knows about.
         if len(warnings) == before:
-            if domain == "unresolved":
+            prog = steps[0][2]
+            ftype = names.type_of(prog) if names and prog and prog.startswith("/") else None
+            if (
+                domain == "unresolved"
+                and ftype
+                and not re.search("[%$]", prog)
+                and not pol.allowed("init_t", ftype, "file", ["execute"])
+            ):
+                warnings.append(
+                    f"OUTSIDE {name}: systemd may not start {prog} ({ftype}). Put the program"
+                    " into the configuration, or have the unit's script start it:"
+                    f' script = "exec {prog}";'
+                )
+            elif domain == "unresolved":
                 warnings.append(
                     f"UNRESOLVED {name}: {steps[0][2]} not found at build time;"
                     " its domain is unknown"

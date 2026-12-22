@@ -276,7 +276,38 @@
               failed = pkgs.testers.testBuildFailure strict.config.security.selinux.domainReport;
               warned =
                 (strict.extendModules {
-                  modules = [ { security.selinux.checks.domains = "warn"; } ];
+                  modules = [
+                    {
+                      security.selinux = {
+                        checks.domains = "warn";
+                        # a service confined by a policy of its own (README)
+                        policy.packageModules.myapp = ./examples/myapp;
+                      };
+                      systemd.services =
+                        lib.mapAttrs
+                          (_: serviceConfig: {
+                            wantedBy = [ "multi-user.target" ];
+                            inherit serviceConfig;
+                          })
+                          {
+                            myapp = {
+                              ExecStart = "${
+                                pkgs.runCommand "myapp" { } "install -D ${pkgs.hello}/bin/hello $out/bin/myapp"
+                              }/bin/myapp";
+                              StateDirectory = "myapp";
+                              NoNewPrivileges = true;
+                            };
+                            # a program that systemd may not start where it is
+                            outside.ExecStart = "/srv/app/server";
+                            # the directory is /var/lib/private/redis
+                            dynamic = {
+                              ExecStart = "${pkgs.redis}/bin/redis-server";
+                              DynamicUser = true;
+                              StateDirectory = "redis";
+                            };
+                          };
+                    }
+                  ];
                 }).config.system.build.toplevel;
               oneTier =
                 (strict.extendModules {
@@ -318,10 +349,13 @@
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
               grep -q 'selinux/domains/problems' ${warned}/activate
               grep -q '^STATE redis-lab.service: redis_t may not write to /var/lib/redis-lab (var_lib_t); .*pathAliases."/var/lib/redis-lab" = "/var/lib/redis"' ${warned}/selinux/domains/problems
-              if grep '^STATE ' ${warned}/selinux/domains/problems | grep -v '^STATE redis-lab.service'; then
+              if grep '^STATE ' ${warned}/selinux/domains/problems | grep -vE '^STATE (redis-lab|dynamic).service'; then
                 echo "a service that may use its directories is reported"
                 exit 1
               fi
+              grep -q '^STATE dynamic.service: .*pathAliases."/var/lib/private/redis" = "/var/lib/redis"' ${warned}/selinux/domains/problems
+              grep -q '^OUTSIDE outside.service: .*script = "exec /srv/app/server"' ${warned}/selinux/domains/problems
+              grep -Pq '^myapp.service\tmyapp_t\t' ${warned}/selinux/domains/report.txt
               # what runs unconfined anyway, as information
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               # with one tier too, a switch to a system without the module must not

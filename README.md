@@ -343,7 +343,9 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
 ### What servers usually need
 
 - **nginx as a reverse proxy:** `security.selinux.booleans.httpd_can_network_connect =
-  true;`. Without it, as on Fedora, nginx may not connect to an application's port. An
+  true;`. Without it, as on Fedora, nginx may not connect to an application's port. For
+  one on 8080, 8443 or 9000 `httpd_can_network_relay` is enough, and does not open
+  databases or mail. An
   application that runs unconfined behind a unix socket is refused either way; use a port
   (PHP-FPM runs in nginx's domain and is not affected).
 - **Caddy** needs the same, and `security.selinux.ports = [ { port = 2019; type =
@@ -371,6 +373,31 @@ template: the `ausearch` output is usually enough to tell a wrong label from a k
 - **OpenVPN** reads its configuration and keys from `/etc/openvpn`, not from `/root`.
 - **extra-container, microvm.nix** and other tools that have systemd start what is not
   part of the system configuration: `security.selinux.store.trust = "everything";`.
+
+### Your own services
+
+A service that Fedora's policy does not know runs unconfined, as on Fedora. systemd's
+hardening options (`ProtectSystem=`, `NoNewPrivileges=` ...) work as ever. Its program has
+to come from the configuration: systemd may not start one from `/home`, `/srv` or
+`/var/lib`. For what you have just built, a shell in between helps:
+`sudo systemd-run env ./result/bin/myapp`.
+
+To confine it, copy [`examples/myapp`](examples/myapp) (two short files), put your
+program's name for `myapp`, and add:
+
+```nix
+security.selinux.policy.packageModules.myapp = ./myapp;
+security.selinux.permissiveDomains = [ "myapp_t" ];   # until the rules are complete
+```
+
+The file contexts name `/usr/bin/myapp`, not the store path: the module applies them to
+`bin/myapp` of a package. Use the service, add the rules that `sudo selinux-why --all`
+shows to be missing (`audit2allow -R` writes them), and remove the second line. The build
+says in which domain the service will run.
+
+A program that happens to have the name of a daemon Fedora knows (`router`, `motion`) gets
+that daemon's domain. `security.selinux.fhsEquivalents = [ { path =
+"${pkg}/bin/router"; fhs = "/usr/bin/my-router"; } ];` gives it another name.
 
 ### Fedora's commands and their options here
 

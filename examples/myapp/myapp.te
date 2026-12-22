@@ -1,0 +1,12 @@
+policy_module(myapp, 1.0)
+
+# the service's domain, and the label of its program
+type myapp_t;
+type myapp_exec_t;
+init_daemon_domain(myapp_t, myapp_exec_t)
+
+# its StateDirectory
+type myapp_var_lib_t;
+files_type(myapp_var_lib_t)
+manage_dirs_pattern(myapp_t, myapp_var_lib_t, myapp_var_lib_t)
+manage_files_pattern(myapp_t, myapp_var_lib_t, myapp_var_lib_t)
