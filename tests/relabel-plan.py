@@ -3,8 +3,10 @@ python3 -I tests/relabel-plan.py tools/relabel.py   (just test-applier)"""
 
 import importlib.util
 import os
+import struct
 import sys
 import tempfile
+import types
 
 spec = importlib.util.spec_from_file_location("relabel", sys.argv[1])
 relabel = importlib.util.module_from_spec(spec)
@@ -173,6 +175,84 @@ assert len(walks) == 5003 and all(len(ex) <= 7 for _, ex, _, _ in walks), max(
     len(ex) for _, ex, _, _ in walks
 )
 print("ok   ... thousands of them: no excludes for them")
+
+
+# The planning is linear in the subvolumes (a user can make thousands, and
+# it runs at every boot and switch): count the path comparisons it makes.
+def comparisons(n):
+    vols = {"0:40": [("/@home", None)] + [(f"/@home/alice/v{i}", None) for i in range(n)]}
+    mounts = relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS))
+    calls = [0]
+    real = relabel.under
+
+    def counting(path, top):
+        calls[0] += 1
+        return real(path, top)
+
+    relabel.under = counting
+    try:
+        assert len(relabel.plan(mounts, subvols=vols)) == n + 3
+    finally:
+        relabel.under = real
+    return calls[0]
+
+
+small, large = comparisons(1000), comparisons(4000)
+assert large < 5 * small, (small, large)
+print(f"ok   ... planning grows linearly with them ({small} and {large} comparisons)")
+
+
+# Listing them (btrfs' ioctls stubbed): a user can nest a thousand and more
+# (cd v; btrfs subvolume create v, again and again), and a reference that
+# cannot be followed is logged and listed, never a crash.
+def listed(refs, lookup=lambda fd, req, buf: 0):
+    """btrfs_subvolumes with ROOT_REF items refs {(parent, child): (dirid,
+    name)}, no ROOT_ITEMs, and lookup as the ioctl (which leaves the
+    directory "": the top of the parent)"""
+    items = {
+        key: struct.pack("<QQH", dirid, 0, len(name)) + name for key, (dirid, name) in refs.items()
+    }
+    real_items, real_fcntl = relabel.btrfs_items, relabel.fcntl
+    relabel.btrfs_items = lambda fd, typ: items if typ == relabel.ROOT_REF else {}
+    relabel.fcntl = types.SimpleNamespace(ioctl=lookup)
+    problems = []
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            return relabel.btrfs_subvolumes(d, problems), problems
+    finally:
+        relabel.btrfs_items, relabel.fcntl = real_items, real_fcntl
+
+
+# (each made first and moved into the next later: the deepest has the
+# lowest id, and btrfs lists the references in the order of their keys)
+ids = list(range(256 + 1000, 256, -1))
+deep = dict(
+    sorted({(5 if k == 0 else ids[k - 1], i): (256, b"v") for k, i in enumerate(ids)}.items())
+)
+found, problems = listed(deep)
+assert len(found) == 1000 and not problems, (len(found), problems)
+assert ("/v" * 1000, None) in found
+print("ok   1000 nested btrfs subvolumes are listed")
+
+# a loop of references (a corrupt tree), and a lookup that fails oddly
+odd = {
+    (5, 256): (256, b"ok"),
+    (258, 257): (256, b"a"),
+    (257, 258): (256, b"b"),
+    (5, 259): (1, b"x"),
+}
+
+
+def lookup(fd, req, buf):
+    if struct.unpack_from("=QQ", buf) == (5, 1):
+        raise ValueError("odd")
+    return 0
+
+
+found, problems = listed(odd, lookup)
+assert found == [("/ok", None)], found
+assert len(problems) == 3 and all("btrfs subvolume" in p for p in problems), problems
+print("ok   ... one whose place cannot be found is listed as a problem, the rest go on")
 # only what keep keeps, and the subvolumes seen in it (--late)
 check(
     "... only the walks of the mounts kept",

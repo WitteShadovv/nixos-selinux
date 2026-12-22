@@ -11,6 +11,9 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 - --since: a setfiles that fails makes it exit 1 and record nothing
 - a setfiles that cannot be started (an argument list too long) fails the
   pass; relabel.py does not crash
+- a pass that crashes is counted first, and given up after ATTEMPTS
+- a btrfs subvolume that cannot be placed is listed in relabel-failures, the
+  pass goes on
 - --late (the running system): the file systems the initrd did not mount,
   once after each full pass, and a change of the file contexts in them that
   the initrd's --since could not reach; one that fails is not tried again,
@@ -193,6 +196,55 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = since("ok")
     assert code == 0 and "file contexts unchanged" in out, (code, out)
     print("ok   --since: a failed setfiles exits 1 and is tried again")
+
+    # relabel.py with a bug planted: the planning crashes ("crash"), or the
+    # btrfs file system's subvolume references loop (ioctls stubbed)
+    wrapped = os.path.join(tmp, "wrapped.py")
+    with open(wrapped, "w") as f:
+        f.write(
+            "import importlib.util, struct, sys, types\n"
+            "spec = importlib.util.spec_from_file_location('relabel', sys.argv.pop(1))\n"
+            "relabel = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(relabel)\n"
+            "if sys.argv.pop(1) == 'crash':\n"
+            "    def plan(*a, **k):\n"
+            "        raise RuntimeError('a bug in the planning')\n"
+            "    relabel.plan = plan\n"
+            "else:\n"
+            "    ref = struct.pack('<QQH', 256, 0, 1) + b'v'\n"
+            "    items = {(258, 257): ref, (257, 258): ref}\n"
+            "    relabel.btrfs_items = lambda fd, t: items if t == relabel.ROOT_REF else {}\n"
+            "    relabel.fcntl = types.SimpleNamespace(ioctl=lambda *a: 0)\n"
+            "sys.exit(relabel.main())\n"
+        )
+
+    def planted(state, bug):
+        return subprocess.run(
+            [sys.executable, "-I", wrapped, relabel_py, bug, "--file-contexts", fc]
+            + ["--setfiles", fake, "--lsattr", true, "--chattr", true, "--state", state],
+            input=mountinfo.replace("ext4", "btrfs"),
+            capture_output=True,
+            text=True,
+            env={"FAKE": "ok", "PATH": os.environ["PATH"]},
+        )
+
+    # a pass that crashes is counted before it can: given up after three
+    state = os.path.join(tmp, "s7")
+    for i in range(1, 4):
+        r = planted(state, "crash")
+        assert r.returncode == 1 and "a bug in the planning" in r.stderr, (r.returncode, r.stderr)
+        assert read(state, ".relabel-attempts").strip() == str(i), os.listdir(state)
+    r = planted(state, "crash")
+    assert r.returncode == 0 and has(state, "relabel-gave-up"), (r.returncode, r.stderr)
+    print("ok   a pass that crashes counts as an attempt; after three it gives up")
+
+    # a subvolume whose place cannot be found: listed, the pass goes through
+    state = os.path.join(tmp, "s8")
+    r = planted(state, "loop")
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert has(state, ".relabelled"), os.listdir(state)
+    assert read(state, "relabel-failures").count("btrfs subvolume") == 2, r.stderr
+    print("ok   a btrfs subvolume that cannot be placed is listed in relabel-failures")
 
     # --late: a setfiles that logs what it walks; /home is a file system the
     # initrd does not mount
