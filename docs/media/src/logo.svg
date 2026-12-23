@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- nixos-selinux wordmark. Source file: the text is live and uses Inter.
+     render.sh outlines it into ../logo-light.svg and ../logo-dark.svg and
+     replaces INK and ACCENT with each theme's colours. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="489" height="80" viewBox="0 8 489 80">
+  <defs>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+      <rect width="96" height="96" fill="#fff"/>
+      <circle cx="27" cy="48" r="7" fill="#000"/>
+      <rect x="44" y="36" width="28" height="8" rx="4" fill="#000"/>
+      <rect x="44" y="52" width="20" height="8" rx="4" fill="#000"/>
+    </mask>
+  </defs>
+  <!-- Mark: a label tag, because SELinux decides by labels.
+       The hole and the two text lines are cut out with the mask. -->
+  <path mask="url(#cut)" fill="ACCENT" stroke="ACCENT" stroke-width="8" stroke-linejoin="round"
+        d="M8 48 L32 16 H86 V80 H32 Z"/>
+  <text x="108" y="65" font-family="Inter" font-weight="600" font-size="60" letter-spacing="-1" fill="INK">nixos-selinux</text>
+</svg>
