@@ -12,8 +12,8 @@ unmodified sources, plus a small NixOS-specific module. Daemons that Fedora has 
 for run confined, in the domains Fedora gives them: nginx in `httpd_t`, sshd in `sshd_t`.
 The Nix store gets its labels when the system is built. If a confined daemon is broken
 into, the attacker is held to what that daemon's domain allows, even as root. You write
-no policy yourself for the services CI tests (nginx, sshd, MariaDB, podman and others:
-[docs/status.md](docs/status.md#what-is-and-is-not-established)); others may need a
+no policy yourself for the services CI tests (nginx, sshd, MariaDB, podman and others; 30 services are checked in VM tests:
+[docs/tested-services.md](docs/tested-services.md)); others may need a
 boolean or a label.
 
 > [!WARNING]
@@ -145,7 +145,9 @@ keep working.
   [SECURITY.md](SECURITY.md) says how to report one and what you trust.
 
 The full lists, the known gaps and what is established by which test:
-[docs/status.md](docs/status.md).
+[docs/status.md](docs/status.md). Which service runs in which domain, and how we know:
+[Tested services](docs/tested-services.md). What it protects against and what it does
+not, compared with other options: [Why SELinux on NixOS?](docs/why-selinux-on-nixos.md)
 
 ## Try it
 
@@ -285,6 +287,8 @@ More: [docs/how-it-works.md](docs/how-it-works.md).
 
 | | |
 |---|---|
+| [docs/why-selinux-on-nixos.md](docs/why-selinux-on-nixos.md) | Why SELinux on NixOS? What it protects against, what not, how it compares |
+| [docs/tested-services.md](docs/tested-services.md) | Tested services: each service's domain, and the test or prediction behind it |
 | [docs/first-boot.md](docs/first-boot.md) | what the first boot does, how long, how to tell it finished |
 | [docs/recipes.md](docs/recipes.md) | fixes for common denials: reverse proxies, moved data, secrets, container volumes, backups |
 | [docs/denials.md](docs/denials.md) | `selinux-why`, `selinux-audit`, Fedora's tools, and Fedora's commands mapped to options |
