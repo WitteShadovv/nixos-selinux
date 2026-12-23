@@ -707,6 +707,12 @@
                   case $shell in fish) $shell --no-config e.fish 2> err ;; *) $shell e.sh 2> err ;; esac
                   [ ! -s err ] || { echo "$shell: printed without a terminal: $(cat err)" >&2; exit 1; }
                 done
+                # a shell that treats an unset variable as an error (set -u)
+                for shell in "bash -u" "zsh -u"; do
+                  tree; echo 1 > $T/sys/enforce; touch $T/state/relabel-pending
+                  run e "$shell" alice "users wheel"
+                  expect "To apply them: sudo touch /var/lib/selinux/autorelabel"
+                done
                 touch $out
               '';
           # On a boot with SELinux off, relabelBeforeStart does nothing and
@@ -1413,6 +1419,110 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # Port entries libsemanage would refuse only when it links the
+            # policy, without naming the option: beyond 65535, a range written
+            # backwards, and entries that overlap within a protocol (with the
+            # same type too). A leading zero is a decimal number.
+            assert
+              let
+                ports = map (port: {
+                  inherit port;
+                  type = "ssh_port_t";
+                });
+                other = port: {
+                  inherit port;
+                  type = "http_port_t";
+                };
+                overlap = entries: trips "these entries overlap: " { security.selinux.ports = entries; };
+              in
+              fails { security.selinux.ports = ports [ "70000-70001" ]; }
+              && fails { security.selinux.ports = ports [ "900-800" ]; }
+              && fails { security.selinux.ports = ports [ "-80" ]; }
+              && !(fails { security.selinux.ports = ports [ "0800-0900" ]; })
+              && overlap (ports [ 2222 ] ++ [ (other 2222) ])
+              && overlap (ports [ "2200-2299" ] ++ [ (other "2250-2350") ])
+              && overlap (ports [ "2200-2299" ] ++ [ (other 2222) ])
+              && overlap (ports [
+                2222
+                "2222-2222"
+              ])
+              # the message names them, and not the third
+              && trips "overlap: tcp 2222 (ssh_port_t), tcp 2200-2299 (http_port_t)." {
+                security.selinux.ports =
+                  ports [
+                    2222
+                    2300
+                  ]
+                  ++ [ (other "2200-2299") ];
+              }
+              # what two modules both say, another protocol, a neighbour
+              && !(overlap (
+                ports [
+                  2222
+                  2222
+                  "2223-2230"
+                ]
+                ++ [ (other 2222 // { protocol = "udp"; }) ]
+              ));
+            # pathAliases and fileAliases: file_contexts.subs holds absolute
+            # paths without spaces, and libselinux matches a path that ends
+            # in "/" nothing below it: the slash goes.
+            assert
+              let
+                aliasesFail = name: fails { security.selinux.${name}."/srv/www" = "var/www"; };
+                # (file_contexts.subs is written by the policy's build)
+                subs =
+                  aliases: line:
+                  lib.hasInfix "${line}\n"
+                    ((minimal system).extendModules { modules = [ { security.selinux.pathAliases = aliases; } ]; })
+                    .config.security.selinux.policy.package.buildCommand;
+              in
+              aliasesFail "pathAliases"
+              && aliasesFail "fileAliases"
+              && fails { security.selinux.pathAliases."srv/www" = "/var/www"; }
+              && fails { security.selinux.pathAliases."/srv/my www" = "/var/www"; }
+              && fails { security.selinux.pathAliases."/srv/www" = "/var/my www"; }
+              && fails { security.selinux.pathAliases."/" = "/var/www"; }
+              && subs { "/srv/www/" = "/var/www/"; } "/srv/www /var/www"
+              && subs { "/persist/" = "/"; } "/persist /";
+            # The late relabel labels a /home made anew before systemd-tmpfiles
+            # gives /home itself its label (Q /home), which would make it look
+            # labelled.
+            assert lib.elem "systemd-tmpfiles-setup.service"
+              (minimal system).config.systemd.services.selinux-relabel-mounts.before;
+            # The initrd names what systemd must relabel (a tmpfs root, /run's
+            # mounts) before it starts what can fail or run out of memory, and
+            # a setfiles killed for its memory fails its own walk, not the unit.
+            assert
+              let
+                inherit ((minimal system).config) boot systemd;
+                unit = boot.initrd.systemd.services.selinux-relabel;
+                parts = lib.splitString "relabel-extra.d/nixos.relabel" unit.script;
+              in
+              lib.length parts == 2
+              && !(lib.hasInfix "/selinux/relabel" (lib.head parts))
+              && !(lib.hasInfix "$state" (lib.head parts))
+              && unit.serviceConfig.OOMPolicy == "continue"
+              && systemd.services.selinux-relabel-mounts.serviceConfig.OOMPolicy == "continue";
+            # A boot without SELinux only drops the record of the relabel: a
+            # touch of /.autorelabel fails where / is read-only, before it.
+            assert
+              let
+                unit = (minimal system).config.systemd.services.selinux-autorelabel-mark;
+              in
+              !(lib.hasInfix "/.autorelabel" unit.script)
+              && unit.unitConfig.ConditionPathExists == "/var/lib/selinux/.relabelled";
+            # The boot is on record before the journal on disk has it: one that
+            # ends while it waits for another disk (after local-fs.target) would
+            # look like one without SELinux.
+            assert
+              let
+                unit = (minimal system).config.systemd.services.selinux-record-boot;
+              in
+              lib.elem "systemd-journal-flush.service" unit.before
+              && !(lib.elem "local-fs.target" unit.after)
+              && unit.unitConfig.RequiresMountsFor == "/var/lib/selinux"
+              && lib.hasInfix "sync" unit.script;
             pkgs.runCommand "selinux-assertions" { inherit optionMatrix examples; } ''
               echo "$optionMatrix"
               echo "$examples"

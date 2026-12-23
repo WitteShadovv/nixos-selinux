@@ -2338,6 +2338,21 @@ def checks_switches():
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
+    with subtest("a system without /usr/bin (environment.usrbinenv = null) switches"):
+        # Its activation removes /usr/bin after the module's has labelled it:
+        # twice there, so that the second finds it gone, and back, where the
+        # module's runs before /usr/bin is made again.
+        stc = "/run/current-system/specialisation/nousrbin/bin/switch-to-configuration test"
+        launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        for _ in range(2):
+            out = machine.succeed(f"{rebuild} {launcher}{stc} 2>&1")
+            assert "relabelling /etc failed" not in out, out
+        machine.succeed("test ! -e /usr/bin")
+        out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        assert "relabelling /etc failed" not in out, out
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.succeed("test -e /usr/bin/env")
+
     with subtest("a switch whose policy does not load changes nothing and fails"):
         # load_policy refuses (a policy too new for the running kernel, say):
         # the switch to the permissive generation must not flip the mode, and
@@ -4182,6 +4197,10 @@ def package_module_checks():
 
     with subtest("usbguard: its daemon answers"):
         machine.succeed(f"{root} usbguard list-devices")
+        # (nixpkgs has the daemon read rules.d as well since the end of 2026)
+        for path in ("rules.conf", "rules.d"):
+            out = machine.succeed(f"matchpathcon -n /var/lib/usbguard/{path}")
+            assert ":usbguard_rules_t:" in out, (path, out)
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
