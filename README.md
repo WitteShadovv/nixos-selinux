@@ -505,6 +505,12 @@ Store files get their type from their name. So any package that ships a program 
 `$toplevel/selinux/labels/collisions.tsv` lists every store file that got such a type
 (those programs' exec types and the `*shadow*` types). It marks `COLLISION` where
 packages of different names got the same one. It is a report; nothing fails on it.
+The build and every switch print the `COLLISION` lines, except a short list that
+ordinary systems have (`expectedCollisions` in `modules/selinux.nix`: PAM's and tcb's
+`unix_chkpwd`, the `login` of shadow and util-linux, file systems' `mount` helpers,
+the SELinux tools, `su` and Kerberos' `ksu`). That list matches the package name, which
+a package chooses itself, so it only keeps the warning short.
+`unexpected-collisions.tsv` next to it holds the lines that are printed.
 
 A file whose name has a control character (a line break, a tab), a Unicode line
 separator or a byte that is not UTF-8 never gets a type of its own: it keeps the store
@@ -580,7 +586,16 @@ What changes for her:
   in `staff_t`. `staff_t` may not change the system or read other users' or services'
   files.
 - `sudo` takes her to `sysadm_t`, `staff_u`'s administrator role. The module gives sudo
-  `Defaults:alice role=sysadm_r, type=sysadm_t`.
+  `Defaults:alice role=sysadm_r, type=sysadm_t`. A `%group` or `__default__` mapped to
+  `staff_u` gets such a line for the group or for `ALL`, without the users and groups
+  that get another SELinux user. A user in two mapped groups gets the first by name
+  (`%admins` before `%wheel`), as in seusers. A declared normal user with a uid in two
+  mapped groups must be mapped by name: the policy build refuses it, so the evaluation
+  fails first and names them. System users without a login shell get no line: a service's sudo would
+  ask for `system_u` with `sysadm_r`, which the policy refuses, so it would fail
+  completely. The same holds for a service that runs as a `staff_u` user (or as root
+  mapped to `staff_u`) and calls sudo: its sudo fails. A system user with a login shell
+  (a deploy account in `wheel`) gets the line like a normal user.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step
   with sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test
   `enforcing` runs the first two the way they run as root.
