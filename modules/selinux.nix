@@ -2919,7 +2919,22 @@ in
             map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen)
             ++
               lib.optional (loginGroupShadows != { })
-                "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users; the first by name wins (the order of seusers). Map such a login by name (with a uid) to choose.";
+                "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users; the first by name wins (the order of seusers). Map such a login by name (with a uid) to choose."
+            # A by-name staff_u line for root or a system user: sudo run by a
+            # service as that user (system_u, without sysadm_r) fails.
+            ++
+              map
+                (
+                  n:
+                  "security.selinux.logins.${n} = \"staff_u\": sudo takes ${n} to sysadm_r, so sudo run by a service as ${n} fails (a service runs as system_u, which may not have sysadm_r)${
+                    lib.optionalString (n == "root") ": every `sudo -u <user>` in a root service or timer"
+                  }. Leave ${n} unmapped if a service as ${n} uses sudo."
+                )
+                (
+                  lib.filter (n: n == "root" || !(config.users.users.${n}.isNormalUser or true)) (
+                    lib.attrNames staffLogins
+                  )
+                );
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's

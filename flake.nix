@@ -1128,6 +1128,19 @@
                 security.selinux.mode = "permissive";
               });
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            # root mapped to staff_u by name: a root service's sudo fails
+            assert warns "sudo run by a service as root fails" { security.selinux.logins.root = "staff_u"; };
+            assert
+              !(warns "sudo run by a service as" {
+                users.users.bob = {
+                  isNormalUser = true;
+                  uid = 1001;
+                };
+                security.selinux.logins = {
+                  bob = "staff_u";
+                  __default__ = "staff_u";
+                };
+              });
             # fatal while a login is a confined administrator (staff_u): their
             # sudo would stay staff_t and could not run nixos-rebuild
             assert

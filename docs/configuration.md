@@ -47,6 +47,8 @@ What changes for her:
   completely. The same holds for a service that runs as a `staff_u` user (or as root
   mapped to `staff_u`) and calls sudo: its sudo fails. A system user with a login shell
   (a deploy account in `wheel`) gets the line like a normal user.
+- Mapping root or a system user to `staff_u` by name gives a warning: sudo run by a service as
+  that user (in a root service: every `sudo -u <user>`) then fails.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step
   with sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test
   `enforcing` runs the first two the way they run as root.
