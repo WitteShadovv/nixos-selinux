@@ -89,11 +89,14 @@
       ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      module = import ./modules/selinux.nix {
-        fedoraPolicySrc = fedora-selinux-policy;
-        containerSelinuxSrc = container-selinux;
-        packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
-      };
+      # with its file name, for the error messages and for bareCommands
+      module = lib.setDefaultModuleLocation ./modules/selinux.nix (
+        import ./modules/selinux.nix {
+          fedoraPolicySrc = fedora-selinux-policy;
+          containerSelinuxSrc = container-selinux;
+          packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
+        }
+      );
 
       # A minimal system with SELinux, to build the policy and to check that the
       # module evaluates on its own.
@@ -210,6 +213,105 @@
                 exit 1
               fi
             '';
+          # The module's shell code where the PATH is short: its activation
+          # snippets (NixOS's activation PATH has no sed: once a bare sed there
+          # failed every switch), the scripts of its units in the initrd (/bin
+          # there is the initrd's) and after it (the unit's PATH), and every
+          # script these name by store path. Each command must be a builtin, a
+          # function, a store path or on that PATH (tests/bare-commands.py).
+          # Checked: the minimal system, and with checks.domains = "warn".
+          bareCommands =
+            let
+              # what one definition sets, without mkIf, mkMerge, mkBefore, mkForce
+              values =
+                v:
+                let
+                  t = v._type or "";
+                in
+                if t == "if" then
+                  lib.optionals v.condition (values v.content)
+                else if t == "merge" then
+                  lib.concatMap values v.contents
+                else if t == "order" || t == "override" then
+                  values v.content
+                else
+                  [ v ];
+              strings = v: lib.concatMap (x: map toString (lib.toList x)) (values v);
+              # this module's definitions of an option
+              ours =
+                opt:
+                lib.concatMap (d: values d.value) (
+                  lib.filter (d: d.file == toString ./modules/selinux.nix) opt.definitionsWithLocations
+                );
+              contexts =
+                sys:
+                let
+                  inherit (sys) config options;
+                  initrd = config.boot.initrd.systemd;
+                  units =
+                    where: opt: pathOf: dirs:
+                    let
+                      defs = ours opt;
+                      names = lib.unique (lib.concatMap lib.attrNames defs);
+                      unit =
+                        name:
+                        let
+                          svc = lib.concatMap (d: lib.optionals (d ? ${name}) (values d.${name})) defs;
+                          sc = lib.concatMap (s: values (s.serviceConfig or { })) svc;
+                        in
+                        {
+                          where = "${where} ${name}";
+                          path = pathOf name;
+                          inherit dirs;
+                          scripts = lib.concatMap (
+                            s:
+                            lib.concatMap (a: strings (s.${a} or [ ])) [
+                              "script"
+                              "preStart"
+                              "postStart"
+                              "reload"
+                              "preStop"
+                              "postStop"
+                            ]
+                          ) svc;
+                          refs = lib.concatMap (
+                            s: lib.concatMap strings (lib.attrValues (lib.filterAttrs (k: _: lib.hasPrefix "Exec" k) s))
+                          ) sc;
+                        };
+                    in
+                    map unit names;
+                in
+                map (name: {
+                  where = "activation snippet ${name}";
+                  activation = config.system.activationScripts.script;
+                  scripts = [ config.system.activationScripts.${name}.text ];
+                }) (lib.unique (lib.concatMap lib.attrNames (ours options.system.activationScripts)))
+                ++
+                  units "initrd unit" options.boot.initrd.systemd.services
+                    (name: initrd.services.${name}.environment.PATH or "/bin:/sbin")
+                    {
+                      "/bin" = initrd.contents."/bin".source;
+                      "/sbin" = initrd.contents."/sbin".source;
+                    }
+                ++ units "unit" options.systemd.services (
+                  name: config.systemd.services.${name}.environment.PATH
+                ) { };
+              spec = pkgs.writeText "bare-commands.json" (
+                builtins.toJSON (
+                  contexts (minimal system)
+                  ++ contexts (
+                    (minimal system).extendModules {
+                      modules = [ { security.selinux.checks.domains = "warn"; } ];
+                    }
+                  )
+                )
+              );
+            in
+            pkgs.runCommand "selinux-bare-commands" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+              ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
+              python3 -I ${./tests/bare-commands.py} ${spec} builtins ${pkgs.shfmt}/bin/shfmt
+              touch $out
+            '';
           # Evaluation only: the minimal system with each option away from its
           # default, one at a time, and with the Reference Policy. A nixpkgs
           # change that makes an assertion (the fall-open checks above all)
@@ -261,6 +363,7 @@
         {
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
+          bare-commands = bareCommands;
           # upstream-proposals/nixpkgs: each draft applies to the pinned nixpkgs
           # and evaluates (apply and evaluate only, no package build)
           upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
@@ -304,6 +407,8 @@
                 }).config.system.build.toplevel;
             in
             pkgs.runCommand "selinux-domain-check" { nativeBuildInputs = [ pkgs.setools ]; } ''
+              # (CI builds this check: it stands for bare-commands as well)
+              test -e ${bareCommands}
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
               keep() { bash ${./tools/keep-types.sh} "$p" kept --generic-attr base_ro_file_type "$@"; }
               anchors="--anchor init_exec_t --anchor sshd_exec_t --anchor shell_exec_t --anchor systemd_unit_file_t"
@@ -500,6 +605,10 @@
               cat ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tpasswd\tCOLLISION\t${fake}/bin/passwd$' ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tshadow\tCOLLISION\t/nix/store/[^\t]*/bin/passwd$' ${labels}/collisions.tsv
+              # the build and the switch name only collisions that are not
+              # expected: here the second passwd and the real one, nothing else
+              cat ${labels}/unexpected-collisions.tsv
+              [ "$(cut -f1,2 ${labels}/unexpected-collisions.tsv | sort -u)" = "$(printf 'passwd_exec_t\tpasswd\npasswd_exec_t\tshadow')" ]
               touch $out
             '';
           # Template units are checked through the instances the system names,
@@ -936,7 +1045,108 @@
               && !(lib.any (lib.hasPrefix "Defaults:ALL") byGroup)
               && !(lib.any (lib.hasInfix "sysadm_r") (lines {
                 carol = "unconfined_u";
-              }));
+              }))
+              # a member of two mapped groups gets the first by name (seusers'
+              # order): %admins before %wheel, %users after %admins
+              && lib.elem "Defaults:%wheel,!carol,!%admins ${role}" (lines {
+                "%wheel" = "staff_u";
+                "%admins" = "unconfined_u";
+                carol = "unconfined_u";
+              })
+              && lib.elem "Defaults:%admins ${role}" (lines {
+                "%admins" = "staff_u";
+                "%users" = "user_u";
+              })
+              # system users get no line: a service's sudo would ask for
+              # system_u:sysadm_r and fail
+              && lib.any (
+                l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!nobody," l && lib.hasInfix ",!carol" l
+              ) byDefault
+              # a system user with a login shell is a login: it gets the role
+              && lib.elem "Defaults:deploy ${role}" (
+                lib.filter (l: l != "") (
+                  lib.splitString "\n"
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          users.groups.deploy = { };
+                          users.users.deploy = {
+                            isSystemUser = true;
+                            group = "deploy";
+                            useDefaultShell = true;
+                            extraGroups = [ "wheel" ];
+                          };
+                          security.selinux.logins.__default__ = "staff_u";
+                        }
+                      ];
+                    }).config.security.sudo.extraConfig
+                )
+              )
+              # names are escaped for sudoers, names like an alias too
+              && lib.elem "Defaults:%domain\\ admins ${role}" (lines {
+                "%domain admins" = "staff_u";
+              })
+              && lib.any (l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!%a\\,b\\!c" l) (lines {
+                __default__ = "staff_u";
+                "%a,b!c" = "unconfined_u";
+              })
+              && lib.elem "Defaults:\\ADMIN ${role}" (
+                lib.filter (l: l != "") (
+                  lib.splitString "\n"
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          users.users.ADMIN = {
+                            isNormalUser = true;
+                            uid = 1003;
+                          };
+                          security.selinux.logins.ADMIN = "staff_u";
+                        }
+                      ];
+                    }).config.security.sudo.extraConfig
+                )
+              );
+            # A login in two mapped groups: with a uid the policy build refuses
+            # it, so it needs a mapping of its own; without one the first group
+            # wins, with a warning when they differ. A normal user's group is
+            # users by default.
+            assert
+              let
+                clash = trips "is in the mapped groups %users, %wheel";
+                shadow = warns "alice is in the mapped groups %users, %wheel";
+                alice = uid: logins: {
+                  users.users.alice = {
+                    isNormalUser = true;
+                    inherit uid;
+                    extraGroups = [ "wheel" ];
+                  };
+                  security.selinux.logins = logins;
+                };
+                both = {
+                  "%users" = "user_u";
+                  "%wheel" = "staff_u";
+                };
+                same = {
+                  "%users" = "staff_u";
+                  "%wheel" = "staff_u";
+                };
+              in
+              clash (alice 1000 both)
+              && clash (alice 1000 same)
+              && !(clash (alice null both))
+              && shadow (alice null both)
+              && !(clash (alice null same))
+              && !(shadow (alice null same))
+              && !(clash (alice 1000 (both // { alice = "staff_u"; })))
+              && !(clash (alice 1000 { "%wheel" = "staff_u"; }));
+            # sudoers cannot hold these names
+            assert trips "ALL is a reserved word of sudoers" { security.selinux.logins.ALL = "staff_u"; };
+            assert trips "has a line break or a tab" {
+              security.selinux.logins."%a\nDefaults:x y" = "staff_u";
+            };
+            assert trips "means something else to sudoers" {
+              security.selinux.logins."%:domain admins" = "staff_u";
+            };
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };

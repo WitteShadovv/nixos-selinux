@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- GitHub social preview, 1280x640. render.sh turns it into ../social-preview.png.
+<!-- GitHub social preview, 1280x640. render-logo.sh turns it into ../social-preview.png.
      Centred and stacked, so square and centre crops keep the mark and the name. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
   <defs>

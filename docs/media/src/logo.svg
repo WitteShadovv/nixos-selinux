@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- nixos-selinux wordmark. Source file: the text is live and uses Inter.
-     render.sh outlines it into ../logo-light.svg and ../logo-dark.svg and
+     render-logo.sh outlines it into ../logo-light.svg and ../logo-dark.svg and
      replaces INK and ACCENT with each theme's colours. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="489" height="80" viewBox="0 8 489 80">
   <defs>
