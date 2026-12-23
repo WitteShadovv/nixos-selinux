@@ -332,7 +332,10 @@ def locate(d, files):
     if hits:
         note += f" ({', '.join(p for p, _ in hits)} has that inode, under another name)"
     if not complete:
-        return None, note + f": not searched to the end (a run reads at most {SEARCH_LIMIT} files)"
+        return None, note + (
+            ": not searched to the end (a directory could not be read,"
+            f" or the run read its most, {SEARCH_LIMIT} files)"
+        )
     return None, note + ": it is gone, or was renamed"
 
 
@@ -472,7 +475,7 @@ class SetoolsPolicy(PolicyQuery):
         try:
             return {str(t) for t in self.p.lookup_typeattr(name).expand()}
         except Exception:
-            return None
+            return None  # skip-ok: no such attribute in the policy
 
     def port_types(self):
         return sorted(self.members("port_type") or ())
@@ -481,12 +484,20 @@ class SetoolsPolicy(PolicyQuery):
         values = {str(b): bool(b.state) for b in self.p.bools()}
         # the kernel's current values (setsebool since the policy was loaded)
         if self.selinuxfs:
+            unread = []
             for name in values:
                 try:
                     with open(os.path.join(self.selinuxfs, "booleans", name)) as f:
                         values[name] = f.read().split()[0] == "1"
                 except (OSError, IndexError):
-                    pass
+                    unread.append(name)
+            if unread:
+                print(
+                    f"warning: cannot read the running value of {len(unread)} booleans"
+                    f" ({', '.join(unread[:5])}{', ...' if len(unread) > 5 else ''}):"
+                    " their values here are the policy's defaults",
+                    file=sys.stderr,
+                )
         return values
 
     def _rule(self, r):
@@ -710,13 +721,13 @@ class Files:
         try:
             return os.lstat(path).st_ino
         except OSError:
-            return None
+            return None  # skip-ok: no such file: the callers say so
 
     def current(self, path):
         try:
             return os.getxattr(path, "security.selinux", follow_symlinks=False).decode().strip("\0")
         except OSError:
-            return None
+            return None  # skip-ok: no label (shown as current: null)
 
     def fc_path(self):
         """The file_contexts asked: --file-contexts, else that of
@@ -727,7 +738,7 @@ class Files:
                     conf = dict(line.strip().split("=", 1) for line in f if "=" in line.strip())
                 return FILE_CONTEXTS.format(conf.get("SELINUXTYPE", "targeted").strip())
             except (OSError, ValueError):
-                return None
+                return None  # skip-ok: libselinux's default file contexts, and contexts() warns
         return self.file_contexts
 
     def expected(self, path):
@@ -736,7 +747,7 @@ class Files:
         try:
             mode = os.lstat(path).st_mode
         except OSError:
-            return None
+            return None  # skip-ok: no such file: nothing is expected of it
         if self._lookup is None:
             try:
                 self._lookup = selinux_lib.FileContexts(self.libselinux, self.fc_path())
@@ -756,8 +767,8 @@ class Files:
                 try:
                     with open(path) as f:
                         self._customizable = {x.strip() for x in f if x.strip()}
-                except OSError:
-                    pass
+                except OSError as e:
+                    print(f"warning: cannot read {path}: {e.strerror}", file=sys.stderr)
         return t in self._customizable
 
     def contexts(self):
@@ -767,6 +778,7 @@ class Files:
             self._contexts = []
             path = self.fc_path()
             if path is None:
+                print("warning: no file contexts found (/etc/selinux/config)", file=sys.stderr)
                 return self._contexts
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
@@ -775,8 +787,8 @@ class Files:
                         if len(parts) in (2, 3) and not parts[0].startswith("#"):
                             kind = parts[1] if len(parts) == 3 else None
                             self._contexts.append((parts[0], kind, parts[-1]))
-            except OSError:
-                pass
+            except OSError as e:
+                print(f"warning: cannot read {path}: {e.strerror}", file=sys.stderr)
         return self._contexts
 
     def manifest(self, path):
@@ -800,13 +812,13 @@ class Files:
             with open(f"/sys/class/block/{dev}/dev") as f:
                 majmin = f.read().strip()
         except OSError:
-            pass
+            pass  # skip-ok: no block device: dev is a file system type (tmpfs)
         found = {}
         try:
             with open(self.mountinfo, encoding="utf-8", errors="surrogateescape") as f:
                 mounts = selinux_lib.parse_mountinfo(f.read())
         except OSError:
-            return None
+            return None  # skip-ok: the caller says no file system of dev was found
         for m in mounts:
             if majmin:
                 ours = m.dev == majmin or m.source == f"/dev/{dev}"
@@ -836,6 +848,7 @@ class Files:
             try:
                 st = os.lstat(top)
             except OSError:
+                complete = False  # the caller says: not searched to the end
                 continue
             if st.st_ino == ino:
                 hits.append((top, os.path.basename(top) == name))
@@ -849,6 +862,7 @@ class Files:
                 try:
                     entries = list(os.scandir(d))
                 except OSError:
+                    complete = False  # the caller says: not searched to the end
                     continue
                 self._searched += len(entries)
                 match = None
@@ -863,7 +877,7 @@ class Files:
                             if e.stat(follow_symlinks=False).st_dev == st.st_dev:
                                 (later if e.path == "/nix/store" else queue).append(e.path)
                     except OSError:
-                        continue
+                        continue  # skip-ok: removed while it was read
                 if match:
                     hits.append((match, True))
                     break
@@ -1217,7 +1231,7 @@ def read_below(root, path):
         with open(os.path.join(root, path.lstrip("/")), errors="surrogateescape") as f:
             return f.read().strip()
     except OSError:
-        return None
+        return None  # skip-ok: the callers tell a missing file from one they cannot read
 
 
 def status(root="/", boot=True):
@@ -1260,16 +1274,29 @@ def status(root="/", boot=True):
         )
     if boot:
         out.append("audit log: read (this boot's denials)")
-    conf = read("/run/current-system/selinux/policy/booleans") or ""
-    for entry in conf.split("\n"):
+    conf = read("/run/current-system/selinux/policy/booleans")
+    if conf is None and enforce is not None:
+        out.append("booleans: no list of the configured ones: not compared")
+    unread = []
+    for entry in (conf or "").split("\n"):
         name, _, value = entry.partition("=")
-        now = read(f"{SELINUXFS}/booleans/{name}") if name and "/" not in name else None
-        if not now or value not in ("0", "1") or now.split()[0] == value:
+        if not name or "/" in name or value not in ("0", "1"):
+            continue
+        running = f"{SELINUXFS}/booleans/{name}"
+        now = read(running)
+        if now is None and os.path.lexists(os.path.join(root, running.lstrip("/"))):
+            unread.append(name)
+        if not now or now.split()[0] == value:
             continue
         on = now.split()[0] == "1"
         out.append(
             f"boolean {name} is {onoff(on)}, the configuration says {onoff(value == '1')};"
             f" to keep it: security.selinux.booleans.{name} = {str(on).lower()};"
+        )
+    if unread:
+        out.append(
+            f"booleans: cannot read the running value of {len(unread)}"
+            f" ({', '.join(unread[:5])}{', ...' if len(unread) > 5 else ''}): not compared"
         )
     return [shown(x) for x in out]
 
@@ -1383,18 +1410,23 @@ def service_domain(unit, root="/"):
     in; when it does not run, the build's prediction; (None, why) when
     neither tells."""
     pids = selinux_lib.units(os.path.join(root, CGROUP.lstrip("/"))).get(unit, [])
+    proc = os.path.join(root, "proc")
+    unread = None  # a pid that runs, but whose domain cannot be read
     for pid in pids:
-        dom = selinux_lib.domain_of(os.path.join(root, "proc"), pid)
+        dom = selinux_lib.domain_of(proc, pid)
         if dom:
             return dom, f"runs as {dom} (pid {pid})"
+        if os.path.lexists(os.path.join(proc, str(pid), "attr", "current")):
+            unread = unread or pid
     try:
         with open(os.path.join(root, REPORT.lstrip("/"))) as f:
             pred = json.load(f).get(unit)
     except (OSError, ValueError, AttributeError):
         pred = None
+    how = f"pid {unread} runs, its domain cannot be read" if unread else "not running"
     if isinstance(pred, dict) and isinstance(pred.get("domain"), str):
-        return pred["domain"], f"not running; the build predicts {pred['domain']}"
-    return None, "not running, and the build's domain report does not list it"
+        return pred["domain"], f"{how}; the build predicts {pred['domain']}"
+    return None, f"{how}, and the build's domain report does not list it"
 
 
 def port_ranges(policy):

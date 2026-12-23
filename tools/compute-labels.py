@@ -193,7 +193,7 @@ def launcher_target(path, st):
         with open(path, "rb") as f:
             data = f.read(4097)
     except OSError:
-        return None
+        return None  # skip-ok: unreadable: not a wrapper script, labelled as a file
     if not data.startswith(b"#!"):
         return None
     lines = data.decode(errors="replace").splitlines()
@@ -283,7 +283,7 @@ class Labeller:
         try:
             tst, st = os.lstat(top), os.lstat(path)
         except OSError:
-            return None
+            return None  # skip-ok: not in the store (or collected): unknown, as documented
         ctx = self.decide(
             top, stat.S_ISDIR(tst.st_mode), bool(tst.st_mode & 0o111), path, st.st_mode
         )
