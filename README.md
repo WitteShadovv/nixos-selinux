@@ -323,6 +323,7 @@ More: [docs/how-it-works.md](docs/how-it-works.md).
 - A security problem: [SECURITY.md](SECURITY.md), privately.
 - A review of the parts that run as root is the most useful help; they are listed in
   [docs/status.md](docs/status.md#how-this-was-made).
+- Working on the code: [CONTRIBUTING.md](CONTRIBUTING.md) (the dev shell and the git hooks).
 - One person maintains this; answers may take a while.
 
 MIT licensed. Fedora's policy sources keep their own licenses.

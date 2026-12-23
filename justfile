@@ -35,8 +35,35 @@ actions-lint:
     zizmor --offline .github/workflows
 
 # Lint, test the labeller, then evaluate every output of the flake (no VM tests built).
-check: lint test-applier
-    nix flake check --no-build
+check: lint test-applier flake-check
+
+# Every output of the flake evaluates (nothing is built). FLAKE_CHECK_NIX
+# (default `nix`, split into words) runs it instead: a wrapper that runs
+# Nix on a remote machine in a copy of the working tree (CONTRIBUTING.md).
+# With it set, the tree must be clean and, in the pre-push hook, HEAD the
+# commit being pushed, so that the copy is that commit.
+flake-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    nix_cmd=(nix)
+    if [ -n "${FLAKE_CHECK_NIX:-}" ]; then
+        read -r -a nix_cmd <<< "$FLAKE_CHECK_NIX"
+        if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+            echo "flake-check: FLAKE_CHECK_NIX is set, but the working tree has changes or untracked files:" >&2
+            echo "flake-check: commit or stash them, or unset FLAKE_CHECK_NIX to evaluate here" >&2
+            exit 2
+        fi
+        # PRE_COMMIT_TO_REF: the commit pre-commit's pre-push hook is pushing
+        if [ -n "${PRE_COMMIT_TO_REF:-}" ] &&
+            [ "$(git rev-parse HEAD)" != "$(git rev-parse --verify "$PRE_COMMIT_TO_REF^{commit}")" ]; then
+            echo "flake-check: FLAKE_CHECK_NIX is set, but the push is of $PRE_COMMIT_TO_REF, not of HEAD:" >&2
+            echo "flake-check: check it out first, or unset FLAKE_CHECK_NIX" >&2
+            exit 2
+        fi
+        echo "flake-check: evaluating with FLAKE_CHECK_NIX ($FLAKE_CHECK_NIX) at $(git rev-parse HEAD)"
+    fi
+    echo "${nix_cmd[*]} flake check --no-build"
+    "${nix_cmd[@]}" flake check --no-build
 
 # Build the policy and a whole system with SELinux (no VM).
 build:
