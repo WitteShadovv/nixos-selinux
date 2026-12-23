@@ -1945,7 +1945,7 @@ def checks_core():
             machine.succeed(f"restorecon -R {home}/.config {home}/.cache {home}/.local")
         types = {d: label(f"/home/carol/{d}").split(":")[2] for d in dirs}
         print("types:", types)
-        assert types[dirs[0]] == "config_home_t" and types[dirs[1]] == "cache_home_t", types
+        assert list(types.values()) == ["config_home_t", "cache_home_t", "gconf_home_t"], types
         binds = " ".join(f"--bind ~/{d} ~/{d}" for d in dirs)
         bwrap = f"bwrap --unshare-user --dev-bind / / {binds} true"
         unit = (
