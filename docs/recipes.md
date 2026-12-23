@@ -2,6 +2,8 @@
 
 The error you see rarely says "SELinux". If something says `Permission denied` and the
 file permissions look right, run `sudo selinux-why` first.
+`sudo selinux-why --service <unit>` shows what a service's domain may do (ports, file
+types, booleans) and the line that widens each, before anything is denied.
 
 Each recipe gives what you see, why, the line to add, and how to check it. All options
 are under `security.selinux`. Until a fix is in place, `permissiveDomains = [ "<domain>" ];`
@@ -28,6 +30,9 @@ ports unless a boolean allows it.
 security.selinux.booleans.httpd_can_network_connect = true;
 ```
 
+A whole server with nginx in front of an application:
+[examples/server.nix](../examples/server.nix).
+
 **A port the policy does not know.** A daemon that listens on an unusual port fails to
 start with `bind() ... failed (13: Permission denied)`. Label the port with the type of
 the service:
@@ -36,7 +41,8 @@ the service:
 security.selinux.ports = [ { port = 8888; type = "http_port_t"; } ];
 ```
 
-`seinfo --portcon 8888` shows a port's type. Do not turn on `nis_enabled` for this: it
+`seinfo --portcon 8888` shows a port's type, and `sudo selinux-why --service nginx`
+the port types nginx may bind. Do not turn on `nis_enabled` for this: it
 lets many domains bind any unreserved port.
 
 **A web root elsewhere** (`/srv/site`, `/data/www`) gives `403 Forbidden`. Alias it, see
@@ -201,7 +207,7 @@ other store programs itself. The same program works from a unit's `script =`.
   or `ExecStart = "${pkgs.mything}/bin/server"`), and switch.
 - Start it through an installed program: `systemd-run env /home/alice/app/result/bin/server`.
 - `security.selinux.store.trust = "everything";` makes every store path installed
-  software (see the README, "What differs from Fedora").
+  software (see [What differs from Fedora](how-it-works.md#what-differs-from-fedora)).
 
 **Check:** `systemctl status <unit>` is running.
 
@@ -235,6 +241,10 @@ command line in the boot menu.
   does not work. Keep a way in that does not need it, such as a root password on the
   text console, before you enforce.
 
+Booting the previous generation works too. If it is one from before you turned SELinux
+on, the next boot with SELinux relabels every file again, as the first boot did: plan
+for that time.
+
 **Check:** `getenforce` says `Permissive`.
 
 ## Does it work with my setup?
@@ -259,6 +269,7 @@ The table is about the rest: daemons, file labels and the boot.
 | NVIDIA drivers | untested |
 | Steam | untested |
 
-Please report what you find, also when it just works, with the
+Please report what you find, also when it just works, with the output of
+`sudo selinux-why --report` and the
 [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
 template.

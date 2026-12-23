@@ -132,6 +132,13 @@ def boot():
     # root first. An initrd that reaches emergency mode still fails after the
     # 300 s; one that hangs before either line fails after BOOT_TIMEOUT.
     machine.wait_for_console_text(r"Switching root\.|emergency mode", timeout=BOOT_TIMEOUT)
+    # The driver then gives the root shell 300 s to answer. Under TCG the
+    # first boot of the full lab starts dozens of services before it (once
+    # 300 s were not enough): wait for the shell's own first line instead.
+    if SLOW:
+        machine.wait_for_console_text(
+            r"connecting to host\.\.\.|emergency mode", timeout=BOOT_TIMEOUT
+        )
     machine.wait_for_unit("multi-user.target", timeout=BOOT_TIMEOUT)
 
 
@@ -670,6 +677,33 @@ if key >= 0:
         ctypes.c_long(-3),
     )
 r.append("key:" + ("ok" if key >= 0 else err()))
+# A program in its own output that is changed in memory and made executable
+# again, as a loader that patches code does (wrapBuddy): a private, writable
+# mapping of $out, one byte changed, then mprotect(PROT_READ | PROT_EXEC),
+# which SELinux checks as execmod on the file.
+with open(os.environ["out"], "wb") as f:
+    f.write(b"\xc3" * 4096)
+fd = os.open(os.environ["out"], os.O_RDONLY)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_long,
+]
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+addr = libc.mmap(None, 4096, 1 | 2, 2, fd, 0)  # PROT_READ | PROT_WRITE, MAP_PRIVATE
+os.close(fd)
+if addr in (None, ctypes.c_void_p(-1).value):
+    r.append("execmod:mmap-" + err())
+else:
+    ctypes.memset(addr, 0x90, 1)
+    ok = libc.mprotect(addr, 4096, 1 | 4) == 0  # PROT_READ | PROT_EXEC
+    r.append("execmod:" + ("ok" if ok else err()))
+    libc.munmap(addr, 4096)
 
 
 def nested():
@@ -720,7 +754,7 @@ with open(os.environ["out"], "w") as f:
     f.write(" ".join(r) + "\n")
 """.replace("@SYSCALL_NUMBERS@", repr(SYSCALL_NUMBERS))
 BUILD_PROBES_EXPECTED = (
-    "builddir:ok io_uring:ok userfaultfd:ok key:ok mount:ok bind:ok port80:ok proc:ok"
+    "builddir:ok io_uring:ok userfaultfd:ok key:ok execmod:ok mount:ok bind:ok port80:ok proc:ok"
 )
 # A builder that compiles and runs a C program with make and gcc in the
 # build directory.
@@ -734,7 +768,8 @@ make
 ./hello > "$out"
 """
 
-# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Every
+# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced; each of
+# its denials must be in tools/known-denials.txt (end_of_suite). Every
 # other expected denial is one entry of `expected`, matched on its fields
 # exactly (expect()): source and target type, class, permissions, and the
 # file or process name where the type pair alone would say too little. Any
@@ -1266,23 +1301,61 @@ def checks_core():
         cond = machine.succeed("systemctl show -p ConditionResult --value selinux-inactive")
         assert cond.strip() == "no", cond
 
-    with subtest("the relabel notices reach the logins of root and wheel, no one else's"):
+    with subtest("the relabel notices reach the terminal logins of root and wheel, no one else's"):
         state = "/var/lib/selinux"
-        machine.succeed(f"touch {state}/relabel-pending {state}/relabel-gave-up")
+        machine.succeed(
+            f"touch {state}/relabel-pending {state}/relabel-gave-up {state}/relabel-failures"
+        )
         try:
-            # alice is in wheel, bob is not
+            # alice is in wheel, bob is not; on a terminal (script)
             for user, shown in (("root", True), ("alice", True), ("bob", False)):
-                out = machine.succeed(f"su - {user} -c true 2>&1")
+                out = machine.succeed(f"script -qec 'su - {user} -c true' /dev/null")
                 print(user, out)
                 pending = "To apply them: sudo touch /var/lib/selinux/autorelabel and reboot"
                 assert (pending in out) == shown, (user, out)
                 assert ("relabel-gave-up" in out) == shown, (user, out)
+                assert ("listed in /var/lib/selinux/relabel-failures" in out) == shown, (user, out)
                 # what the full pass it asks for resets
                 assert ("container volume labels (:z/:Z)" in out) == shown, (user, out)
                 assert "/.autorelabel" not in out, (user, out)
                 assert "not active" not in out, (user, out)
+            # not without a terminal (`ssh host command`, scripts)
+            out = machine.succeed("su - alice -c true 2>&1")
+            assert "SELinux" not in out, out
         finally:
-            machine.succeed(f"rm -f {state}/relabel-pending {state}/relabel-gave-up")
+            machine.succeed(
+                f"rm -f {state}/relabel-pending {state}/relabel-gave-up {state}/relabel-failures"
+            )
+
+    with subtest("relabelling before a service starts follows no symlink the service owns"):
+        units = "/etc/systemd/system/*.service"
+        setup = machine.succeed(
+            f"grep -oh '/nix/store/[^ ]*-selinux-relabel-setup' {units} | head -1"
+        ).strip()
+        paths = machine.succeed(f"grep -o '/nix/store/[^ ]*-selinux-relabel-paths' {setup}").strip()
+        machine.succeed(
+            "mkdir -p /var/lib/pt-probe/own /var/lib/pt-probe/x /srv/pt-target/cache",
+            "chown nobody /var/lib/pt-probe/own",
+            "ln -s /srv/pt-target /var/lib/pt-probe/own/data",
+            "chown -h nobody /var/lib/pt-probe/own/data",
+            "ln -s pt-probe /var/lib/pt-alias",
+            "ln -s /srv/pt-target /var/lib/pt-probe/own/moved",
+            "chcon -t user_home_t /srv/pt-target/cache /var/lib/pt-probe/x",
+        )
+        try:
+            # a link of the service's own: refused, the target keeps its hand-set label
+            machine.fail(f"{paths} /var/lib/pt-probe/own/data/cache")
+            out = machine.succeed(f"{setup} /var/lib/pt-probe/own/data/cache 2>&1")
+            assert "could not relabel" in out, out
+            assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
+            # nor one of root's that the service could have moved there
+            machine.fail(f"{paths} /var/lib/pt-probe/own/moved/cache")
+            assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
+            # one that root owns in a directory of root's (as /var/run) is followed
+            machine.succeed(f"{paths} /var/lib/pt-alias/x")
+            assert ":user_home_t:" not in label("/var/lib/pt-probe/x"), label("/var/lib/pt-probe/x")
+        finally:
+            machine.succeed("rm -rf /var/lib/pt-probe /var/lib/pt-alias /srv/pt-target")
 
     with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
         out = machine.succeed("ls -Z /etc/passwd")
@@ -1413,6 +1486,73 @@ def checks_core():
         for p in sysv:
             assert "initrc_exec_t" not in label(p), f"{p}: {label(p)}"
 
+    with subtest("a compromised web server cannot read secrets (docs/why-selinux-on-nixos.md)"):
+        # A copy of bash labelled as nginx's program stands in for nginx run
+        # by an attacker: it runs as root in httpd_t. Each file is world
+        # readable and its directory searchable, so the file modes allow the
+        # read: only SELinux refuses it (httpd_t may search every directory,
+        # and reads home directories only with httpd_read_user_content).
+        assert machine.succeed("getsebool httpd_read_user_content").strip().endswith("off")
+        attack = "/tmp/httpd-attack"
+        key = machine.succeed("ls /etc/ssh/ssh_host_*_key | head -n 1").strip()
+        secrets = {
+            "/etc/shadow": "shadow_t",
+            key: "sshd_key_t",
+            "/root/httpd-probe": "admin_home_t",
+            "/home/alice/httpd-probe": "user_home_t",
+            "/home/alice/.ssh/httpd-probe": "ssh_home_t",
+        }
+        had_ssh = machine.execute("test -d /home/alice/.ssh")[0] == 0
+        machine.succeed(
+            "install -d -o alice -m 700 /home/alice/.ssh && restorecon /home/alice/.ssh"
+            " && for f in /root/httpd-probe /home/alice/httpd-probe /home/alice/.ssh/httpd-probe;"
+            " do echo secret > $f; chmod 644 $f; restorecon $f; done"
+            " && chown alice /home/alice/httpd-probe /home/alice/.ssh/httpd-probe"
+            f" && mkdir -p {attack} && cp $(readlink -f /run/current-system/sw/bin/bash)"
+            f" {attack}/nginx && chcon -t httpd_exec_t {attack}/nginx"
+        )
+        # the probe: exit 13 when the read is refused with EACCES, 0 when it
+        # reads; it writes nothing, so it needs no access to the test's output
+        probe = (
+            'err=$( { : < "$1"; } 2>&1 ) && exit 0;'
+            ' case $err in *"Permission denied"*) exit 13;; esac; exit 1'
+        )
+        machine.succeed(
+            f"echo '{probe}' > {attack}/read && echo 'case $(< /proc/self/attr/current) in"
+            f" *:httpd_t:*) exit 0;; esac; exit 1' > {attack}/domain"
+            f" && chcon -t httpd_exec_t {attack}/read {attack}/domain"
+        )
+
+        def as_nginx(script, *args):
+            return machine.execute(
+                f"runcon system_u:system_r:httpd_t:s0 {attack}/nginx {attack}/{script}"
+                f" {' '.join(args)} </dev/null >/dev/null 2>&1"
+            )[0]
+
+        dirs = "/root /home/alice /home/alice/.ssh"
+        modes = machine.succeed(f"stat -c '%a %n' /etc/shadow {key} {dirs}")
+        try:
+            machine.succeed(f"chmod o+r /etc/shadow {key} && chmod o+x {dirs}")
+            assert as_nginx("domain") == 0, "the probe does not run in httpd_t"
+            for path, ftype in secrets.items():
+                assert label(path).split(":")[2] == ftype, (path, label(path))
+                w = audit_window()
+                status = as_nginx("read", path)
+                assert status == 13, f"httpd_t reading {path} ({ftype}): exit {status}"
+                w.expect(expect("httpd_t", ftype, "file", "read open", name=os.path.basename(path)))
+        finally:
+            # the modes as they were
+            for line in modes.split("\n"):
+                if line.strip():
+                    mode, path = line.split(" ", 1)
+                    machine.succeed(f"chmod {mode} {path}")
+            machine.succeed(
+                f"rm -rf {attack} /root/httpd-probe /home/alice/httpd-probe"
+                " /home/alice/.ssh/httpd-probe"
+            )
+            if not had_ssh:
+                machine.succeed("rmdir /home/alice/.ssh")
+
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
 
@@ -1521,6 +1661,9 @@ def checks_core():
                     expect(domain, "nix_daemon_t", "unix_stream_socket", "connectto"),
                 )
                 print(f"{user}: {out}")
+            # The daemon is socket-activated and nobody above got to it:
+            # alice's use starts it.
+            machine.succeed(f"{SSH} alice@localhost 'echo alices-data > f && nix-store --add f'")
         wait_unit_context("nix-daemon", "nix_daemon_t")
         # Something ordinary file permissions allow and only the policy forbids:
         # appending to a world-writable file of a system type. (Reading
@@ -2710,7 +2853,7 @@ def checks_boots():
         machine.fail("selinuxenabled")
         # booted a generation with SELinux, without it: a warning, not the
         # note of the first switch (tests/lib.nix: firstSwitch)
-        out = machine.succeed("su - alice -c true 2>&1")
+        out = machine.succeed("script -qec 'su - alice -c true' /dev/null")
         assert "WARNING: SELinux is configured but not active" in out, out
         machine.succeed("mkdir -p /var/lib/rollback-probe && echo x > /var/lib/rollback-probe/f")
         # What a real home holds, unlabelled: names with a newline and with
@@ -2955,6 +3098,10 @@ def impermanence_checks():
     # which chronyd may not answer, so chronyc retried for a minute and the
     # dispatcher waited (modules/selinux.nix: etcMounts).
     hook_type = "system_u:object_r:NetworkManager_dispatcher_chronyc_script_t:s0"
+    # chronyd's answer to chronyc run by that hook with the older label
+    OLD_HOOK_ANSWER = expect(
+        "chronyd_t", "NetworkManager_dispatcher_custom_t", "unix_dgram_socket", "sendto"
+    )
 
     def chrony_hook_runs():
         """A network change runs chrony's hook; chronyc runs in chronyc_t (the
@@ -3012,8 +3159,23 @@ def impermanence_checks():
     with subtest("the next boot has nothing to relabel (a /.autorelabel is lost)"):
         # Fedora's trigger, on the tmpfs root: gone before the initrd looks
         machine.succeed("touch /.autorelabel")
+        # Going down, NetworkManager may run its dispatcher scripts once more,
+        # chrony's with the older label the step above gave it on purpose
+        # (NetworkManager_dispatcher_custom_t): chronyd may not answer it. Only
+        # when the dispatcher gets there before chronyd stops. Expected up to
+        # where auditd starts again: the boot relabels the script before
+        # NetworkManager starts, so not after that.
+        start = audit_offset()
         machine.shutdown()
         boot()
+        # (the byte offsets of all auditd's start records: tail | grep -m1
+        # would end tail with SIGPIPE, which pipefail makes a failure)
+        starts = machine.succeed(
+            "grep -ab 'type=DAEMON_START' /var/log/audit/audit.log | cut -d: -f1"
+        ).split()
+        restart = next((int(s) for s in starts if int(s) >= start), None)
+        assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
+        ACKNOWLEDGED.append((start, restart, (OLD_HOOK_ANSWER,)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
@@ -4100,6 +4262,18 @@ def end_of_suite():
     with subtest("end of suite: no denials but the expected ones"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
+
+    with subtest("end of suite: selinux-why knows each denial of the domains not checked here"):
+        # KNOWN leaves out dhcpc_hook_t whole. What it is denied must still be
+        # a line of tools/known-denials.txt, so that a new denial there shows
+        # up as unresolved in selinux-why, and here, not only on a user's
+        # machine
+        unknown = [
+            f"{r['source']} -> {r['target']} {r['class']} {{ {' '.join(r['perms'])} }}"
+            for r in json.loads(machine.succeed("selinux-why --json"))
+            if r["source"] in KNOWN["exclude"] and not r.get("known")
+        ]
+        assert not unknown, "not in tools/known-denials.txt:\n" + "\n".join(unknown)
 
 
 prepare_disk()

@@ -46,6 +46,7 @@ echo "## $(date -Is) timings: one setfiles over /home vs the split, cold cache"
 PY=$(cat "$lab"/logs/builder-python)
 b "nix copy --to ssh://root@$T $PY"
 cat "$src/tools/relabel.py" | t 'cat > /root/relabel.py'
+cat "$src/tools/selinux_lib.py" | t 'cat > /root/selinux_lib.py'
 cat "$lab"/relabel-timing.py | t 'cat > /root/relabel-timing.py'
 t "FC=\$(ls /etc/selinux/*/contexts/files/file_contexts | head -1); $PY/bin/python3 -I /root/relabel-timing.py /root/relabel.py \$(command -v setfiles) \$FC /home"
 echo "## $(date -Is) done"

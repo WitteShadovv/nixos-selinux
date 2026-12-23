@@ -67,22 +67,152 @@ let
   );
   isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" path;
 
-  # A tool that reads or writes the label manifest, with the manifest's format
-  # (tools/label_manifest.py) next to it, and nothing else of tools/.
-  manifestTool =
+  # The mount of `mounts` deepest at or above `path`, or null; `at` names the
+  # attribute with the mount point.
+  deepestCovering =
+    at: mounts: path:
+    lib.foldl' (
+      a: b: if a == null || lib.stringLength b.${at} > lib.stringLength a.${at} then b else a
+    ) null (lib.filter (m: covers m.${at} path) mounts);
+  covers =
+    mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
+
+  # File systems that keep labels across a reboot, of the kinds the one-off
+  # relabel walks (the same list as LABELLED in tools/relabel.py).
+  labelledFsTypes = [
+    "ext2"
+    "ext3"
+    "ext4"
+    "xfs"
+    "btrfs"
+    "f2fs"
+    "bcachefs"
+    "zfs"
+    "jfs"
+  ];
+
+  # Shell text that runs `command` (shell text in single quotes, whose
+  # arguments follow it as "$0" "$@") with the store writable, in a private
+  # mount namespace, as the Nix daemon does.
+  withWritableStore =
+    command:
+    "${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec ${command}'";
+
+  # A switch from a boot without SELinux (the first install): SELinux comes
+  # with the next boot. Not a failure, or the switch fails.
+  firstInstallGuard = ''
+    if [ ! -e /run/booted-system/selinux/apply-labels ]; then
+      echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
+      exit 0
+    fi
+  '';
+
+  # Who gets the administrators' notices at login: root, wheel, and the users
+  # and groups the rules of sudo, sudo-rs and doas name. A rule that names a
+  # user or group by number, or one in sudo's extraConfig text, is not seen.
+  adminRules =
+    lib.optionals config.security.sudo.enable config.security.sudo.extraRules
+    ++ lib.optionals (config.security.sudo-rs.enable or false) config.security.sudo-rs.extraRules
+    ++ lib.optionals config.security.doas.enable config.security.doas.extraRules;
+  adminNames =
+    attr: lib.unique (lib.filter lib.isString (lib.concatMap (rule: rule.${attr} or [ ]) adminRules));
+  # A shell `case` pattern that matches " NAME " for each of `names`
+  namePattern =
+    names: lib.concatMapStringsSep " | " (n: "*${lib.escapeShellArg " ${n} "}*") (lib.unique names);
+
+  # The notices at the start of an interactive shell (environment.
+  # interactiveShellInit), to stderr; the cheap tests first. The relabel
+  # notices and the permissive reminder go to root and to administrators
+  # (adminRules), who use sudo and seldom open a root shell. The trigger they
+  # name is the one a tmpfs root keeps (/.autorelabel is lost at shutdown).
+  # checks.login-notice (flake.nix) runs it on a fake tree (the 3 paths below).
+  noticeHook = ''
+    if [ -t 2 ] && [ -z "$__SELINUX_NOTICE_DONE" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
+  '';
+  loginNotice = pkgs.writeScript "selinux-login-notice" ''
+    #!${pkgs.runtimeShell}
+    sys=/sys/fs/selinux
+    state=/var/lib/selinux
+    booted=/run/booted-system
+    enforce=
+    [ -r $sys/enforce ] && read -r enforce < $sys/enforce
+    if [ -e $state/relabel-pending ] || [ -e $state/relabel-gave-up ] \
+      || [ -e $state/relabel-failures ] \
+      || { [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; }; then
+      admin=
+      case " $(id -un 2>/dev/null) " in
+        ${namePattern ([ "root" ] ++ adminNames "users")}) admin=1 ;;
+      esac
+      case " $(id -Gn 2>/dev/null) " in
+        ${namePattern ([ "wheel" ] ++ adminNames "groups")}) admin=1 ;;
+      esac
+      if [ -n "$admin" ]; then
+        if [ -e $state/relabel-pending ]; then
+          echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
+        fi
+        if [ -e $state/relabel-gave-up ]; then
+          echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+        fi
+        if [ -e $state/relabel-failures ]; then
+          echo "Note: the SELinux relabel could not label some files (listed in /var/lib/selinux/relabel-failures); they show up as denials. Once they are fixed, a full relabel clears the list: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+        fi
+        # permissive as configured
+        if [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; then
+          echo "Note: SELinux is permissive, as configured: it logs what it would deny and enforces nothing. To see what it would deny: sudo selinux-why" >&2
+        fi
+      fi
+    fi
+    if [ -z "$enforce" ]; then
+      # as selinux-inactive: after the first switch to SELinux, expected
+      if [ ! -e $booted/selinux/apply-labels ]; then
+        echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
+      else
+        echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
+      fi
+    elif [ "$enforce" != ${modeBit} ]; then
+      if [ "$enforce" = 1 ]; then now=enforcing; else now=permissive; fi
+      echo "Note: SELinux runs $now, the configuration says ${cfg.mode}" >&2
+    fi
+    exit 0
+  '';
+
+  # A tool of tools/, with the helpers it shares (tools/selinux_lib.py) next to
+  # it, and nothing else of tools/: an edit to one tool rebuilds only what runs it.
+  tool =
     name:
     "${
       lib.fileset.toSource {
         root = ../tools;
         fileset = lib.fileset.unions [
           (../tools + "/${name}")
-          ../tools/label_manifest.py
+          ../tools/selinux_lib.py
         ];
       }
     }/${name}";
 
   # login mappings that name a user (not `__default__`, not a `%group`)
   userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
+  # The groups named by `%group` mappings, and their declared members that get
+  # file contexts of their own (home, /run/user/<uid>): normal users with a uid,
+  # not named by a mapping of their own. A system user's home keeps the policy's
+  # label.
+  loginGroupNames = map (lib.removePrefix "%") (
+    lib.filter (lib.hasPrefix "%") (lib.attrNames cfg.logins)
+  );
+  membersOf =
+    g:
+    lib.attrNames (
+      lib.filterAttrs (
+        n: u:
+        n != "root" && (u.enable or true) && u.isNormalUser && u.uid != null && lib.elem g (groupsOf n u)
+      ) config.users.users
+    );
+  groupLoginMembers = lib.filter (n: !(userLogins ? ${n})) (
+    lib.unique (lib.concatMap membersOf loginGroupNames)
+  );
+  # Logins mapped to staff_u, the confined administrators: sudo takes them
+  # to sysadm_r (sudoRoleConfig below).
+  staffLogins = lib.filterAttrs (_: seuser: seuser == "staff_u") cfg.logins;
 
   # The groups a declared user is in, as Nix's `@group` entries and seusers'
   # `%group` mappings see them.
@@ -92,18 +222,17 @@ let
     ++ user.extraGroups
     ++ lib.attrNames (lib.filterAttrs (_: g: lib.elem name g.members) config.users.groups);
   # The SELinux user pam_selinux gives a declared user: their own mapping, else
-  # that of a group of theirs (a confined one wins), else __default__.
+  # that of the first mapped group of theirs, else __default__. libselinux
+  # takes the first `%group` line of seusers that matches, and seusers keeps
+  # the order of seusers.local, which is that of the attribute names (byte
+  # order: `%admins` before `%wheel`).
   seuserOf =
     name: user:
     let
-      byGroup = lib.filter (s: s != null) (map (g: cfg.logins."%${g}" or null) (groupsOf name user));
+      g = lib.findFirst (g: lib.elem g (groupsOf name user)) null loginGroupNames;
     in
-    cfg.logins.${name} or (
-      if byGroup == [ ] then
-        cfg.logins.__default__ or "unconfined_u"
-      else
-        lib.findFirst (s: s != "unconfined_u") "unconfined_u" byGroup
-    );
+    cfg.logins.${name}
+      or (if g == null then cfg.logins.__default__ or "unconfined_u" else cfg.logins."%${g}");
   # Whether that is a confined one. Only logins: system users run as what their
   # unit says, and root keeps Nix whatever it is mapped to (nixos-rebuild needs it).
   confinedLogin =
@@ -112,6 +241,107 @@ let
     && (cfg.logins ? ${name} || user.isNormalUser)
     && seuserOf name user != "unconfined_u";
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
+  # Logins (normal users, not named by a mapping of their own) in more than one
+  # mapped `%group`, with those groups. libsemanage refuses the policy for a
+  # member with a uid (genhomedircon: "Add an explicit mapping"): an
+  # assertion. Without a uid, the first group wins (seuserOf): a warning when
+  # the groups map to different SELinux users.
+  loginGroupClashes = lib.filterAttrs (_: gs: lib.length gs > 1) (
+    lib.mapAttrs (n: u: lib.filter (g: lib.elem g (groupsOf n u)) loginGroupNames) (
+      lib.filterAttrs (
+        n: u: n != "root" && (u.enable or true) && u.isNormalUser && !(userLogins ? ${n})
+      ) config.users.users
+    )
+  );
+  loginGroupConflicts = lib.filterAttrs (n: _: config.users.users.${n}.uid != null) loginGroupClashes;
+  loginGroupShadows = lib.filterAttrs (
+    n: gs:
+    config.users.users.${n}.uid == null && lib.length (lib.unique (map (g: cfg.logins."%${g}") gs)) > 1
+  ) loginGroupClashes;
+  describeClashes =
+    c:
+    lib.concatStringsSep "; " (
+      lib.mapAttrsToList (
+        n: gs: "${n} is in the mapped groups ${lib.concatMapStringsSep ", " (g: "%${g}") gs}"
+      ) c
+    );
+  # A logins key as a sudoers name: special characters backslash-escaped, a
+  # group's `%` kept. Line breaks, tabs and `ALL` are refused (assertions).
+  sudoersName =
+    n:
+    let
+      esc = lib.escape [
+        "\\"
+        " "
+        ","
+        ":"
+        "="
+        "!"
+        "#"
+        "%"
+        "("
+        ")"
+        "\""
+      ];
+      # a name like an alias (ADMIN, ALL) would be read as one; `\A` is a name
+      plain = n: if builtins.match "[A-Z][A-Z0-9_]*" n != null then "\\" + n else esc n;
+    in
+    if lib.hasPrefix "%" n then "%" + esc (lib.removePrefix "%" n) else plain n;
+  # sudoers lines that take staff_u's sudo to sysadm_r. A sudoers rule names
+  # users or groups, not SELinux users, so each staff_u login is named. A
+  # declared user gets a line of its own when it resolves to staff_u (by its
+  # name, a `%group` or __default__). For users that are not declared (LDAP,
+  # created imperatively), a `%group` or __default__ mapped to staff_u becomes a
+  # line for that group or for ALL, with every declared user and every mapping
+  # that resolves to another SELinux user taken out: sudo would refuse an
+  # unconfined_u or user_u login the role, and so fail completely. Declared
+  # system users without a login shell get no line: a daemon's sudo runs from
+  # system_u, which may not have sysadm_r. A named line still fails for sudo
+  # run by a service as that user (root mapped to staff_u, a service with
+  # User= a staff_u login). Root stays unconfined_u unless named (Fedora's
+  # seusers maps it).
+  # Whether a declared user has a shell to log in with (not nologin, false).
+  loginShell =
+    u:
+    let
+      p = if u.useDefaultShell then "sh" else u.shell.shellPath or (toString u.shell);
+    in
+    p != "" && !(lib.hasSuffix "nologin" p || lib.hasSuffix "/false" p);
+  sudoSeuserOf =
+    name: user: if name == "root" then cfg.logins.root or "unconfined_u" else seuserOf name user;
+  sudoRoleConfig =
+    let
+      role = "role=sysadm_r, type=sysadm_t";
+      isStaff = s: s == "staff_u";
+      declared = config.users.users;
+      # (system users with a login shell count: a deploy account in wheel)
+      declaredStaff = lib.attrNames (
+        lib.filterAttrs (
+          n: u: (cfg.logins ? ${n} || u.isNormalUser || loginShell u) && isStaff (sudoSeuserOf n u)
+        ) declared
+      );
+      # everyone else, system users too: a daemon's sudo would ask for
+      # system_u:sysadm_r, which the policy refuses, and so fail completely
+      declaredOther = lib.filter (n: !(lib.elem n declaredStaff)) (lib.attrNames declared);
+      groupMaps = lib.filterAttrs (n: _: lib.hasPrefix "%" n) cfg.logins;
+      staffGroups = lib.attrNames (lib.filterAttrs (_: isStaff) groupMaps);
+      otherGroups = lib.attrNames (lib.filterAttrs (_: s: !isStaff s) groupMaps);
+      # (a member of `%g` who is also in a group of another SELinux user that
+      # comes first in seusers gets that user, see seuserOf)
+      # sudoers user lists: the last item that matches decides, so the
+      # exceptions (`!name`) come last.
+      except = names: lib.concatMapStrings (n: ",!${sudoersName n}") names;
+      line = list: "Defaults:${list} ${role}\n";
+      # the declared users in group `%g` (its own mapping does the rest)
+      members = g: lib.filter (n: lib.elem (lib.removePrefix "%" g) (groupsOf n declared.${n}));
+    in
+    lib.concatMapStrings (n: line (sudoersName n)) declaredStaff
+    + lib.concatMapStrings (
+      g: line "${sudoersName g}${except (members g declaredOther ++ lib.filter (h: h < g) otherGroups)}"
+    ) staffGroups
+    + lib.optionalString (isStaff (cfg.logins.__default__ or "unconfined_u")) (
+      line "ALL${except (declaredOther ++ otherGroups)}"
+    );
   # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
   admits =
     entries: name: user:
@@ -594,6 +824,11 @@ let
       manage_fifo_files_pattern(nix_build_t, ${newPathType}, ${newPathType})
       manage_sock_files_pattern(nix_build_t, ${newPathType}, ${newPathType})
       allow nix_build_t ${newPathType}:file { execute execute_no_trans map };
+      # Code of a new store path (its own output, say) changed in memory and
+      # made executable again, as wrapBuddy's loader does when a check phase
+      # runs the program. The mapping is private: the file stays as it is.
+      # With store.trust = "everything" that type is the whole store's.
+      allow nix_build_t ${newPathType}:file execmod;
 
       # What the sandbox provides: /dev (null, zero, full, random, urandom,
       # tty, kvm for the "kvm" system feature, a tmpfs on /dev/shm, a devpts
@@ -764,8 +999,8 @@ let
     # (two modules may declare the same entry)
     ports = lib.unique cfg.ports;
     permissiveDomains = lib.unique cfg.permissiveDomains;
-    loginUsers = lib.mapAttrsToList (
-      name: _:
+    loginUsers = map (
+      name:
       let
         user = config.users.users.${name};
         gid = config.users.groups.${user.group}.gid or null;
@@ -775,7 +1010,19 @@ let
         inherit (user) uid home;
         gid = if gid == null then 65534 else gid;
       }
-    ) (lib.filterAttrs (name: _: name != "root") userLogins);
+    ) (lib.filter (name: name != "root") (lib.attrNames userLogins ++ groupLoginMembers));
+    # libsemanage looks up every `%group` mapping (and fails without it); its
+    # members get home entries of their own, as for a user mapping.
+    loginGroups = map (g: {
+      name = g;
+      # (no member has this gid: the members are listed)
+      gid =
+        let
+          gid = config.users.groups.${g}.gid or null;
+        in
+        if gid == null then 4294967294 else gid;
+      members = membersOf g;
+    }) loginGroupNames;
     extraSubs = lib.concatStrings (
       lib.mapAttrsToList (from: to: "${from} ${to}\n") (bindAliases // cfg.pathAliases // cfg.fileAliases)
     );
@@ -818,7 +1065,7 @@ let
   # --- labels ---------------------------------------------------------------
 
   etcEntries = lib.filter (e: e.enable) (lib.attrValues config.environment.etc);
-  inStore = p: lib.hasPrefix "${builtins.storeDir}/" "${p}";
+  inStore = p: isStorePath "${p}";
 
   # Literal paths below /var, /run and /etc that a setup script names (whatever
   # it does with them: it is a shell script, its commands are not worth
@@ -853,16 +1100,72 @@ let
       p: !(lib.elem p bases) && !(lib.any (n: p == n || lib.hasPrefix "${n}/" p) nixos)
     ) paths;
 
+  # Restores the contexts of the given paths and everything below them, as
+  # root, for paths below directories that a service owns. Not restorecon: it
+  # resolves symlinks in a path's parents, so a service could point the walk
+  # at any tree by replacing a directory of its own with a link (that tree
+  # keeps the policy's labels, but loses hand-set ones, and a big one holds
+  # up the start). setfiles opens each component without following links and
+  # refuses such a path. Symlinks that root owns, in a directory only root
+  # can change (/var/run, /etc/static), are resolved first, as restorecon
+  # would; from the first other link on, the path is passed as it is (a
+  # service could move a root-owned link around in its own directories).
+  # Unlike restorecon -R, setfiles does not cross into other mounts below a
+  # path.
+  relabelPaths = pkgs.writeShellScript "selinux-relabel-paths" ''
+    # owned by root; a directory also writable by nobody else (or sticky, /tmp)
+    safe() {
+      local u m
+      read -r u m < <(${pkgs.coreutils}/bin/stat -c '%u %a' -- "$1") || return 1
+      [ "$u" = 0 ] && { [ -L "$1" ] || [ $((8#$m & 8#22)) = 0 ] || [ $((8#$m & 8#1000)) != 0 ]; }
+    }
+    resolve() {
+      # trusted: every directory so far is one only root can change
+      local out="" rest=$1 c t n=0 trusted=1
+      while [ -n "$rest" ]; do
+        rest=''${rest#/}
+        c=''${rest%%/*}
+        rest=''${rest:''${#c}}
+        if [ -n "$rest" ] && [ -L "$out/$c" ]; then
+          if [ $trusted = 0 ] || ! safe "$out/$c" || [ $((n += 1)) -gt 40 ]; then
+            printf '%s\n' "$out/$c$rest"
+            return
+          fi
+          t=$(${pkgs.coreutils}/bin/readlink -- "$out/$c")
+          case $t in /*) out= ;; esac
+          rest=/$t$rest
+        elif [ "$c" = .. ]; then
+          out=''${out%/*}
+        elif [ -n "$c" ] && [ "$c" != . ]; then
+          out=$out/$c
+          [ -z "$rest" ] || safe "$out" || trusted=0
+        fi
+      done
+      printf '%s\n' "''${out:-/}"
+    }
+    # booted with SELinux off (selinux=0): nothing to restore, as restorecon
+    # did; setfiles would fail on a file system without xattrs
+    if ! ${lib.getBin pkgs.libselinux}/bin/selinuxenabled; then
+      echo "selinux-relabel-paths: SELinux is disabled, not relabelling $*"
+      exit 0
+    fi
+    paths=()
+    for p in "$@"; do paths+=("$(resolve "$p")"); done
+    exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"
+  '';
+
   # For each path: relabelled with everything below it if its own context is
   # not the policy's (just created by the script); otherwise the same for each
   # entry directly in it. Deeper entries of a directory that was right are
   # left alone, so a large state directory costs a lookup per top-level entry.
-  # Failures are logged; they do not keep the service from starting.
+  # Failures are logged; they do not keep the service from starting. The check
+  # is restorecon -n without -R: it only reads, and only the path itself
+  # (setfiles always walks the whole tree).
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
     shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
     wrong() { [ -n "$($restorecon -n -v "$1" 2>/dev/null)" ]; }
-    fix() { $restorecon -R "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
+    fix() { ${relabelPaths} "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
     for p in "$@"; do
       [ -e "$p" ] || [ -L "$p" ] || continue
       if wrong "$p"; then
@@ -1083,7 +1386,7 @@ let
               ]
           }
 
-        python3 -I ${manifestTool "compute-labels.py"} \
+        python3 -I ${tool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --store-paths $closure/store-paths \
@@ -1101,9 +1404,17 @@ let
           --keep-types $out/keep-types \
           --manifest-tsv $out/manifest.tsv \
           --stats $out/stats.txt \
-          --collisions $out/collisions.tsv \
-          --top 400 > /dev/null
-        head -8 $out/stats.txt
+          --collisions $out/collisions.tsv
+        # A high-privilege type that packages of different names get by a
+        # program's name (a second passwd): named here and at activation,
+        # except the ones every ordinary system has (expectedCollisions).
+        awk -F '\t' 'NR == FNR { ok[$1 "\t" $2] = 1; next }
+          $3 == "COLLISION" && !(($1 "\t" $2) in ok)' \
+          ${expectedCollisionsFile} $out/collisions.tsv > $out/unexpected-collisions.tsv
+        if [ -s $out/unexpected-collisions.tsv ]; then
+          echo "warning: SELinux: programs of different packages get the same high-privilege type by their name (collisions.tsv):" >&2
+          sed 's/^/  /' $out/unexpected-collisions.tsv >&2
+        fi
         # Every type of the manifest is one of this policy. The labeller relies
         # on it: a context that the loaded policy refuses is deferred until this
         # policy is loaded (tools/apply-labels.py).
@@ -1113,6 +1424,78 @@ let
           exit 1
         fi
       '';
+
+  # Programs of the same name, and so the same high-privilege type, that
+  # packages of different names ship on ordinary systems, by type: the build and
+  # the switch do not warn about these (collisions.tsv still lists them). They
+  # are known programs that do what the type is for: PAM's and tcb's password
+  # checkers, the login of shadow and util-linux, the mount helpers of file
+  # systems (util-linux, FUSE, exFAT, NILFS, udisks), the SELinux management
+  # tools of libsemanage, policycoreutils and selinux-python, and su from
+  # shadow and Kerberos (ksu). The match is by package name, which a package
+  # chooses itself: this keeps the warning readable, it checks nothing.
+  expectedCollisions = {
+    chkpwd_exec_t = [
+      "linux-pam"
+      "tcb"
+    ];
+    login_exec_t = [
+      "shadow"
+      "util-linux"
+    ];
+    mount_exec_t = [
+      "exfat"
+      "fuse"
+      "nilfs-utils"
+      "udisks"
+      "util-linux"
+      "util-linux-minimal"
+    ];
+    semanage_exec_t = [
+      "libsemanage"
+      "policycoreutils"
+      "selinux-python"
+    ];
+    su_exec_t = [
+      "krb5"
+      "shadow"
+    ];
+  };
+  expectedCollisionsFile = pkgs.writeText "expected-collisions.tsv" (
+    lib.concatStrings (
+      lib.mapAttrsToList (t: lib.concatMapStrings (p: "${t}\t${p}\n")) expectedCollisions
+    )
+  );
+
+  # The warnings a switch prints about the system switched to (its directory
+  # is the argument). A script of its own with its own PATH: the activation
+  # script's PATH has no sed, and a bare sed there failed every switch.
+  activationWarnings = pkgs.writeShellScript "selinux-activation-warnings" (
+    ''
+      PATH=${
+        lib.makeBinPath [
+          pkgs.coreutils
+          pkgs.gnugrep
+          pkgs.gnused
+        ]
+      }
+      # file-name collisions of high-privilege types (the labels' build),
+      # without the expected ones
+      if [ -s "$1/selinux/labels/unexpected-collisions.tsv" ]; then
+        echo "warning: SELinux: programs of different packages get the same high-privilege type by their name; check that each of them should have it (type, package, path):" >&2
+        cut -f1,2,4 "$1/selinux/labels/unexpected-collisions.tsv" | sed 's/^/  /' >&2
+      fi
+    ''
+    + lib.optionalString (cfg.checks.domains == "warn") ''
+      if [ -s "$1/selinux/domains/problems" ]; then
+        echo "warning: SELinux: these services would not run as the upstream policy intends (they run unconfined, or are refused):" >&2
+        sed 's/^/  /' "$1/selinux/domains/problems" >&2
+      fi
+    ''
+    + ''
+      exit 0
+    ''
+  );
 
   # Which domain each service will run in, predicted from the units, the
   # manifest and the policy without booting anything (tools/predict-domains.py).
@@ -1125,7 +1508,7 @@ let
       ''
         mkdir -p $out
         PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
-        python3 ${manifestTool "predict-domains.py"} \
+        python3 ${tool "predict-domains.py"} \
           --policy $(echo ${policyRoot}/policy/policy.*) \
           --manifest ${labels}/manifest.tsv \
           --default-type ${storeType} \
@@ -1145,25 +1528,8 @@ let
               "--login-unit ${lib.escapeShellArg "${name}.service=${seuserOf user config.users.users.${user}}"}"
             ) loginContextUnits
           } \
-          --report $out/report.txt --json $out/report.json
-        # UNCONFINED and DENIED are what the check is for; UNRESOLVED (a unit
-        # naming a program that does not exist) cannot start at all.
-        grep -E '^(UNCONFINED|DENIED) ' $out/report.txt > $out/problems || true
-        # Information, not a problem: every service that runs unconfined, in
-        # the domain of a service the policy has nothing for or as an init
-        # script (unit, domain, type, program)
-        awk -F '\t' 'NF == 4 && ($2 == "unconfined_service_t" || $2 == "initrc_t")' \
-          $out/report.txt > $out/unconfined
-        echo "selinux: $(wc -l < $out/unconfined) service(s) run unconfined (unconfined_service_t, initrc_t): $out/unconfined"
-        n=$(wc -l < $out/problems)
-        ${lib.optionalString (cfg.checks.domains == "error") ''
-          if [ "$n" != 0 ]; then
-            cat $out/problems >&2
-            echo "selinux: $n service(s) would not run as the upstream policy intends." >&2
-            echo "To accept that (the unit then runs unconfined, or is refused, at run time), add it to security.selinux.checks.ignoreUnits, or set checks.domains = \"warn\"." >&2
-            exit 1
-          fi
-        ''}
+          --report $out/report.txt --json $out/report.json \
+          ${lib.optionalString (cfg.checks.domains == "error") "--fail"}
       '';
 
   applyLabels = pkgs.writeShellScript "selinux-apply-labels" ''
@@ -1207,7 +1573,7 @@ let
     ${pkgs.coreutils}/bin/mkdir -p /nix/var/nix/selinux
     exec 9</nix/var/nix/selinux
     ${pkgs.util-linux}/bin/flock 9
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "apply-labels.py"} "''${args[@]}" "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
   # The store is mounted read-only; work in a private mount namespace, like the
@@ -1241,9 +1607,7 @@ let
     esac
     toplevel=''${1:-/run/current-system}
     [ $# -eq 0 ] || shift
-    exec ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-      '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec "$0/selinux/apply-labels" "$0" "$@"' \
-      "$toplevel" "$@"
+    exec ${withWritableStore ''"$0/selinux/apply-labels" "$0" "$@"''} "$toplevel" "$@"
   '';
 
   # --- a read-only store image ----------------------------------------------
@@ -1256,10 +1620,7 @@ let
       on =
         depth: path:
         let
-          over = lib.filter (fs: covers fs.mountPoint path) (lib.attrValues config.fileSystems);
-          fs = lib.foldl' (
-            a: b: if a == null || lib.stringLength b.mountPoint > lib.stringLength a.mountPoint then b else a
-          ) null over;
+          fs = deepestCovering "mountPoint" (lib.attrValues config.fileSystems) path;
           source = toString fs.device;
         in
         if
@@ -1271,23 +1632,11 @@ let
     in
     on 0 builtins.storeDir;
 
-  # A file system that keeps labels across a reboot, of the kinds the one-off
-  # relabel walks (tools/relabel.py, LABELLED); "auto" might be one.
-  keptLabels = lib.any (
-    fs:
-    lib.elem fs.fsType [
-      "auto"
-      "ext2"
-      "ext3"
-      "ext4"
-      "xfs"
-      "btrfs"
-      "f2fs"
-      "bcachefs"
-      "zfs"
-      "jfs"
-    ]
-  ) (lib.attrValues config.fileSystems);
+  # A file system that keeps labels across a reboot (labelledFsTypes); "auto"
+  # might be one.
+  keptLabels = lib.any (fs: lib.elem fs.fsType ([ "auto" ] ++ labelledFsTypes)) (
+    lib.attrValues config.fileSystems
+  );
 
   # What an image writer labels a store image with: the policy's file
   # contexts, with the manifest for the store (tools/image-file-contexts.py).
@@ -1295,7 +1644,7 @@ let
   imageFileContexts =
     pkgs.runCommand "selinux-image-file-contexts" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
-        python3 -I ${manifestTool "image-file-contexts.py"} \
+        python3 -I ${tool "image-file-contexts.py"} \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           --manifest ${labels}/manifest.tsv \
           --default-context ${storeContext} \
@@ -1352,20 +1701,19 @@ let
 
   # The domains services really run in, against domainReport's prediction
   # (tools/selinux-audit.py); a command for people, no service. Through
-  # manifestTool so that --help names it selinux-audit.py, not a store hash.
+  # `tool` so that the file is selinux-audit.py, not a store hash.
   auditTool = pkgs.writeShellScriptBin "selinux-audit" ''
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-audit.py"} "$@"
+    exec ${pkgs.python3}/bin/python3 -I ${tool "selinux-audit.py"} "$@"
   '';
 
   # What a label, a boolean or the policy has to do with a denial
   # (tools/selinux-why.py); setools from its own store path (-I ignores
   # PYTHONPATH), the tools by store path so that it works without them on PATH.
   whyTool = pkgs.writeShellScriptBin "selinux-why" ''
-    exec ${pkgs.python3}/bin/python3 -I ${manifestTool "selinux-why.py"} \
+    exec ${pkgs.python3}/bin/python3 -I ${tool "selinux-why.py"} \
       --setools ${pkgs.setools}/${pkgs.python3.sitePackages} \
       --ausearch ${lib.getBin pkgs.audit}/bin/ausearch \
-      --matchpathcon ${lib.getBin pkgs.libselinux}/bin/matchpathcon \
-      --restorecon ${pkgs.policycoreutils}/bin/restorecon \
+      --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
       --known ${../tools/known-denials.txt} \
       "$@"
   '';
@@ -1429,7 +1777,7 @@ let
         echo "semanage: the policy store is part of the NixOS system and read-only." >&2
         echo "Declare the change in the configuration instead: security.selinux.booleans," >&2
         echo "logins, ports, permissiveDomains, pathAliases, policy.extraFileContexts," >&2
-        echo "policy.extraModules or policy.disableDontaudit (README: changing the policy)." >&2
+        echo "policy.extraModules or policy.disableDontaudit (README: \"Fedora's commands and their options here\")." >&2
         exit 1
       fi
       EOF
@@ -1480,8 +1828,7 @@ let
       ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths" || exit
     fi
     echo "SELinux: labelling $toplevel before switching to it"
-    SELINUX_LABELS=$labels ${pkgs.util-linux}/bin/unshare --mount ${pkgs.runtimeShell} -c \
-      '${pkgs.util-linux}/bin/mount -o remount,rw /nix/store && exec /run/current-system/selinux/apply-labels "$0" --deep --add-only' "$toplevel"
+    SELINUX_LABELS=$labels ${withWritableStore ''/run/current-system/selinux/apply-labels "$0" --deep --add-only''} "$toplevel"
   '';
 
   # Directories NixOS activation creates for users.
@@ -1496,13 +1843,20 @@ let
   # The one-off relabel of everything outside the store, with this
   # generation's file contexts; reads the initrd's mountinfo on stdin.
   relabel = pkgs.writeShellScript "selinux-relabel" ''
-    exec ${pkgs.python3}/bin/python3 -I -u ${../tools/relabel.py} \
+    exec ${pkgs.python3}/bin/python3 -I -u ${tool "relabel.py"} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
-      --lsattr ${pkgs.e2fsprogs}/bin/lsattr --chattr ${pkgs.e2fsprogs}/bin/chattr \
       --state ${stateDir} \
       ${
-        lib.concatMapStringsSep " " (b: lib.escapeShellArg "--bind=${b.what}=${b.where}") laterBinds
+        lib.concatMapStringsSep " " (
+          b:
+          "--bind ${
+            lib.escapeShellArgs [
+              b.what
+              b.where
+            ]
+          }"
+        ) laterBinds
       } "$@"
   '';
 
@@ -1572,18 +1926,13 @@ let
         lib.filter (b: ok b && lib.length (targets b.what) == 1) bindMounts
       )
     );
-  covers =
-    mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
   # Where the module's state directory is while the initrd runs: the source
   # of the bind mount that will cover it, if there is one (impermanence
   # persisting /var/lib/selinux). The initrd reads and writes the record of
   # the one-off relabel there, so that it is the one the system sees.
   stateDir =
     let
-      over = lib.filter (b: covers b.where "/var/lib/selinux") laterBinds;
-      deepest = lib.foldl' (
-        a: b: if a == null || lib.stringLength b.where > lib.stringLength a.where then b else a
-      ) null over;
+      deepest = deepestCovering "where" laterBinds "/var/lib/selinux";
     in
     if deepest == null then
       "/var/lib/selinux"
@@ -1662,9 +2011,14 @@ let
       message = "security.selinux.mode is \"enforcing\", but enforcing=0 in boot.kernelParams boots every generation permissive. Remove it, or set security.selinux.mode = \"permissive\" if that is what you want.";
     }
     {
-      fatal = false;
+      # Fatal while a login is a confined administrator: their sudo would
+      # stay staff_t, and `sudo nixos-rebuild` that could repair it is refused.
+      fatal = sudoRoleConfig != "";
       ok = !config.security.sudo.enable || withLibselinux config.security.sudo.package;
-      message = builtWithout "security.sudo.package" "sudo cannot change roles (sudo -r, role= in sudoers), so a confined administrator's sudo stays in their own domain. Build it with libselinux and --with-selinux";
+      message = builtWithout "security.sudo.package" "sudo cannot change roles (sudo -r, role= in sudoers), so a confined administrator's sudo stays in their own domain${
+        lib.optionalString (staffLogins != { })
+          " (security.selinux.logins maps ${lib.concatStringsSep ", " (lib.attrNames staffLogins)} to staff_u: `sudo nixos-rebuild` would be refused)"
+      }. Build it with libselinux and --with-selinux";
     }
     {
       fatal = false;
@@ -1718,14 +2072,14 @@ let
   # the script's own), and keeps it, as the next boot's initrd does not see
   # it (impermanence mounts the directory after the initrd). This prints
   # those mount points, to be walked each on its own: those that are writable
-  # and of a file system that keeps labels (tools/relabel.py's LABELLED, and
-  # tmpfs). One whose name /proc/mounts had to escape (a space) is left out.
+  # and of a file system that keeps labels (labelledFsTypes, and tmpfs). One
+  # whose name /proc/mounts had to escape (a space) is left out.
   etcMounts = ''
     while read -r _ _target _fstype _opts _; do
       case "$_target" in /etc/*) ;; *) continue ;; esac
       case "$_target" in *\\*) continue ;; esac
       case ",$_opts," in *,ro,*) continue ;; esac
-      case " ext2 ext3 ext4 xfs btrfs f2fs bcachefs zfs jfs tmpfs " in
+      case " ${lib.concatStringsSep " " labelledFsTypes} tmpfs " in
         *" $_fstype "*) echo "$_target" ;;
       esac
     done < /proc/mounts
@@ -1771,7 +2125,7 @@ let
           echo "selinux: NixOS builds its /etc image ($nixosImage) other than this module, which repeats its steps to add the labels (modules/selinux.nix: etcMetadataImage): nixpkgs' nixos/modules/system/etc/etc.nix has changed, and the module has to follow." >&2
           exit 1
         fi
-        python3 -I ${../tools/label-etc-image.py} \
+        python3 -I ${tool "label-etc-image.py"} \
           --libselinux ${pkgs.buildPackages.libselinux.out}/lib/libselinux.so.1 \
           --file-contexts ${policyRoot}/contexts/files/file_contexts \
           < dump > labelled
@@ -1834,7 +2188,18 @@ in
         "permissive"
       ];
       default = "enforcing";
-      description = "SELinux mode written to /etc/selinux/config.";
+      description = ''
+        `permissive` logs what would be denied and blocks nothing; `enforcing`
+        blocks it. Start with `permissive`, use the machine for a while, and
+        switch to `enforcing` once `sudo selinux-why` shows only denials marked
+        known and harmless.
+
+        Written to /etc/selinux/config, so it holds from the next boot. A
+        switch also sets the running mode, but only when this value differs
+        from the one of the generation it replaces: after `setenforce 0` or a
+        boot with `enforcing=0`, the system stays permissive until the next
+        boot.
+      '';
     };
 
     type = mkOption {
@@ -2032,11 +2397,12 @@ in
       description = ''
         Run the Nix daemon in a domain of its own (`nix_daemon_t`) instead of
         the generic `unconfined_service_t`. It stays unconfined; the point is
-        that the policy can then say who may connect to it. The policy lets
-        confined login users (`user_u`, `staff_u`) connect, but with the
-        default {option}`security.selinux.nixForConfinedLogins` = `false`
-        the daemon itself refuses them (through
-        {option}`nix.settings.allowed-users`).
+        that the policy can then say who may connect to it. With the default
+        {option}`security.selinux.nixForConfinedLogins` = `false` it refuses
+        the confined login domains (`user_t`, `staff_t`), and the daemon
+        refuses those users as well (through
+        {option}`nix.settings.allowed-users`). With `true`, both let them in.
+        Root through sudo (`sysadm_t`) keeps the daemon either way.
       '';
     };
 
@@ -2090,7 +2456,10 @@ in
         directories already labelled. NixOS creates them at run time from setup
         scripts with plain `mkdir`, so they inherit a generic type. This is the
         hook that puts them right; it goes together with
-        {option}`security.selinux.pathAliases`.
+        {option}`security.selinux.pathAliases`. A path through a symlink that
+        root does not own, or that sits in a directory anyone but root can
+        change, is refused, and the unit then fails to start. File systems
+        mounted below a path are not relabelled.
       '';
     };
 
@@ -2128,6 +2497,17 @@ in
         per-user file contexts (`file_contexts.homedirs`) that go with a
         mapping name `/run/user/<uid>`, and they are generated when the policy
         is built.
+
+        `"%<group>"` maps the members of a group, `__default__` everyone not
+        mapped otherwise. The declared normal users of a mapped group get
+        per-user file contexts as well when they have a static uid; without
+        one, their home keeps the generic entries (those of `__default__`). A
+        normal user in two mapped groups needs an entry of their own (an
+        assertion names them): the policy build fails without it, as `semanage`
+        does. A normal user's group is `users` by default, so mapping `%users`
+        and `%wheel` needs an entry for each member of `wheel`. Without a uid
+        the first of the groups by name wins, with a warning. A login mapped to `staff_u` needs sudo, not sudo-rs,
+        to become `sysadm_r`.
       '';
     };
 
@@ -2492,9 +2872,10 @@ in
               message = "security.selinux.type: Fedora's policy is built as \"targeted\" only (MLS is not built).";
             }
             {
-              # Logins mapped to confined users rely on sudo changing the role.
-              assertion = userLogins != { } -> !(config.security.sudo-rs.enable or false);
-              message = "security.selinux.logins needs sudo, not sudo-rs: sudo-rs cannot change SELinux roles, so a confined user's sudo stays in that user's domain.";
+              # staff_u logins rely on sudo changing the role (sudoRoleConfig),
+              # by their own mapping, a `%group` or __default__.
+              assertion = sudoRoleConfig != "" -> !(config.security.sudo-rs.enable or false);
+              message = "security.selinux.logins needs sudo, not sudo-rs, when it maps a login to staff_u (by its own entry, a `%group` or __default__): sudo-rs cannot change SELinux roles, so that login's sudo would stay staff_t and could not administer the system.";
             }
             {
               assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";
@@ -2512,9 +2893,33 @@ in
           ++ lib.mapAttrsToList (name: _: {
             assertion = (config.users.users ? ${name}) && config.users.users.${name}.uid != null;
             message = "security.selinux.logins.${name}: users.users.${name}.uid must be set (the user's file contexts name /run/user/<uid>).";
-          }) userLogins;
+          }) userLogins
+          ++ [
+            {
+              assertion = loginGroupConflicts == { };
+              message = "security.selinux.logins: ${describeClashes loginGroupConflicts}. A login with a uid in more than one mapped group needs a mapping of its own, for example security.selinux.logins.${lib.head (lib.attrNames loginGroupConflicts)} = \"staff_u\";: the policy build refuses it otherwise (\"Add an explicit mapping\"). By default every normal user's group is users, so mapping %users and %wheel needs this for each member of wheel.";
+            }
+          ]
+          ++ map (name: {
+            assertion = !(lib.hasInfix "\n" name || lib.hasInfix "\r" name || lib.hasInfix "\t" name);
+            message = "security.selinux.logins: the name ${builtins.toJSON name} has a line break or a tab; sudoers and seusers cannot hold it.";
+          }) (lib.attrNames cfg.logins)
+          ++ map (g: {
+            assertion = builtins.match "[:#+].*" g == null;
+            message = "security.selinux.logins.\"%${g}\": a group name that starts with :, # or + means something else to sudoers (a non-Unix group, a gid, a netgroup).";
+          }) loginGroupNames
+          ++ [
+            {
+              assertion = !(cfg.logins ? ALL);
+              message = "security.selinux.logins.ALL: ALL is a reserved word of sudoers (it means every user); use __default__ to map every login that has no mapping of its own.";
+            }
+          ];
 
-          warnings = map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen);
+          warnings =
+            map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen)
+            ++
+              lib.optional (loginGroupShadows != { })
+                "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users; the first by name wins (the order of seusers). Map such a login by name (with a uid) to choose.";
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
@@ -2587,11 +2992,7 @@ in
           ];
           # staff_u's administrator role, the way Fedora documents confined
           # administrators: what such a user runs with sudo runs as sysadm_t.
-          security.sudo.extraConfig = lib.concatStrings (
-            lib.mapAttrsToList (name: _: ''
-              Defaults:${name} role=sysadm_r, type=sysadm_t
-            '') (lib.filterAttrs (_: seuser: seuser == "staff_u") cfg.logins)
-          );
+          security.sudo.extraConfig = sudoRoleConfig;
 
         }
         (lib.mkIf (!cfg.nixForConfinedLogins && config.nix.enable) {
@@ -2714,12 +3115,7 @@ in
               Type = "oneshot";
               RemainAfterExit = true;
               ExecStart = pkgs.writeShellScript "selinux-store-suid" ''
-                # A switch from a boot without SELinux (the first install): it
-                # comes with the next boot. Not a failure, or the switch fails.
-                if [ ! -e /run/booted-system/selinux/apply-labels ]; then
-                  echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
-                  exit 0
-                fi
+                ${firstInstallGuard}
                 opts=$(${pkgs.util-linux}/bin/findmnt -n -o OPTIONS --target /nix/store)
                 case ",$opts," in
                   *,nosuid,*)
@@ -2968,20 +3364,10 @@ in
           # program, they run as the build hook does (nix_hook_t), not as a
           # build (nixBuildDomain).
           ++ lib.optionals nixBuildDomain (
-            map
-              (hook: {
-                path = toString hook;
-                fhs = "/usr/bin/nix-daemon";
-              })
-              (
-                lib.filter (hook: lib.hasPrefix "${builtins.storeDir}/" (toString hook)) (
-                  map (key: config.nix.settings.${key} or "") [
-                    "pre-build-hook"
-                    "post-build-hook"
-                    "diff-hook"
-                  ]
-                )
-              )
+            map (hook: {
+              path = toString hook;
+              fhs = "/usr/bin/nix-daemon";
+            }) (lib.filter isStorePath nixHooks)
           );
         }
         {
@@ -3067,7 +3453,7 @@ in
           systemd.services = lib.mkMerge [
             (lib.mapAttrs (_: paths: {
               serviceConfig.ExecStartPre = lib.mkAfter [
-                "+${pkgs.policycoreutils}/bin/restorecon -R ${lib.escapeShellArgs paths}"
+                "+${relabelPaths} ${lib.escapeShellArgs paths}"
               ];
             }) cfg.relabelBeforeStart)
             # openresolv's first update of a boot copies the resolv.conf it did
@@ -3103,7 +3489,7 @@ in
           # built without it) refuses that option, and then there are no wrappers,
           # no sudo and no PAM logins (seen on aarch64, results 28).
           systemd.services.suid-sgid-wrappers.preStart = lib.mkBefore ''
-            ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true
+            ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
           '';
 
           # openresolv keeps its state below /run/resolvconf; have it exist (and be
@@ -3183,7 +3569,17 @@ in
                 "security.selinux: the Nix store is a squashfs image, which cannot carry labels from its build (mksquashfs has no file contexts) and is not labelled when the system runs: its programs enter no domains, and enforcing mode denies them. Build the store image as erofs (security.selinux.store.imageFileContexts)."
             ++
               lib.optional (!cfg.store.canonicalLinks && labelStore)
-                "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store).";
+                "security.selinux.store.canonicalLinks is off: `nix-store --optimise` can replace a labelled file of the system by a hard link to an identical copy that any user may have added to the store, and the file then carries the copy's label until labels are next applied (boot, switch, selinux-relabel-store)."
+            # systemd sets it to 1; the full relabel (setfiles -A) keeps no
+            # table of hard links, so a link in a home gets the home's label
+            ++
+              lib.optional
+                (lib.elem (config.boot.kernel.sysctl."fs.protected_hardlinks" or null) [
+                  0
+                  "0"
+                  false
+                ])
+                "security.selinux: fs.protected_hardlinks is 0, so users can hard-link files they do not own (a program in the store, a file in /etc) into their home. A full relabel then gives such a file the home's label, and a program loses its domain until labels are next applied. Leave the sysctl at 1, its default.";
 
         }
         {
@@ -3270,8 +3666,8 @@ in
             pkgs.setools
             selinuxPython
             policyDoc
-            # lsattr/chattr: what the one-off relabel lifts the immutable flag
-            # with, for anyone who wants to look at the files it lists
+            # lsattr/chattr: to look at the immutable files the one-off relabel
+            # lists or lifts the flag of
             pkgs.e2fsprogs
           ]
           ++ lib.optional labelStore relabelStore
@@ -3347,6 +3743,8 @@ in
             # the mode this generation declares: a switch compares it with the
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
+            # what `selinux-why --report` names
+            echo ${cfg.policy.flavor} > $out/selinux/flavor
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains
@@ -3493,7 +3891,6 @@ in
                 export PATH=/bin
                 ${findClosure}
                 [ -L "/sysroot$closure/selinux/apply-labels" ] || exit 0
-                fc=$closure/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
                 ${lib.optionalString (!labelStore) ''
                   # A store image got its labels when it was built; without them
                   # no program in it enters its domain.
@@ -3501,7 +3898,7 @@ in
                     echo "SELinux: the store image carries no labels: build it with security.selinux.store.imageFileContexts (image.repart does for an erofs store)" >&2
                   fi
                 ''}
-                # /var/lib/selinux, where it is now (security.selinux.relabel's stateDir)
+                # /var/lib/selinux, where it is now (stateDir above: the source of an impermanence bind mount)
                 state=/sysroot${stateDir}
                 mkdir -p "$state"
                 # Where no file system keeps labels across a reboot (an image with a
@@ -3514,101 +3911,37 @@ in
                   fi
                 ''}
 
-                full=0
-                # `autorelabel` on the kernel command line asks for it for one
-                # boot, as on Fedora (selinux-autorelabel-generator)
+                # A full pass when none has gone through yet, when one is asked
+                # for (/.autorelabel and `autorelabel` on the kernel command line,
+                # as on Fedora; /var/lib/selinux/autorelabel, which a tmpfs root
+                # keeps), or when the last boot ran without SELinux (the journal's
+                # boots, outside the chroot, which has no journalctl of its own);
+                # else what activation (re)writes on every boot (it does so here,
+                # in the initrd, so whatever it creates has no label at all; /etc:
+                # etcRelabel), what a change of the file contexts touches
+                # (--since), and the home directories it has just created; then the
+                # mount points of the bind mounts made later (laterBinds). Which
+                # file systems, what each walk leaves out, immutable files, and
+                # when a pass counts as done: tools/relabel.py. (A failure does
+                # not stop the boot: what is not labelled shows up as denials.)
                 read -r cmdline < /proc/cmdline
-                case " $cmdline " in
-                  *" autorelabel "* | *" autorelabel="*)
-                    echo "autorelabel on the kernel command line"
-                    full=1
-                    ;;
-                esac
-                # A full pass asked for: /.autorelabel as on Fedora, or the
-                # trigger in the state directory, which a tmpfs root keeps
-                # (persisted) where /.autorelabel is lost at shutdown.
-                if [ "$full" = 1 ] || [ ! -e $state/.relabelled ] || [ -e $state/autorelabel ] || [ -e /sysroot/.autorelabel ]; then
-                  full=1
-                elif [ -s $state/boots ] && [ -d /sysroot/var/log/journal ]; then
-                  # A boot without SELinux since the last one with it leaves files
-                  # without labels. A generation with this module marks that
-                  # itself (selinux-autorelabel-mark); one from before SELinux was
-                  # turned on does not, so compare the journal's last boot with the
-                  # boots that had SELinux (selinux-record-boot).
-                  prev=
-                  while read -r _ id _; do
-                    case "$id" in [0-9a-f]*) prev=$id ;; esac
-                  done < <(${config.boot.initrd.systemd.package}/bin/journalctl \
-                    -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null)
-                  if [ -n "$prev" ]; then
-                    seen=0
-                    while read -r id; do
-                      [ "$id" = "$prev" ] && seen=1
-                    done < $state/boots
-                    if [ "$seen" = 0 ]; then
-                      echo "the last boot ($prev) ran without SELinux"
-                      full=1
-                    fi
-                  fi
-                fi
-                if [ "$full" = 1 ]; then
-                  # First boot with SELinux, or explicitly requested: everything, like
-                  # other distributions' autorelabel.
-                  echo "relabelling all file systems (one-off)..."
-                  # Which file systems, what each walk leaves out (the store, also
-                  # through the directory a bind mount of it comes from), immutable
-                  # files, and when the pass counts as done: tools/relabel.py.
-                  # (A failure does not stop the boot: what is not labelled shows up
-                  # as denials.)
-                  # its cgroup's memory, for the log (the chroot has no /sys)
-                  mem=()
-                  IFS=: read -r _ _ cg < /proc/self/cgroup
-                  if [ -r "/sys/fs/cgroup$cg/memory.stat" ]; then
-                    exec 3< "/sys/fs/cgroup$cg/memory.stat"
-                    mem+=(--memory-stat-fd 3)
-                  fi
-                  if [ -r "/sys/fs/cgroup$cg/memory.peak" ]; then
-                    exec 4< "/sys/fs/cgroup$cg/memory.peak"
-                    mem+=(--memory-peak-fd 4)
-                  fi
-                  chroot /sysroot "$closure/selinux/relabel" "''${mem[@]}" < /proc/self/mountinfo || true
-                  exec 3<&- 4<&-
-                else
-                  # Every boot: what activation (re)writes. It does so here, in the
-                  # initrd, so whatever it creates has no label at all. /bin/sh and
-                  # /usr/bin/env are replaced on every boot. (/etc: etcRelabel.)
-                  chroot /sysroot ${setfiles} -F -q "$fc" ${lib.escapeShellArgs etcRelabel} /var/lib/nixos /bin /usr/bin || true
-                  # What a change of the file contexts touches (a policy update,
-                  # pathAliases, extraFileContexts; nixos-rebuild boot), and bind
-                  # mounts that are new: tools/relabel.py --since.
-                  chroot /sysroot "$closure/selinux/relabel" --since < /proc/self/mountinfo || true
-                  # Home directories it has just created (a user added in this
-                  # generation): the directory has no label yet, so it is new and empty.
-                  for home in ${lib.escapeShellArgs homeDirs}; do
-                    [ -d "/sysroot$home" ] || continue
-                    chroot /sysroot ${pkgs.attr}/bin/getfattr -h -n security.selinux "$home" >/dev/null 2>&1 \
-                      || chroot /sysroot ${setfiles} -F -q "$fc" "$home" || true
-                  done
-                fi
-
-                # The mount points of the bind mounts the system makes later. systemd
-                # would create a missing one itself, with the label the file contexts
-                # name, and is not allowed to make some of those (/var/lib/selinux:
-                # semanage_store_t), so that the mount fails, and with it
-                # local-fs.target. On a tmpfs root they are missing on every boot.
-                # Here no policy is loaded yet; a new one is labelled like the rest.
-                for b in ${lib.escapeShellArgs (map (b: "${b.what}=${b.where}") laterBinds)}; do
-                  src=/sysroot''${b%%=*} target=/sysroot''${b#*=}
-                  [ -e "$target" ] && continue
-                  if [ -d "$src" ]; then
-                    mkdir -p "$target"
-                  elif [ -e "$src" ]; then
-                    mkdir -p "''${target%/*}" && : > "$target"
-                  else
-                    continue
-                  fi
-                  chroot /sysroot ${setfiles} -F -q "$fc" "''${b#*=}" || true
-                done
+                chroot /sysroot "$closure/selinux/relabel" --boot --cmdline="$cmdline" \
+                  ${
+                    lib.escapeShellArgs (
+                      map (p: "--label=${p}") (
+                        etcRelabel
+                        ++ [
+                          "/var/lib/nixos"
+                          "/bin"
+                          "/usr/bin"
+                        ]
+                      )
+                      ++ map (h: "--home=${h}") homeDirs
+                    )
+                  } \
+                  --boots-fd 3 < /proc/self/mountinfo \
+                  3< <(${config.boot.initrd.systemd.package}/bin/journalctl \
+                    -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true # skip-ok: relabel prints and keeps its failures (selinux-why status)
 
                 # systemd relabels /run right after it has loaded the policy, but it does
                 # not cross mount points, and activation mounts tmpfs instances below /run
@@ -3659,13 +3992,8 @@ in
               # The report through the system's own link to it (systemBuilderCommands):
               # it is computed from the labels, which are computed from what this
               # script refers to (labelRoots), so naming its store path here is a loop.
-              lib.optionalString (cfg.checks.domains == "warn") ''
-                if [ -s "$systemConfig/selinux/domains/problems" ]; then
-                  echo "warning: SELinux: these services would not run as the upstream policy intends (they run unconfined, or are refused):" >&2
-                  sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
-                fi
               ''
-              + ''
+                ${activationWarnings} "$systemConfig"
                 # / is not the root of the running system (a chroot). Where
                 # /proc/1/root cannot be read (no /proc), nixos-enter's variable
                 # decides; where it can, the variable is ignored (one left over
@@ -3731,7 +4059,8 @@ in
                     # switch whose booleans were not applied, all are set.
                     _selinux_prev=/run/current-system/selinux/policy/booleans
                     [ -e "$_selinux_prev" ] && [ ! -e "$_selinux_unapplied" ] || _selinux_prev=/dev/null
-                    _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || true)
+                    # (grep's 1: no boolean changed; 2, a list it cannot read, fails)
+                    _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || [ $? = 1 ])
                     if [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
                       rm -f "$_selinux_unapplied"
                     else
@@ -3758,8 +4087,8 @@ in
                       _selinux_failed=1
                     }
                     # a home directory activation has just created (not its contents;
-                    # one that does not exist is no failure)
-                    ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
+                    # one that does not exist is no failure: -i)
+                    ${pkgs.policycoreutils}/bin/restorecon -F -i ${lib.escapeShellArgs homeDirs} || true # skip-ok: best effort, restorecon says what it could not label
                     ${lib.optionalString labelStore ''
                       ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || {
                         echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
@@ -3796,7 +4125,7 @@ in
                     # the new ones do after a policy update brought types.
                     _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
                     [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
-                    ${setfiles} -F -q "$_selinux_fc" /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || true
+                    ${setfiles} -F -q "$_selinux_fc" /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || true # skip-ok: the switch fails just below either way
                     _selinux_failed=1
                   fi
                   # (a plain failing command: activation's ERR trap marks the snippet
@@ -3821,42 +4150,21 @@ in
             serviceConfig = {
               Type = "oneshot";
               ExecStart = pkgs.writeShellScript "selinux-inactive" ''
-                # A switch from a boot without SELinux (the first install): it
-                # comes with the next boot. Not a failure, or the switch fails.
-                if [ ! -e /run/booted-system/selinux/apply-labels ]; then
-                  echo "<4>SELinux is active from the next boot on (the running system was booted without it)"
-                  exit 0
-                fi
+                ${firstInstallGuard}
                 echo "<2>SELinux is enabled in the configuration, but no policy is loaded (a kernel built without SELinux, an lsm= without selinux, selinux=0, or a systemd built without SELinux)"
                 exit 1
               '';
             };
           };
-          # The relabel notices go to root and to administrators (wheel), who
-          # use sudo and seldom open a root login shell. The trigger they name
-          # is the one a tmpfs root keeps (/.autorelabel is lost at shutdown).
-          environment.extraInit = ''
-            case "$(id -u) $(id -Gn 2>/dev/null) " in
-              "0 "* | *" wheel "*)
-                if [ -e /var/lib/selinux/relabel-pending ]; then
-                  echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
-                fi
-                if [ -e /var/lib/selinux/relabel-gave-up ]; then
-                  echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
-                fi
-                ;;
-            esac
-            if [ ! -e /sys/fs/selinux/enforce ]; then
-              # as selinux-inactive: after the first switch to SELinux, expected
-              if [ ! -e /run/booted-system/selinux/apply-labels ]; then
-                echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
-              else
-                echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
-              fi
-            elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
-              echo "Note: SELinux runs $( [ "$(cat /sys/fs/selinux/enforce)" = 1 ] && echo enforcing || echo permissive ), the configuration says ${cfg.mode}" >&2
-            fi
-          '';
+          # Notices on a terminal, once per session: at login (/etc/profile,
+          # also for `su - user -c cmd` on one), and else in the first
+          # interactive shell, such as a desktop session's terminal (the
+          # session ran /etc/profile without one). Not for `ssh host command`
+          # or scripts. The logic is a script, so that every shell (fish
+          # through babelfish too) runs the same code; the hook is one line
+          # each shell reads alike. checks.login-notice tests it.
+          environment.extraInit = noticeHook;
+          environment.interactiveShellInit = noticeHook;
         }
       ]
     ))

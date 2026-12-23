@@ -1,0 +1,9 @@
+#=cmd getenforce
+Enforcing
+#=cmd ps -eZ | grep -E ' (nginx|sshd|chronyd|cron|auditd|busybox)$' | sort -u -k5,5
+system_u:system_r:auditd_t:s0       559 ?        00:00:00 auditd
+system_u:system_r:initrc_t:s0       597 ?        00:00:00 busybox
+system_u:system_r:chronyd_t:s0      812 ?        00:00:00 chronyd
+system_u:system_r:crond_t:s0-s0:c0.c1023 671 ?   00:00:00 cron
+system_u:system_r:httpd_t:s0        898 ?        00:00:00 nginx
+system_u:system_r:sshd_t:s0-s0:c0.c1023 909 ?    00:00:00 sshd

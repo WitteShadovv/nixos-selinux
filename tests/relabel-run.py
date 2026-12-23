@@ -2,18 +2,19 @@
 python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
 
 - a pass that dies in the middle of its walk counts as an attempt
-- after ATTEMPTS passes that failed it gives up, and says so
+- after ATTEMPTS passes that failed it gives up, and says so; also when
+  recording that fails (the trigger is used up first)
 - after ATTEMPTS passes that never finished it gives up without walking
 - a pass that went through: the record, the copy of the contexts, the report
-  (with the cgroup's memory, read through descriptors)
 - an immutable file whose name holds bytes that are not UTF-8 is labelled
   with the flag lifted; not one whose name holds a newline, nor one reached
   through a symbolic link (listed in relabel-failures); a flag a run that died
   left lifted is set again by the next, on the same file only
-- setfiles' messages: a name made to look like the end of one neither fails
-  the pass nor names another file; every file it names goes to
-  relabel-failures; a run whose own directory cannot be opened has not gone
-  through (unless it is gone)
+- setfiles' messages: a name made to look like the end of one (with more
+  lines after it, like fatal errors) neither fails the pass nor names
+  another file, nor one outside the run; every file it names goes to
+  relabel-failures; a run whose own directory cannot be opened or read has
+  not gone through (unless it is gone); relabel.py runs setfiles -C
 - a garbage attempt counter counts as none
 - --since: a setfiles that fails makes it exit 1 and record nothing
 - a setfiles that cannot be started (an argument list too long) fails the
@@ -37,7 +38,6 @@ import sys
 import tempfile
 
 relabel_py = os.path.abspath(sys.argv[1])
-true = shutil.which("true")
 
 with tempfile.TemporaryDirectory() as tmp:
     tree = os.path.join(tmp, "tree")
@@ -52,8 +52,15 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(fake, "w") as f:
         f.write(
             "#!/bin/sh\n"
+            # -C: 1 for files it could not label, 255 for a fatal error
+            'case " $* " in *" -C "*) ;; *) echo "no -C" >&2; exit 255 ;; esac\n'
+            # -n -v (a dry run): the label differs, unless SAME
+            "for last; do :; done\n"
+            '[ -n "$WALKED" ] && echo "$last" >> "$WALKED"\n'
+            'case " $* " in *" -n "*) [ -n "$SAME" ] && exit 0\n'
+            "  printf 'Would relabel %s from a_t to b_t\\n' \"$last\"; exit 0 ;; esac\n"
             'case "$FAKE" in\n'
-            "  fail) echo 'Error obtaining file context handle' >&2; exit 1 ;;\n"
+            "  fail) echo 'Error obtaining file context handle' >&2; exit 255 ;;\n"
             # only ever the relabel itself (never what runs the test)
             "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
             # immutable files refuse their label in the walk of the whole tree
@@ -73,6 +80,32 @@ with tempfile.TemporaryDirectory() as tmp:
             "    printf 'Could not set context for %s/link/f:  Operation not permitted\\n'"
             ' "$last" >&2\n'
             "    exit 1 ;;\n"
+            # a name with lines after what looks like the end of the
+            # message: one like a fatal error, one like the run's directory
+            # failing, one naming a file outside the run; a directory it
+            # cannot open (libselinux 3.11)
+            '  forged) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
+            "    printf 'Could not set context for %s/a:  Permission denied\\nJUNK\\n'"
+            ' "$last" >&2\n'
+            "    printf 'Directory cycle on %s.\\nError obtaining file context handle\\n'"
+            ' "$last" >&2\n'
+            "    printf 'open(%s) failed: Permission denied\\n' \"$last\" >&2\n"
+            "    printf 'Could not read %s: Permission denied\\n' \"$last\" >&2\n"
+            "    printf 'b:  Operation not permitted\\n' >&2\n"
+            "    printf 'Could not set context for %s:  Operation not permitted\\n'"
+            ' "$ELSEWHERE" >&2\n'
+            "    printf 'Could not open %s/a/b: Permission denied.\\n' \"$last\" >&2\n"
+            # a line inside a name that names a file in the run
+            "    printf 'Could not open %s/x: No such file or directory.\\n' \"$last\" >&2\n"
+            "    printf 'Could not set context for %s/a/b:  Operation not permitted\\n'"
+            ' "$last" >&2\n'
+            "    printf 'y: No such file or directory.\\n' >&2\n"
+            "    exit 1 ;;\n"
+            # the directory to walk cannot be read (it is labelled, nothing
+            # below it is)
+            '  unreadable) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
+            "    printf 'Could not read %s: Permission denied\\n' \"$last\" >&2\n"
+            '    [ -n "$CODE" ] && exit "$CODE"; exit 1 ;;\n'
             # the directory to walk cannot be opened (a symbolic link on the
             # way), or is gone
             '  eloop|gone) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -84,33 +117,34 @@ with tempfile.TemporaryDirectory() as tmp:
         )
     os.chmod(fake, 0o755)
     mountinfo = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
-    stat = os.path.join(tmp, "memory.stat")
-    with open(stat, "w") as f:
-        f.write("anon 1048576\nfile 2097152\nslab 3145728\nshmem 0\n")
 
-    # lsattr prints the name as it is, whatever bytes it holds; chattr keeps
-    # a log of its calls
-    lsattr = os.path.join(tmp, "lsattr")
-    with open(lsattr, "w") as f:
-        f.write("#!/bin/sh\nprintf -- '----i---------e------- %s\\n' \"$2\"\n")
-    os.chmod(lsattr, 0o755)
-    chattr = os.path.join(tmp, "chattr")
+    # relabel.py where every file is immutable (the flag cannot be set
+    # without privileges), and the flags it sets logged, with the file
     chattr_log = os.path.join(tmp, "chattr.log")
-    with open(chattr, "w") as f:
-        f.write(f'#!/bin/sh\nprintf \'%s %s\\0\' "$1" "$2" >> {chattr_log}\n')
-    os.chmod(chattr, 0o755)
+    flagged = os.path.join(tmp, "flagged.py")
+    with open(flagged, "w") as f:
+        f.write(
+            "import importlib.util, os, sys\n"
+            "spec = importlib.util.spec_from_file_location('relabel', sys.argv.pop(1))\n"
+            "relabel = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(relabel)\n"
+            "lib = relabel.selinux_lib\n"
+            "lib.get_flags_fd = lambda fd: lib.FS_IMMUTABLE_FL\n"
+            "def set_flags_fd(fd, flags):\n"
+            "    name = os.readlink(b'/proc/self/fd/%d' % fd)\n"
+            "    on = b'+i ' if flags & lib.FS_IMMUTABLE_FL else b'-i '\n"
+            f"    with open({chattr_log!r}, 'ab') as f:\n"
+            "        f.write(on + name + b'\\0')\n"
+            "lib.set_flags_fd = set_flags_fd\n"
+            "sys.exit(relabel.main())\n"
+        )
 
-    def run(state, mode, fds=False, odd=False, since=False):
-        cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
+    def run(state, mode, odd=False, since=False, code="", same=False):
+        cmd = [sys.executable, "-I", *([flagged] if odd else []), relabel_py]
+        cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
             cmd.append("--since")
-        cmd += ["--lsattr", lsattr if odd else true, "--chattr", chattr if odd else true]
         cmd += ["--state", state]
-        kw = {}
-        if fds:
-            fd = os.open(stat, os.O_RDONLY)
-            cmd += ["--memory-stat-fd", str(fd)]
-            kw["pass_fds"] = (fd,)
         r = subprocess.run(
             cmd,
             input=mountinfo,
@@ -118,8 +152,14 @@ with tempfile.TemporaryDirectory() as tmp:
             text=True,
             # it prints file names as they are
             errors="surrogateescape",
-            env={"FAKE": mode, "TREE": tree, "PATH": os.environ["PATH"]},
-            **kw,
+            env={
+                "FAKE": mode,
+                "TREE": tree,
+                "ELSEWHERE": os.path.join(tmp, "elsewhere", "f"),
+                "CODE": code,
+                "SAME": "1" if same else "",
+                "PATH": os.environ["PATH"],
+            },
         )
         return r
 
@@ -139,7 +179,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # then goes through: done, the copy of the contexts, the report; the
     # trigger in the state directory (one that a tmpfs root keeps) is used up
     open(os.path.join(state, "autorelabel"), "w").close()
-    r = run(state, "ok", fds=True)
+    r = run(state, "ok")
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert has(state, ".relabelled") and not has(state, ".relabel-attempts")
     assert not has(state, "autorelabel"), os.listdir(state)
@@ -147,9 +187,7 @@ with tempfile.TemporaryDirectory() as tmp:
     rep = json.loads(read(state, "relabel-report.json"))
     assert rep["went_through"] and rep["attempt"] == 2 and rep["runs"] >= 1, rep
     assert rep["walks"] == {tree: rep["runs"]}, rep
-    assert rep["cgroup_memory"] == {"anon": 1 << 20, "file": 2 << 20, "slab": 3 << 20}, rep
-    assert "cgroup anon=1 MiB file=2 MiB slab=3 MiB" in r.stdout, r.stdout
-    print("ok   a pass that dies counts; one that goes through records, reports memory")
+    print("ok   a pass that dies counts; one that goes through records and reports")
 
     # fails three times: gives up, says so, counts as done
     state = os.path.join(tmp, "s2")
@@ -165,6 +203,20 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not has(state, "autorelabel"), os.listdir(state)
     assert "not trying again" in r.stderr, r.stderr
     print("ok   after three failed passes it gives up, and says so")
+
+    # giving up fails itself (here: the record of the walked trees cannot be
+    # written; the same error may be what made the passes fail): the trigger
+    # is still used up, or every boot would run into it again
+    state = os.path.join(tmp, "s2b")
+    os.makedirs(os.path.join(state, "relabelled-mounts", "x"))
+    open(os.path.join(state, "autorelabel"), "w").close()
+    for _ in range(3):
+        r = run(state, "fail")
+    assert r.returncode == 1 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert "recording that the relabel gave up failed" in r.stderr, r.stderr
+    assert not has(state, "autorelabel") and not has(state, ".relabel-attempts"), os.listdir(state)
+    assert has(state, "relabel-gave-up") and has(state, ".relabelled"), os.listdir(state)
+    print("ok   giving up that fails still uses up the trigger")
 
     # never finishes (the boot dies every time): gives up without walking
     state = os.path.join(tmp, "s3")
@@ -184,7 +236,7 @@ with tempfile.TemporaryDirectory() as tmp:
     state = os.path.join(tmp, "s6")
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", tmp + "/none"]
-        + ["--lsattr", true, "--chattr", true, "--state", state],
+        + ["--state", state],
         input=mountinfo,
         capture_output=True,
         text=True,
@@ -215,7 +267,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert chattr_calls() == [b"-i " + t + b"/bad\xff", b"+i " + t + b"/bad\xff"]
     assert read(state, "relabel-failures") == f"{tree}/odd\\nname: Operation not permitted\n"
     assert not has(state, ".relabel-immutable"), os.listdir(state)
+    # what it prints names them with \xNN, not as a terminal would take them (F1b)
+    assert f"{tree}/bad\\xff: immutable" in r.stdout, r.stdout
+    assert f"{tree}/odd\\x0aname:  Operation not permitted" in r.stderr, r.stderr
+    assert all(c.isprintable() for c in (r.stdout + r.stderr).replace("\n", "")), (
+        r.stdout,
+        r.stderr,
+    )
     print("ok   an immutable file not UTF-8 in its name is labelled, one with a newline listed")
+
+    # K15: the flag is lifted only when the file's label really differs from
+    # the one the file contexts give it (setfiles -n -v on it alone): a
+    # message that names a file already labelled lifts nothing
+    state = os.path.join(tmp, "s4b")
+    r = run(state, "odd", odd=True, same=True)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    assert chattr_calls() == [], r.stdout
+    assert f"{tree}/bad\\xff: immutable, already labelled" in r.stdout, r.stdout
+    assert read(state, "relabel-failures") == f"{tree}/odd\\nname: Operation not permitted\n"
+    print("ok   an immutable file already labelled right keeps its flag")
 
     # a run that died with the flag lifted: the next sets it again, on the
     # same file only (not on one a user has put there since)
@@ -252,8 +322,30 @@ with tempfile.TemporaryDirectory() as tmp:
         f"Could not read directory {tree}/a/b: Permission denied.",
         f"{tree}/link/f: Operation not permitted",
     ], read(state, "relabel-failures")
+    # lines after one that looks like the end of a message: they fail
+    # nothing (setfiles -C says by its exit status whether a run went
+    # through), act on no file outside the run, and are listed
+    state = os.path.join(tmp, "s9b")
+    r = run(state, "forged", odd=True)
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert chattr_calls() == []
+    failures = read(state, "relabel-failures")
+    assert "JUNK" in failures and f"Could not open {tree}/a/b: Permission denied." in failures
+    r = run(state, "forged", odd=True, since=True)
+    assert r.returncode == 0 and "nothing recorded" not in r.stdout, (r.returncode, r.stdout)
+    assert chattr_calls() == []
     os.unlink(os.path.join(tree, "link"))
     print("ok   names made to look like messages; every file named is listed")
+
+    # the directory a run is to walk cannot be read: it has not gone through
+    state = os.path.join(tmp, "s9c")
+    r = run(state, "unreadable")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert f"Could not read {tree}: Permission denied" in read(state, "relabel-failures")
+    # (setfiles -C exits 0 there too when errno was left set)
+    r = run(state, "unreadable", code="0")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    print("ok   a run whose directory cannot be read has not gone through")
 
     # the directory a run is to walk cannot be opened: not gone through
     # (a full pass and --since), unless it is gone
@@ -309,10 +401,19 @@ with tempfile.TemporaryDirectory() as tmp:
             "spec = importlib.util.spec_from_file_location('relabel', sys.argv.pop(1))\n"
             "relabel = importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(relabel)\n"
-            "if sys.argv.pop(1) == 'crash':\n"
+            "mode = sys.argv.pop(1)\n"
+            "if mode == 'crash':\n"
             "    def plan(*a, **k):\n"
             "        raise RuntimeError('a bug in the planning')\n"
             "    relabel.plan = plan\n"
+            "elif mode == 'appear':\n"
+            # K14: btrfs subvolumes a user makes while the pass runs: none
+            # when it is planned, one more at every listing after
+            "    listed = []\n"
+            "    def btrfs_subvolumes(path, problems=None):\n"
+            "        listed.append(path)\n"
+            "        return [(f'/new{i}', None) for i in range(1, len(listed))]\n"
+            "    relabel.btrfs_subvolumes = btrfs_subvolumes\n"
             "else:\n"
             "    ref = struct.pack('<QQH', 256, 0, 1) + b'v'\n"
             "    items = {(258, 257): ref, (257, 258): ref}\n"
@@ -324,7 +425,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def planted(state, bug):
         return subprocess.run(
             [sys.executable, "-I", wrapped, relabel_py, bug, "--file-contexts", fc]
-            + ["--setfiles", fake, "--lsattr", true, "--chattr", true, "--state", state],
+            + ["--setfiles", fake, "--state", state],
             input=mountinfo.replace("ext4", "btrfs"),
             capture_output=True,
             text=True,
@@ -351,6 +452,99 @@ with tempfile.TemporaryDirectory() as tmp:
     assert read(state, "relabel-failures").count("btrfs subvolume") == 2, r.stderr
     print("ok   a btrfs subvolume that cannot be placed is listed in relabel-failures")
 
+    # K14: a btrfs subvolume made while the pass ran (setfiles stops at its
+    # device number, and the plan did not know it) is walked as a run of its
+    # own after the pass; one made after that is listed in relabel-failures
+    for i in (1, 2):
+        os.makedirs(os.path.join(tree, f"new{i}"), exist_ok=True)
+    state = os.path.join(tmp, "s8b")
+    walked = os.path.join(tmp, "walked")
+    for late in (False, True):
+        if os.path.exists(walked):
+            os.unlink(walked)
+        if late:
+            # (a file system the initrd did not walk)
+            os.makedirs(state, exist_ok=True)
+            with open(os.path.join(state, "relabelled-mounts"), "w") as f:
+                f.write("[]\n")
+            open(os.path.join(state, ".relabelled"), "w").close()
+            os.unlink(os.path.join(state, "relabel-failures"))
+        info = mountinfo.replace("ext4", "btrfs")
+        r = subprocess.run(
+            [sys.executable, "-I", wrapped, relabel_py, "appear", "--file-contexts", fc]
+            + ["--setfiles", fake, "--state", state]
+            + (["--late", "--sysroot", "/"] if late else []),
+            input=info.replace(" /sysroot", " ") if late else info,
+            capture_output=True,
+            text=True,
+            env={"FAKE": "ok", "WALKED": walked, "PATH": os.environ["PATH"]},
+        )
+        assert r.returncode == 0 and "Traceback" not in r.stderr, (late, r.returncode, r.stderr)
+        with open(walked) as f:
+            runs = f.read().split()
+        # (both are plain directories here, so also runs of the split)
+        n1, n2 = (runs.count(os.path.join(tree, f"new{i}")) for i in (1, 2))
+        assert (n1 - n2, n2 <= 1) == (1, True), (late, runs)
+        failures = read(state, "relabel-failures")
+        assert f"{tree}/new2: a btrfs subvolume made during the pass" in failures, (late, failures)
+        assert f"{tree}/new1" not in failures, (late, failures)
+        assert has(state, ".relabelled")
+    print("ok   a btrfs subvolume made during a pass is walked after it (also --late)")
+
+    # ... not through a symbolic link a user put there (to /: /etc would be
+    # labelled as a home directory): listed instead
+    shutil.rmtree(os.path.join(tree, "new1"))
+    os.symlink(elsewhere, os.path.join(tree, "new1"))
+    os.unlink(walked)
+    state = os.path.join(tmp, "s8c")
+    r = subprocess.run(
+        [sys.executable, "-I", wrapped, relabel_py, "appear", "--file-contexts", fc]
+        + ["--setfiles", fake, "--state", state],
+        input=mountinfo.replace("ext4", "btrfs"),
+        capture_output=True,
+        text=True,
+        env={"FAKE": "ok", "WALKED": walked, "PATH": os.environ["PATH"]},
+    )
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    with open(walked) as f:
+        runs = f.read().split()
+    assert not any("new1" in x or "elsewhere" in x for x in runs), runs
+    assert f"{tree}/new1: not relabelled" in read(state, "relabel-failures"), r.stderr
+    os.unlink(os.path.join(tree, "new1"))
+    print("ok   a subvolume reached through a user's symbolic link is not walked")
+
+    # A bind mount's source that is a symbolic link, or is reached through
+    # one (a user's persisted directory, which the user swapped for a link to
+    # / or /etc/ssh): not mounted and not walked (it would label what the
+    # link leads to as the target), listed in relabel-failures; the pass
+    # goes through. (A real bind mount needs root: here only the refusal.)
+    state = os.path.join(tmp, "s13")
+    persist = os.path.join(tree, "persist")
+    os.makedirs(os.path.join(persist, "real"))
+    os.symlink("/", os.path.join(persist, "link"))
+    os.symlink(persist, os.path.join(tree, "plink"))
+    binds = [
+        ("--bind", os.path.join(persist, "link"), os.path.join(tree, "t1")),
+        ("--bind", os.path.join(tree, "plink", "real"), os.path.join(tree, "t2")),
+    ]
+    cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", fake]
+    cmd += ["--state", state]
+    r = subprocess.run(
+        cmd + [x for b in binds for x in b],
+        input=mountinfo,
+        capture_output=True,
+        text=True,
+        env={"FAKE": "ok", "TREE": tree, "PATH": os.environ["PATH"]},
+    )
+    assert r.returncode == 0 and "cannot bind" not in r.stderr, (r.returncode, r.stderr)
+    failures = read(state, "relabel-failures")
+    assert "persist/link" in failures and "plink/real" in failures, failures
+    assert "symbolic link" in failures, failures
+    assert not os.path.lexists(os.path.join(tree, "t1")), "mount point made"
+    shutil.rmtree(persist)
+    os.unlink(os.path.join(tree, "plink"))
+    print("ok   a bind mount whose source is (or is reached through) a link is left out")
+
     # --late: a setfiles that logs what it walks; /home is a file system the
     # initrd does not mount
     home = os.path.join(tmp, "home")
@@ -367,7 +561,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if os.path.exists(walked):
             os.unlink(walked)
         cmd = [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
-        cmd += ["--lsattr", true, "--chattr", true, "--state", state, *extra]
+        cmd += ["--state", state, *extra]
         r = subprocess.run(cmd, input=mounts, capture_output=True, text=True)
         assert r.returncode == code, (extra, r.stdout, r.stderr)
         if not os.path.exists(walked):
@@ -402,7 +596,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(fc, "a") as f:
         f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
     assert go("--since") == []
-    assert late() == [f"-q {home}/x"], late
+    assert late() == [f"-C {home}/x"], late
     assert late() == []
     # a walk that fails: once all the same, and root's logins say so until a
     # full pass goes through
@@ -410,11 +604,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go() == [f"-F {tree}"]
     failing = os.path.join(tmp, "setfiles-fail")
     with open(failing, "w") as f:
-        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 1\n")
+        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 255\n")
     os.chmod(failing, 0o755)
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", failing]
-        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        + ["--state", state, "--late", "--sysroot", "/"],
         input=system,
         capture_output=True,
         text=True,
@@ -427,6 +621,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go() == [f"-F {tree}"]
     assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
     print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
+
+    # --late leaves a file system mounted with context= alone (it cannot be
+    # relabelled; setfiles would fail on every file)
+    state = os.path.join(tmp, "s12")
+    media = os.path.join(tmp, "media")
+    os.makedirs(media)
+    ctx = system + f"4 1 8:3 / {media} rw shared:3 - ext4 /dev/z rw,context=a:b:c:s0\n"
+    assert go() == [f"-F {tree}"]
+    assert go("--late", "--sysroot", "/", mounts=ctx) == [f"-F {home}"]
+    print("ok   --late: a file system mounted with context= is left alone")
 
     # a full pass given up: --late fails at every boot, and the notice names
     # the list of what could not be labelled
@@ -441,7 +645,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "relabel-failures" in read(state, "relabel-gave-up")
     r = subprocess.run(
         [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
-        + ["--lsattr", true, "--chattr", true, "--state", state, "--late", "--sysroot", "/"],
+        + ["--state", state, "--late", "--sysroot", "/"],
         input=system,
         capture_output=True,
         text=True,
@@ -454,7 +658,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.unlink(os.path.join(state, "relabel-failures"))
     r = subprocess.run(
         [sys.executable, "-I", wrapped, relabel_py, "loop", "--file-contexts", fc]
-        + ["--setfiles", fake, "--lsattr", true, "--chattr", true, "--state", state]
+        + ["--setfiles", fake, "--state", state]
         + ["--late", "--sysroot", "/"],
         input=mountinfo.replace("ext4", "btrfs").replace("/sysroot", ""),
         capture_output=True,

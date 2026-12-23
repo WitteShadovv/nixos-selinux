@@ -118,8 +118,9 @@ Properties:
 
 What it does not do: keep one inode per label (that would need the label in the `.links`
 key, e.g. `<hash>` vs `<hash>-<label hash>`, and a matching change to `--verify`). That
-would recover the lost deduplication for specially labelled duplicates, which is too
-little data to be worth the format change.
+would recover the deduplication lost between labels. With one label for nearly the whole
+store that was too little data to be worth a format change; with two tiers it may not be,
+and it should be measured first.
 
 ## Why this is worth asking Nix for
 

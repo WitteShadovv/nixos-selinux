@@ -425,6 +425,35 @@ for name in ("/h/x:  y\nfoo", "/h/q\nr/empty:  " + EPERM + "\nz", "/h/a\nb", "/h
         got = relabel.messages(text)
         assert len(got) == 2 and relabel.named(got[0]) == (kind, name, EIO), (name, got)
 assert not relabel.plain("/h/a\nb") and relabel.plain("/h/bad\udcff")
+# whether a run went through: setfiles -C's exit status and its first
+# message only (what follows can be made with file names)
+EACCES = "Permission denied"
+forged = (
+    f"{SF}: Could not set context for /h/a:  {EACCES}\nJUNK\nDirectory cycle on /h.\n"
+    f"open(/h) failed: {EACCES}\nCould not read /h: {EACCES}\nb:  {EPERM}\n"
+)
+for code, text, want in (
+    (0, "", True),
+    (1, forged, True),
+    (1, f"Could not open /h/a: {EACCES}.\n", True),
+    (
+        1,
+        f'{SF}: Can\'t stat exclude path "/x", No such file or directory - ignoring.\n'
+        f"{SF}: Could not read /h: {EACCES}\n",
+        False,
+    ),
+    (1, f"Could not read /h: {EACCES}\n", False),
+    # setfiles -C can exit 0 after a file it could not label
+    (0, f"Could not read /h: {EACCES}\n", False),
+    (1, f"Could not read directory /h: {EIO}.\n", True),
+    (255, f"open(/h) failed: {relabel.ENOENT}\n", True),
+    (255, f"open(/h) failed: {os.strerror(40)}\n", False),
+    (255, f"Could not set context for /h/a:  {EACCES}\nopen(/h) failed: {relabel.ENOENT}\n", False),
+    (255, "Error obtaining file context handle\n", False),
+    (-9, "", False),
+):
+    assert relabel.through(code, text, "/h") == want, (code, text)
+print("ok   a run went through: by setfiles -C's exit status and first message")
 print("ok   setfiles' messages: about one file, or not; names that look like messages")
 # mountinfo's escapes: space, tab, newline, backslash
 m = relabel.parse_mountinfo(
@@ -438,6 +467,22 @@ assert [(x.root, x.path) for x in m] == [("/", "/"), ("/a b\tc\nd\\e", "/x y")],
 m = relabel.parse_mountinfo(mountinfo(("8:1", "/", "/", "ext4"), ("8:2", "/", "/home", "xfs")), "/")
 assert [x.path for x in m] == ["/", "/home"], m
 print("ok   mountinfo: escapes, and a live system")
+
+# A file system mounted with context= has one label for all its files and
+# cannot be relabelled (setfiles fails on every file): not walked, and left
+# out of the walk above it. defcontext=, fscontext= and rootcontext= can.
+text = (
+    mountinfo(("8:1", "/", "/sysroot", "ext4"))
+    + "3 1 8:2 / /sysroot/data rw shared:3 - ext4 /dev/y rw,context=system_u:object_r:tmp_t:s0\n"
+    + "4 1 8:3 / /sysroot/old rw shared:4 - xfs /dev/z rw,defcontext=system_u:object_r:tmp_t:s0\n"
+    + '5 1 8:4 / /sysroot/usb rw,context="system_u:object_r:tmp_t:s0" shared:5 - xfs /dev/w rw\n'
+)
+skipped = []
+got = {p: ex for p, ex, *_ in relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)}
+assert sorted(got) == ["/", "/old"], got
+assert "/data" in got["/"] and "/usb" in got["/"], got
+assert [p for p, _ in skipped] == ["/data", "/usb"] and "context=" in skipped[0][1], skipped
+print("ok   a file system mounted with context= is not walked")
 
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.

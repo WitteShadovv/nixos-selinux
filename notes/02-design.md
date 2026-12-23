@@ -169,7 +169,7 @@ Then decide what to keep:
 - everything else gets the default type, `bin_t`.
 
 Output: `manifest.tsv` (`context<TAB>path`, only the non-default entries; a path with a
-control character or a byte that is not UTF-8 is never one, see `tools/label_manifest.py`) and
+control character or a byte that is not UTF-8 is never one, see `tools/selinux_lib.py`) and
 `trusted-paths` (the closure itself). For the base test system the manifest has about
 8,100 lines, 7,294 of them kernel modules; the rest are about 800 unit files and entrypoints.
 Computing it takes ~2 s.
@@ -519,7 +519,10 @@ domain_entry_file(unconfined_service_t, nix_daemon_exec_t)
 type_transition init_t nix_daemon_exec_t:process unconfined_service_t;
 files_pid_file(nix_var_run_t)
 can_exec(userdomain, nix_daemon_exec_t)
-stream_connect_pattern({ user_usertype staff_usertype sysadm_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+stream_connect_pattern(sysadm_usertype, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+# user_t and staff_t: only with nixForConfinedLogins; else they may open the socket
+# (Nix then names it in its error) but not connect
+stream_connect_pattern({ user_usertype staff_usertype }, ...)   # or write_sock_files_pattern
 
 # builds (nixBuildDomain): what the daemon executes leaves its domain; its own
 # program (the build hook, hooks given as store paths) for nix_hook_t, unconfined
@@ -536,6 +539,7 @@ allow nix_build_t self:{ sockets, IPC, cap_userns, cap2_userns, user_namespace, 
 corecmd_exec_all_executables  domain_read_all_entry_files  systemd_read_unit_files
 files_read_kernel_modules     can_exec(nix_store_t)          (the store, 3.2)
 manage_*_pattern(nix_build_t, <new path type>)               (its output, chroot, build dir)
+allow nix_build_t <new path type>:file { execute execute_no_trans map execmod }  (execmod: code patched in memory, wrapBuddy)
 dev_rw_null  dev_rw_zero  dev_read_rand  dev_read_urand  dev_rw_kvm  dev_read_sysfs
 term_use_controlling_term  term_use_generic_ptys  term_use_ptmx
 fs_manage_tmpfs_dirs/files  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
@@ -1162,7 +1166,8 @@ the first runs without KVM: results `13-*`, `14-*`. Other VM tests: `desktop`,
 `desktop-staff`, `desktop-plasma`, `desktop-xfce`, `containers`, `package-modules`,
 `impermanence`, `relabel-mounts`, `etc-overlay`, `etc-overlay-immutable`, `nixos-init`,
 `first-switch`, `nixos-enter`, `image-store`, `image-store-verity`; plus flake checks
-without a VM (`domain-check`, `collisions`, the neverallow check and others).
+without a VM (`domain-check`, `collisions`, `bare-commands`: no bare command where
+the PATH is short, the neverallow check and others).
 
 | # | Group | Asserts |
 |---|---|---|
@@ -1428,12 +1433,12 @@ Not tested at all:
   `tabrmd_exec_t`, the program `bin_t`, so the daemon's domain would have to run a
   shell, which it may not (the build-time check says DENIED and fails the build).
   Labelling such a `.X-wrapped` program like its script would be a general rule of
-  the store labelling, not written (owner's decision). passt's (passt, pasta,
+  the store labelling, not written (a project decision). passt's (passt, pasta,
   passt-repair, pesto): nixpkgs installs `bin/pasta` as a symlink to `bin/passt`, as
   passt's Makefile does, so podman's pasta runs `passt_exec_t` and is not confined by
   `pasta.te` (Fedora's spec copies the binary for this reason); the module would
   confine only a `passt` started directly, which nothing here does or tests. Making
-  nixpkgs copy it would be an override of one package (owner's decision). swtpm's (file contexts filled in by its build), xrdp's (a few
+  nixpkgs copy it would be an override of one package (a project decision). swtpm's (file contexts filled in by its build), xrdp's (a few
   allow rules for `unconfined_service_t`, nothing confined), greetd's (only file
   contexts, its module source written by Fedora's spec), and those for software NixOS
   has no service for.
@@ -1521,7 +1526,7 @@ non-SELinux generation stay unlabelled when the user boots back. This module has
     restore`, which leaves the types `customizable_types` names (`container_file_t`,
     `svirt_image_t`, `httpd_user_*`, ...) alone unless `/.autorelabel` holds `-F`; here
     every full pass forces (`tools/relabel.py`), so a recovery relabel resets a user's
-    `chcon -t`. Kept so (the owner's decision, 2026-12-14): a relabel then repairs every
+    `chcon -t`. Kept so (a project decision, 2026-12-14): a relabel then repairs every
     label, also a wrong customizable one (podman's `:Z` on a home directory makes it all
     `container_file_t`, and Fedora's plain autorelabel leaves that); it resets the user,
     role and level too; and the labels stay those the build computes. podman labels its
