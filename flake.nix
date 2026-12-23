@@ -1413,6 +1413,45 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # nixBuildDomain and sandbox paths: one outside the store is named
+            # (builds may not be able to use it), but not /run/binfmt and the
+            # store paths of boot.binfmt.emulatedSystems, the compiler cache of
+            # programs.ccache (labelled for builds), nor one the configuration
+            # labels itself.
+            assert
+              let
+                with' = extra: ((minimal system).extendModules { modules = [ extra ]; }).config;
+                sandboxWarnings =
+                  extra: lib.filter (lib.hasInfix "a sandbox path in nix.settings") (with' extra).warnings;
+                sccache = "/var/cache/sccache";
+              in
+              map (lib.hasInfix sccache) (sandboxWarnings {
+                nix.settings.extra-sandbox-paths = [ "${sccache}?" ];
+              }) == [ true ]
+              &&
+                sandboxWarnings {
+                  programs.ccache.enable = true;
+                  nix.settings.extra-sandbox-paths = [
+                    "/var/cache/ccache"
+                    "/bin/sh=${pkgs.bash}/bin/sh"
+                  ];
+                  boot.binfmt.emulatedSystems = [
+                    (if system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux")
+                  ];
+                } == [ ]
+              &&
+                sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [ sccache ];
+                  security.selinux.policy.extraFileContexts = "${sccache}(/.*)? gen_context(system_u:object_r:nix_store_t,s0)";
+                } == [ ]
+              &&
+                sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [ sccache ];
+                  security.selinux.nixBuildDomain = false;
+                } == [ ]
+              &&
+                lib.elem "z /var/cache/ccache - - - -"
+                  (with' { programs.ccache.enable = true; }).systemd.tmpfiles.rules;
             pkgs.runCommand "selinux-assertions" { inherit optionMatrix examples; } ''
               echo "$optionMatrix"
               echo "$examples"

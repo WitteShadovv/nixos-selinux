@@ -66,6 +66,39 @@ let
     ]
   );
   isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" path;
+  # What builds get from outside the store (Nix's sandbox-paths and
+  # extra-sandbox-paths): the host path of each entry ("target=source", and
+  # "path?" for one that may be missing).
+  nixSandboxPaths = lib.unique (
+    map (entry: lib.removeSuffix "?" (lib.last (lib.splitString "=" (toString entry)))) (
+      lib.concatMap (key: lib.toList (config.nix.settings.${key} or [ ])) [
+        "sandbox-paths"
+        "extra-sandbox-paths"
+      ]
+    )
+  );
+
+  # The compiler cache builds share (programs.ccache, given to builds as a
+  # sandbox path), labelled as builds' directories are.
+  nixBuildCache =
+    if nixBuildDomain && config.programs.ccache.enable then
+      toString config.programs.ccache.cacheDir
+    else
+      null;
+  # Sandbox paths outside the store that builds in nix_build_t may not be
+  # able to use: all but /run/binfmt (binfmt_misc's interpreters, symlinks
+  # into the store that every domain may follow), the compiler cache, and
+  # paths the configuration labels itself (policy.extraFileContexts).
+  nixUnlabelledSandboxPaths = lib.filter (
+    path:
+    !isStorePath path
+    && path != "/run/binfmt"
+    && path != nixBuildCache
+    && !lib.any (p: lib.hasInfix p cfg.policy.extraFileContexts) [
+      path
+      (lib.escapeRegex path)
+    ]
+  ) nixSandboxPaths;
 
   # The mount of `mounts` deepest at or above `path`, or null; `at` names the
   # attribute with the mount point.
@@ -415,6 +448,11 @@ let
       # Builds' directories (build-dir): what the build makes, like the
       # sandbox's chroot in the store, is born with a new store path's type.
       ${lib.escapeRegex nixBuildDir}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
+    ''}
+    ${lib.optionalString (nixBuildCache != null) ''
+      # The compiler cache builds share (programs.ccache): what they write
+      # there is as what they write in their build directories.
+      ${lib.escapeRegex nixBuildCache}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
     ''}
 
     # Symlinks into the store that everything resolves.
@@ -2433,7 +2471,10 @@ in
         as one in `/etc`); the module warns about these. `ssh` for `ssh://`
         substituters also runs as a build does, and cannot read its keys. Builds that need files outside the store
         and the build directory, made visible with `sandbox-paths` or by
-        building without the sandbox (`/tmp` too), are refused them.
+        building without the sandbox (`/tmp` too), are refused them; the
+        module warns about such sandbox paths. Two work: the directory of
+        `programs.ccache`, labelled for builds, and the interpreters of
+        `boot.binfmt.emulatedSystems` (`/run/binfmt`).
 
         Off by default with Lix: it sets up the sandbox and starts the build
         hook through helper programs of its own (`launch-builder`,
@@ -3512,6 +3553,9 @@ in
               "d ${nixBuildDir} 0755 root root -"
               "z ${nixBuildDir} - - - -"
             ]
+            # programs.ccache creates its directory; one made before keeps
+            # the type it had
+            ++ lib.optional (nixBuildCache != null) "z ${nixBuildCache} - - - -"
             # A relocated state directory should exist, labelled, before the service's
             # own setup script gets to `mkdir` it with an inherited generic type.
             # tmpfiles looks the label up (through the alias); "-" leaves mode and
@@ -3549,6 +3593,10 @@ in
               hook:
               "security.selinux.nixBuildDomain: the Nix daemon would run ${hook} (a hook in nix.settings, not a store path) as a build, in nix_build_t: it could read no home directory and no file outside the store and the build directory, and a hook in /etc would not run at all. Give it as a store path (pkgs.writeShellScript, say), which runs unconfined as the build hook does, or set security.selinux.nixBuildDomain = false."
             ) (lib.optionals nixBuildDomain (lib.filter (hook: !isStorePath hook) nixHooks))
+            ++ map (
+              path:
+              "security.selinux.nixBuildDomain: builds get ${path} (a sandbox path in nix.settings), but run in nix_build_t, which may use the store, its build directory and the compiler cache of programs.ccache, and only what every domain may read elsewhere: a build that uses ${path} is likely refused (\"Permission denied\", an AVC denial of nix_build_t). If it is a directory for builds to share, label it as their build directories are, in security.selinux.policy.extraFileContexts: \"${lib.escapeRegex path}(/.*)? gen_context(system_u:object_r:${newPathType},s0)\" (every build may then read and write it), or set security.selinux.nixBuildDomain = false."
+            ) (lib.optionals nixBuildDomain nixUnlabelledSandboxPaths)
             ++
               map
                 (
