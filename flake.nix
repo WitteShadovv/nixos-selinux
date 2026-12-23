@@ -327,7 +327,16 @@
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
-              grep -q 'selinux/domains/problems' ${warned}/activate
+              # the switch prints them: the activation's warnings script, run
+              # with no PATH (the activation script's own has no sed, once a
+              # bare sed there failed every switch), against the system
+              w=$(grep -o '/nix/store/[a-z0-9]*-selinux-activation-warnings' ${warned}/activate | head -n1)
+              test -n "$w"
+              env -i "$w" ${warned} 2> warnings
+              cat warnings
+              grep -q 'would not run as the upstream policy intends' warnings
+              grep -Eq '^  (UNCONFINED|DENIED) libvirt-guests.service' warnings
+              if grep -q 'command not found' warnings; then exit 1; fi
               # what runs unconfined anyway, as information
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
