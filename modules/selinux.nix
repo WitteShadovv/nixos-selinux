@@ -764,6 +764,10 @@ let
       manage_fifo_files_pattern(nix_build_t, ${newPathType}, ${newPathType})
       manage_sock_files_pattern(nix_build_t, ${newPathType}, ${newPathType})
       allow nix_build_t ${newPathType}:file { execute execute_no_trans map };
+      # Code of its own output changed in memory and made executable again
+      # (a private mapping, so the file stays as it is), as wrapBuddy's
+      # loader does when a check phase runs the program.
+      allow nix_build_t ${newPathType}:file execmod;
 
       # What the sandbox provides: /dev (null, zero, full, random, urandom,
       # tty, kvm for the "kvm" system feature, a tmpfs on /dev/shm, a devpts

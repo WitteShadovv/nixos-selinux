@@ -539,6 +539,7 @@ allow nix_build_t self:{ sockets, IPC, cap_userns, cap2_userns, user_namespace, 
 corecmd_exec_all_executables  domain_read_all_entry_files  systemd_read_unit_files
 files_read_kernel_modules     can_exec(nix_store_t)          (the store, 3.2)
 manage_*_pattern(nix_build_t, <new path type>)               (its output, chroot, build dir)
+allow nix_build_t <new path type>:file { execute execute_no_trans map execmod }  (execmod: code patched in memory, wrapBuddy)
 dev_rw_null  dev_rw_zero  dev_read_rand  dev_read_urand  dev_rw_kvm  dev_read_sysfs
 term_use_controlling_term  term_use_generic_ptys  term_use_ptmx
 fs_manage_tmpfs_dirs/files  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
