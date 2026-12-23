@@ -1356,6 +1356,35 @@ let
         fi
       '';
 
+  # The warnings a switch prints about the system switched to (its directory
+  # is the argument). A script of its own with its own PATH: the activation
+  # script's PATH has no sed, and a bare sed there failed every switch.
+  activationWarnings = pkgs.writeShellScript "selinux-activation-warnings" (
+    ''
+      PATH=${
+        lib.makeBinPath [
+          pkgs.coreutils
+          pkgs.gnugrep
+          pkgs.gnused
+        ]
+      }
+      # file-name collisions of high-privilege types (the labels' build)
+      if grep -q -P '\tCOLLISION\t' "$1/selinux/labels/collisions.tsv" 2>/dev/null; then
+        echo "warning: SELinux: programs of different packages get the same high-privilege type by their name; check that each of them should have it (type, package, path):" >&2
+        grep -P '\tCOLLISION\t' "$1/selinux/labels/collisions.tsv" | cut -f1,2,4 | sed 's/^/  /' >&2
+      fi
+    ''
+    + lib.optionalString (cfg.checks.domains == "warn") ''
+      if [ -s "$1/selinux/domains/problems" ]; then
+        echo "warning: SELinux: these services would not run as the upstream policy intends (they run unconfined, or are refused):" >&2
+        sed 's/^/  /' "$1/selinux/domains/problems" >&2
+      fi
+    ''
+    + ''
+      exit 0
+    ''
+  );
+
   # Which domain each service will run in, predicted from the units, the
   # manifest and the policy without booting anything (tools/predict-domains.py).
   domainReport =
@@ -3825,19 +3854,7 @@ in
               # it is computed from the labels, which are computed from what this
               # script refers to (labelRoots), so naming its store path here is a loop.
               ''
-                # file-name collisions of high-privilege types (the labels' build)
-                if grep -q -P '\tCOLLISION\t' "$systemConfig/selinux/labels/collisions.tsv" 2>/dev/null; then
-                  echo "warning: SELinux: programs of different packages get the same high-privilege type by their name; check that each of them should have it (type, package, path):" >&2
-                  grep -P '\tCOLLISION\t' "$systemConfig/selinux/labels/collisions.tsv" | cut -f1,2,4 | sed 's/^/  /' >&2
-                fi
-              ''
-              + lib.optionalString (cfg.checks.domains == "warn") ''
-                if [ -s "$systemConfig/selinux/domains/problems" ]; then
-                  echo "warning: SELinux: these services would not run as the upstream policy intends (they run unconfined, or are refused):" >&2
-                  sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
-                fi
-              ''
-              + ''
+                ${activationWarnings} "$systemConfig"
                 # / is not the root of the running system (a chroot). Where
                 # /proc/1/root cannot be read (no /proc), nixos-enter's variable
                 # decides; where it can, the variable is ignored (one left over
