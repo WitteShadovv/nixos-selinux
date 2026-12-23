@@ -69,7 +69,9 @@ records that differ only in pid=, uid=, auid= and ses= count as one.
 A USER_AVC record that fills libselinux' 1024 bytes (systemd writes the
 caller's command line into it as it is) may have lost its contexts, or end
 with the caller's: it is printed as logged too, as "a record cut off", and
-counted as unresolved. Of the others, the contexts are the last in the record.
+counted as unresolved; in ausearch -i output, so is every one with a
+command line or path (-i rewrites them). Of every denial the contexts are
+the last in the record, and of a USER_AVC nothing before them is taken.
 
 Not root, ausearch cannot read the audit log: it says so and exits 1, rather
 than report no denials.
@@ -263,8 +265,8 @@ def cut_off(records):
         text = HEADER.sub("", line)
         key = PER_PROCESS.sub("", text)
         if key not in groups:
-            groups[key] = {"perms": [], "count": 0, "type": "USER_AVC", "record": text}
-            groups[key]["verdict"] = ["cut-off"]
+            groups[key] = {"source": None, "target": None, "class": None, "perms": []}
+            groups[key] |= {"count": 0, "type": "USER_AVC", "record": text, "verdict": ["cut-off"]}
         groups[key]["count"] += 1
     return list(groups.values())
 
@@ -483,7 +485,8 @@ class SetoolsPolicy(PolicyQuery):
         # no path: the policy the kernel has loaded
         try:
             self.p = setools.SELinuxPolicy(path) if path else setools.SELinuxPolicy()
-        except (OSError, SyntaxError) as e:  # (its InvalidPolicy is a SyntaxError)
+        # (its InvalidPolicy is a SyntaxError; older ones raise RuntimeError)
+        except (OSError, SyntaxError, RuntimeError) as e:
             why = "" if path else " (SELinux is not running: is a reboot due? See sestatus)"
             sys.exit(f"selinux-why: cannot read the policy: {e}{why}")
         self.selinuxfs = None if path else selinuxfs
@@ -1128,9 +1131,10 @@ def render(r):
         )
     if r["verdict"] == ["cut-off"]:
         return (
-            f"denied {r['count']}x, a record cut off ({r['type']}): what the program wrote"
-            " into it (a command line) filled it, so it may not say who was denied, or say"
-            " it wrong. As logged, not checked here:\n"
+            f"denied {r['count']}x, a record cut off ({r['type']}): what the caller wrote"
+            " into it (a command line) filled it, or ausearch -i rewrote that, so it may not"
+            " say who was denied, or say it wrong (ausearch --raw output is read as logged)."
+            " As logged, not checked here:\n"
             f"  {r['record']}"
         )
     perms = " ".join(r["perms"])

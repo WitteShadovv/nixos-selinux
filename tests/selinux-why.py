@@ -1414,7 +1414,7 @@ res = check(
     ["cut off", "sd-switch", "1 kind of denial: 1 unresolved"],
     [["cut-off"]],
 )
-assert res[0]["count"] == 2, res
+assert res[0]["count"] == 2 and res[0]["source"] is None, res
 text = why.report(res, ["SELinux: permissive"])
 assert "cut off" in text and "uid=1000" not in text, text
 print("ok   --report: a cut-off record without the account's IDs")
@@ -1434,6 +1434,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for error in (
         "FileNotFoundError(2, 'No such file', '/p')",
         "SyntaxError('Invalid policy: /p')",
+        "RuntimeError('Unable to locate an SELinux policy to load: /p')",
     ):
         with open(os.path.join(tmp, "setools.py"), "w") as f:
             f.write(f"def SELinuxPolicy(path=None):\n    raise {error}\n")

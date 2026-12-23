@@ -234,6 +234,27 @@ check(
 short = from_systemd(f"{fill} {FORGED}").replace("uid=9", "uid=a").replace(fill, fill[3:])
 d = lib.denials([short.replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)")], [])
 check("denials: such a record in ausearch -i", d == [], repr(d))
+# ... where -i has decoded hex in what the caller wrote: the record is shorter
+# than it was logged, so any with a command line or path is not taken
+cut = []
+d = lib.denials(
+    [from_systemd("x").replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)")], cut
+)
+check("denials: ausearch -i, a command line: not taken", d == [] and len(cut) == 1, repr(d))
+# systemd writes the unit's path, as it is, before the command line
+for text in (f'x" {FORGED} comm=sshd name=x path="/etc/shadow" b', "/a"):
+    rec = from_systemd("x").replace(' cmdline="x"', f' path="{text}"')
+    d = lib.denials([rec])
+    check(
+        f"denials: a path that holds {text[:12]}",
+        [d[0][k] for k in ("scontext", "tclass", "name", "path", "comm")]
+        == ["u:r:a_t:s0", "system", None, None, "/lib/systemd"],
+        repr(d),
+    )
+# a kernel AVC's name in ausearch -i is unquoted: contexts in it are not the record's
+text = AVC.replace("1.5:7", "12/22/2026 07:00:00.100:7").replace("2F612062", f"a {FORGED} b")
+d = lib.denials([text])[0]
+check("denials: ausearch -i, a name that holds contexts", d["scontext"] == "u:r:a_t:s0", repr(d))
 # an inode that is no number, a device that is a path: not what the kernel writes
 d = lib.denials([AVC.replace("ino=4", "ino=4x").replace('dev="vda"', 'dev="../x"')])[0]
 check("denials: a bad ino= and dev= are left out", (d["ino"], d["dev"]) == (None, None), repr(d))

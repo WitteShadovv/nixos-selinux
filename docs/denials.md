@@ -50,7 +50,10 @@ with an error.
 
 A denial that systemd or D-Bus logs has room for about 1 KB. A long command line can
 fill it and push out the contexts, or put the caller's own text in their place. Such a
-record is printed as logged, as "a record cut off", and counted as unresolved.
+record is printed as logged, as "a record cut off", and counted as unresolved. In
+`ausearch -i` output, such a record with a command line or path is always shown that
+way, since `-i` rewrites what the caller wrote. Give it `ausearch --raw` output to read
+the records as they were logged.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
 stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it

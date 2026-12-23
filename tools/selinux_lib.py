@@ -592,9 +592,13 @@ HEADER = re.compile(r"^(?:node=\S+\s+)?type=\w+\s+msg=audit\([^)]*\)\s*:\s*")
 # a raw record's time is seconds; ausearch -i writes a date there, as the
 # locale has it (12/22/2026, 22.12.2026, 2026-12-22), and names as they are
 RAW = re.compile(r"\d+\.\d+:\d+")
-# USER_AVC: the contexts come last, and before them systemd writes the command
-# line of the refused caller as it is (cmdline="..."): it can hold contexts too
-USER_AVC = re.compile(r"(?:(.*)\s)?(scontext=\S+ tcontext=\S+ tclass=.*)")
+# The contexts come last in a denial. Before them, the kernel writes names
+# (quoted or in hex in a raw record, as they are in ausearch -i output), and
+# systemd writes the path and command line of the refused caller as they are
+# (path="...", cmdline="..."): any of these can hold contexts and fields too
+LAST = re.compile(r"(?:(.*)\s)?(scontext=\S+ tcontext=\S+ tclass=.*)")
+# what a USER_AVC holds of the caller's choice
+CALLER = re.compile(r"(?<!\S)(?:path|cmdline)=")
 # libselinux' buffer for all of that (AVC_AUDIT_BUFSIZE, with a final 0): in a
 # record that fills it, the contexts can be cut off, and others be the last
 USER_AVC_MAX = 1024 - 1
@@ -666,13 +670,13 @@ def denials(lines, cut=None):
             m = DENIED.search(line)
             if not m:
                 continue
-            text = m.group(2).rstrip("'\"")
+            last = LAST.match(m.group(2).rstrip("'\""))
             if rtype == "USER_AVC":
                 said = line[m.start() :].rpartition(" exe=")[0] or line[m.start() :]
-                last = USER_AVC.match(text)
-                # (ausearch -i has put names for numbers, and left out quotes)
-                size = len(os.fsencode(said)) + (64 if interpreted else 0)
-                if size >= USER_AVC_MAX or not last:
+                # (ausearch -i writes the record shorter than it was logged:
+                # what the caller wrote can no longer be measured)
+                caller = interpreted and last and CALLER.search(last.group(1) or "")
+                if not last or caller or len(os.fsencode(said)) >= USER_AVC_MAX:
                     if cut is None:
                         who = f"audit({EVENT.search(line).group(1)})"
                         print(
@@ -681,10 +685,12 @@ def denials(lines, cut=None):
                     else:
                         cut.append(line)
                     continue
-                # the fields before the command line, and the contexts after it
-                text = (last.group(1) or "").split(" cmdline=")[0] + " " + last.group(2)
-            f = fields(text, interpreted)
-            if "scontext" not in f or "tcontext" not in f or "tclass" not in f:
+                # only the contexts, and what libaudit writes after the message
+                f = fields(last.group(2), interpreted)
+            elif last:
+                # the fields of the names, and the contexts over any they hold
+                f = fields(last.group(1) or "", interpreted) | fields(last.group(2), interpreted)
+            else:
                 continue
             # (a number and a name, or not what the kernel writes)
             if not re.fullmatch("[0-9]+", f.get("ino", "")):
