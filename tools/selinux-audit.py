@@ -31,6 +31,14 @@ word. This reads, for every process in a service's control group below
       (kernel threads included), so it says that it could not make this
       check, and exits 1 (as root, the same when the policy refuses it).
 
+  BOOLEAN <name>: <on|off> at run time, configured <on|off>
+      a boolean whose running value is not the one the configuration
+      declares (/run/current-system/selinux/policy/booleans lists every
+      boolean of the linked policy, with security.selinux.booleans applied):
+      set at run time (setsebool without -P), or a switch that could not
+      set it. Informational: the exit status stays (the next switch sets it
+      back).
+
 With no finding at all it prints one line that all is fine.
 
 Units the report does not know (template instances, transient units) get no
@@ -52,6 +60,8 @@ from selinux_lib import UNCONFINED, domain_of, shown, units  # noqa: E402
 
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
+BOOLEANS = "/run/current-system/selinux/policy/booleans"
+RUNNING = "/sys/fs/selinux/booleans"
 
 
 def read_report(path):
@@ -154,6 +164,33 @@ def kernel_programs(proc):
     return found, unreadable
 
 
+def booleans(root):
+    """BOOLEAN findings: the booleans whose running value differs from the
+    configured one. Only those both sides know: another policy loaded (no
+    switch yet) has other booleans."""
+    configured = {}
+    try:
+        with open(os.path.join(root, BOOLEANS.lstrip("/"))) as f:
+            for x in f:
+                name, _, value = x.strip().partition("=")
+                if value in ("0", "1"):
+                    configured[name] = int(value)
+    except OSError:
+        return []
+    running = os.path.join(root, RUNNING.lstrip("/"))
+    found = []
+    for name, want in sorted(configured.items()):
+        try:
+            with open(os.path.join(running, name)) as f:
+                # "<current> <pending>"
+                now = int(f.read().split()[0])
+        except (OSError, ValueError, IndexError):
+            continue
+        if now != want:
+            found.append({"kind": "BOOLEAN", "boolean": name, "running": now, "configured": want})
+    return found
+
+
 def line(f):
     if f["kind"] == "MISMATCH":
         return (
@@ -163,6 +200,12 @@ def line(f):
         return f"INITRC {f['unit']}: {f['exe']} in initrc_t"
     if f["kind"] == "KERNEL":
         return f"KERNEL {f['pid']}: {f['exe']} in kernel_t"
+    if f["kind"] == "BOOLEAN":
+        on = ("off", "on")
+        return (
+            f"BOOLEAN {f['boolean']}: {on[f['running']]} at run time,"
+            f" configured {on[f['configured']]}"
+        )
     return f"UNCONFINED {f['unit']}"
 
 
@@ -172,6 +215,7 @@ lines:
   INITRC <unit>       a daemon left in the init script's domain
   UNCONFINED <unit>   runs in unconfined_service_t (no policy for it upstream)
   KERNEL <pid>        a program in the kernel's domain: nothing confines it
+  BOOLEAN <name>      a boolean whose running value is not the configured one
 
 examples:
   sudo selinux-audit          check every running service
@@ -187,7 +231,8 @@ exit status:
 def main():
     ap = argparse.ArgumentParser(
         prog="selinux-audit",
-        description="Compare the domains services run in with the build-time prediction.",
+        description="Compare the domains services run in with the build-time prediction,"
+        " and the running booleans with the configured ones.",
         epilog=EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -198,6 +243,7 @@ def main():
 
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
     findings, unreadable = audit(args.root, report)
+    findings += booleans(args.root)
     if args.json:
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")

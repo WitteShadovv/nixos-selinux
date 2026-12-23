@@ -54,6 +54,11 @@ with tempfile.TemporaryDirectory() as tmp:
             "#!/bin/sh\n"
             # -C: 1 for files it could not label, 255 for a fatal error
             'case " $* " in *" -C "*) ;; *) echo "no -C" >&2; exit 255 ;; esac\n'
+            # -n -v (a dry run): the label differs, unless SAME
+            "for last; do :; done\n"
+            '[ -n "$WALKED" ] && echo "$last" >> "$WALKED"\n'
+            'case " $* " in *" -n "*) [ -n "$SAME" ] && exit 0\n'
+            "  printf 'Would relabel %s from a_t to b_t\\n' \"$last\"; exit 0 ;; esac\n"
             'case "$FAKE" in\n'
             "  fail) echo 'Error obtaining file context handle' >&2; exit 255 ;;\n"
             # only ever the relabel itself (never what runs the test)
@@ -134,7 +139,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "sys.exit(relabel.main())\n"
         )
 
-    def run(state, mode, odd=False, since=False, code=""):
+    def run(state, mode, odd=False, since=False, code="", same=False):
         cmd = [sys.executable, "-I", *([flagged] if odd else []), relabel_py]
         cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
@@ -152,6 +157,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 "TREE": tree,
                 "ELSEWHERE": os.path.join(tmp, "elsewhere", "f"),
                 "CODE": code,
+                "SAME": "1" if same else "",
                 "PATH": os.environ["PATH"],
             },
         )
@@ -270,6 +276,17 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     print("ok   an immutable file not UTF-8 in its name is labelled, one with a newline listed")
 
+    # K15: the flag is lifted only when the file's label really differs from
+    # the one the file contexts give it (setfiles -n -v on it alone): a
+    # message that names a file already labelled lifts nothing
+    state = os.path.join(tmp, "s4b")
+    r = run(state, "odd", odd=True, same=True)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    assert chattr_calls() == [], r.stdout
+    assert f"{tree}/bad\\xff: immutable, already labelled" in r.stdout, r.stdout
+    assert read(state, "relabel-failures") == f"{tree}/odd\\nname: Operation not permitted\n"
+    print("ok   an immutable file already labelled right keeps its flag")
+
     # a run that died with the flag lifted: the next sets it again, on the
     # same file only (not on one a user has put there since)
     for name in (b"odd\nname", b"bad\xff"):
@@ -384,10 +401,19 @@ with tempfile.TemporaryDirectory() as tmp:
             "spec = importlib.util.spec_from_file_location('relabel', sys.argv.pop(1))\n"
             "relabel = importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(relabel)\n"
-            "if sys.argv.pop(1) == 'crash':\n"
+            "mode = sys.argv.pop(1)\n"
+            "if mode == 'crash':\n"
             "    def plan(*a, **k):\n"
             "        raise RuntimeError('a bug in the planning')\n"
             "    relabel.plan = plan\n"
+            "elif mode == 'appear':\n"
+            # K14: btrfs subvolumes a user makes while the pass runs: none
+            # when it is planned, one more at every listing after
+            "    listed = []\n"
+            "    def btrfs_subvolumes(path, problems=None):\n"
+            "        listed.append(path)\n"
+            "        return [(f'/new{i}', None) for i in range(1, len(listed))]\n"
+            "    relabel.btrfs_subvolumes = btrfs_subvolumes\n"
             "else:\n"
             "    ref = struct.pack('<QQH', 256, 0, 1) + b'v'\n"
             "    items = {(258, 257): ref, (257, 258): ref}\n"
@@ -425,6 +451,67 @@ with tempfile.TemporaryDirectory() as tmp:
     assert has(state, ".relabelled"), os.listdir(state)
     assert read(state, "relabel-failures").count("btrfs subvolume") == 2, r.stderr
     print("ok   a btrfs subvolume that cannot be placed is listed in relabel-failures")
+
+    # K14: a btrfs subvolume made while the pass ran (setfiles stops at its
+    # device number, and the plan did not know it) is walked as a run of its
+    # own after the pass; one made after that is listed in relabel-failures
+    for i in (1, 2):
+        os.makedirs(os.path.join(tree, f"new{i}"), exist_ok=True)
+    state = os.path.join(tmp, "s8b")
+    walked = os.path.join(tmp, "walked")
+    for late in (False, True):
+        if os.path.exists(walked):
+            os.unlink(walked)
+        if late:
+            # (a file system the initrd did not walk)
+            os.makedirs(state, exist_ok=True)
+            with open(os.path.join(state, "relabelled-mounts"), "w") as f:
+                f.write("[]\n")
+            open(os.path.join(state, ".relabelled"), "w").close()
+            os.unlink(os.path.join(state, "relabel-failures"))
+        info = mountinfo.replace("ext4", "btrfs")
+        r = subprocess.run(
+            [sys.executable, "-I", wrapped, relabel_py, "appear", "--file-contexts", fc]
+            + ["--setfiles", fake, "--state", state]
+            + (["--late", "--sysroot", "/"] if late else []),
+            input=info.replace(" /sysroot", " ") if late else info,
+            capture_output=True,
+            text=True,
+            env={"FAKE": "ok", "WALKED": walked, "PATH": os.environ["PATH"]},
+        )
+        assert r.returncode == 0 and "Traceback" not in r.stderr, (late, r.returncode, r.stderr)
+        with open(walked) as f:
+            runs = f.read().split()
+        # (both are plain directories here, so also runs of the split)
+        n1, n2 = (runs.count(os.path.join(tree, f"new{i}")) for i in (1, 2))
+        assert (n1 - n2, n2 <= 1) == (1, True), (late, runs)
+        failures = read(state, "relabel-failures")
+        assert f"{tree}/new2: a btrfs subvolume made during the pass" in failures, (late, failures)
+        assert f"{tree}/new1" not in failures, (late, failures)
+        assert has(state, ".relabelled")
+    print("ok   a btrfs subvolume made during a pass is walked after it (also --late)")
+
+    # ... not through a symbolic link a user put there (to /: /etc would be
+    # labelled as a home directory): listed instead
+    shutil.rmtree(os.path.join(tree, "new1"))
+    os.symlink(elsewhere, os.path.join(tree, "new1"))
+    os.unlink(walked)
+    state = os.path.join(tmp, "s8c")
+    r = subprocess.run(
+        [sys.executable, "-I", wrapped, relabel_py, "appear", "--file-contexts", fc]
+        + ["--setfiles", fake, "--state", state],
+        input=mountinfo.replace("ext4", "btrfs"),
+        capture_output=True,
+        text=True,
+        env={"FAKE": "ok", "WALKED": walked, "PATH": os.environ["PATH"]},
+    )
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    with open(walked) as f:
+        runs = f.read().split()
+    assert not any("new1" in x or "elsewhere" in x for x in runs), runs
+    assert f"{tree}/new1: not relabelled" in read(state, "relabel-failures"), r.stderr
+    os.unlink(os.path.join(tree, "new1"))
+    print("ok   a subvolume reached through a user's symbolic link is not walked")
 
     # A bind mount's source that is a symbolic link, or is reached through
     # one (a user's persisted directory, which the user swapped for a link to
