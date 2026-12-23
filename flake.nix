@@ -500,6 +500,10 @@
               cat ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tpasswd\tCOLLISION\t${fake}/bin/passwd$' ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tshadow\tCOLLISION\t/nix/store/[^\t]*/bin/passwd$' ${labels}/collisions.tsv
+              # the build and the switch name only collisions that are not
+              # expected: here the second passwd and the real one, nothing else
+              cat ${labels}/unexpected-collisions.tsv
+              [ "$(cut -f1,2 ${labels}/unexpected-collisions.tsv | sort -u)" = "$(printf 'passwd_exec_t\tpasswd\npasswd_exec_t\tshadow')" ]
               touch $out
             '';
           # Template units are checked through the instances the system names,
@@ -929,7 +933,56 @@
               && !(lib.any (lib.hasPrefix "Defaults:ALL") byGroup)
               && !(lib.any (lib.hasInfix "sysadm_r") (lines {
                 carol = "unconfined_u";
-              }));
+              }))
+              # an undeclared member of %wheel and of another mapped group
+              # gets no role line: which one wins depends on the seusers file
+              && lib.elem "Defaults:%wheel,!carol,!%admins ${role}" (lines {
+                "%wheel" = "staff_u";
+                "%admins" = "unconfined_u";
+                carol = "unconfined_u";
+              })
+              # names are escaped for sudoers
+              && lib.elem "Defaults:%domain\\ admins ${role}" (lines {
+                "%domain admins" = "staff_u";
+              })
+              && lib.any (l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!%a\\,b\\!c" l) (lines {
+                __default__ = "staff_u";
+                "%a,b!c" = "unconfined_u";
+              });
+            # A login in two mapped groups needs a mapping of its own: with a
+            # uid the policy build refuses it, without one which group wins is
+            # not defined. Every normal user is in the group users.
+            assert
+              let
+                clash = trips "is in the mapped groups %users, %wheel";
+                alice = uid: logins: {
+                  users.users.alice = {
+                    isNormalUser = true;
+                    inherit uid;
+                    extraGroups = [ "wheel" ];
+                  };
+                  security.selinux.logins = logins;
+                };
+                both = {
+                  "%users" = "user_u";
+                  "%wheel" = "staff_u";
+                };
+                same = {
+                  "%users" = "staff_u";
+                  "%wheel" = "staff_u";
+                };
+              in
+              clash (alice 1000 both)
+              && clash (alice 1000 same)
+              && clash (alice null both)
+              && !(clash (alice null same))
+              && !(clash (alice 1000 (both // { alice = "staff_u"; })))
+              && !(clash (alice 1000 { "%wheel" = "staff_u"; }));
+            # sudoers cannot hold these names
+            assert trips "ALL is a reserved word of sudoers" { security.selinux.logins.ALL = "staff_u"; };
+            assert trips "has a line break or a tab" {
+              security.selinux.logins."%a\nDefaults:x y" = "staff_u";
+            };
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
