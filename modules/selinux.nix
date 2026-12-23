@@ -3489,7 +3489,7 @@ in
           # built without it) refuses that option, and then there are no wrappers,
           # no sudo and no PAM logins (seen on aarch64, results 28).
           systemd.services.suid-sgid-wrappers.preStart = lib.mkBefore ''
-            ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true
+            ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
           '';
 
           # openresolv keeps its state below /run/resolvconf; have it exist (and be
@@ -3941,7 +3941,7 @@ in
                   } \
                   --boots-fd 3 < /proc/self/mountinfo \
                   3< <(${config.boot.initrd.systemd.package}/bin/journalctl \
-                    -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true
+                    -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true # skip-ok: relabel prints and keeps its failures (selinux-why status)
 
                 # systemd relabels /run right after it has loaded the policy, but it does
                 # not cross mount points, and activation mounts tmpfs instances below /run
@@ -4059,7 +4059,8 @@ in
                     # switch whose booleans were not applied, all are set.
                     _selinux_prev=/run/current-system/selinux/policy/booleans
                     [ -e "$_selinux_prev" ] && [ ! -e "$_selinux_unapplied" ] || _selinux_prev=/dev/null
-                    _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || true)
+                    # (grep's 1: no boolean changed; 2, a list it cannot read, fails)
+                    _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || [ $? = 1 ])
                     if [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
                       rm -f "$_selinux_unapplied"
                     else
@@ -4086,8 +4087,8 @@ in
                       _selinux_failed=1
                     }
                     # a home directory activation has just created (not its contents;
-                    # one that does not exist is no failure)
-                    ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
+                    # one that does not exist is no failure: -i)
+                    ${pkgs.policycoreutils}/bin/restorecon -F -i ${lib.escapeShellArgs homeDirs} || true # skip-ok: best effort, restorecon says what it could not label
                     ${lib.optionalString labelStore ''
                       ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || {
                         echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
@@ -4124,7 +4125,7 @@ in
                     # the new ones do after a policy update brought types.
                     _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
                     [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
-                    ${setfiles} -F -q "$_selinux_fc" /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || true
+                    ${setfiles} -F -q "$_selinux_fc" /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || true # skip-ok: the switch fails just below either way
                     _selinux_failed=1
                   fi
                   # (a plain failing command: activation's ERR trap marks the snippet

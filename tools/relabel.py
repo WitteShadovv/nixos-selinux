@@ -510,7 +510,7 @@ def btrfs_subvolumes(path, problems=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
-        return []
+        return []  # skip-ok: mount point gone meanwhile: nothing to leave out
     try:
         # a subvolume's reference in its parent: the directory it is in there,
         # and its name
@@ -552,7 +552,7 @@ def btrfs_subvolumes(path, problems=None):
             try:
                 found.append((os.fsdecode(where(i)), why.get(i)))
             except (KeyError, OSError):
-                pass  # one being deleted
+                pass  # skip-ok: one being deleted
             except Exception as e:
                 problem = f"{path} (btrfs subvolume {i}): not relabelled, not found ({e!r})"
                 print(shown(f"SELinux: {problem}"), file=sys.stderr)
@@ -613,7 +613,7 @@ def split(path, excludes, cpus, source=None):
                     if len(found) > MAX_SUBDIRS:
                         return None
         except OSError:
-            return None
+            return None  # skip-ok: None: not split, setfiles walks d whole
         return sorted(found)
 
     want = min(cpus * RUNS_PER_CPU, MAX_RUNS)
@@ -721,7 +721,7 @@ def needed(path, excludes, bind=None):
         try:
             return os.lstat(bind[0] + p[len(bind[1]) :] if bind else p).st_dev
         except OSError:
-            return None
+            return None  # skip-ok: None: all excludes are kept
 
     top = dev(path)
     return excludes if top is None else [e for e in excludes if dev(e) == top]
@@ -867,8 +867,7 @@ def mount_points(args):
         try:
             fd = open_nofollow(source)
         except OSError:
-            # gone, or a link (a full pass lists that)
-            continue
+            continue  # skip-ok: gone, or a link (a full pass lists that)
         try:
             directory = stat.S_ISDIR(os.fstat(fd).st_mode)
         finally:
@@ -907,7 +906,7 @@ def run(args):
             with open(attempts_file) as f:
                 attempts = int(f.read().strip() or 0)
         except (FileNotFoundError, ValueError):
-            pass
+            pass  # skip-ok: no count yet, or a broken one: start at 0
         if attempts < ATTEMPTS:
             write(attempts_file, f"{attempts + 1}\n", sync=True)
 
@@ -1184,7 +1183,7 @@ def make(path, directory):
             try:
                 os.mkdir(name, 0o777, dir_fd=fd)
             except FileExistsError:
-                pass
+                pass  # skip-ok: it is there already
             # through root's links only (/home -> /persist/home)
             below = open_nofollow("/" + "/".join(names[: i + 1]))
             os.close(fd)
@@ -1372,7 +1371,7 @@ def immutable(real, top):
     try:
         fd = open_flags(real)
     except OSError:
-        return None
+        return None  # skip-ok: None: the flag is not lifted, the caller reports it
     if fd is None:
         return None
     try:
@@ -1381,7 +1380,7 @@ def immutable(real, top):
         ):
             return fd
     except OSError:
-        pass
+        pass  # skip-ok: not immutable on this file system: nothing to lift
     os.close(fd)
     return None
 
@@ -1398,7 +1397,7 @@ def differs(args, fd, real, p, excludes, detach, bind, force):
     try:
         st, now = os.fstat(fd), os.lstat(real)
     except OSError:
-        return None
+        return None  # skip-ok: None: cannot be told, as documented
     if (st.st_dev, st.st_ino) != (now.st_dev, now.st_ino):
         return None
     starts = tuple(f"{w} {p} from " for w in ("Would relabel", "Relabeled"))
@@ -1440,7 +1439,7 @@ def restore_immutable(args):
             dev, ino, real = f.read().rstrip("\n").split(" ", 2)
         dev, ino = int(dev), int(ino)
     except FileNotFoundError:
-        return
+        return  # skip-ok: no note: nothing to restore
     except ValueError:
         os.unlink(note)
         return
@@ -1470,7 +1469,7 @@ def label_state(args):
     try:
         ctx = os.getxattr(args.state, "security.selinux")
     except OSError:
-        return
+        return  # skip-ok: no label on the state directory: nothing to copy
     for top, dirs, files in os.walk(args.state):
         for name in dirs + files:
             p = os.path.join(top, name)
@@ -1480,7 +1479,7 @@ def label_state(args):
                 try:
                     os.setxattr(p, "security.selinux", ctx, follow_symlinks=False)
                 except OSError:
-                    pass
+                    pass  # skip-ok: best effort: the state stays readable to root
 
 
 def record(args, binds):

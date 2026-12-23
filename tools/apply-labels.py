@@ -117,7 +117,7 @@ def policy_knows(ctx):
     try:
         fd = os.open(os.path.join(SELINUXFS, "context"), os.O_RDWR)
     except OSError:
-        return None
+        return None  # skip-ok: no policy loaded, or not permitted: None says so to the caller
     try:
         os.write(fd, ctx.encode() + b"\0")
         return True
@@ -170,7 +170,7 @@ def write_state(path, text):
             if f.read() == text:
                 return
     except FileNotFoundError:
-        pass
+        pass  # skip-ok: no file yet: write it
     os.makedirs(os.path.dirname(path), exist_ok=True)
     selinux_lib.write_state(path, text)
     ctx = getcon(os.path.dirname(path))
@@ -201,7 +201,7 @@ def walk(top):
         try:
             it = os.scandir(d)
         except (NotADirectoryError, FileNotFoundError):
-            continue
+            continue  # skip-ok: collected meanwhile: no label needed
         with it:
             for e in it:
                 yield e.path
@@ -433,7 +433,7 @@ def main():
                 if getcon(p) == ctx:
                     own.add(p)
             except FileNotFoundError:
-                pass
+                pass  # skip-ok: collected meanwhile
 
     # 1. bulk default for unlabelled (or all, with --force) store paths, and
     #    raising of newly trusted ones
@@ -455,7 +455,7 @@ def main():
                 try:
                     st = os.lstat(p)
                 except FileNotFoundError:
-                    continue
+                    continue  # skip-ok: collected meanwhile
                 if not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
                     trusted_inodes.add((st.st_dev, st.st_ino))
     for top in tops:
@@ -465,7 +465,7 @@ def main():
         try:
             cur = getcon(top)
         except FileNotFoundError:
-            continue  # collected meanwhile
+            continue  # skip-ok: collected meanwhile
         # trusted (all paths are, with one tier) but labelled untrusted
         raise_ = (is_trusted or not two_tier) and cur is not None and type_of(cur) == untrusted_type
         lower_ = lower and not is_trusted and cur is not None and type_of(cur) == default_type
@@ -510,7 +510,7 @@ def main():
                 else:
                     shared = False
             except FileNotFoundError:
-                continue  # collected meanwhile
+                continue  # skip-ok: collected meanwhile
             # An entry of a trusted path can carry the untrusted label although
             # the path itself is done: it is a hard link to a file that an
             # untrusted path got labelled through.
@@ -530,7 +530,7 @@ def main():
             try:
                 tst = os.lstat(top)
             except FileNotFoundError:
-                continue  # collected meanwhile
+                continue  # skip-ok: collected meanwhile
             if (tst.st_dev, tst.st_ino) in trusted_inodes:
                 continue
         if top not in own and (cur is None or type_of(cur) != type_of(want)):
@@ -549,7 +549,7 @@ def main():
         try:
             cur = getcon(p)
         except FileNotFoundError:
-            continue
+            continue  # skip-ok: collected meanwhile: nothing to reset
         # None: the loaded policy no longer knows the type this tool gave it
         # (a switch back to a policy without it), which reads as unlabeled
         if (cur == ctx or cur is None) and set_label(p, default):
@@ -567,7 +567,7 @@ def main():
         try:
             st = os.lstat(p)
         except FileNotFoundError:
-            continue  # collected meanwhile
+            continue  # skip-ok: collected meanwhile
         if stat.S_ISREG(st.st_mode) and st.st_size == 0:
             # `nix-store --optimise` hard-links files by content with no size
             # threshold, so every empty file in an optimised store is one inode.
@@ -614,7 +614,7 @@ def main():
             try:
                 st = os.lstat(p)
             except FileNotFoundError:
-                continue
+                continue  # skip-ok: collected meanwhile: nothing to register
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
                 continue
             if registered.get(p) == st.st_ino and st.st_nlink > 1:

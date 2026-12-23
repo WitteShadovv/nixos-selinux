@@ -48,7 +48,7 @@ def read_booleans(package):
                 if sep:
                     out[name] = value
     except FileNotFoundError:
-        pass
+        pass  # skip-ok: a package without booleans has none to compare
     return out
 
 
@@ -57,7 +57,7 @@ def read_types(root):
     try:
         import setools
     except ImportError:
-        return None
+        return None  # skip-ok: None: the caller says the type check needs setools
     policies = sorted(glob.glob(os.path.join(root, "policy", "policy.*")))
     if not policies:
         return None

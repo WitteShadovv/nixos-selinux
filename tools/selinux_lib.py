@@ -388,7 +388,7 @@ def units(cgroot):
                 with open(os.path.join(sub, "cgroup.procs")) as f:
                     pids += [int(p) for p in f.read().split()]
             except OSError:
-                pass  # the cgroup went away meanwhile
+                pass  # skip-ok: the cgroup went away meanwhile
         # walk no further below a service: its sub-cgroups are its own
         dirnames.clear()
         if pids:
@@ -402,7 +402,7 @@ def domain_of(proc, pid):
         with open(os.path.join(proc, str(pid), "attr", "current")) as f:
             ctx = f.read().strip("\0\n ")
     except OSError:
-        return None
+        return None  # skip-ok: gone, or refused (selinux-audit tells them apart)
     return ctx_type(ctx) or ctx
 
 
@@ -591,7 +591,7 @@ def unhex(k, v):
         try:
             return bytes.fromhex(v).decode("utf-8", "surrogateescape")
         except ValueError:
-            pass
+            pass  # skip-ok: not hex: the value as it is
     return v
 
 

@@ -154,7 +154,7 @@ def login_domain(user_contexts, seuser, source="init_t"):
         try:
             lines = open(path).read().splitlines()
         except OSError:
-            continue
+            continue  # skip-ok: no such file: the next one, then None
         for line in lines:
             fields = line.split("#")[0].split()
             if len(fields) > 1 and fields[0].split(":")[1:2] == [source]:
@@ -203,7 +203,7 @@ def interpreter(path):
         with open(path, "rb") as f:
             head = f.read(256)
     except OSError:
-        return None
+        return None  # skip-ok: unreadable: no interpreter to follow
     if not head.startswith(b"#!"):
         return None
     words = head[2:].split(b"\n", 1)[0].split()
@@ -224,7 +224,7 @@ def store_programs(path, unit_path=()):
         with open(path, "rb") as f:
             text = f.read(1 << 20).decode(errors="replace")
     except OSError:
-        return []
+        return []  # skip-ok: unreadable: no programs to follow
     cands = set(STORE_REF.findall(text))
     for line in text.split("\n")[1:]:
         words = line.strip().split()
@@ -335,7 +335,7 @@ def references(files, spec):
             with open(fn, errors="replace") as f:
                 lines = f.readlines()
         except OSError:
-            continue
+            continue  # skip-ok: a unit file that is not there pulls in nothing
         for line in lines:
             m = DEPENDENCY.match(line)
             if m:
