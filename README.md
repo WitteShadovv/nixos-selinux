@@ -155,6 +155,12 @@ not, compared with other options: [Why SELinux on NixOS?](docs/why-selinux-on-ni
 
 ### In a VM first
 
+- **The demo VM:** `nix run github:WitteShadovv/nixos-selinux#demo-vm`
+  ([examples/demo-vm.nix](examples/demo-vm.nix)) boots a throwaway enforcing system with
+  a few confined services. It needs KVM, about 2 GB of RAM and about 4 GB in the store.
+  Unless your user is a trusted Nix user, Nix ignores the project's cache and compiles
+  the rebuilt packages first (half an hour or more). Without flakes in your `nix.conf`:
+  `nix --extra-experimental-features 'nix-command flakes' run …`.
 - **Watch the tests run:** `nix build -L
   github:WitteShadovv/nixos-selinux#checks.x86_64-linux.enforcing` boots a VM, enforcing,
   and runs the full test: minutes with KVM, after building or fetching the system. The
@@ -191,6 +197,13 @@ not, compared with other options: [Why SELinux on NixOS?](docs/why-selinux-on-ni
   };
 }
 ```
+
+Or, in an `/etc/nixos` without a `flake.nix`: `sudo nix flake init -t
+github:WitteShadovv/nixos-selinux` adds `flake.nix` and `selinux.nix` and prints the
+next steps. **Examples** to copy:
+[a desktop, permissive first](examples/desktop-permissive.nix),
+[a server](examples/server.nix), [impermanence](examples/impermanence.nix),
+[a confined administrator](examples/confined-admin.nix).
 
 Turn it on in the configuration you boot, not in a specialisation: every boot of a
 SELinux entry after a boot of one without relabels everything again.

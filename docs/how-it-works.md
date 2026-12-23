@@ -105,6 +105,8 @@ The first boot with SELinux does the same pass.
 
 ## Impermanence
 
+An example: [examples/impermanence.nix](../examples/impermanence.nix).
+
 - Persist `/var/lib/selinux`, the record of what has been labelled.
 - The one-off relabel runs in the initrd, before impermanence's bind mounts exist. It
   finds them in `fileSystems` and `systemd.mounts`, and labels each persisted directory
