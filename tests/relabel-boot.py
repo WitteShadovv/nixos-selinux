@@ -4,7 +4,8 @@ python3 -I tests/relabel-boot.py tools/relabel.py   (just test-applier)
 - a full pass when none has gone through yet (no .relabelled), when the
   state directory's autorelabel or /.autorelabel is there, with autorelabel
   (or autorelabel=...) on the kernel command line, and when the journal's
-  last boot is not in the list of boots with SELinux
+  last boot is not in the list of boots with SELinux (once for each such
+  boot: a journal no longer kept on disk ends with the same one for ever)
 - else: what activation rewrites (--label) with -F, then --since, then the
   home directories (--home) that exist and have no label yet
 - a full pass counts an attempt; the others do not; autorelabel on the
@@ -138,6 +139,34 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not full and every_boot(runs), (runs, out)
     full, runs, out = boot(state, boots=listed.replace("0 bbbb", "0 dddd"))
     assert full and "the last boot (dddd) ran without SELinux" in out, out
+    # noticed once: where the journal is no longer kept on disk
+    # (Storage=volatile), its last boot stays the same for ever
+    full, runs, out = boot(state, boots=listed.replace("0 bbbb", "0 dddd"))
+    assert not full and every_boot(runs), (runs, out)
+    full, runs, out = boot(state, boots=listed.replace("0 bbbb", "0 eeee"))
+    assert full and "the last boot (eeee) ran without SELinux" in out, out
+    # a pass for it that fails is tried again at the next boot
+    eeee = listed.replace("0 bbbb", "0 eeee").encode()
+    r_fd, w_fd = os.pipe()
+    os.write(w_fd, eeee.replace(b"eeee", b"ffff"))
+    os.close(w_fd)
+    failing = os.path.join(tmp, "setfiles-fail")
+    with open(failing, "w") as f:
+        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 255\n")
+    os.chmod(failing, 0o755)
+    r = subprocess.run(
+        [sys.executable, "-I", wrapped, relabel_py, "--boot", "--file-contexts", fc]
+        + ["--setfiles", failing, "--state", state, "--boots-fd", str(r_fd)],
+        input=mountinfo,
+        capture_output=True,
+        text=True,
+        pass_fds=(r_fd,),
+    )
+    os.close(r_fd)
+    assert r.returncode == 1 and "(ffff) ran without SELinux" in r.stdout, (r.stdout, r.stderr)
+    full, runs, out = boot(state, boots=listed.replace("0 bbbb", "0 ffff"))
+    assert full and f"F {tree}" in runs, (runs, out)
+    assert not boot(state, boots=listed.replace("0 bbbb", "0 ffff"))[0]
     # nothing in the journal, or no journal: no full pass
     assert not boot(state, boots="")[0]
     os.rmdir(journal)
@@ -150,10 +179,6 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # a full pass counts an attempt (here: setfiles fails, the next boot
     # tries again)
-    failing = os.path.join(tmp, "setfiles-fail")
-    with open(failing, "w") as f:
-        f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 255\n")
-    os.chmod(failing, 0o755)
     open(os.path.join(state, "autorelabel"), "w").close()
     r = subprocess.run(
         [sys.executable, "-I", wrapped, relabel_py, "--boot", "--file-contexts", fc]

@@ -85,7 +85,7 @@ the next switch or boot tries again).
 With --boot (the initrd, every boot): a full pass when none has gone
 through yet, when one is asked for (autorelabel on the kernel command line,
 /.autorelabel, /var/lib/selinux/autorelabel), or when the journal's last boot
-is not one with SELinux; else what activation rewrites at every boot
+is not one with SELinux (once for each: boot-without); else what activation rewrites at every boot
 (--label), --since, and home directories that have no label yet (--home).
 
 A file system mounted with context= shows one label for all its files and
@@ -1034,7 +1034,8 @@ def boot_full(args):
     is not one with SELinux (selinux-record-boot's list): a boot without it
     leaves files without labels. A generation with this module marks that
     itself (selinux-autorelabel-mark), one from before SELinux was turned on
-    does not."""
+    does not. Each such boot once (boot-without): a journal no longer kept on
+    disk (Storage=volatile) ends with the same boot for ever."""
     if on_cmdline(args):
         print("autorelabel on the kernel command line")
         return True
@@ -1055,6 +1056,14 @@ def boot_full(args):
             boots = {x.strip() for x in f}
     except FileNotFoundError:
         return False
+    # (and the one a full pass was last asked for by this: where the journal
+    # is no longer kept on disk, Storage=volatile, it stays the last for ever)
+    without = os.path.join(state, "boot-without")
+    try:
+        with open(without, errors="replace") as f:
+            boots.add(f.read().strip())
+    except FileNotFoundError:
+        pass  # skip-ok: none noticed yet
     with open(args.boots_fd, errors="replace", closefd=True) as f:
         listed = f.read()
     prev = None
@@ -1064,6 +1073,16 @@ def boot_full(args):
             prev = f[1]
     if prev and prev not in boots:
         print(f"the last boot ({prev}) ran without SELinux")
+        # first: from here on it is a pass not gone through yet (tried again
+        # at the next boot if this one fails), whatever happens
+        marker = os.path.join(state, ".relabelled")
+        if os.path.exists(marker):
+            os.unlink(marker)
+        try:
+            write(without, prev + "\n", sync=True)
+        except OSError as e:
+            # (noticed again at the next boot)
+            print(f"SELinux: cannot note that boot: {e}", file=sys.stderr)
         return True
     return False
 
