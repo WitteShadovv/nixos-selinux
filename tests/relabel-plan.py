@@ -25,6 +25,10 @@ def check(name, mounts, want, binds=(), subvols=None, keep=None):
     got = relabel.plan(
         relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds, subvols=subvols, keep=keep
     )
+    # setfiles is in the store: a run without the mount that has it cannot start
+    # it (btrfs with / and /nix as subvolumes, /nix bound from the same disk)
+    for path, _, detach, _ in got:
+        assert not [d for d in detach if relabel.under("/nix/store", d)], (name, path, detach)
     got = {path: excludes for path, excludes, *_ in got}
     want = {path: sorted(excludes) for path, excludes in want.items()}
     if got != want:
@@ -154,7 +158,7 @@ walks = relabel.plan(
     relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=SUBVOLS, skipped=skipped
 )
 assert skipped == [("/.snapshots/1/snapshot", RO), ("/snap", SNAP)], skipped
-assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/nix/store", "/home"], walks
+assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/home"], walks
 runs = relabel.since_runs(
     walks, ["/var/lib/machines/c1/etc", "/var/lib", "/snap/etc", "/.snapshots"], skipped
 )
@@ -398,7 +402,7 @@ check(
 )
 detach = dict((p, d) for p, _, d, _ in relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts))))
 d = detach["/"]
-assert set(d) == {"/persist-root/nix/store", "/nix/store", "/persist-root", "/var/lib/bound"}, d
+assert set(d) == {"/persist-root/nix/store", "/persist-root", "/var/lib/bound"}, d
 assert [x.count("/") for x in d] == sorted((x.count("/") for x in d), reverse=True), d
 print("ok   ... with the mounts below / detached, deepest first")
 # setfiles' messages as the VM test saw them: they start with its path
@@ -450,6 +454,11 @@ for code, text, want in (
     (255, f"open(/h) failed: {os.strerror(40)}\n", False),
     (255, f"Could not set context for /h/a:  {EACCES}\nopen(/h) failed: {relabel.ENOENT}\n", False),
     (255, "Error obtaining file context handle\n", False),
+    # 1 also before the walk, for file contexts it cannot load: no file named
+    (1, "fc: line 1 has invalid context x\nfc: Invalid argument\n", False),
+    (1, "", False),
+    (1, f'{SF}: Can\'t stat exclude path "/x", No such file or directory - ignoring.\n', False),
+    (1, f"{SF}: Path name too long\n", True),
     (-9, "", False),
 ):
     assert relabel.through(code, text, "/h") == want, (code, text)
@@ -603,10 +612,10 @@ assert r == ["/mnt/sysimage/srv/a", "/srv/a"], r
 # nested roots: the outer one
 r, _ = roots({"file_contexts": ""}, {"file_contexts": "/srv/a(/.*)?\tx_t\n/srv/a/b(/.*)?\ty_t\n"})
 assert r == ["/srv/a"], r
-# too many directories: a full pass is asked for instead
+# many directories: all of them (relabel.py --since counts those that exist)
 many = "".join(f"/srv/d{i}(/.*)?\tx_t\n" for i in range(relabel.MAX_ROOTS + 1))
 r, broad = roots({"file_contexts": ""}, {"file_contexts": many})
-assert r == [] and broad and "directories" in broad[0], (r, broad)
+assert len(r) == relabel.MAX_ROOTS + 1 and broad == [], (r, broad)
 # the same specs in another order: the last of equal ones wins, which
 # files that changes cannot be told
 two = "/srv/a(/.*)?\tx_t\n/srv/[ab](/.*)?\ty_t\n"

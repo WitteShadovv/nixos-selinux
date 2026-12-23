@@ -17,10 +17,11 @@ it sees the mounts as they are below /sysroot.
      impermanence's bind mounts are made of): those files are labelled at the
      path where they are used, which is the one the file contexts describe;
    - every other mount of the same file system below it, which has its own
-     run or is the store. Those are also detached for the run, in a mount
-     namespace of its own: setfiles checks for a directory cycle before it
-     checks its exclusions, and gives up on the whole walk when a mount below
-     shows a directory above (a bind mount of / below /);
+     run or is the store. Those (but the store's and those above it: setfiles
+     is in it) are also detached for the run, in a mount namespace of its
+     own: setfiles checks for a directory cycle before it checks its
+     exclusions, and gives up on the whole walk when a mount below shows a
+     directory above (a bind mount of / below /);
    - every other file system below it that is not walked itself (/boot,
      NixOS' /etc overlay, whose upper directory is walked where it lies).
    Bind mounts that the system makes only after the initrd (--bind; with
@@ -234,7 +235,8 @@ def messages(text):
 def through(code, text, d):
     """Whether a setfiles -C run that walked d went through: it exits 255 on
     a fatal error (d cannot be opened, a directory cycle, no file contexts),
-    0 or 1 when it could not label some files (listed). Only its first message
+    0 or 1 when it could not label some files (listed), and 1 for file
+    contexts it cannot load (no file named). Only its first message
     is read, which comes before any file below d is named: d gone (open
     fails with ENOENT: nothing to label), or d not readable (labelled
     itself, nothing below it). The messages after it can hold file names,
@@ -244,6 +246,12 @@ def through(code, text, d):
     if code == 255:
         return first == f"open({d}) failed: {ENOENT}"
     if code not in (0, 1):
+        return False
+    # 1 also before the walk, when it cannot load the file contexts (a type
+    # the loaded policy does not have, no memory): then it names no file
+    if code == 1 and not any(
+        PER_FILE.match(x) and not EXCLUDE_WARNING.match(x) for x in text.split("\n")
+    ):
         return False
     # (also with status 0: setfiles -C can exit 0 after files it could not
     # label, when errno was left set)
@@ -438,7 +446,9 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
             # another mount of this file system below this one: setfiles would
             # cross into it
             excludes.append(o.path)
-            if o.source is None:
+            # (never the mount setfiles itself is in, or one above it: it
+            # could not be started; setfiles leaves the store out by its path)
+            if o.source is None and not under(store, o.path):
                 detach.append(o.path)
         # where other trees of this file system (walked themselves, or the
         # store) lie inside this one
@@ -1419,14 +1429,15 @@ def lifted(args, fd, real, p, excludes, detach, bind, force):
         os.unlink(note)
         return False
     try:
-        code, _ = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
+        code, lines = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force)
     finally:
         try:
             selinux_lib.set_flags_fd(fd, flags)
             os.unlink(note)
         except OSError as e:
             print(shown(f"SELinux: {real}: cannot make it immutable again: {e}"), file=sys.stderr)
-    return code == 0
+    # (setfiles -C 3.11 exits 0 also when the one file failed: append-only)
+    return code == 0 and not [x for x in lines if x.strip() and not EXCLUDE_WARNING.match(x)]
 
 
 def restore_immutable(args):
@@ -1667,11 +1678,17 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
         changed = {"roots": sorted(set(known + roots)), "mounts": sorted(trees(mounts, binds))}
         write(late_roots, json.dumps(changed, indent=0) + "\n")
     if roots:
-        print(shown(f"file contexts changed: relabelling {' '.join(roots)}"))
         for walk, d, excludes in since_runs(prepared, roots, skipped):
             path, _, _, source = walk
             if reachable(source + d[len(path) :] if source else d):
                 runs.append((walk, d, excludes, False))
+        # of what exists: a new Fedora release changes some hundred specs,
+        # most of them of programs that are not here
+        if len(runs) > MAX_ROOTS:
+            broad.append(f"({len(runs)} directories)")
+            runs = []
+        walked = " ".join(r[1] for r in runs) or "nothing here"
+        print(shown(f"file contexts changed: relabelling {walked}"))
     for walk in prepared:
         path, excludes, _, source = walk
         if source in new_sources:

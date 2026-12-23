@@ -17,8 +17,11 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   not gone through (unless it is gone); relabel.py runs setfiles -C
 - a garbage attempt counter counts as none
 - --since: a setfiles that fails makes it exit 1 and record nothing
+- --since: only directories that exist count as too many to walk
 - a setfiles that cannot be started (an argument list too long) fails the
-  pass; relabel.py does not crash
+  pass; relabel.py does not crash; nor does one that could not load the
+  file contexts (status 1, no file named)
+- an immutable file refused with its flag lifted too (append-only) is listed
 - a pass that crashes is counted first, and given up after ATTEMPTS (exit
   status 1, the trigger used up)
 - a btrfs subvolume that cannot be placed is listed in relabel-failures, the
@@ -61,6 +64,14 @@ with tempfile.TemporaryDirectory() as tmp:
             "  printf 'Would relabel %s from a_t to b_t\\n' \"$last\"; exit 0 ;; esac\n"
             'case "$FAKE" in\n'
             "  fail) echo 'Error obtaining file context handle' >&2; exit 255 ;;\n"
+            # file contexts it cannot load: the status that single files give, too
+            "  contexts) echo 'fc: line 1 has invalid context x' >&2\n"
+            "    echo 'fc: Invalid argument' >&2; exit 1 ;;\n"
+            # an immutable file that is append-only as well: refused again with
+            # its flag lifted, with the status setfiles -C 3.11 has for one file
+            "  append) for last; do :; done\n"
+            '    echo "Could not set context for $TREE/log:  Operation not permitted" >&2\n'
+            '    [ "$last" != "$TREE" ]; exit ;;\n'
             # only ever the relabel itself (never what runs the test)
             "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
             # immutable files refuse their label in the walk of the whole tree
@@ -245,6 +256,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
     print("ok   a setfiles that cannot be started fails the pass")
 
+    # nor one that could not load the file contexts, and walked nothing
+    state = os.path.join(tmp, "s6-contexts")
+    r = run(state, "contexts")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    print("ok   file contexts that setfiles cannot load fail the pass")
+
     # immutable files with odd names: one not UTF-8 gets the flag lifted, is
     # labelled, and gets it again; one with a newline is left to the list
     t = os.fsencode(tree)
@@ -305,6 +322,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert chattr_calls() == [] and not has(state, ".relabel-immutable")
     os.unlink(f1)
     print("ok   a flag a run that died left lifted is set again, on the same file only")
+
+    # an immutable file refused with its flag lifted too (append-only): listed
+    log = os.path.join(tree, "log")
+    open(log, "w").close()
+    state = os.path.join(tmp, "s4-append")
+    r = run(state, "append", odd=True)
+    assert r.returncode == 0 and "flag lifted" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+    assert read(state, "relabel-failures") == f"{log}: Operation not permitted\n"
+    assert set(chattr_calls()) == {b"-i " + os.fsencode(log), b"+i " + os.fsencode(log)}
+    os.unlink(log)
+    print("ok   an immutable file that is refused with the flag lifted too is listed")
 
     # setfiles' messages, made with file names: a name with a newline and what
     # looks like a reason, a directory it cannot read, and an immutable file
@@ -391,6 +419,32 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = since("ok")
     assert code == 0 and "file contexts unchanged" in out, (code, out)
     print("ok   --since: a failed setfiles exits 1 and is tried again")
+
+    # a new Fedora release changes some hundred specs, most of them of
+    # programs that are not here: only what exists counts as too much to walk
+    def specs(names):
+        with open(fc, "a") as f:
+            # (escaped: a dot in the temporary directory's name stops the root there)
+            f.writelines(
+                f"{re.escape(tree)}/{n}(/.*)?\tsystem_u:object_r:tmp_t:s0\n" for n in names
+            )
+
+    os.makedirs(os.path.join(tree, "there"))
+    specs(["there"] + [f"missing{i}" for i in range(60)])
+    code, out = since("ok")
+    assert code == 0 and not has(state, "relabel-pending"), (code, out)
+    assert f"relabelling {tree}/there\n" in out, out
+    # as many that do exist: left to a full pass, and said so
+    many = [f"many{i}" for i in range(60)]
+    for n in many:
+        os.makedirs(os.path.join(tree, n))
+    specs(many)
+    code, out = since("ok")
+    assert code == 0 and "(60 directories)" in read(state, "relabel-pending"), (code, out)
+    os.unlink(os.path.join(state, "relabel-pending"))
+    for n in ["there", *many]:
+        os.rmdir(os.path.join(tree, n))
+    print("ok   --since: only directories that exist count as too many")
 
     # relabel.py with a bug planted: the planning crashes ("crash"), or the
     # btrfs file system's subvolume references loop (ioctls stubbed)
