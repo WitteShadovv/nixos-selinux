@@ -493,6 +493,32 @@ assert "/data" in got["/"] and "/usb" in got["/"], got
 assert [p for p, _ in skipped] == ["/data", "/usb"] and "context=" in skipped[0][1], skipped
 print("ok   a file system mounted with context= is not walked")
 
+# A mount that is read-only (the mount, or its file system) takes no labels
+# (setfiles would fail on every file): not walked, said so once, and left out
+# of the walk above it. Not the store (read-only on NixOS: left out anyway).
+text = (
+    mountinfo(("8:1", "/", "/sysroot", "ext4"))
+    + "3 1 8:1 /nix/store /sysroot/nix/store ro,relatime shared:3 - ext4 /dev/x rw\n"
+    + "4 1 8:2 / /sysroot/iso ro,relatime shared:4 - ext4 /dev/y rw\n"
+    + "5 1 8:3 / /sysroot/old rw,relatime shared:5 - xfs /dev/z ro,attr2\n"
+    + "6 1 8:4 / /sysroot/old/new rw,relatime shared:6 - xfs /dev/w rw\n"
+)
+skipped = []
+walks = relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)
+got = {p: ex for p, ex, *_ in walks}
+assert sorted(got) == ["/", "/old/new"], got
+assert "/iso" in got["/"] and "/old" in got["/"], got
+assert [p for p, _ in skipped] == ["/iso", "/old"] and "read-only" in skipped[0][1], skipped
+# --since: a root in the read-only mount is not walked, one in a mount below it is
+runs = relabel.since_runs(walks, ["/old/x", "/old/new/y", "/iso/z"], skipped)
+assert sorted((w[0], d) for w, d, _ in runs) == [("/old/new", "/old/new/y")], runs
+# a bind mount made later from a read-only file system: the same
+binds = [("/old/a", "/srv/a")]
+skipped = []
+got = {p for p, *_ in relabel.plan(relabel.parse_mountinfo(text), binds=binds, skipped=skipped)}
+assert "/srv/a" not in got and "/srv/a" in [p for p, _ in skipped], (got, skipped)
+print("ok   a read-only mount is not walked")
+
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.
 

@@ -15,6 +15,9 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   another file, nor one outside the run; every file it names goes to
   relabel-failures; a run whose own directory cannot be opened or read has
   not gone through (unless it is gone); relabel.py runs setfiles -C
+- a full disk fails the pass (one file without room for its label does
+  not); an attempt that cannot be counted is walked all the same
+- records cut off by a power failure are taken as not there
 - a garbage attempt counter counts as none
 - --since: a setfiles that fails makes it exit 1 and record nothing
 - --since: only directories that exist count as too many to walk
@@ -417,6 +420,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(state, "ok", since=True).returncode == 0
     print("ok   a run whose directory cannot be opened has not gone through")
 
+    # the attempt cannot be counted (a full disk; here: a directory where
+    # the file should go): the walk comes first all the same
+    state = os.path.join(tmp, "s11-full")
+    os.makedirs(os.path.join(state, ".relabel-attempts.tmp"))
+    r = run(state, "ok")
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert "Traceback" not in r.stderr and "cannot count" in r.stderr, r.stderr
+    print("ok   an attempt that cannot be counted is walked all the same")
+
     # a garbage attempt counter counts as none (and is written anew)
     state = os.path.join(tmp, "s11")
     os.makedirs(state)
@@ -701,6 +713,47 @@ with tempfile.TemporaryDirectory() as tmp:
     os.unlink(os.path.join(state, ".relabelled"))
     assert go() == [f"-F {tree}"]
     assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
+
+    # records cut off (a power failure): taken as not there, and said so;
+    # the trees walked: none, so all of them again
+    for name in ("relabelled-mounts", "relabel-late-roots"):
+        with open(os.path.join(state, name), "w") as f:
+            f.write('["/x", ')
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        + ["--state", state, "--late", "--sysroot", "/"],
+        input=system,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert r.stderr.count("damaged") == 2, r.stderr
+    with open(walked) as f:
+        assert f"-F {home}\n" in f.read()
+    assert json.loads(read(state, "relabelled-mounts")), read(state, "relabelled-mounts")
+    # one of the right JSON, but not the right shape
+    with open(os.path.join(state, "relabelled-mounts"), "w") as f:
+        f.write('{"a": 1}\n')
+    got = late()
+    assert got == [f"-F {home}", f"-F {tree}"], got
+    # --since in the initrd: the roots left to --late, and the bind mounts
+    with open(os.path.join(state, "relabel-late-roots"), "w") as f:
+        f.write('{"roots": ')
+    with open(os.path.join(state, "applied", "binds"), "w") as f:
+        f.write('[["/a", ')
+    with open(fc, "a") as f:
+        f.write(f"{re.escape(home)}/y(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        + ["--state", state, "--since"],
+        input=initrd,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert r.stderr.count("damaged") == 2, r.stderr
+    assert json.loads(read(state, "relabel-late-roots"))["roots"] == [f"{home}/y"]
+    print("ok   records cut off are taken as not there")
     print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
 
     # --late leaves a file system mounted with context= alone (it cannot be

@@ -271,7 +271,8 @@ class Mount:
         self.root = root  # the directory of that file system that is mounted
         self.path = path  # where (inside the system being booted)
         self.fstype = fstype
-        # mounted with context=: one label for every file, none can be set
+        # why none of its files can be relabelled, or False: mounted with
+        # context= (one label for every file) or read-only
         self.fixed = fixed
         # a bind mount the system makes later, from this path: not mounted yet
         self.source = source
@@ -292,24 +293,35 @@ def parse_mountinfo(text, sysroot="/sysroot"):
             continue
         rel = m.path if sysroot == "/" else m.path[len(sysroot) :] or "/"
         found.pop(rel, None)  # a later mount on the same point hides the earlier
-        found[rel] = Mount(m.dev, m.root, rel, m.fstype, fixed=i in fixed)
+        found[rel] = Mount(m.dev, m.root, rel, m.fstype, fixed=fixed.get(i, False))
     return list(found.values())
 
 
+CONTEXT = "mounted with context=, its files cannot be relabelled"
+READ_ONLY = "mounted read-only, not relabelled"
+READ_ONLY_FS = "on a file system mounted read-only, not relabelled"
+
+
 def context_mounts(text):
-    """The indexes (among the lines selinux_lib.parse_mountinfo keeps) of
-    the mounts with the option context= (in the mount's options or the
-    file system's); not defcontext=, fscontext= or rootcontext=, under which
-    files can be relabelled."""
-    out, i = set(), 0
+    """{index: why} (among the lines selinux_lib.parse_mountinfo keeps) of
+    the mounts whose files cannot be relabelled: with the option context=
+    (in the mount's options or the file system's; not defcontext=,
+    fscontext= or rootcontext=, under which files can be relabelled), or
+    read-only (the mount, or its file system)."""
+    out, i = {}, 0
     for line in text.splitlines():
         f = line.split()
         if "-" not in f[6:]:
             continue
         sep = f.index("-", 6)
-        options = f[5].split(",") + (f[sep + 3].split(",") if len(f) > sep + 3 else [])
-        if any(o.startswith("context=") for o in options):
-            out.add(i)
+        mount = f[5].split(",")
+        fs = f[sep + 3].split(",") if len(f) > sep + 3 else []
+        if any(o.startswith("context=") for o in mount + fs):
+            out[i] = CONTEXT
+        elif "ro" in fs:
+            out[i] = READ_ONLY_FS
+        elif "ro" in mount:
+            out[i] = READ_ONLY
         i += 1
     return out
 
@@ -331,8 +343,11 @@ def later_mounts(mounts, binds):
         if src is None or src.fstype not in LABELLED:
             continue
         rest = source[len(src.path) :] if src.path != "/" else source
+        # (not the read-only mount it is made from: a bind mount of its own
+        # is not read-only unless it is made so)
+        fixed = src.fixed if src.fixed != READ_ONLY else False
         later.append(
-            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=src.fixed)
+            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=fixed)
         )
     return later
 
@@ -369,8 +384,8 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
     mounts that are made later; subvols: the btrfs subvolumes of each file
     system (subvolume_mounts). keep: only the walks of the mounts it keeps
     (and of the subvolumes seen in them). skipped: a list to add (path, why)
-    of the subvolumes that are not walked to: read-only ones (they cannot
-    take labels) and snapshots (btrfs_subvolumes)."""
+    of what is not walked to: read-only mounts and subvolumes (they cannot
+    take labels), snapshots (btrfs_subvolumes) and mounts with context=."""
     # The store's file system and directory there: the mount it is on (the
     # deepest that contains it).
     on = max(
@@ -401,12 +416,12 @@ def plan(mounts, store="/nix/store", binds=(), subvols=None, keep=None, skipped=
     for m in mounts:
         if m.fstype not in LABELLED and not (m.fstype == "tmpfs" and m.path == "/"):
             continue
+        if is_store(m):
+            continue
         if m.fixed:
             # (its subvolumes too, without a line each)
             if skipped is not None and m.parent is None and (keep is None or keep(m)):
-                skipped.append((m.path, "mounted with context=, its files cannot be relabelled"))
-            continue
-        if is_store(m):
+                skipped.append((m.path, m.fixed))
             continue
         # (a later bind mount onto /run is labelled where it will be: systemd
         # relabels /run, but does not cross into mounts)
@@ -664,12 +679,12 @@ def since_runs(walks, roots, skipped=()):
     subvolume that is left out (skipped: plan's)"""
     runs = []
     for r in roots:
-        if any(under(r, p) for p, _ in skipped):
-            continue
         holders = [w for w in walks if under(r, w[0]) and not any(under(r, e) for e in w[1])]
         if holders:
             w = max(holders, key=lambda w: len(w[0]))
-            runs.append((w, r, [e for e in w[1] if under(e, r) and e != r]))
+            # (left out: in a mount or subvolume below the walk that holds it)
+            if not any(under(r, p) and len(p) > len(w[0]) for p, _ in skipped):
+                runs.append((w, r, [e for e in w[1] if under(e, r) and e != r]))
         for w in walks:
             if w[0] != r and under(w[0], r):
                 runs.append((w, w[0], w[1]))
@@ -923,7 +938,12 @@ def run(args):
         if args.boot and on_cmdline(args):
             attempts = 0
         if attempts < ATTEMPTS:
-            write(attempts_file, f"{attempts + 1}\n", sync=True)
+            try:
+                write(attempts_file, f"{attempts + 1}\n", sync=True)
+            except OSError as e:
+                # (a full disk: the walk comes first, files without labels
+                # can lock everyone out)
+                print(f"SELinux: cannot count the attempt: {e}", file=sys.stderr)
 
     binds = [tuple(b) for b in args.bind]
     mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
@@ -1569,8 +1589,38 @@ def recorded_binds(applied):
     except FileNotFoundError:
         return set()
     if text.startswith("["):
-        return {tuple(b) for b in json.loads(text)}
+        binds = damaged(os.path.join(applied, "binds"), text, list)
+        if binds is None or not all(isinstance(b, list) and len(b) == 2 for b in binds):
+            return set()
+        return {tuple(b) for b in binds}
     return {tuple(x.split("=", 1)) for x in text.split("\n") if "=" in x}
+
+
+def damaged(path, text, kind):
+    """The JSON text of the record path, if it is a kind (list, dict); else
+    None, and said so: cut off by a power failure, it is taken as not there
+    (the next pass writes it anew)."""
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        value, why = None, e
+    else:
+        why = f"not a {kind.__name__}"
+    if isinstance(value, kind):
+        return value
+    print(shown(f"SELinux: {path} is damaged ({why}), taken as not there"), file=sys.stderr)
+    return None
+
+
+def load(path, kind):
+    """The record path (JSON of a kind, list or dict); None when it is not
+    there or damaged (damaged())"""
+    try:
+        with open(path, errors="surrogateescape") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return None  # skip-ok: not there: None, as documented
+    return damaged(path, text, kind)
 
 
 def tree_key(m):
@@ -1610,11 +1660,10 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     roots_file = os.path.join(args.state, "relabel-late-roots")
     if not os.path.exists(os.path.join(args.state, ".relabelled")):
         return 0  # the next boot relabels everything
-    try:
-        with open(done_file) as f:
-            done = set(json.load(f))
-    except FileNotFoundError:
+    if not os.path.exists(done_file):
         return 0  # made by the initrd: not this module's at that boot
+    # (damaged: none walked, all of them again)
+    done = {x for x in load(done_file, list) or () if isinstance(x, str)}
     later = {}
 
     def new(m):
@@ -1633,10 +1682,9 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         parts = split(path, excludes, cpus, source)
         print(shown(f"relabelling {path}" + "".join(f" -e {e}" for e in excludes)))
         runs += [(walk, d, ex, True) for d, ex in parts]
-    if os.path.exists(roots_file):
-        with open(roots_file) as f:
-            changed = json.load(f)
-        initrd = set(changed["mounts"])
+    changed = load(roots_file, dict)
+    if changed is not None:
+        initrd = {x for x in changed.get("mounts", ()) if isinstance(x, str)}
 
         def missed(m):
             return m.path != "/" and tree_key(m) not in initrd and not new(m)
@@ -1644,7 +1692,8 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         skipped = []
         held = plan(mounts, binds=binds, subvols=subvols, keep=missed, skipped=skipped)
         prepared = [w for w in (prepare(w, problems) for w in held) if w is not None]
-        for walk, d, excludes in since_runs(prepared, changed["roots"], skipped):
+        roots = [x for x in changed.get("roots", ()) if isinstance(x, str)]
+        for walk, d, excludes in since_runs(prepared, roots, skipped):
             path, _, _, source = walk
             if reachable(source + d[len(path) :] if source else d):
                 print(shown(f"file contexts changed: relabelling {d}"))
@@ -1717,10 +1766,8 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
     if roots and initrd:
         # and in what the system mounts only later, there (--late)
         late_roots = os.path.join(args.state, "relabel-late-roots")
-        known = []
-        if os.path.exists(late_roots):
-            with open(late_roots) as f:
-                known = json.load(f)["roots"]
+        known = (load(late_roots, dict) or {}).get("roots", [])
+        known = [x for x in known if isinstance(x, str)] if isinstance(known, list) else []
         changed = {"roots": sorted(set(known + roots)), "mounts": sorted(trees(mounts, binds))}
         write(late_roots, json.dumps(changed, indent=0) + "\n")
     if roots:
