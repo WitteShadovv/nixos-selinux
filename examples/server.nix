@@ -1,14 +1,17 @@
 # A server: nginx as a reverse proxy in front of an application, and
 # PostgreSQL. Both run confined (httpd_t, postgresql_t), as on Fedora.
 #
-# Use: add this file to the `modules` of your nixosConfiguration, next to
-# `nixos-selinux.nixosModules.default`. The application itself is yours;
-# here it is assumed to listen on 127.0.0.1:3000.
+# Use: copy it next to your flake.nix (`git add` it in a git repository) and
+# add `./server.nix` to `modules`, next to
+# `nixos-selinux.nixosModules.default`. With the template's selinux.nix,
+# `enable` and `mode` are set there too: when you enforce, delete `mode` in
+# both. The application itself is yours; here it listens on 127.0.0.1:3000.
 #
 # On a remote machine, boot permissive once before you enforce (see
 # desktop-permissive.nix), log in over ssh once, and check that sshd had no
 # denials (`sudo selinux-why` lists none in sshd_t). A broken sshd locks you
-# out.
+# out: have a console (KVM, the provider's web console) or a rescue system
+# for the first reboots, as the boot menu is out of reach over ssh.
 {
   services = {
     openssh.enable = true;

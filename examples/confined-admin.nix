@@ -3,19 +3,25 @@
 # what her programs may do. `sudo` moves her to sysadm_t, the administrator's
 # domain, for the command it runs.
 #
-# Use: add this file to the `modules` of your nixosConfiguration, next to
+# Use: copy it next to your flake.nix (`git add` it in a git repository),
+# add `./confined-admin.nix` to `modules`, next to
 # `nixos-selinux.nixosModules.default`. Put in your own user's name and the
-# uid it has now (`id -u`); do not invent a new one.
+# uid it has now (`id -u`); a uid another user has already is refused.
 #
-# Before you enforce, keep a way in that is not confined: a root password, or
-# a second wheel user that is not mapped here, and a console.
+# Before you enforce, keep a way in that is not confined: a root password
+# (`sudo passwd root` now, unless users.mutableUsers = false), or a second
+# wheel user that is not mapped here, and a console.
 #
-# Tested in CI: the enforcing VM test (a staff_u login over ssh, sudo, the
-# steps of `sudo nixos-rebuild switch`) and `desktop-staff` (GNOME as staff_u).
+# This file is evaluated in CI. The same setup is booted there: the enforcing
+# VM test (a staff_u login over ssh, sudo, the steps of `sudo nixos-rebuild
+# switch`) and `desktop-staff` (GNOME as staff_u).
 {
-  security.selinux.enable = true;
-  # First boots: try it permissive (see desktop-permissive.nix).
-  # security.selinux.mode = "permissive";
+  security.selinux = {
+    enable = true;
+    # Permissive first: delete this line once `sudo selinux-why` shows only
+    # denials marked "known and harmless" for her session.
+    mode = "permissive";
+  };
 
   users.users.alice = {
     isNormalUser = true;
@@ -38,7 +44,9 @@
   # - alice cannot use the Nix daemon as herself (nix build, nix shell,
   #   nix profile install): the daemon and its builds are not confined, so
   #   they would let her run anything outside her confinement. She upgrades
-  #   the system as root: `sudo nixos-rebuild switch`.
+  #   the system as root: `sudo nixos-rebuild switch`. That also rules out
+  #   `nix develop`, direnv with Nix, and standalone Home Manager (Home
+  #   Manager as a NixOS module works).
   #   `security.selinux.nixForConfinedLogins = true;` gives her Nix back, and
   #   with it a way around the confinement.
   # - Some programs need more than staff_t has. `sudo selinux-why` shows what

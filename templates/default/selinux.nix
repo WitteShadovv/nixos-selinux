@@ -5,9 +5,11 @@
     enable = true;
     # First boots: log what would be denied, block nothing. When
     # `sudo selinux-why` shows only denials marked "known and harmless",
-    # delete this line (the default is "enforcing") and switch again. After
-    # `setenforce 0` or a boot with enforcing=0, it takes a reboot
-    # (`getenforce` shows the mode).
+    # delete this line (the default is "enforcing"),
+    # `sudo nixos-rebuild boot --flake .` and reboot: if something breaks, the
+    # previous generation in the boot menu is permissive again. For other
+    # denials selinux-why prints what would allow each; when unsure, stay
+    # permissive and open an issue with `sudo selinux-why --report`.
     mode = "permissive";
   };
 

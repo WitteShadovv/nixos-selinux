@@ -1,16 +1,17 @@
 # Made by `nix flake init -t github:WitteShadovv/nixos-selinux`, next to your
 # configuration.nix and hardware-configuration.nix (in /etc/nixos, or a copy
-# of them). Set the nixpkgs line below, rename myhost to your hostname, then
-#   sudo nixos-rebuild boot --flake .
-# (the first time with the binary cache options: selinux.nix) and reboot.
+# of them). The steps it printed: set the nixpkgs line below, rename myhost
+# to your hostname, `sudo nixos-rebuild boot --flake .` (the first time with
+# the binary cache options, as selinux.nix shows), and reboot.
 {
   description = "A NixOS system with SELinux (nixos-selinux)";
 
   inputs = {
-    # The NixOS you run now: `nixos-version` shows it (26.11... means
-    # github:NixOS/nixpkgs/nixos-26.11). nixos-selinux is tested on
-    # nixos-unstable and nixos-26.11; other releases are untested.
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The NixOS you run now: `sudo nix-channel --list` shows it. Another one
+    # upgrades or downgrades the whole system. nixos-selinux is tested on
+    # nixos-26.11 and nixos-unstable (github:NixOS/nixpkgs/nixos-unstable);
+    # other releases are untested.
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     nixos-selinux.url = "github:WitteShadovv/nixos-selinux";
     # build the module against your nixpkgs, not a second copy
     nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
@@ -20,7 +21,9 @@
     { nixpkgs, nixos-selinux, ... }:
     {
       # The architecture comes from nixpkgs.hostPlatform in your
-      # hardware-configuration.nix (nixos-generate-config writes it).
+      # hardware-configuration.nix (nixos-generate-config writes it since
+      # 23.05). If the build says it is not set, add to configuration.nix:
+      #   nixpkgs.hostPlatform = "x86_64-linux";
       nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
         modules = [
           ./configuration.nix

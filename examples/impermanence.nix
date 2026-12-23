@@ -9,9 +9,10 @@
 # configuration, and keep persisting what you persist now. It uses plain
 # NixOS options; with the impermanence module, see the note at the end.
 #
-# Tested in CI: the VM test `impermanence`, a tmpfs root with /nix and
-# /var/log bound in the initrd as here, and /var/lib/selinux as a mount unit
-# (as the impermanence module makes it) rather than a fileSystems entry.
+# This file is evaluated in CI. The VM test `impermanence` boots a similar
+# setup: a tmpfs root with /nix and /var/log bound in the initrd as here, and
+# /var/lib/selinux as a mount unit (as the impermanence module makes it)
+# rather than a fileSystems entry.
 let
   bind = source: {
     device = source;
@@ -76,5 +77,5 @@ in
   #     "/var/log"
   #     "/var/lib/selinux"
   #   ];
-  # Its bind mounts are found by the one-off relabel in the initrd as well.
+  # Its bind mounts are labelled at the first boot like the ones above.
 }

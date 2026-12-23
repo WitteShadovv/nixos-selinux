@@ -2,13 +2,15 @@
 # nothing. Use the machine for some days, read `sudo selinux-why`, then
 # remove the `mode` line to enforce.
 #
-# Use: add this file to the `modules` of your nixosConfiguration, next to
-# `nixos-selinux.nixosModules.default` and your own configuration.nix. Keep
-# the desktop you have; SELinux needs nothing from it.
+# Use: copy it next to your flake.nix (`git add` it in a git repository) and
+# add `./desktop-permissive.nix` to `modules`, next to
+# `nixos-selinux.nixosModules.default`. It is what the template's selinux.nix
+# sets, without the binary cache: use one of the two. Keep the desktop you
+# have; SELinux needs nothing from it.
 #
-# The same desktops run enforcing in CI's VM tests: GNOME (GDM), KDE Plasma 6
-# (SDDM) and Xfce (LightDM). On bare metal: one desktop so far. Other
-# desktops: untested.
+# This file is evaluated in CI. The same desktops are booted enforcing in
+# CI's VM tests: GNOME (GDM), KDE Plasma 6 (SDDM) and Xfce (LightDM). On bare
+# metal: one desktop so far. Other desktops: untested.
 {
   security.selinux = {
     enable = true;
@@ -17,9 +19,11 @@
     # The cost: nothing is protected either. Denials go to the audit log
     # (auditd is switched on with SELinux) and `sudo selinux-why` explains
     # them. When it shows only denials marked "known and harmless", delete
-    # this line: the default is "enforcing". A switch then enforces at once;
-    # after `setenforce 0` or a boot with enforcing=0 it takes a reboot
-    # (`getenforce` shows the mode).
+    # this line (the default is "enforcing"), `sudo nixos-rebuild boot` and
+    # reboot: if something breaks, the previous generation in the boot menu
+    # is permissive again. For other denials selinux-why prints what would
+    # allow each; when unsure, stay permissive and open an issue with
+    # `sudo selinux-why --report`.
     mode = "permissive";
   };
 

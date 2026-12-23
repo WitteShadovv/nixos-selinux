@@ -152,10 +152,11 @@
               echo "/dev/kvm is missing or not writable (no virtualisation, or you are not in" >&2
               echo "the kvm group): the VM runs emulated, and its first boot takes many minutes." >&2
             fi
-            # what the VM writes goes here, in $TMPDIR (/tmp by default): up to a few GB
+            # what the VM writes goes here, in $TMPDIR (/tmp by default)
             qemu-img create -q -f qcow2 -b ${rootImage} -F raw "$dir/disk.qcow2" 10G
             echo "Booting. The first boot labels every file once, before the login." >&2
-            echo "Stop the VM: Ctrl-a then x (always works), or sudo poweroff (password demo)." >&2
+            echo "Stop the VM: Ctrl-a then x (always works; Ctrl-c goes to the VM), or" >&2
+            echo "sudo poweroff (password demo). If the terminal looks odd afterwards: reset" >&2
             cd "$dir"
             NIX_DISK_IMAGE="$dir/disk.qcow2" TMPDIR="$dir" USE_TMPDIR=1 \
               ${config.system.build.vm}/bin/run-${config.networking.hostName}-vm "$@"
@@ -176,23 +177,36 @@
         path = ./templates/default;
         description = "Add SELinux (permissive first) to an existing NixOS configuration";
         welcomeText = ''
-          Added flake.nix and selinux.nix, next to your configuration.nix (and
-          the hardware-configuration.nix it imports): run this in /etc/nixos
-          (with sudo), or in a copy of both files.
+          Added flake.nix and selinux.nix. They belong next to your
+          configuration.nix (and the hardware-configuration.nix it imports): in
+          /etc/nixos, or a copy of both. Elsewhere: delete the two files and
+          run this there.
 
-          1. In flake.nix, set nixpkgs to the NixOS you run (`nixos-version`:
-             26.11... means nixos-26.11), and rename myhost to your hostname.
+          1. In flake.nix, set nixpkgs to the NixOS you run now:
+             `sudo nix-channel --list` shows it (nixos-26.11, nixos-unstable).
+             Another one upgrades or downgrades the whole system.
+             Rename myhost to your hostname (`hostname`; `nixos` if you never
+             set networking.hostName).
           2. If this directory is a git repository: git add flake.nix selinux.nix
-             (a flake sees only files git knows). A configuration.nix that
-             imports <nixpkgs> or other channels does not work in a flake.
+             (a flake sees only the files git knows). Imports of channels in
+             configuration.nix (<nixpkgs>, <home-manager/nixos>, ...) do not
+             work in a flake: `grep -n '<' configuration.nix` finds them.
           3. Build for the next boot (boot, not switch: files are labelled at
              boot), with the binary cache for this one run:
                sudo nixos-rebuild boot --flake . \
                  --option extra-substituters https://nixos-selinux.cachix.org \
                  --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
-          4. Reboot. SELinux runs permissive (selinux.nix): it blocks nothing.
-             If the machine does not come up, pick the previous generation in
-             the boot menu.
+             The cache has only what CI built for the nixpkgs revisions it
+             tested; for another revision your machine builds systemd and a
+             few others itself (systemd alone: 10-30 minutes).
+          4. Reboot. The first boot labels every file once (seconds to minutes,
+             longer with a big /home or a hard disk): do not power off during
+             it. SELinux runs permissive (selinux.nix): it logs and blocks
+             nothing. If the machine does not come up, pick the previous
+             generation in the boot menu.
+
+          From now on the system follows this flake: `sudo nix flake update`
+          here updates it, nix-channel no longer does.
         '';
       };
 
