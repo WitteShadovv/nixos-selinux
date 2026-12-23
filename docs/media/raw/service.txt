@@ -1,5 +1,5 @@
 #=cmd selinux-why --service nginx
-nginx.service: runs as httpd_t (pid 926)
+nginx.service: runs as httpd_t (pid 898)
   ports httpd_t may bind (by port type; a port has one type):
     http_port_t: tcp 80, tcp 81, tcp 443, tcp 488, tcp 8008, tcp 8009, ...
     http_cache_port_t: tcp 8080, tcp 8118, tcp 8123, tcp 10001-10010
@@ -25,7 +25,7 @@ nginx.service: runs as httpd_t (pid 926)
     security.selinux.booleans.httpd_can_connect_ldap = true;
     security.selinux.booleans.httpd_can_connect_mythtv = true;
     security.selinux.booleans.httpd_can_connect_zabbix = true;
+    security.selinux.booleans.httpd_can_network_connect = true;
     security.selinux.booleans.httpd_can_network_connect_cobbler = true;
     security.selinux.booleans.httpd_can_network_connect_db = true;
-    security.selinux.booleans.httpd_can_network_memcache = true;
     (41 more: --json lists them)

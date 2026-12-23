@@ -33,7 +33,7 @@ set](docs/media/demo.svg)
 [`docs/media/capture.sh`](docs/media/capture.sh). The app behind nginx is a small web
 server Fedora has no policy for: it runs unconfined (`initrc_t`). The denial step shows
 only nginx's denials; that boot's others (dhcpcd's hook, never refused) are in
-[denials-all](docs/media/README.md). `setsebool` lasts until the next boot; in your
+[denials-all](docs/media/denials-all.svg). selinux-why names two booleans; the demo sets the narrower one, for proxies (`httpd_can_network_connect` would let nginx connect to any port). `setsebool` lasts until the next boot; in your
 configuration it is `security.selinux.booleans.httpd_can_network_relay = true;`. Each
 step as a still picture, and the raw text: [docs/media/](docs/media/README.md).</sub>
 

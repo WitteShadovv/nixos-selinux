@@ -4,7 +4,7 @@
 <rect width="800" height="110" rx="8" fill="#1e2127"/>
 <circle cx="18" cy="14" r="5" fill="#e06c75"/><circle cx="36" cy="14" r="5" fill="#e5c07b"/><circle cx="54" cy="14" r="5" fill="#98c379"/>
 <text class="t" x="400.0" y="19" text-anchor="middle">The boolean set (until the next boot), and the request again</text>
-<text x="14" y="56" xml:space="preserve"><tspan class="p"># </tspan><tspan class="c">setsebool httpd_can_network_connect 1</tspan></text>
+<text x="14" y="56" xml:space="preserve"><tspan class="p"># </tspan><tspan class="c">setsebool httpd_can_network_relay 1</tspan></text>
 <text x="14" y="74" xml:space="preserve"><tspan class="p"># </tspan><tspan class="c">curl -s http://localhost/app/</tspan></text>
 <text x="14" y="92" xml:space="preserve">hello from the app</text>
 </svg>

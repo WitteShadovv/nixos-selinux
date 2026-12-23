@@ -1,44 +1,12 @@
 #=cmd curl -s -w "%{http_code}\n" -o /dev/null http://localhost/app/
 502
-#=cmd selinux-why
-SELinux: enforcing
-audit log: read (this boot's denials)
-
-denied 1x: dhcpc_hook_t -> net_conf_t dir { create } (by mkdir)
-  logged, not refused (permissive=1)
-  dhcpc_hook_t is a permissive domain of the policy: never refused
-  known and harmless: dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) creates and removes a directory labelled like resolv.conf
-  => nothing to do (reviewed: known-denials.txt)
-
-denied 2x: dhcpc_hook_t -> tmpfs_t filesystem { getattr } (by rm)
-  logged, not refused (permissive=1)
-  dhcpc_hook_t is a permissive domain of the policy: never refused
-  known and harmless: dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) looks at a tmpfs
-  => nothing to do (reviewed: known-denials.txt)
-
-denied 1x: dhcpc_hook_t -> net_conf_t dir { rmdir } (by rm)
-  logged, not refused (permissive=1)
-  dhcpc_hook_t is a permissive domain of the policy: never refused
-  known and harmless: dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) creates and removes a directory labelled like resolv.conf
-  => nothing to do (reviewed: known-denials.txt)
-
-denied 1x: dhcpc_hook_t -> init_t dbus { send_msg } (by /nix/store/nwzbdnw5a7448fdd982z5rw0i70q9z98-dbus-broker-37/bin/dbus-broker)
-  logged, not refused (permissive=1)
-  dhcpc_hook_t is a permissive domain of the policy: never refused
-  booleans: none would allow this
-  => no label or boolean allows this; the policy denies it on purpose (or needs a policy change, which this module does not make)
-  => logged, not refused: nothing breaks now; report it if the service needs this
-
-denied 1x: dhcpc_hook_t -> nscd_unit_file_t service { start } (by /nix/store/04w6wjlpfcrvfqr8w3w3dig1l4mgdiss-systemd-262.2/lib/systemd/systemd)
-  logged, not refused (permissive=1)
-  dhcpc_hook_t is a permissive domain of the policy: never refused
-  known and harmless: dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) asks systemd to restart nscd
-  => nothing to do (reviewed: known-denials.txt)
-
-denied 1x: httpd_t -> ntop_port_t tcp_socket { name_connect } (by nginx)
+#=cmd ausearch -m avc -ts boot -c nginx --raw | selinux-why -
+denied 1x: httpd_t -> http_cache_port_t tcp_socket { name_connect } (by nginx)
   => setsebool httpd_can_network_connect on would allow this (now httpd_can_network_connect is off)
      until the next boot, or a switch that changes its value or default; to keep it: security.selinux.booleans.httpd_can_network_connect = true
+  => setsebool httpd_can_network_relay on would allow this (now httpd_can_network_relay is off)
+     until the next boot, or a switch that changes its value or default; to keep it: security.selinux.booleans.httpd_can_network_relay = true
   => stopgap: security.selinux.permissiveDomains = [ "httpd_t" ];
      only httpd_t is then refused nothing (what it does is still logged); the rest stays enforcing
 
-6 kinds of denial: 4 known and harmless, 1 fixable by boolean, 1 unresolved
+1 kind of denial: 1 fixable by boolean

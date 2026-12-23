@@ -5,7 +5,7 @@
 <circle cx="18" cy="14" r="5" fill="#e06c75"/><circle cx="36" cy="14" r="5" fill="#e5c07b"/><circle cx="54" cy="14" r="5" fill="#98c379"/>
 <text class="t" x="400.0" y="19" text-anchor="middle">What nginx&#x27;s domain may do (selinux-why --service)</text>
 <text x="14" y="56" xml:space="preserve"><tspan class="p"># </tspan><tspan class="c">selinux-why --service nginx</tspan></text>
-<text x="14" y="74" xml:space="preserve">nginx.service: runs as httpd_t (pid 926)</text>
+<text x="14" y="74" xml:space="preserve">nginx.service: runs as httpd_t (pid 898)</text>
 <text x="14" y="92" xml:space="preserve">  ports httpd_t may bind (by port type; a port has one type):</text>
 <text x="14" y="110" xml:space="preserve">    http_port_t: tcp 80, tcp 81, tcp 443, tcp 488, tcp 8008, tcp 8009, ...</text>
 <text x="14" y="128" xml:space="preserve">    http_cache_port_t: tcp 8080, tcp 8118, tcp 8123, tcp 10001-10010</text>
@@ -33,8 +33,8 @@
 <text x="14" y="524" xml:space="preserve">    security.selinux.booleans.httpd_can_connect_ldap = true;</text>
 <text x="14" y="542" xml:space="preserve">    security.selinux.booleans.httpd_can_connect_mythtv = true;</text>
 <text x="14" y="560" xml:space="preserve">    security.selinux.booleans.httpd_can_connect_zabbix = true;</text>
-<text x="14" y="578" xml:space="preserve">    security.selinux.booleans.httpd_can_network_connect_cobbler = true;</text>
-<text x="14" y="596" xml:space="preserve">    security.selinux.booleans.httpd_can_network_connect_db = true;</text>
-<text x="14" y="614" xml:space="preserve">    security.selinux.booleans.httpd_can_network_memcache = true;</text>
+<text x="14" y="578" xml:space="preserve">    security.selinux.booleans.httpd_can_network_connect = true;</text>
+<text x="14" y="596" xml:space="preserve">    security.selinux.booleans.httpd_can_network_connect_cobbler = true;</text>
+<text x="14" y="614" xml:space="preserve">    security.selinux.booleans.httpd_can_network_connect_db = true;</text>
 <text x="14" y="632" xml:space="preserve">    (41 more: --json lists them)</text>
 </svg>

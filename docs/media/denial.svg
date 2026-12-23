@@ -1,47 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="776" viewBox="0 0 800 776" role="img" aria-label="A reverse proxy refused, and what selinux-why says fixes it">
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="362" viewBox="0 0 800 362" role="img" aria-label="A reverse proxy refused, and what selinux-why says fixes it">
 <title>A reverse proxy refused, and what selinux-why says fixes it</title>
 <style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;font-size:14px;fill:#d7dae0;white-space:pre}.p{fill:#61afef}.c{fill:#e5c07b}.n{fill:#8b93a1;font-style:italic}.t{fill:#8b93a1}</style>
-<rect width="800" height="776" rx="8" fill="#1e2127"/>
+<rect width="800" height="362" rx="8" fill="#1e2127"/>
 <circle cx="18" cy="14" r="5" fill="#e06c75"/><circle cx="36" cy="14" r="5" fill="#e5c07b"/><circle cx="54" cy="14" r="5" fill="#98c379"/>
 <text class="t" x="400.0" y="19" text-anchor="middle">A reverse proxy refused, and what selinux-why says fixes it</text>
 <text x="14" y="56" xml:space="preserve"><tspan class="p"># </tspan><tspan class="c">curl -s -w &quot;%{http_code}\n&quot; -o /dev/null http://localhost/app/</tspan></text>
 <text x="14" y="74" xml:space="preserve">502</text>
-<text x="14" y="92" xml:space="preserve"><tspan class="p"># </tspan><tspan class="c">selinux-why</tspan></text>
-<text x="14" y="110" xml:space="preserve">SELinux: enforcing</text>
-<text x="14" y="128" xml:space="preserve">audit log: read (this boot&#x27;s denials)</text>
-<text x="14" y="146" xml:space="preserve"></text>
-<text x="14" y="164" xml:space="preserve">denied 1x: dhcpc_hook_t -&gt; net_conf_t dir { create } (by mkdir)</text>
-<text x="14" y="182" xml:space="preserve">  logged, not refused (permissive=1)</text>
-<text x="14" y="200" xml:space="preserve">  dhcpc_hook_t is a permissive domain of the policy: never refused</text>
-<text x="14" y="218" xml:space="preserve">  known and harmless: dhcpcd&#x27;s hook (dhcpc_hook_t, permissive in Fedora&#x27;s policy) creates </text>
-<text x="14" y="236" xml:space="preserve">and removes a directory labelled like resolv.conf</text>
-<text x="14" y="254" xml:space="preserve">  =&gt; nothing to do (reviewed: known-denials.txt)</text>
-<text x="14" y="272" xml:space="preserve"></text>
-<text x="14" y="290" xml:space="preserve">denied 2x: dhcpc_hook_t -&gt; tmpfs_t filesystem { getattr } (by rm)</text>
-<text x="14" y="308" xml:space="preserve">  logged, not refused (permissive=1)</text>
-<text x="14" y="326" xml:space="preserve">  dhcpc_hook_t is a permissive domain of the policy: never refused</text>
-<text x="14" y="344" xml:space="preserve">  known and harmless: dhcpcd&#x27;s hook (dhcpc_hook_t, permissive in Fedora&#x27;s policy) looks at </text>
-<text x="14" y="362" xml:space="preserve">a tmpfs</text>
-<text x="14" y="380" xml:space="preserve">  =&gt; nothing to do (reviewed: known-denials.txt)</text>
-<text x="14" y="398" xml:space="preserve"></text>
-<text x="14" y="416" xml:space="preserve">denied 1x: dhcpc_hook_t -&gt; net_conf_t dir { rmdir } (by rm)</text>
-<text x="14" y="434" xml:space="preserve">  logged, not refused (permissive=1)</text>
-<text x="14" y="452" xml:space="preserve">  dhcpc_hook_t is a permissive domain of the policy: never refused</text>
-<text x="14" y="470" xml:space="preserve">  known and harmless: dhcpcd&#x27;s hook (dhcpc_hook_t, permissive in Fedora&#x27;s policy) creates </text>
-<text x="14" y="488" xml:space="preserve">and removes a directory labelled like resolv.conf</text>
-<text x="14" y="506" xml:space="preserve">  =&gt; nothing to do (reviewed: known-denials.txt)</text>
-<text x="14" y="524" xml:space="preserve"></text>
-<text x="14" y="542" xml:space="preserve">denied 1x: dhcpc_hook_t -&gt; init_t dbus { send_msg } (by </text>
-<text x="14" y="560" xml:space="preserve">/nix/store/nwzbdnw5a7448fdd982z5rw0i70q9z98-dbus-broker-37/bin/dbus-broker)</text>
-<text x="14" y="578" xml:space="preserve">  logged, not refused (permissive=1)</text>
-<text x="14" y="596" xml:space="preserve">  dhcpc_hook_t is a permissive domain of the policy: never refused</text>
-<text x="14" y="614" xml:space="preserve">  booleans: none would allow this</text>
-<text x="14" y="632" xml:space="preserve">  =&gt; no label or boolean allows this; the policy denies it on purpose (or needs a policy </text>
-<text x="14" y="650" xml:space="preserve">change, which this module does not make)</text>
-<text x="14" y="668" xml:space="preserve">  =&gt; logged, not refused: nothing breaks now; report it if the service needs this</text>
-<text x="14" y="686" xml:space="preserve"></text>
-<text x="14" y="704" xml:space="preserve">denied 1x: dhcpc_hook_t -&gt; nscd_unit_file_t service { start } (by </text>
-<text x="14" y="722" xml:space="preserve">/nix/store/04w6wjlpfcrvfqr8w3w3dig1l4mgdiss-systemd-262.2/lib/systemd/systemd)</text>
-<text x="14" y="740" xml:space="preserve">  logged, not refused (permissive=1)</text>
-<text x="14" y="758" xml:space="preserve"><tspan class="n">[... 15 more lines: docs/media/raw/denial.txt]</tspan></text>
+<text x="14" y="92" xml:space="preserve"><tspan class="p"># </tspan><tspan class="c">ausearch -m avc -ts boot -c nginx --raw | selinux-why -</tspan></text>
+<text x="14" y="110" xml:space="preserve">denied 1x: httpd_t -&gt; http_cache_port_t tcp_socket { name_connect } (by nginx)</text>
+<text x="14" y="128" xml:space="preserve">  =&gt; setsebool httpd_can_network_connect on would allow this (now httpd_can_network_connect </text>
+<text x="14" y="146" xml:space="preserve">is off)</text>
+<text x="14" y="164" xml:space="preserve">     until the next boot, or a switch that changes its value or default; to keep it: </text>
+<text x="14" y="182" xml:space="preserve">security.selinux.booleans.httpd_can_network_connect = true</text>
+<text x="14" y="200" xml:space="preserve">  =&gt; setsebool httpd_can_network_relay on would allow this (now httpd_can_network_relay is </text>
+<text x="14" y="218" xml:space="preserve">off)</text>
+<text x="14" y="236" xml:space="preserve">     until the next boot, or a switch that changes its value or default; to keep it: </text>
+<text x="14" y="254" xml:space="preserve">security.selinux.booleans.httpd_can_network_relay = true</text>
+<text x="14" y="272" xml:space="preserve">  =&gt; stopgap: security.selinux.permissiveDomains = [ &quot;httpd_t&quot; ];</text>
+<text x="14" y="290" xml:space="preserve">     only httpd_t is then refused nothing (what it does is still logged); the rest stays </text>
+<text x="14" y="308" xml:space="preserve">enforcing</text>
+<text x="14" y="326" xml:space="preserve"></text>
+<text x="14" y="344" xml:space="preserve">1 kind of denial: 1 fixable by boolean</text>
 </svg>

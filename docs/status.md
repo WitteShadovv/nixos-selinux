@@ -153,7 +153,7 @@ options (`store.labeling = "uniform"`, `store.trust = "system"`):
 | The service manager may delete files of every temporary type; systemd-tmpfiles may set the immutable flag | a unit's private `/tmp` is removed when it stops; NixOS marks `/var/empty` immutable | none |
 | `journalctl` may log as a log client; login programs may read the lastlog directory | `systemd-run --wait` (nh); nixpkgs' SQLite syncs directories | none |
 | The Nix daemon and its build hook run unconfined, in domains of their own | so that the policy can say who may connect to the daemon | `nixDaemonDomain` |
-| Nix builds (`nix_build_t`) are confined, but broadly: any port to bind or connect to (a fixed-output build uses the host's network, so it reaches local services' ports, though it cannot bind below 1024), `execmem`, every capability inside their own user namespaces, `/dev/kvm`, reading every program and unit file | fixed-output builds fetch, test suites run servers and sandboxes | `nixBuildDomain` |
+| Nix builds (`nix_build_t`) are confined, but broadly: any port to bind or connect to (a fixed-output build uses the host's network, so it reaches local services' ports, though it cannot bind below 1024), `execmem`, `execmod` on their own new store paths, every capability inside their own user namespaces, `/dev/kvm`, reading every program and unit file | fixed-output builds fetch, test suites run servers and sandboxes | `nixBuildDomain` |
 
 The rules themselves are in `modules/selinux.nix` (search for `nixos.te`), each with a
 comment that says why. The design notes discuss them: `notes/02-design.md` §6.
