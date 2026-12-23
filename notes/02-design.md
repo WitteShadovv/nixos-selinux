@@ -1166,7 +1166,8 @@ the first runs without KVM: results `13-*`, `14-*`. Other VM tests: `desktop`,
 `desktop-staff`, `desktop-plasma`, `desktop-xfce`, `containers`, `package-modules`,
 `impermanence`, `relabel-mounts`, `etc-overlay`, `etc-overlay-immutable`, `nixos-init`,
 `first-switch`, `nixos-enter`, `image-store`, `image-store-verity`; plus flake checks
-without a VM (`domain-check`, `collisions`, the neverallow check and others).
+without a VM (`domain-check`, `collisions`, `bare-commands`: no bare command where
+the PATH is short, the neverallow check and others).
 
 | # | Group | Asserts |
 |---|---|---|
