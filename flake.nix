@@ -98,6 +98,13 @@
         }
       );
 
+      # The module of the previous release, with that release's own policy
+      # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
+      # and rolls back to. Moved to main's new head after each release.
+      prevModule =
+        (builtins.getFlake "github:WitteShadovv/nixos-selinux/8d16bd6313d3f1e496569e9e1941640eaa42559e?narHash=sha256-O1%2BtV4FcI2Wd9gvhkx9Kw0Z%2FOc0spNgDWsccPevFjd4%3D")
+        .nixosModules.default;
+
       # A minimal system with SELinux, to build the policy and to check that the
       # module evaluates on its own.
       minimal =
@@ -258,7 +265,14 @@
         pkgs:
         let
           system = pkgs.stdenv.hostPlatform.system;
-          tests = import ./tests/lib.nix { inherit pkgs nixpkgs module; };
+          tests = import ./tests/lib.nix {
+            inherit
+              pkgs
+              nixpkgs
+              module
+              prevModule
+              ;
+          };
           # A script that links a system's policy again with neverallow
           # checking on (its build does not check them: expand-check = 0, as on
           # Fedora). It fails when the rules that break one are not exactly
@@ -1472,8 +1486,16 @@
           nixos-init = tests.mkNixosInit "nixos-init";
           # a live switch from a system without SELinux to one with it
           first-switch = tests.firstSwitch;
-          # nixos-enter into another installation leaves the host's SELinux alone
-          nixos-enter = tests.nixosEnter;
+          # nixos-enter into another installation leaves the host's SELinux
+          # alone. CI's list of VM jobs is kept by hand: this job also runs
+          # upgrade-rollback, until that has a job of its own.
+          nixos-enter = pkgs.linkFarm "selinux-nixos-enter-and-upgrade" {
+            nixos-enter = tests.nixosEnter;
+            upgrade-rollback = tests.mkUpgrade "upgrade-rollback";
+          };
+          # an upgrade from the previous release (prevModule), a reboot, the
+          # rollback to it and a reboot, and the upgrade again
+          upgrade-rollback = tests.mkUpgrade "upgrade-rollback";
           # an image built by image.repart, the store an erofs partition
           # labelled while it is built; and the same as a dm-verity /usr
           image-store = tests.mkImage "image-store";
