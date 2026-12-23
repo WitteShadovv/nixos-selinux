@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="506" viewBox="0 0 800 506" role="img" aria-label="nixos-selinux in a test VM (real output; full text in docs/media/raw/)">
+<title>nixos-selinux in a test VM (real output; full text in docs/media/raw/)</title>
+<style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;font-size:14px;fill:#d7dae0;white-space:pre}.p{fill:#61afef}.c{fill:#e5c07b}.n{fill:#8b93a1;font-style:italic}.t{fill:#8b93a1}@keyframes k1{0%,2.18%{opacity:0}2.19%,100%{opacity:1}}.s1{animation:k1 22.9s steps(1,end) infinite}@keyframes k2{0%,11.35%{opacity:0}11.36%,100%{opacity:1}}.s2{animation:k2 22.9s steps(1,end) infinite}@keyframes k3{0%,27.07%{opacity:0}27.08%,100%{opacity:1}}.s3{animation:k3 22.9s steps(1,end) infinite}@keyframes k4{0%,36.24%{opacity:0}36.25%,100%{opacity:1}}.s4{animation:k4 22.9s steps(1,end) infinite}@keyframes k5{0%,57.21%{opacity:0}57.22%,100%{opacity:1}}.s5{animation:k5 22.9s steps(1,end) infinite}@keyframes k6{0%,65.07%{opacity:0}65.08%,100%{opacity:1}}.s6{animation:k6 22.9s steps(1,end) infinite}@media (prefers-reduced-motion:reduce){text{animation:none!important}}</style>
+<rect width="800" height="506" rx="8" fill="#1e2127"/>
+<circle cx="18" cy="14" r="5" fill="#e06c75"/><circle cx="36" cy="14" r="5" fill="#e5c07b"/><circle cx="54" cy="14" r="5" fill="#98c379"/>
+<text class="t" x="400.0" y="19" text-anchor="middle">nixos-selinux in a test VM (real output; full text in docs/media/raw/)</text>
+<text x="14" y="56" xml:space="preserve" class="s1"><tspan class="p"># </tspan><tspan class="c">getenforce</tspan></text>
+<text x="14" y="74" xml:space="preserve" class="s1">Enforcing</text>
+<text x="14" y="92" xml:space="preserve" class="s2"><tspan class="p"># </tspan><tspan class="c">ps -eZ | grep -E &#x27; (nginx|sshd|chronyd|cron|auditd|busybox)$&#x27; | sort -u -k5,5</tspan></text>
+<text x="14" y="110" xml:space="preserve" class="s2">system_u:system_r:auditd_t:s0       555 ?        00:00:00 auditd</text>
+<text x="14" y="128" xml:space="preserve" class="s2">system_u:system_r:initrc_t:s0       607 ?        00:00:00 busybox</text>
+<text x="14" y="146" xml:space="preserve" class="s2">system_u:system_r:chronyd_t:s0      820 ?        00:00:00 chronyd</text>
+<text x="14" y="164" xml:space="preserve" class="s2">system_u:system_r:crond_t:s0-s0:c0.c1023 692 ?   00:00:00 cron</text>
+<text x="14" y="182" xml:space="preserve" class="s2">system_u:system_r:httpd_t:s0        926 ?        00:00:00 nginx</text>
+<text x="14" y="200" xml:space="preserve" class="s2">system_u:system_r:sshd_t:s0-s0:c0.c1023 955 ?    00:00:00 sshd</text>
+<text x="14" y="218" xml:space="preserve" class="s3"><tspan class="p"># </tspan><tspan class="c">curl -s -w &quot;%{http_code}\n&quot; -o /dev/null http://localhost/app/</tspan></text>
+<text x="14" y="236" xml:space="preserve" class="s3">502</text>
+<text x="14" y="254" xml:space="preserve" class="s4"><tspan class="p"># </tspan><tspan class="c">selinux-why</tspan></text>
+<text x="14" y="272" xml:space="preserve" class="s4">SELinux: enforcing</text>
+<text x="14" y="290" xml:space="preserve" class="s4">audit log: read (this boot&#x27;s denials)</text>
+<text x="14" y="308" xml:space="preserve" class="s4"></text>
+<text x="14" y="326" xml:space="preserve" class="s4">denied 1x: dhcpc_hook_t -&gt; net_conf_t dir { create } (by mkdir)</text>
+<text x="14" y="344" xml:space="preserve" class="s4">  logged, not refused (permissive=1)</text>
+<text x="14" y="362" xml:space="preserve" class="s4">  dhcpc_hook_t is a permissive domain of the policy: never refused</text>
+<text x="14" y="380" xml:space="preserve" class="s4">  known and harmless: dhcpcd&#x27;s hook (dhcpc_hook_t, permissive in Fedora&#x27;s policy) creates </text>
+<text x="14" y="398" xml:space="preserve" class="s4">and removes a directory labelled like resolv.conf</text>
+<text x="14" y="416" xml:space="preserve" class="s4">  =&gt; nothing to do (reviewed: known-denials.txt)</text>
+<text x="14" y="434" xml:space="preserve" class="s4"><tspan class="n">[... 42 more lines: docs/media/raw/denial.txt]</tspan></text>
+<text x="14" y="452" xml:space="preserve" class="s5"><tspan class="p"># </tspan><tspan class="c">setsebool httpd_can_network_connect 1</tspan></text>
+<text x="14" y="470" xml:space="preserve" class="s6"><tspan class="p"># </tspan><tspan class="c">curl -s http://localhost/app/</tspan></text>
+<text x="14" y="488" xml:space="preserve" class="s6">hello from the app</text>
+</svg>

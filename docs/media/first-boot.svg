@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="362" viewBox="0 0 800 362" role="img" aria-label="The first boot of a small test VM: labelling the store and every other file">
+<title>The first boot of a small test VM: labelling the store and every other file</title>
+<style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;font-size:14px;fill:#d7dae0;white-space:pre}.p{fill:#61afef}.c{fill:#e5c07b}.n{fill:#8b93a1;font-style:italic}.t{fill:#8b93a1}</style>
+<rect width="800" height="362" rx="8" fill="#1e2127"/>
+<circle cx="18" cy="14" r="5" fill="#e06c75"/><circle cx="36" cy="14" r="5" fill="#e5c07b"/><circle cx="54" cy="14" r="5" fill="#98c379"/>
+<text class="t" x="400.0" y="19" text-anchor="middle">The first boot of a small test VM: labelling the store and every other file</text>
+<text x="14" y="56" xml:space="preserve"><tspan class="p"># </tspan><tspan class="c">journalctl -b -o cat -u selinux-label -u selinux-relabel -u selinux-relabel-mounts</tspan></text>
+<text x="14" y="74" xml:space="preserve">Starting SELinux: label the Nix store for the system being booted...</text>
+<text x="14" y="92" xml:space="preserve">selinux-apply-labels: store_paths=585 bulk_paths=585 bulk_files=39422 specials=8133 </text>
+<text x="14" y="110" xml:space="preserve">special_set=8131 special_missing=0 stale_reset=0 hardlink_conflicts=0 empty_skipped=0 </text>
+<text x="14" y="128" xml:space="preserve">deferred=0 raised_paths=0 lowered_paths=0 repaired_paths=0 deep_paths=0 trusted=577 </text>
+<text x="14" y="146" xml:space="preserve">links_checked=29388 links_made=28691 links_adopted=695 seconds=43.76</text>
+<text x="14" y="164" xml:space="preserve">Finished SELinux: label the Nix store for the system being booted.</text>
+<text x="14" y="182" xml:space="preserve">Starting SELinux: label what activation created...</text>
+<text x="14" y="200" xml:space="preserve">relabelling all file systems (one-off)...</text>
+<text x="14" y="218" xml:space="preserve">relabelling / -e /dev -e /host-store -e /nix/store -e /proc -e /run -e /sys -e /tmp/shared </text>
+<text x="14" y="236" xml:space="preserve">-e /tmp/xchg, in 11 runs</text>
+<text x="14" y="254" xml:space="preserve">  /: 0 s</text>
+<text x="14" y="272" xml:space="preserve">relabel: largest setfiles 18 MiB</text>
+<text x="14" y="290" xml:space="preserve">relabelled in 0 s</text>
+<text x="14" y="308" xml:space="preserve">Finished SELinux: label what activation created.</text>
+<text x="14" y="326" xml:space="preserve">Starting SELinux: label file systems mounted after the initrd...</text>
+<text x="14" y="344" xml:space="preserve">Finished SELinux: label file systems mounted after the initrd.</text>
+</svg>
