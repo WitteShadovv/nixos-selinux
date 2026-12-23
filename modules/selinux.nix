@@ -192,6 +192,24 @@ let
 
   # login mappings that name a user (not `__default__`, not a `%group`)
   userLogins = lib.filterAttrs (name: _: name != "__default__" && !lib.hasPrefix "%" name) cfg.logins;
+  # The groups named by `%group` mappings, and their declared members that get
+  # file contexts of their own (home, /run/user/<uid>): normal users with a uid,
+  # not named by a mapping of their own. A system user's home keeps the policy's
+  # label.
+  loginGroupNames = map (lib.removePrefix "%") (
+    lib.filter (lib.hasPrefix "%") (lib.attrNames cfg.logins)
+  );
+  membersOf =
+    g:
+    lib.attrNames (
+      lib.filterAttrs (
+        n: u:
+        n != "root" && (u.enable or true) && u.isNormalUser && u.uid != null && lib.elem g (groupsOf n u)
+      ) config.users.users
+    );
+  groupLoginMembers = lib.filter (n: !(userLogins ? ${n})) (
+    lib.unique (lib.concatMap membersOf loginGroupNames)
+  );
   # Logins mapped to staff_u, the confined administrators: sudo takes them
   # to sysadm_r (sudoRoleConfig below).
   staffLogins = lib.filterAttrs (_: seuser: seuser == "staff_u") cfg.logins;
@@ -916,8 +934,8 @@ let
     # (two modules may declare the same entry)
     ports = lib.unique cfg.ports;
     permissiveDomains = lib.unique cfg.permissiveDomains;
-    loginUsers = lib.mapAttrsToList (
-      name: _:
+    loginUsers = map (
+      name:
       let
         user = config.users.users.${name};
         gid = config.users.groups.${user.group}.gid or null;
@@ -927,7 +945,19 @@ let
         inherit (user) uid home;
         gid = if gid == null then 65534 else gid;
       }
-    ) (lib.filterAttrs (name: _: name != "root") userLogins);
+    ) (lib.filter (name: name != "root") (lib.attrNames userLogins ++ groupLoginMembers));
+    # libsemanage looks up every `%group` mapping (and fails without it); its
+    # members get home entries of their own, as for a user mapping.
+    loginGroups = map (g: {
+      name = g;
+      # (no member has this gid: the members are listed)
+      gid =
+        let
+          gid = config.users.groups.${g}.gid or null;
+        in
+        if gid == null then 4294967294 else gid;
+      members = membersOf g;
+    }) loginGroupNames;
     extraSubs = lib.concatStrings (
       lib.mapAttrsToList (from: to: "${from} ${to}\n") (bindAliases // cfg.pathAliases // cfg.fileAliases)
     );
@@ -2326,6 +2356,14 @@ in
         per-user file contexts (`file_contexts.homedirs`) that go with a
         mapping name `/run/user/<uid>`, and they are generated when the policy
         is built.
+
+        `"%<group>"` maps the members of a group, `__default__` everyone not
+        mapped otherwise. The declared normal users of a mapped group get
+        per-user file contexts as well when they have a static uid; without
+        one, their home keeps the generic entries (those of `__default__`). A user in two mapped groups
+        needs an entry of their own: the policy build fails without it, as
+        `semanage` does. A login mapped to `staff_u` needs sudo, not sudo-rs,
+        to become `sysadm_r`.
       '';
     };
 
@@ -2690,9 +2728,10 @@ in
               message = "security.selinux.type: Fedora's policy is built as \"targeted\" only (MLS is not built).";
             }
             {
-              # Logins mapped to confined users rely on sudo changing the role.
-              assertion = userLogins != { } -> !(config.security.sudo-rs.enable or false);
-              message = "security.selinux.logins needs sudo, not sudo-rs: sudo-rs cannot change SELinux roles, so a confined user's sudo stays in that user's domain.";
+              # staff_u logins rely on sudo changing the role (sudoRoleConfig),
+              # by their own mapping, a `%group` or __default__.
+              assertion = sudoRoleConfig != "" -> !(config.security.sudo-rs.enable or false);
+              message = "security.selinux.logins needs sudo, not sudo-rs, when it maps a login to staff_u (by its own entry, a `%group` or __default__): sudo-rs cannot change SELinux roles, so that login's sudo would stay staff_t and could not administer the system.";
             }
             {
               assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";

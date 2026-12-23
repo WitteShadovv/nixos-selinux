@@ -541,11 +541,50 @@
           # (ports.local, a permissive_<type> module), and the policy has them:
           # a port label of its own ahead of the policy's for the same port.
           # Fedora's per-package modules are linked, but one set to null.
+          # A `%group` login mapping builds, and labels its members' homes.
           policy-options =
             let
               policy =
                 ((minimal system).extendModules {
                   modules = [
+                    {
+                      # dave by `extraGroups`, erin by `members`, frank by his
+                      # primary group; gina has no uid and hank no mapped group (no
+                      # entries of their own)
+                      users.users = {
+                        dave = {
+                          isNormalUser = true;
+                          uid = 1003;
+                          extraGroups = [ "wheel" ];
+                        };
+                        erin = {
+                          isNormalUser = true;
+                          uid = 1004;
+                        };
+                        frank = {
+                          isNormalUser = true;
+                          uid = 1005;
+                          group = "admins";
+                        };
+                        gina = {
+                          isNormalUser = true;
+                          extraGroups = [ "admins" ];
+                        };
+                        # in no mapped group
+                        hank = {
+                          isNormalUser = true;
+                          uid = 1006;
+                        };
+                      };
+                      users.groups.admins = {
+                        gid = 2000;
+                        members = [ "erin" ];
+                      };
+                      security.selinux.logins = {
+                        "%wheel" = "staff_u";
+                        "%admins" = "user_u";
+                      };
+                    }
                     {
                       security.selinux.ports = [
                         {
@@ -638,6 +677,21 @@
               grep -qx '   fail2ban_t' types
               if grep -qx '   cockpit_ws_t' types; then exit 1; fi
               # the build-dir set above, labelled as new store paths are (two tiers)
+              # the group mappings, and their members' homes and /run/user
+              fc=${policy}/etc/selinux/targeted/contexts/files
+              seusers=${policy}/etc/selinux/targeted/seusers
+              cat $seusers
+              grep -qx '%wheel:staff_u:s0' $seusers
+              grep -qx '%admins:user_u:s0' $seusers
+              grep -E '^/home/dave\s+-d\s+staff_u:object_r:user_home_dir_t:s0$' $fc/file_contexts.homedirs
+              grep -E '^/run/user/1003\s+-d\s+staff_u:object_r:user_tmp_t:s0$' $fc/file_contexts.homedirs
+              grep -E '^/home/erin\s+-d\s+user_u:object_r:user_home_dir_t:s0$' $fc/file_contexts.homedirs
+              grep -E '^/home/frank\s+-d\s+user_u:object_r:user_home_dir_t:s0$' $fc/file_contexts.homedirs
+              grep -E '^/run/user/1004\s+-d\s+user_u:object_r:user_tmp_t:s0$' $fc/file_contexts.homedirs
+              grep -E '^/run/user/1005\s+-d\s+user_u:object_r:user_tmp_t:s0$' $fc/file_contexts.homedirs
+              if grep -qE 'gina|hank|/run/user/1006' $fc/file_contexts.homedirs; then exit 1; fi
+              # everyone else's home keeps the generic entry
+              grep -E '^/home/\[\^/\]\+/\.\+\s+unconfined_u:object_r:user_home_t:s0$' $fc/file_contexts.homedirs
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
@@ -889,20 +943,44 @@
             assert seccomp { nix.settings.filter-syscalls = false; };
             assert seccomp { nix.extraOptions = "max-jobs = 2\nfilter-syscalls = false\n"; };
             assert !(seccomp { nix.extraOptions = "# filter-syscalls = false"; });
-            # confined logins need sudo, which changes the role
+            # staff_u logins need sudo, which changes the role, whatever maps
+            # them; other SELinux users need no role change
             assert
               let
-                bob = {
+                bob = seuser: {
                   users.users.bob = {
                     isNormalUser = true;
                     uid = 1001;
+                    extraGroups = [ "wheel" ];
                   };
-                  security.selinux.logins.bob = "staff_u";
+                  security.selinux.logins.bob = seuser;
                 };
+                rs =
+                  extra:
+                  lib.recursiveUpdate extra {
+                    security.sudo.enable = false;
+                    security.sudo-rs.enable = true;
+                  };
               in
-              !(sudoRs bob)
-              && sudoRs (lib.recursiveUpdate bob { security.sudo-rs.enable = true; })
-              && !(sudoRs { security.sudo-rs.enable = true; });
+              !(sudoRs (bob "staff_u"))
+              && sudoRs (rs (bob "staff_u"))
+              && sudoRs (rs {
+                security.selinux.logins.__default__ = "staff_u";
+              })
+              && sudoRs (
+                rs (
+                  removeAttrs (bob "staff_u") [ "security" ]
+                  // {
+                    security.selinux.logins."%wheel" = "staff_u";
+                  }
+                )
+              )
+              && !(sudoRs (rs (bob "unconfined_u")))
+              && !(sudoRs (rs (bob "user_u")))
+              && !(sudoRs (rs {
+                security.selinux.logins."%wheel" = "user_u";
+              }))
+              && !(sudoRs (rs { }));
             assert lib.elem "alice" allowed && lib.elem "root" allowed;
             assert !(lib.elem "bob" allowed) && !(lib.elem "dave" allowed);
             assert !(lets { });
