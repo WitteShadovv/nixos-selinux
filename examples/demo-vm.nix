@@ -12,7 +12,8 @@
 # What it takes, on x86_64 or aarch64 Linux with Nix (not macOS):
 # - flakes: without them in your nix.conf, run
 #     nix --extra-experimental-features 'nix-command flakes' run github:WitteShadovv/nixos-selinux#demo-vm
-# - KVM (/dev/kvm) for a boot of a minute or two; without it, many minutes.
+# - KVM (/dev/kvm): the first boot then takes two to three minutes (it
+#   labels the store); without KVM, many minutes.
 # - 2 GB of RAM for the VM.
 # - The SELinux builds of systemd, PAM, OpenSSH, coreutils, sudo and D-Bus
 #   (on aarch64 also the kernel) come from the project's binary cache only
@@ -23,9 +24,9 @@
 #     sudo nix build --no-link --accept-flake-config github:WitteShadovv/nixos-selinux#demo-vm
 #     nix run github:WitteShadovv/nixos-selinux#demo-vm
 # - The demo's policy and a disk image of the whole system are built on your
-#   machine in any case: a few minutes, and about 3 GB in the store (the
-#   system and the image). The VM writes its changes to $TMPDIR (/tmp,
-#   which may be in RAM).
+#   machine in any case: a few minutes, and about 4 GB in the store (the
+#   system, about 1.5 GB, and the image). The VM writes its changes to
+#   $TMPDIR (/tmp, which may be in RAM): a few hundred MB for a short try.
 {
   lib,
   pkgs,
