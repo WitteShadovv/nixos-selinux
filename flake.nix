@@ -701,6 +701,11 @@
               if grep -qE 'gina|hank|/run/user/1006' $fc/file_contexts.homedirs; then exit 1; fi
               # everyone else's home keeps the generic entry
               grep -E '^/home/\[\^/\]\+/\.\+\s+unconfined_u:object_r:user_home_t:s0$' $fc/file_contexts.homedirs
+              # A build may change the code of its own output in memory
+              # (execmod, wrapBuddy), not that of the system's store paths.
+              sesearch "$p" -A -s nix_build_t -t nix_store_t -c file -p execmod | tee execmod
+              grep -q 'allow nix_build_t nix_store_t:file' execmod
+              test -z "$(sesearch "$p" -A -s nix_build_t -t bin_t -c file -p execmod)"
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
