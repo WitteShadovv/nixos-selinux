@@ -3024,6 +3024,41 @@ in
         (lib.mkIf config.virtualisation.docker.enable {
           virtualisation.docker.daemon.settings.selinux-enabled = lib.mkDefault true;
         })
+        # A host directory given to a container without :z or :Z keeps its
+        # label, and container_t may use few host types (docs/recipes.md,
+        # "Container volumes"). Read from the option values alone: a volume
+        # whose host side is an absolute path outside the store and /etc
+        # (container_t reads etc_t), not below an alias, in a container not
+        # run with label=disable.
+        {
+          warnings =
+            let
+              aliased = lib.attrNames (cfg.pathAliases // cfg.fileAliases);
+              unlabelled =
+                volume:
+                let
+                  parts = lib.splitString ":" volume;
+                  host = lib.head parts;
+                  opts = if lib.length parts > 2 then lib.splitString "," (lib.elemAt parts 2) else [ ];
+                in
+                lib.hasPrefix "/" host
+                && !lib.hasPrefix "${builtins.storeDir}/" host
+                && !lib.hasPrefix "/etc/" host
+                && !lib.any (a: host == a || lib.hasPrefix "${lib.removeSuffix "/" a}/" host) aliased
+                && !lib.elem "z" opts
+                && !lib.elem "Z" opts;
+              found = lib.concatLists (
+                lib.mapAttrsToList (
+                  name: c:
+                  lib.optionals (!lib.any (lib.hasInfix "label=disable") (c.extraOptions or [ ])) (
+                    map (v: "${name}: ${v}") (lib.filter unlabelled (c.volumes or [ ]))
+                  )
+                ) (config.virtualisation.oci-containers.containers or { })
+              );
+            in
+            lib.optional (found != [ ])
+              "security.selinux: these virtualisation.oci-containers volumes give a host directory without :z or :Z, so the container may not use it once the machine enforces (container_t may not use most host labels): ${lib.concatStringsSep "; " found}. Add :Z (one container) or :z (shared), never on a home, /, /var/lib or another system directory; or label a directory of its own with security.selinux.pathAliases.\"<dir>\" = \"/srv/containers\"; or, for a socket or system path, extraOptions = [ \"--security-opt=label=disable\" ]. See docs/recipes.md, \"Container volumes\".";
+        }
         (lib.mkIf config.virtualisation.libvirtd.enable {
           virtualisation.libvirtd.package = lib.mkDefault (
             pkgs.libvirt.overrideAttrs (old: {

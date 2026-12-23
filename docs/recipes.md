@@ -93,24 +93,40 @@ shows the service's type (`postgresql_db_t`).
 **What you see:** a daemon cannot open a password file or a TLS key from sops-nix,
 agenix or `/var/lib/secrets`: `could not open file ...: Permission denied`.
 
-**Why:** `/run/secrets` and `/run/agenix` are `var_run_t`, and the files on their
-ramfs are `tmpfs_t`. `/var/lib/secrets` is `var_lib_t`. Most confined daemons
+**Why:** sops-nix and agenix keep secrets on a ramfs below `/run/secrets.d` and
+`/run/agenix.d`, whose files get a generic type (`tmpfs_t`, or `initrc_state_t` when
+a service writes them). `/var/lib/secrets` is `var_lib_t`. Most confined daemons
 (PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. They may
-read `cert_t` and `etc_t`.
+read `cert_t`, the type of `/etc/pki`.
 
-**What works today:**
+**Fix:** label the secrets directory as `/etc/pki/tls/private` (`cert_t`). For a ramfs,
+also let tmpfiles restore the labels after the secrets are written. It runs at boot,
+before the daemons start, and at each switch.
 
-- A secret that systemd reads for the daemon, with `EnvironmentFile=`, works: systemd
-  itself is not confined.
-- `permissiveDomains = [ "<the daemon's domain>" ];` keeps it working, with denials
-  logged.
-- Other routes (systemd's `LoadCredential=`, an alias to a `cert_t` path) are not tested
-  yet.
+```nix
+# sops-nix (for agenix: /run/agenix.d)
+security.selinux.fileAliases."/run/secrets.d" = "/etc/pki/tls/private";
+systemd.tmpfiles.rules = [ "Z /run/secrets.d - - - -" ];
 
-A label for secret directories that the module sets by itself is not decided yet.
+# secrets on disk
+security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
+```
 
-**Check:** `ps -eZ | grep <daemon>` shows its domain; `sudo selinux-why` lists what it
-was refused.
+- `fileAliases` only changes the label lookup; `pathAliases` also creates the
+  directory (see [below](#pathaliases-creates-directories)). Secrets that are on disk
+  already: `sudo restorecon -R /var/lib/secrets`.
+- New files in a `cert_t` directory are `cert_t` too, so a new generation of secrets
+  works before the next relabel.
+- The trade-off: over 100 confined domains may read `cert_t`. The file modes still
+  decide who reads which secret, as they do without SELinux. Keep secrets mode `0400`
+  or `0440` and owned by the service.
+- A secret that systemd reads for the daemon (`EnvironmentFile=`) needs none of this:
+  systemd itself is not confined. systemd's `LoadCredential=` is not tested.
+
+The VM test `containers` checks both directories with `httpd_t` (nginx) and
+`postgresql_t`: refused before, readable after.
+
+**Check:** `ls -Z /run/secrets/` (through the link) shows `cert_t`.
 
 ## Container volumes
 
@@ -136,6 +152,27 @@ virtualisation.oci-containers.containers.app.volumes = [ "/var/lib/app:/data:Z" 
   podman puts a `:Z` label back at each `podman run`. docker does it only when the
   container is created.
 - NFS and SMB shares need the booleans `virt_use_nfs` or `virt_use_samba`.
+
+**A directory of its own for containers**, with no `:z` on each volume: label it as
+Fedora's `/srv/containers`. Every container may then use it, as with `:z`.
+
+```nix
+security.selinux.pathAliases."/srv/media" = "/srv/containers";
+```
+
+This also suits compose files and devcontainers, whose volumes you do not set in
+NixOS. Files there already: `sudo restorecon -R /srv/media`.
+
+**A socket or a system path** (`/run/docker.sock`, `/`): no label fits. Run that one
+container without SELinux separation, as `spc_t`:
+`extraOptions = [ "--security-opt=label=disable" ];` (`--security-opt label=disable` in
+compose or on the command line). SELinux then does not restrict that container, as
+without SELinux.
+
+**The build warns** about a `virtualisation.oci-containers` volume whose host side is a
+directory outside the store and `/etc`, has neither `:z` nor `:Z`, and is not below a
+`pathAliases` or `fileAliases` path, unless the container runs with `label=disable`.
+Files below `/etc` and the store need nothing: containers may read them.
 
 **Check:** `ls -dZ /var/lib/app` shows `container_file_t`.
 
