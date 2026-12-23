@@ -69,6 +69,9 @@
   # The password database entries libsemanage needs to derive per-user file
   # contexts for those mappings: [ { name; uid; gid; home; } ]. root is implied.
   loginUsers ? [ ],
+  # The group database entries for the `%group` mappings: [ { name; gid; members; } ].
+  # libsemanage looks each one up and fails the build if it is missing.
+  loginGroups ? [ ],
   # Leave dontaudit rules out of the linked policy (semodule -D).
   disableDontaudit ? false,
   # Port labels (what `semanage port -a/-m` records):
@@ -367,9 +370,10 @@ let
 
         # libsemanage derives file_contexts.homedirs from the login mappings and
         # the password database: generic entries for /home/*, and specific ones
-        # (home directory, /run/user/<uid>) for root and for every mapped user.
-        # In the sandbox root's home is the build directory and the mapped users
-        # do not exist, so hand it the entries of the system being built.
+        # (home directory, /run/user/<uid>) for root and for every mapped user,
+        # and for every member of a mapped `%group`. In the sandbox root's home
+        # is the build directory and the users and groups do not exist, so hand
+        # it the entries of the system being built.
         cat > passwd <<'EOF'
         root:x:0:0:root:/root:/bin/sh
         ${lib.concatMapStringsSep "\n" (
@@ -377,7 +381,13 @@ let
         ) loginUsers}
         EOF
         sed -i 's/^ *//; /^$/d' passwd
-        echo "root:x:0:" > group
+        cat > group <<'EOF'
+        root:x:0:
+        ${lib.concatMapStringsSep "\n" (
+          g: "${g.name}:x:${toString g.gid}:${lib.concatStringsSep "," g.members}"
+        ) loginGroups}
+        EOF
+        sed -i 's/^ *//; /^$/d' group
         export NSS_WRAPPER_PASSWD=$PWD/passwd NSS_WRAPPER_GROUP=$PWD/group
         semod() {
           LD_PRELOAD=${nss_wrapper}/lib/libnss_wrapper.so \
