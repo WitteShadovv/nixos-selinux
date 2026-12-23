@@ -89,7 +89,7 @@ VM tests:
 | `frr.service` | `frr_t` | yes | `package-modules` |  |
 | `grafana.service` | `grafana_t` | yes | `package-modules` |  |
 | `haproxy.service` | `haproxy_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` |  |
-| `mysql.service` | `mysqld_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | Known issue: io_uring is refused; InnoDB runs without native AIO (README, Known gaps); data directory elsewhere: `pathAliases."<dir>" = "/var/lib/mysql";` ([recipe](recipes.md#data-in-another-place)) |
+| `mysql.service` | `mysqld_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | Known issue: io_uring is refused; InnoDB runs without native AIO ([known gaps](status.md#known-gaps)); data directory elsewhere: `pathAliases."<dir>" = "/var/lib/mysql";` ([recipe](recipes.md#data-in-another-place)) |
 | `NetworkManager.service` | `NetworkManager_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` |  |
 | `nginx.service` | `httpd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` | a backend or an unusual port is refused: `booleans.httpd_can_network_connect = true;`, `ports = [ ... ];` ([recipe](recipes.md#web-server-and-reverse-proxy)) |
 | `nix-daemon.service` | `nix_daemon_t` | no | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | unconfined on purpose: a domain of this project's own, so that confined logins can be let in to the daemon alone; builds run confined, in `nix_build_t` |
@@ -159,7 +159,7 @@ VM tests:
 | `logrotate.service` | `logrotate_t` | yes |  |
 | `memcached.service` | `memcached_t` | yes |  |
 | `ModemManager.service` | `modemmanager_t` | yes |  |
-| `mysql.service` | `mysqld_t` | yes | Known issue: io_uring is refused; InnoDB runs without native AIO (README, Known gaps); data directory elsewhere: `pathAliases."<dir>" = "/var/lib/mysql";` ([recipe](recipes.md#data-in-another-place)); VM test: runs in `mysqld_t` |
+| `mysql.service` | `mysqld_t` | yes | Known issue: io_uring is refused; InnoDB runs without native AIO ([known gaps](status.md#known-gaps)); data directory elsewhere: `pathAliases."<dir>" = "/var/lib/mysql";` ([recipe](recipes.md#data-in-another-place)); VM test: runs in `mysqld_t` |
 | `NetworkManager-dispatcher.service` | `NetworkManager_dispatcher_t` | yes |  |
 | `NetworkManager-initrd.service` | `NetworkManager_t` | yes |  |
 | `NetworkManager.service` | `NetworkManager_t` | yes | VM test: runs in `NetworkManager_t` |
@@ -270,7 +270,7 @@ not follow (for example, a program started through a link in `/run`).
 | `kea-dhcp4-server.service` | `unconfined_service_t` | no |  |
 | `kmod-static-nodes.service` | `kmod_t` | no |  |
 | `lastlog2-import.service` | `unconfined_service_t` | no |  |
-| `libvirt-guests.service` | `unconfined_service_t` | no | unconfined as on Fedora (README, Known gaps); Fedora's policy has `virsh_t` |
+| `libvirt-guests.service` | `unconfined_service_t` | no | unconfined as on Fedora ([known gaps](status.md#known-gaps)); Fedora's policy has `virsh_t` |
 | `libvirtd-config.service` | `virtd_lxc_t` | no |  |
 | `libvirtd.service` | `virtd_t` | no |  |
 | `linger-users.service` | `initrc_t` | no |  |
@@ -333,7 +333,7 @@ not follow (for example, a program started through a link in `/run`).
 | `systemd-user-sessions.service` | `init_t` | no |  |
 | `systemd-vconsole-setup.service` | `init_t` | no |  |
 | `thermald.service` | `unconfined_service_t` | no |  |
-| `tomcat.service` | `unconfined_service_t` | no | on purpose: NixOS lays tomcat out unlike Fedora (README, Known gaps) |
+| `tomcat.service` | `unconfined_service_t` | no | on purpose: NixOS lays tomcat out unlike Fedora ([known gaps](status.md#known-gaps)) |
 | `tpm2-abrmd.service` | `unconfined_service_t` | no |  |
 | `tpm2-udev-trigger.service` | `udev_t` | no |  |
 | `udisks2.service` | `devicekit_disk_t` | no | VM test: runs in `devicekit_disk_t` |

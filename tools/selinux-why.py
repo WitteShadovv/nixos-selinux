@@ -35,7 +35,10 @@ prints for each only what it checked:
             allow rules grant exactly this access (every permission of the
             denial), and their values now. A boolean is marked broad when a
             rule it turns on is for an attribute (daemon, nsswitch_domain),
-            not the domain alone: it allows every domain of that attribute.
+            not the domain alone: it allows every domain of that attribute;
+            or when the rule's target is an attribute of several types
+            (port_type), not the denied type alone: it allows every one of
+            them. The narrowest boolean comes first.
   option    a denial an option of this module decides (a confined login
             connecting to the Nix daemon: nixForConfinedLogins): that option,
             in place of the verdict and the stopgap.
@@ -391,11 +394,12 @@ class Rule:
     a branch of a conditional; test(values) says whether that branch is the
     one in effect under these boolean values."""
 
-    def __init__(self, booleans=(), test=None, text="", source=None):
+    def __init__(self, booleans=(), test=None, text="", source=None, target=None):
         self.booleans = frozenset(booleans)
         self.test = test
         self.text = text
         self.source = source
+        self.target = target
 
     def active(self, values):
         return self.test is None or self.test(values)
@@ -506,14 +510,14 @@ class SetoolsPolicy(PolicyQuery):
         try:
             cond = r.conditional
         except Exception:
-            return Rule(text=str(r), source=str(r.source))
+            return Rule(text=str(r), source=str(r.source), target=str(r.target))
         names = [str(b) for b in cond.booleans]
         block = bool(r.conditional_block)
 
         def test(values):
             return bool(cond.evaluate(**{n: values[n] for n in names})) == block
 
-        return Rule(names, test, str(r), str(r.source))
+        return Rule(names, test, str(r), str(r.source), str(r.target))
 
     def prepare(self, classes):
         """Index the allow rules of these classes, in one pass over the
@@ -592,21 +596,42 @@ def boolean_fixes(policy, source, target, tclass, perms, values, limit=3):
     return [{b: not values[b] for b in combo} for combo in found]
 
 
+def rule_breadth(policy, rule, source, target):
+    """What makes an allow rule broad: [{"source": attribute, "domains": n}]
+    when it is for an attribute of domains, not `source` alone, and
+    [{"target": attribute, "types": n}] when it is for an attribute of more
+    than one type, not `target` alone (httpd_can_network_connect: every
+    port type, where httpd_can_network_relay names a few)."""
+    out = []
+    if rule.source not in (None, source):
+        n = policy.members(rule.source)
+        if n is not None:
+            out.append({"source": rule.source, "domains": len(n)})
+    if rule.target not in (None, target, "self"):
+        n = policy.members(rule.target)
+        if n is not None and len(n) > 1:
+            out.append({"target": rule.target, "types": len(n)})
+    return out
+
+
 def breadth(policy, source, target, tclass, perms, values, fix):
-    """{boolean: [{"source": attribute, "domains": n}]}: the attributes the
-    allow rules are for that the booleans of `fix` turn on, other than the
-    domain itself."""
+    """{boolean: [what makes it broad (rule_breadth)]}: of the allow rules the
+    booleans of `fix` turn on."""
     trial = dict(values, **fix)
     out = {b: [] for b in fix}
     for p in perms:
         for r in policy.rules(source, target, tclass, p):
-            if r.source in (None, source) or not r.active(trial) or r.active(values):
+            if not r.active(trial) or r.active(values):
                 continue
-            n = policy.members(r.source)
             for b in r.booleans & set(fix):
-                if n is not None and not any(x["source"] == r.source for x in out[b]):
-                    out[b].append({"source": r.source, "domains": len(n)})
+                out[b] += [x for x in rule_breadth(policy, r, source, target) if x not in out[b]]
     return out
+
+
+def width(broad):
+    """How much more a broad boolean allows than asked for, to list the
+    narrow ones first: the domains times the types its rules cover."""
+    return sum(x.get("domains", 1) * x.get("types", 1) for x in broad)
 
 
 def stem(domain):
@@ -1043,6 +1068,9 @@ def explain(g, files, policy, values):
         r["booleans"].append(
             {b: {"set": v, "now": values[b], "broad": broad[b]} for b, v in f.items()}
         )
+    # the narrowest first: a boolean for this domain and this type before one
+    # for every port type or every daemon
+    r["booleans"].sort(key=lambda f: (width([x for v in f.values() for x in v["broad"]]), len(f)))
     if fixes:
         r["verdict"].append("boolean")
     if not r["verdict"]:
@@ -1160,10 +1188,16 @@ def render(r):
         lines.append(f"  => setsebool {names} would allow this (now {now})")
         for v in fix.values():
             for a in v.get("broad", []):
-                lines.append(
-                    f"     broad: the rule is for {a['source']} ({a['domains']} domains),"
-                    f" not only {r['source']}"
-                )
+                if "source" in a:
+                    lines.append(
+                        f"     broad: the rule is for {a['source']} ({a['domains']} domains),"
+                        f" not only {r['source']}"
+                    )
+                else:
+                    lines.append(
+                        f"     broad: it allows {' '.join(r['perms'])} to every type of"
+                        f" {a['target']} ({a['types']} types), not only {r['target']}"
+                    )
         lines.append(
             "     until the next boot, or a switch that changes its value or default;"
             f" to keep it: {keep}"
@@ -1463,9 +1497,9 @@ def service_access(domain, policy, files, values):
             if b not in values or not rule.active(dict(values, **{b: not values[b]})):
                 continue
             w = widen.setdefault(b, {"name": b, "set": not values[b], "broad": []})
-            n = policy.members(rule.source) if rule.source not in (None, domain) else None
-            if n is not None and not any(x["source"] == rule.source for x in w["broad"]):
-                w["broad"].append({"source": rule.source, "domains": len(n)})
+            w["broad"] += [
+                x for x in rule_breadth(policy, rule, domain, None) if x not in w["broad"]
+            ]
 
     def mine(t):
         return 0 if t.startswith(stem(domain) + "_") else 1
@@ -1504,7 +1538,7 @@ def service_access(domain, policy, files, values):
     ]
     booleans = []
     # the domain's own first: not broad, named after it
-    for w in sorted(widen.values(), key=lambda w: (bool(w["broad"]), mine(w["name"]), w["name"])):
+    for w in sorted(widen.values(), key=lambda w: (width(w["broad"]), mine(w["name"]), w["name"])):
         w["nix"] = f"security.selinux.booleans.{w['name']} = {str(w['set']).lower()};"
         booleans.append(w)
     return {"ports": ports, "files": written, "booleans": booleans, "write_types": len(write)}
@@ -1572,7 +1606,10 @@ def render_service(r):
     lines.append(f"  booleans that give {d} more (each with the line that sets it):")
     for b in bs[:SHOW]:
         broad = "".join(
-            f" (broad: the rule is for {a['source']}, {a['domains']} domains)" for a in b["broad"]
+            f" (broad: the rule is for {a['source']}, {a['domains']} domains)"
+            if "source" in a
+            else f" (broad: to every type of {a['target']}, {a['types']} types)"
+            for a in b["broad"]
         )
         lines.append(f"    {b['nix']}{broad}")
     lines += more(bs)

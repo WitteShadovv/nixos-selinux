@@ -129,8 +129,8 @@ nginx runs in `httpd_t`, serves pages, and causes no unexpected denial.
 - **It does not confine your own programs by default.** A normal login, root's
   included, runs in `unconfined_t`, as on Fedora. Confined logins (`staff_u`,
   `user_u`) exist, but they cannot use the Nix daemon (`nix build`, `nix shell`)
-  unless you allow it, and allowing it undoes much of their confinement (README,
-  "Confining your own login").
+  unless you allow it, and allowing it undoes much of their confinement
+  ([Confining your own login](configuration.md#confining-your-own-login)).
 - **It does not stop an administrator.** Root in an unconfined domain (a normal
   `sudo`) can switch SELinux to permissive with `setenforce 0` until the next boot.
   Fedora's boolean `secure_mode_policyload` forbids that; this project has not tested
@@ -189,7 +189,7 @@ nginx runs in `httpd_t`, serves pages, and causes no unexpected denial.
 |---|---|---|---|
 | **systemd sandboxing alone** | the unit's own options: namespaces, read-only paths, capabilities, system call filters | what each nixpkgs module, or you, set for each unit | low |
 | **AppArmor on NixOS** | a profile per program, matched by its path | nixpkgs has `security.apparmor`, and a handful of its modules ship a profile; most services have none | low to moderate; you write and keep up the profiles you need |
-| **SELinux with this project** | a domain per service from Fedora's policy, rules by file type | many services Fedora has a confined domain for, where NixOS starts them as Fedora expects, without writing policy: about 120 units predicted confined, about 25 checked in VM tests ([tested services](tested-services.md)) | moderate: first-boot relabel, denials to triage, rebuilt core packages, an experimental project |
+| **SELinux with this project** | a domain per service from Fedora's policy, rules by file type | many services Fedora has a confined domain for, where NixOS starts them as Fedora expects, without writing policy: about 120 units predicted confined; 30 checked in VM tests, 25 of them confined ([tested services](tested-services.md)) | moderate: first-boot relabel, denials to triage, rebuilt core packages, an experimental project |
 | **Fedora or RHEL** | the same policy, on the distribution it was written for | the services Fedora has policy for, used by many people for years | not NixOS: no declarative configuration, no generations |
 
 Notes on the table:
@@ -217,8 +217,8 @@ is the one this project builds.
   on bare metal. It has not been used by many people over
   weeks.
 - **Written mostly with an AI coding assistant** (Claude Code), under human direction.
-  No part has had an independent line-by-line review by a person yet (README, "How
-  this was made").
+  No part has had an independent line-by-line review by a person yet
+  ([How this was made](status.md#how-this-was-made)).
 - **Bugs found by review.** Review passes, many of them by AI agents with a
   security focus, found bugs in the tools that run as root. Each fix came with a
   regression test. Two examples from December 2026:
@@ -245,7 +245,7 @@ is the one this project builds.
 1. Try it in a VM first, or on a machine you can reinstall.
 2. Start in permissive mode (`security.selinux.mode = "permissive"`): the policy logs
    what it would refuse and blocks nothing.
-3. Follow the README's "Try it" steps, check `sudo selinux-why`, then enforce.
+3. Follow the README's [Try it](../README.md#try-it) steps, check `sudo selinux-why`, then enforce.
 
 To turn it off, boot a generation without SELinux, or set
-`security.selinux.enable = false` and rebuild (README, "Turning it off").
+`security.selinux.enable = false` and rebuild ([Turning it off](recovery.md#turning-it-off)).

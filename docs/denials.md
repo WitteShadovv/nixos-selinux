@@ -27,9 +27,12 @@ sudo setenforce 0                          # permissive until reboot (see Recove
   `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`;
 - for a service on a port no service has (nginx on 8888): a ready `ports` line with a
   port type the domain may bind, e.g. `{ port = 8888; type = "http_port_t"; }`;
-- the booleans that would allow exactly that access, with their values now. A boolean
-  whose rule is for a group of domains (`nis_enabled` lets every name-lookup daemon bind
-  any unreserved port) is marked broad;
+- the booleans that would allow exactly that access, with their values now, the narrowest
+  first. A boolean whose rule is for a group of domains (`nis_enabled` lets every
+  name-lookup daemon bind any unreserved port) or for a group of types
+  (`httpd_can_network_connect` lets the web server connect to every port, where
+  `httpd_can_network_relay` names the proxy and cache ports) is marked broad, with what
+  else it allows;
 - otherwise, that no label or boolean allows it;
 - last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
 

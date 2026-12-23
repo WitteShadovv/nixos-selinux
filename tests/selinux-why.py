@@ -112,22 +112,22 @@ class FakePolicy(why.PolicyQuery):
         return dict(self.values)
 
     @staticmethod
-    def _rule(s, cond):
+    def _rule(s, t, cond):
         if cond is None:
-            return why.Rule(source=s)
+            return why.Rule(source=s, target=t)
         names, fn = cond
-        return why.Rule(names, lambda v: fn(*[v[n] for n in names]), source=s)
+        return why.Rule(names, lambda v: fn(*[v[n] for n in names]), source=s, target=t)
 
     def rules(self, source, target, tclass, perm):
         return [
-            self._rule(s, cond)
+            self._rule(s, t, cond)
             for s, t, c, p, cond in self.allow
             if (c, p) == (tclass, perm) and self._is(source, s) and self._is(target, t)
         ]
 
     def rules_from(self, source):
         return [
-            (t, c, frozenset([p]), self._rule(s, cond))
+            (t, c, frozenset([p]), self._rule(s, t, cond))
             for s, t, c, p, cond in self.allow
             if self._is(source, s)
         ]
@@ -724,6 +724,55 @@ results = check(
 assert "broad" not in why.render(results[0]) and results[0]["ports"] == [], results
 assert results[0]["booleans"][0]["b"]["broad"] == [], results
 
+# nginx connecting to a cache port: two booleans allow it. relay's rule is for
+# that port type; connect's for an attribute of every port type, so it is
+# broad, listed after relay, and says what it allows
+PORT_TYPES = {f"p{i}_port_t" for i in range(8)} | {"http_cache_port_t"}
+results = check(
+    "a boolean whose rule is for an attribute of targets: broad, after the narrow one",
+    [avc(1310, "name_connect", "httpd_t", "http_cache_port_t", "tcp_socket", "dest=3128", http)],
+    FakeFiles(),
+    FakePolicy(
+        [
+            (
+                "httpd_t",
+                "port_type",
+                "tcp_socket",
+                "name_connect",
+                (["httpd_can_network_connect"], lambda a: a),
+            ),
+            (
+                "httpd_t",
+                "http_cache_port_t",
+                "tcp_socket",
+                "name_connect",
+                (["httpd_can_network_relay"], lambda a: a),
+            ),
+        ],
+        {"httpd_can_network_connect": False, "httpd_can_network_relay": False},
+        attrs={"port_type": PORT_TYPES},
+        ports=sorted(PORT_TYPES),
+    ),
+    [
+        "=> setsebool httpd_can_network_relay on would allow this",
+        "=> setsebool httpd_can_network_connect on would allow this",
+        "broad: it allows name_connect to every type of port_type (9 types),"
+        " not only http_cache_port_t",
+    ],
+    [["boolean"]],
+)
+text = why.render(results[0])
+assert text.index("httpd_can_network_relay on") < text.index("httpd_can_network_connect on"), text
+assert text.count("broad:") == 1, text
+fixes = results[0]["booleans"]
+assert [list(f) for f in fixes] == [["httpd_can_network_relay"], ["httpd_can_network_connect"]], (
+    fixes
+)
+assert fixes[0]["httpd_can_network_relay"]["broad"] == [], fixes
+assert fixes[1]["httpd_can_network_connect"]["broad"] == [{"target": "port_type", "types": 9}], (
+    fixes
+)
+
 results = check(
     "an unresolved denial ends with the stopgap for its domain, not the whole system",
     [avc(1400, "read", "", "shadow_t", "file", 'path="/etc/shadow" ino=50', http)],
@@ -921,6 +970,17 @@ with tempfile.TemporaryDirectory() as tmp:
     probe = avc(2100, "write", "dhcpc_hook_t", "shadow_t", "file", "", ctx("dhcpc_hook_t"))
     res = why.run([probe], FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
     assert "known" not in res[0], res
+    # the D-Bus half of the hook's nscd restart (dbus-broker checks the
+    # message to systemd): known, but only that permission to init_t
+    hook_ctx = ctx("dhcpc_hook_t", role="system_r")
+    bus = [
+        avc(2101, "send_msg", "", "init_t", "dbus", "", hook_ctx),
+        avc(2102, "acquire_svc", "", "init_t", "dbus", "", hook_ctx),
+        avc(2103, "send_msg", "", "systemd_logind_t", "dbus", "", hook_ctx),
+    ]
+    res = why.run(bus, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+    assert [bool(r.get("known")) for r in res] == [True, False, False], res
+    assert "D-Bus to restart nscd" in res[0]["known"], res
 
 beam = 'comm="beam.smp"'
 lines = [
@@ -1195,7 +1255,8 @@ with tempfile.TemporaryDirectory() as root:
         "httpd_log_t: /var/log/httpd",
         "httpd_sys_rw_content_t: /var/www/html",
         'security.selinux.pathAliases."<dir>" = "/var/www/html";',
-        "security.selinux.booleans.httpd_can_network_connect = true;",
+        "security.selinux.booleans.httpd_can_network_connect = true;"
+        " (broad: to every type of port_type, 3 types)",
         "security.selinux.booleans.httpd_read_user_content = true;",
         "security.selinux.booleans.nis_enabled = true;"
         " (broad: the rule is for nsswitch_domain, 3 domains)",

@@ -1,8 +1,10 @@
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="nixos-selinux" src="docs/media/logo-light.svg" width="420"></picture></p>
+
 # nixos-selinux: SELinux for NixOS
 
 [![CI](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/ci.yml?query=branch%3Amain)
 [![Status: experimental](https://img.shields.io/badge/status-experimental-orange.svg)](#status-and-limits)
-[![Policy: Fedora targeted](https://img.shields.io/badge/policy-Fedora%20targeted-51A2DA.svg?logo=fedora&logoColor=white)](https://github.com/fedora-selinux/selinux-policy)
+[![Policy: Fedora targeted](https://img.shields.io/badge/policy-Fedora%20targeted-51A2DA.svg)](https://github.com/fedora-selinux/selinux-policy)
 [![nixpkgs: unstable | 26.11](https://img.shields.io/badge/nixpkgs-unstable%20%7C%2026.11-5277C3.svg?logo=nixos&logoColor=white)](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -12,8 +14,8 @@ unmodified sources, plus a small NixOS-specific module. Daemons that Fedora has 
 for run confined, in the domains Fedora gives them: nginx in `httpd_t`, sshd in `sshd_t`.
 The Nix store gets its labels when the system is built. If a confined daemon is broken
 into, the attacker is held to what that daemon's domain allows, even as root. You write
-no policy yourself for the services CI tests (nginx, sshd, MariaDB, podman and others:
-[docs/status.md](docs/status.md#what-is-and-is-not-established)); others may need a
+no policy yourself for the services CI tests (nginx, sshd, MariaDB, podman and others; 30 services are checked in VM tests:
+[docs/tested-services.md](docs/tested-services.md)); others may need a
 boolean or a label.
 
 > [!WARNING]
@@ -145,12 +147,20 @@ keep working.
   [SECURITY.md](SECURITY.md) says how to report one and what you trust.
 
 The full lists, the known gaps and what is established by which test:
-[docs/status.md](docs/status.md).
+[docs/status.md](docs/status.md). Which service runs in which domain, and how we know:
+[Tested services](docs/tested-services.md). What it protects against and what it does
+not, compared with other options: [Why SELinux on NixOS?](docs/why-selinux-on-nixos.md)
 
 ## Try it
 
 ### In a VM first
 
+- **The demo VM:** `nix run github:WitteShadovv/nixos-selinux#demo-vm`
+  ([examples/demo-vm.nix](examples/demo-vm.nix)) boots a throwaway enforcing system with
+  a few confined services. It needs KVM, about 2 GB of RAM and about 4 GB in the store.
+  Unless your user is a trusted Nix user, Nix ignores the project's cache and compiles
+  the rebuilt packages first (half an hour or more). Without flakes in your `nix.conf`:
+  `nix --extra-experimental-features 'nix-command flakes' run …`.
 - **Watch the tests run:** `nix build -L
   github:WitteShadovv/nixos-selinux#checks.x86_64-linux.enforcing` boots a VM, enforcing,
   and runs the full test: minutes with KVM, after building or fetching the system. The
@@ -187,6 +197,13 @@ The full lists, the known gaps and what is established by which test:
   };
 }
 ```
+
+Or, in an `/etc/nixos` without a `flake.nix`: `sudo nix flake init -t
+github:WitteShadovv/nixos-selinux` adds `flake.nix` and `selinux.nix` and prints the
+next steps. **Examples** to copy:
+[a desktop, permissive first](examples/desktop-permissive.nix),
+[a server](examples/server.nix), [impermanence](examples/impermanence.nix),
+[a confined administrator](examples/confined-admin.nix).
 
 Turn it on in the configuration you boot, not in a specialisation: every boot of a
 SELinux entry after a boot of one without relabels everything again.
@@ -285,6 +302,8 @@ More: [docs/how-it-works.md](docs/how-it-works.md).
 
 | | |
 |---|---|
+| [docs/why-selinux-on-nixos.md](docs/why-selinux-on-nixos.md) | Why SELinux on NixOS? What it protects against, what not, how it compares |
+| [docs/tested-services.md](docs/tested-services.md) | Tested services: each service's domain, and the test or prediction behind it |
 | [docs/first-boot.md](docs/first-boot.md) | what the first boot does, how long, how to tell it finished |
 | [docs/recipes.md](docs/recipes.md) | fixes for common denials: reverse proxies, moved data, secrets, container volumes, backups |
 | [docs/denials.md](docs/denials.md) | `selinux-why`, `selinux-audit`, Fedora's tools, and Fedora's commands mapped to options |
@@ -323,6 +342,9 @@ More: [docs/how-it-works.md](docs/how-it-works.md).
 - A security problem: [SECURITY.md](SECURITY.md), privately.
 - A review of the parts that run as root is the most useful help; they are listed in
   [docs/status.md](docs/status.md#how-this-was-made).
+- Working on the code: [CONTRIBUTING.md](CONTRIBUTING.md) (the dev shell and the git hooks).
 - One person maintains this; answers may take a while.
 
 MIT licensed. Fedora's policy sources keep their own licenses.
+
+Not affiliated with or endorsed by the NixOS Foundation, the Fedora Project or Red Hat.

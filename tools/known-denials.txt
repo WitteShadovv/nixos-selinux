@@ -13,6 +13,11 @@
 # policy: the denials seen, not the whole domain (selinux-why marks any other
 # denial of a permissive domain as logged, not refused)
 dhcpc_hook_t tmpfs_t filesystem getattr : dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) looks at a tmpfs
+# resolvconf's libc_restart runs `systemctl try-restart --no-block nscd.service`;
+# dhcpcd runs as its own user, not root, so systemctl asks systemd over the
+# system bus: dbus-broker checks the message (dbus send_msg to init_t), then
+# systemd checks the restart (service start)
+dhcpc_hook_t init_t dbus send_msg : dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) asks systemd over D-Bus to restart nscd
 dhcpc_hook_t nscd_unit_file_t service start : dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) asks systemd to restart nscd
 dhcpc_hook_t net_conf_t dir create,rmdir : dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) creates and removes a directory labelled like resolv.conf
 rabbitmq_t rabbitmq_t process execmem comm=beam.smp : Erlang's JIT probes for writable and executable memory once, then maps its code another way; Fedora logs it too

@@ -30,6 +30,9 @@ ports unless a boolean allows it.
 security.selinux.booleans.httpd_can_network_connect = true;
 ```
 
+A whole server with nginx in front of an application:
+[examples/server.nix](../examples/server.nix).
+
 **A port the policy does not know.** A daemon that listens on an unusual port fails to
 start with `bind() ... failed (13: Permission denied)`. Label the port with the type of
 the service:

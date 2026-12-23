@@ -24,7 +24,7 @@ Every option is under `security.selinux`; the full list with descriptions is in
 
 Logins are `unconfined_u` unless mapped otherwise, as on Fedora. What you run runs in
 `unconfined_t`, which the policy does not restrict. Fedora's confined administrator is
-`staff_u`:
+`staff_u` (a whole example: [examples/confined-admin.nix](../examples/confined-admin.nix)):
 
 ```nix
 security.selinux.logins.alice = "staff_u";

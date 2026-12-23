@@ -768,7 +768,8 @@ make
 ./hello > "$out"
 """
 
-# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Every
+# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced; each of
+# its denials must be in tools/known-denials.txt (end_of_suite). Every
 # other expected denial is one entry of `expected`, matched on its fields
 # exactly (expect()): source and target type, class, permissions, and the
 # file or process name where the type pair alone would say too little. Any
@@ -1484,6 +1485,73 @@ def checks_core():
         print(f"SysV init scripts in the store: {sysv}")
         for p in sysv:
             assert "initrc_exec_t" not in label(p), f"{p}: {label(p)}"
+
+    with subtest("a compromised web server cannot read secrets (docs/why-selinux-on-nixos.md)"):
+        # A copy of bash labelled as nginx's program stands in for nginx run
+        # by an attacker: it runs as root in httpd_t. Each file is world
+        # readable and its directory searchable, so the file modes allow the
+        # read: only SELinux refuses it (httpd_t may search every directory,
+        # and reads home directories only with httpd_read_user_content).
+        assert machine.succeed("getsebool httpd_read_user_content").strip().endswith("off")
+        attack = "/tmp/httpd-attack"
+        key = machine.succeed("ls /etc/ssh/ssh_host_*_key | head -n 1").strip()
+        secrets = {
+            "/etc/shadow": "shadow_t",
+            key: "sshd_key_t",
+            "/root/httpd-probe": "admin_home_t",
+            "/home/alice/httpd-probe": "user_home_t",
+            "/home/alice/.ssh/httpd-probe": "ssh_home_t",
+        }
+        had_ssh = machine.execute("test -d /home/alice/.ssh")[0] == 0
+        machine.succeed(
+            "install -d -o alice -m 700 /home/alice/.ssh && restorecon /home/alice/.ssh"
+            " && for f in /root/httpd-probe /home/alice/httpd-probe /home/alice/.ssh/httpd-probe;"
+            " do echo secret > $f; chmod 644 $f; restorecon $f; done"
+            " && chown alice /home/alice/httpd-probe /home/alice/.ssh/httpd-probe"
+            f" && mkdir -p {attack} && cp $(readlink -f /run/current-system/sw/bin/bash)"
+            f" {attack}/nginx && chcon -t httpd_exec_t {attack}/nginx"
+        )
+        # the probe: exit 13 when the read is refused with EACCES, 0 when it
+        # reads; it writes nothing, so it needs no access to the test's output
+        probe = (
+            'err=$( { : < "$1"; } 2>&1 ) && exit 0;'
+            ' case $err in *"Permission denied"*) exit 13;; esac; exit 1'
+        )
+        machine.succeed(
+            f"echo '{probe}' > {attack}/read && echo 'case $(< /proc/self/attr/current) in"
+            f" *:httpd_t:*) exit 0;; esac; exit 1' > {attack}/domain"
+            f" && chcon -t httpd_exec_t {attack}/read {attack}/domain"
+        )
+
+        def as_nginx(script, *args):
+            return machine.execute(
+                f"runcon system_u:system_r:httpd_t:s0 {attack}/nginx {attack}/{script}"
+                f" {' '.join(args)} </dev/null >/dev/null 2>&1"
+            )[0]
+
+        dirs = "/root /home/alice /home/alice/.ssh"
+        modes = machine.succeed(f"stat -c '%a %n' /etc/shadow {key} {dirs}")
+        try:
+            machine.succeed(f"chmod o+r /etc/shadow {key} && chmod o+x {dirs}")
+            assert as_nginx("domain") == 0, "the probe does not run in httpd_t"
+            for path, ftype in secrets.items():
+                assert label(path).split(":")[2] == ftype, (path, label(path))
+                w = audit_window()
+                status = as_nginx("read", path)
+                assert status == 13, f"httpd_t reading {path} ({ftype}): exit {status}"
+                w.expect(expect("httpd_t", ftype, "file", "read open", name=os.path.basename(path)))
+        finally:
+            # the modes as they were
+            for line in modes.split("\n"):
+                if line.strip():
+                    mode, path = line.split(" ", 1)
+                    machine.succeed(f"chmod {mode} {path}")
+            machine.succeed(
+                f"rm -rf {attack} /root/httpd-probe /home/alice/httpd-probe"
+                " /home/alice/.ssh/httpd-probe"
+            )
+            if not had_ssh:
+                machine.succeed("rmdir /home/alice/.ssh")
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
@@ -4194,6 +4262,18 @@ def end_of_suite():
     with subtest("end of suite: no denials but the expected ones"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
+
+    with subtest("end of suite: selinux-why knows each denial of the domains not checked here"):
+        # KNOWN leaves out dhcpc_hook_t whole. What it is denied must still be
+        # a line of tools/known-denials.txt, so that a new denial there shows
+        # up as unresolved in selinux-why, and here, not only on a user's
+        # machine
+        unknown = [
+            f"{r['source']} -> {r['target']} {r['class']} {{ {' '.join(r['perms'])} }}"
+            for r in json.loads(machine.succeed("selinux-why --json"))
+            if r["source"] in KNOWN["exclude"] and not r.get("known")
+        ]
+        assert not unknown, "not in tools/known-denials.txt:\n" + "\n".join(unknown)
 
 
 prepare_disk()
