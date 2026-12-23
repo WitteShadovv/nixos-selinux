@@ -549,7 +549,8 @@
                   modules = [
                     {
                       # dave by `extraGroups`, erin by `members`, frank by his
-                      # primary group; gina has no uid (no entry of her own)
+                      # primary group; gina has no uid and hank no mapped group (no
+                      # entries of their own)
                       users.users = {
                         dave = {
                           isNormalUser = true;
@@ -568,6 +569,11 @@
                         gina = {
                           isNormalUser = true;
                           extraGroups = [ "admins" ];
+                        };
+                        # in no mapped group
+                        hank = {
+                          isNormalUser = true;
+                          uid = 1006;
                         };
                       };
                       users.groups.admins = {
@@ -681,7 +687,9 @@
               grep -E '^/run/user/1003\s+-d\s+staff_u:object_r:user_tmp_t:s0$' $fc/file_contexts.homedirs
               grep -E '^/home/erin\s+-d\s+user_u:object_r:user_home_dir_t:s0$' $fc/file_contexts.homedirs
               grep -E '^/home/frank\s+-d\s+user_u:object_r:user_home_dir_t:s0$' $fc/file_contexts.homedirs
-              if grep -q gina $fc/file_contexts.homedirs; then exit 1; fi
+              grep -E '^/run/user/1004\s+-d\s+user_u:object_r:user_tmp_t:s0$' $fc/file_contexts.homedirs
+              grep -E '^/run/user/1005\s+-d\s+user_u:object_r:user_tmp_t:s0$' $fc/file_contexts.homedirs
+              if grep -qE 'gina|hank|/run/user/1006' $fc/file_contexts.homedirs; then exit 1; fi
               # everyone else's home keeps the generic entry
               grep -E '^/home/\[\^/\]\+/\.\+\s+unconfined_u:object_r:user_home_t:s0$' $fc/file_contexts.homedirs
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
@@ -969,6 +977,9 @@
               )
               && !(sudoRs (rs (bob "unconfined_u")))
               && !(sudoRs (rs (bob "user_u")))
+              && !(sudoRs (rs {
+                security.selinux.logins."%wheel" = "user_u";
+              }))
               && !(sudoRs (rs { }));
             assert lib.elem "alice" allowed && lib.elem "root" allowed;
             assert !(lib.elem "bob" allowed) && !(lib.elem "dave" allowed);

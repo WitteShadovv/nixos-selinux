@@ -203,7 +203,8 @@ let
     g:
     lib.attrNames (
       lib.filterAttrs (
-        n: u: n != "root" && u.isNormalUser && u.uid != null && lib.elem g (groupsOf n u)
+        n: u:
+        n != "root" && (u.enable or true) && u.isNormalUser && u.uid != null && lib.elem g (groupsOf n u)
       ) config.users.users
     );
   groupLoginMembers = lib.filter (n: !(userLogins ? ${n})) (
@@ -2357,8 +2358,9 @@ in
         is built.
 
         `"%<group>"` maps the members of a group, `__default__` everyone not
-        mapped otherwise. The declared normal users of a mapped group (with a
-        uid) get per-user file contexts as well. A user in two mapped groups
+        mapped otherwise. The declared normal users of a mapped group get
+        per-user file contexts as well when they have a static uid; without
+        one, their home keeps the generic entries (those of `__default__`). A user in two mapped groups
         needs an entry of their own: the policy build fails without it, as
         `semanage` does. A login mapped to `staff_u` needs sudo, not sudo-rs,
         to become `sysadm_r`.
