@@ -1,0 +1,17 @@
+diff --git a/pkgs/os-specific/linux/kernel/common-config.nix b/pkgs/os-specific/linux/kernel/common-config.nix
+index 28234dc..28b5fa6 100644
+--- a/pkgs/os-specific/linux/kernel/common-config.nix
++++ b/pkgs/os-specific/linux/kernel/common-config.nix
+@@ -835,6 +835,12 @@ let
+       SECURITY_APPARMOR = yes;
+       DEFAULT_SECURITY_APPARMOR = yes;
+
++      # SELinux is already on for x86 through its defconfig, but not for arm64,
++      # where using it needs a custom kernel build. It depends on AUDIT, which
++      # not every architecture's defconfig enables.
++      AUDIT = yes;
++      SECURITY_SELINUX = yes;
++
+       SECURITY_DMESG_RESTRICT = yes;
+
+       RANDOM_TRUST_CPU = lib.mkIf (with stdenv.hostPlatform; isPower64 || isS390 || isx86 || isAarch64) (

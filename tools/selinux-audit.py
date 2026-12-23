@@ -27,6 +27,22 @@ word. This reads, for every process in a service's control group below
       was started before the policy was loaded and never left it, and nothing
       confines it. The kernel's own threads run no program and are left out.
       Exit status 1 (Debian's check-selinux-installation looks for these too).
+      Not root, it cannot read /proc/<pid>/exe of other users' processes
+      (kernel threads included), so it says that it could not make this
+      check, and exits 1 (as root, the same when the policy refuses it).
+
+  BOOLEAN <name>: <on|off> at run time, configured <on|off>
+      a boolean whose running value is not the one the configuration
+      declares (/run/current-system/selinux/policy/booleans lists every
+      boolean of the linked policy, with security.selinux.booleans applied):
+      set at run time (setsebool without -P), or a switch that could not
+      set it. Informational: the exit status stays (the next switch sets it
+      back).
+
+A check it could not make (no prediction, a process's domain or a boolean it
+may not read, no list of configured booleans) it names on stderr, and exits 1:
+it never says all is fine about what it did not see. With no finding and
+every check made it prints one line that all is fine.
 
 Units the report does not know (template instances, transient units) get no
 MISMATCH, only the other two lines. --json prints the same as a list of
@@ -39,57 +55,40 @@ import json
 import os
 import sys
 
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from selinux_lib import UNCONFINED, domain_of, shown, units  # noqa: E402
+
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
-# Domains that mean "not confined"; the same set as tools/predict-domains.py.
-UNCONFINED = {"unconfined_service_t", "initrc_t", "init_t", "unconfined_t", "kernel_t"}
+BOOLEANS = "/run/current-system/selinux/policy/booleans"
+RUNNING = "/sys/fs/selinux/booleans"
 
 
-def read_report(path):
-    """{unit: predicted domain}; empty when there is no report."""
+def read_report(path, notes):
+    """{unit: predicted domain}; empty, with a note, when there is no report."""
     try:
         with open(path) as f:
             report = json.load(f)
     except FileNotFoundError:
-        print(f"selinux-audit: no prediction at {path}", file=sys.stderr)
+        notes.append(
+            f'no prediction at {path} (security.selinux.checks.domains = "off"?):'
+            " the MISMATCH check was not made"
+        )
         return {}
     return {unit: r.get("domain") for unit, r in report.items() if isinstance(r, dict)}
 
 
-def units(cgroot):
-    """{unit: [pid, ...]} for every service below cgroot, nested slices
-    included. A unit's processes are those of its cgroup and of every cgroup
-    below it (a unit may delegate sub-cgroups)."""
-    found = {}
-    for dirpath, dirnames, _ in os.walk(cgroot):
-        dirnames.sort()
-        name = os.path.basename(dirpath)
-        if not name.endswith(".service"):
-            continue
-        pids = []
-        for sub, subdirs, _ in os.walk(dirpath):
-            subdirs.sort()
-            try:
-                with open(os.path.join(sub, "cgroup.procs")) as f:
-                    pids += [int(p) for p in f.read().split()]
-            except OSError:
-                pass  # the cgroup went away meanwhile
-        # walk no further below a service: its sub-cgroups are its own
-        dirnames.clear()
-        if pids:
-            found[name] = sorted(pids)
-    return found
-
-
-def domain_of(proc, pid):
-    """The type of a process's context, or None if it is gone."""
-    try:
-        with open(os.path.join(proc, str(pid), "attr", "current")) as f:
-            ctx = f.read().strip("\0\n ")
-    except OSError:
-        return None
-    parts = ctx.split(":")
-    return parts[2] if len(parts) >= 3 else ctx
+def domain(proc, pid, unreadable):
+    """The domain of a process, or None if it is gone. One whose domain this
+    may not read (the policy refuses it) is not gone: its pid goes into
+    unreadable."""
+    dom = domain_of(proc, pid)
+    if dom is None and os.path.lexists(os.path.join(proc, str(pid), "attr", "current")):
+        unreadable.add(int(pid))
+    return dom
 
 
 def exe_of(proc, pid):
@@ -98,7 +97,7 @@ def exe_of(proc, pid):
     try:
         return os.readlink(os.path.join(proc, str(pid), "exe"))
     except OSError:
-        pass
+        pass  # skip-ok: the command name below stands in for it
     try:
         with open(os.path.join(proc, str(pid), "comm")) as f:
             return f"[{f.read().strip()}]"
@@ -106,18 +105,20 @@ def exe_of(proc, pid):
         return "?"
 
 
-def audit(root, report_path):
+def audit(root, report_path, notes):
+    """(findings, the number of kernel_t processes whose program cannot be
+    read); a check it cannot make goes into notes"""
     proc = os.path.join(root, "proc")
-    predicted = read_report(report_path)
-    findings = []
+    predicted = read_report(report_path, notes)
+    findings, unreadable = [], set()
     for unit, pids in sorted(units(os.path.join(root, CGROUP.lstrip("/"))).items()):
         live = []  # (pid, domain, exe) of the processes still there
         for pid in pids:
-            dom = domain_of(proc, pid)
+            dom = domain(proc, pid, unreadable)
             if dom is not None:
                 live.append((pid, dom, exe_of(proc, pid)))
         if not live:
-            continue
+            continue  # gone, or unreadable and counted in notes
         want = predicted.get(unit)
         confined = bool(want) and want not in UNCONFINED and want != "unresolved"
         if confined and not any(dom == want for _, dom, _ in live):
@@ -156,21 +157,76 @@ def audit(root, report_path):
                     "domain": "unconfined_service_t",
                 }
             )
-    return findings + kernel_programs(proc)
+    kernel, noexe = kernel_programs(proc, unreadable)
+    if unreadable:
+        some = sorted(unreadable)
+        notes.append(
+            f"cannot read the domain of {len(some)} processes"
+            f" ({', '.join(map(str, some[:5]))}{', ...' if len(some) > 5 else ''}):"
+            " they were not checked (as root, the policy refuses it: selinux-why shows the denial)"
+        )
+    return findings + kernel, noexe
 
 
-def kernel_programs(proc):
+def kernel_programs(proc, unreadable):
     """Processes in kernel_t that run a program. A kernel thread has none:
-    its /proc/<pid>/exe cannot be read."""
-    found = []
+    its /proc/<pid>/exe does not exist. ([finding], the number of those
+    whose exe this may not read); those whose domain this may not read go
+    into unreadable"""
+    found, noexe = [], 0
     for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
-        if domain_of(proc, name) != "kernel_t":
+        if domain(proc, name, unreadable) != "kernel_t":
             continue
         try:
             exe = os.readlink(os.path.join(proc, name, "exe"))
-        except OSError:
+        except PermissionError:
+            noexe += 1
             continue
+        except OSError:
+            continue  # skip-ok: a kernel thread (no exe), or gone
         found.append({"kind": "KERNEL", "pid": int(name), "domain": "kernel_t", "exe": exe})
+    return found, noexe
+
+
+def booleans(root, notes):
+    """BOOLEAN findings: the booleans whose running value differs from the
+    configured one. Only those both sides know: another policy loaded (no
+    switch yet) has other booleans. A list or a boolean it cannot read goes
+    into notes."""
+    configured = {}
+    path = os.path.join(root, BOOLEANS.lstrip("/"))
+    try:
+        with open(path) as f:
+            for x in f:
+                name, _, value = x.strip().partition("=")
+                if value in ("0", "1"):
+                    configured[name] = int(value)
+    except OSError as e:
+        notes.append(
+            f"cannot read the configured booleans ({path}: {e.strerror};"
+            " a generation from before the list?): the BOOLEAN check was not made"
+        )
+        return []
+    running = os.path.join(root, RUNNING.lstrip("/"))
+    found, unreadable = [], []
+    for name, want in sorted(configured.items()):
+        try:
+            with open(os.path.join(running, name)) as f:
+                # "<current> <pending>"
+                now = int(f.read().split()[0])
+        except FileNotFoundError:
+            continue  # skip-ok: not in the loaded policy (no switch to it yet)
+        except (OSError, ValueError, IndexError):
+            unreadable.append(name)
+            continue
+        if now != want:
+            found.append({"kind": "BOOLEAN", "boolean": name, "running": now, "configured": want})
+    if unreadable:
+        notes.append(
+            f"cannot read the running value of {len(unreadable)} booleans"
+            f" ({', '.join(unreadable[:5])}{', ...' if len(unreadable) > 5 else ''}"
+            f" below {running}): they were not checked"
+        )
     return found
 
 
@@ -183,27 +239,81 @@ def line(f):
         return f"INITRC {f['unit']}: {f['exe']} in initrc_t"
     if f["kind"] == "KERNEL":
         return f"KERNEL {f['pid']}: {f['exe']} in kernel_t"
+    if f["kind"] == "BOOLEAN":
+        on = ("off", "on")
+        return (
+            f"BOOLEAN {f['boolean']}: {on[f['running']]} at run time,"
+            f" configured {on[f['configured']]}"
+        )
     return f"UNCONFINED {f['unit']}"
+
+
+EPILOG = """\
+lines:
+  MISMATCH <unit>     runs in another domain than the build predicted
+  INITRC <unit>       a daemon left in the init script's domain
+  UNCONFINED <unit>   runs in unconfined_service_t (no policy for it upstream)
+  KERNEL <pid>        a program in the kernel's domain: nothing confines it
+  BOOLEAN <name>      a boolean whose running value is not the configured one
+
+examples:
+  sudo selinux-audit          check every running service
+  sudo selinux-audit --json   the same as a JSON list
+
+exit status:
+  0  no MISMATCH and no KERNEL line, and every check made
+  1  a MISMATCH or KERNEL line, or a check could not be made (stderr says which)
+  2  a wrong option
+"""
 
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Compare the domains services run in with the build-time prediction."
+        prog="selinux-audit",
+        description="Compare the domains services run in with the build-time prediction,"
+        " and the running booleans with the configured ones.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--json", action="store_true", help="print a JSON list of the findings")
-    ap.add_argument("--root", default="/", help="read /proc, /sys and the report below this")
+    ap.add_argument("--root", default="/", help=argparse.SUPPRESS)
     ap.add_argument("--report", default=None, help=f"the prediction (default: {REPORT})")
     args = ap.parse_args()
 
+    if not os.path.isdir(os.path.join(args.root, "sys/fs/selinux")):
+        print(
+            "selinux-audit: SELinux is not enabled (no /sys/fs/selinux): nothing checked",
+            file=sys.stderr,
+        )
+        return 1
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
-    findings = audit(args.root, report)
+    notes = []
+    findings, unreadable = audit(args.root, report, notes)
+    findings += booleans(args.root, notes)
     if args.json:
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")
     else:
         for f in findings:
-            print(line(f))
-    return 1 if any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings) else 0
+            print(shown(line(f)))
+    if unreadable:
+        # as root, only the policy (or a security module) refuses the read
+        why = (
+            "the policy denies root reading /proc/<pid>/exe (selinux-why shows the denial)"
+            if os.geteuid() == 0
+            else "run it with sudo"
+        )
+        print(
+            f"selinux-audit: cannot read the program of {unreadable} processes in kernel_t:"
+            f" the KERNEL check was not made; {why}",
+            file=sys.stderr,
+        )
+    for n in notes:
+        print(shown(f"selinux-audit: {n}"), file=sys.stderr)
+    if not (findings or unreadable or notes or args.json):
+        print("selinux-audit: all fine: every service runs where predicted, no program in kernel_t")
+    failed = any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)
+    return 1 if unreadable or notes or failed else 0
 
 
 if __name__ == "__main__":

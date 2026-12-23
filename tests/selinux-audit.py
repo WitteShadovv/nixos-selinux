@@ -1,6 +1,9 @@
 """What tools/selinux-audit.py reports, on fake /proc and /sys trees:
 python3 -I tests/selinux-audit.py tools/selinux-audit.py   (just test-applier)"""
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -30,7 +33,7 @@ def fake(root, procs, prediction, others=()):
             f.write(ctx(dom) + "\0")
         if exe:
             os.symlink(exe, os.path.join(p, "exe"))
-        with open(os.path.join(p, "comm"), "w") as f:
+        with open(os.path.join(p, "comm"), "w", errors="surrogateescape") as f:
             f.write(os.path.basename(exe or "zombie") + "\n")
     rep = os.path.join(root, "run/current-system/selinux/domains")
     os.makedirs(rep)
@@ -42,15 +45,20 @@ def fake(root, procs, prediction, others=()):
             },
             f,
         )
+    # SELinux on, and a configured boolean list (empty: nothing to compare)
+    os.makedirs(os.path.join(root, "sys/fs/selinux/booleans"))
+    pol = os.path.join(root, "run/current-system/selinux/policy")
+    os.makedirs(pol)
+    open(os.path.join(pol, "booleans"), "w").close()
 
 
-def run(root, *extra):
+def run(root, *extra, err=False):
     r = subprocess.run(
         [sys.executable, "-I", TOOL, "--root", root, *extra],
         capture_output=True,
         text=True,
     )
-    return r.returncode, r.stdout
+    return (r.returncode, r.stdout, r.stderr) if err else (r.returncode, r.stdout)
 
 
 def check(name, procs, prediction, want_lines, want_status, others=()):
@@ -60,24 +68,25 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
         got = out.splitlines()
         jstatus, jout = run(root, "--json")
         kinds = [f["kind"] for f in json.loads(jout)]
-    want_kinds = [w.split()[0] for w in want_lines]
+    want_kinds = [w.split()[0] for w in want_lines if w != FINE]
     if got != want_lines or status != want_status or jstatus != want_status or kinds != want_kinds:
         print(f"FAIL {name}:\n  got  {status} {got} {kinds}\n  want {want_status} {want_lines}")
         sys.exit(1)
     print(f"ok   {name}")
 
 
+FINE = "selinux-audit: all fine: every service runs where predicted, no program in kernel_t"
 NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
 
 check(
-    "everything where predicted: no output",
+    "everything where predicted: one line that all is fine",
     {
         "nginx.service": [(10, "httpd_t", NGINX), (11, "httpd_t", NGINX)],
         "sshd.service": [(20, "sshd_t", SSHD)],
     },
     {"nginx.service": "httpd_t", "sshd.service": "sshd_t"},
-    [],
+    [FINE],
     0,
 )
 
@@ -96,7 +105,7 @@ check(
     "one process in the predicted domain is enough (helpers transition elsewhere)",
     {"postfix.service": [(30, "postfix_master_t", "/m"), (31, "postfix_pickup_t", "/p")]},
     {"postfix.service": "postfix_master_t"},
-    [],
+    [FINE],
     0,
 )
 
@@ -151,6 +160,149 @@ check(
 with tempfile.TemporaryDirectory() as root:
     fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, "UNCONFINED a.service\n"), (status, out)
+    assert "no prediction" in err and "MISMATCH check was not made" in err, err
+    print(
+        "ok   no report: units audited without a prediction; the MISMATCH check not made, exits 1"
+    )
+
+# a process whose domain may not be read (the policy refuses it) is not gone:
+# it is counted, never taken for all fine (attr/current a directory: EISDIR,
+# which root gets too)
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {"nginx.service": [(10, "httpd_t", NGINX)]}, {"nginx.service": "httpd_t"})
+    cur = os.path.join(root, "proc/10/attr/current")
+    os.remove(cur)
+    os.mkdir(cur)
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "cannot read the domain of 1 processes (10)" in err, err
+    print("ok   a process whose domain cannot be read: counted, not all fine, exits 1")
+
+# no /sys/fs/selinux: SELinux is off, nothing can be checked
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {"nginx.service": [(10, "httpd_t", NGINX)]}, {"nginx.service": "httpd_t"})
+    os.rmdir(os.path.join(root, "sys/fs/selinux/booleans"))
+    os.rmdir(os.path.join(root, "sys/fs/selinux"))
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "SELinux is not enabled" in err, err
+    print("ok   SELinux off: says nothing was checked, exits 1")
+
+check(
+    "a program name with control characters and bytes that are not UTF-8",
+    {"x.service": [(10, "init_t", b"/tmp/a\n\x1b[2J\xff".decode("utf-8", "surrogateescape"))]},
+    {"x.service": "httpd_t"},
+    ["MISMATCH x.service: predicted httpd_t, runs as init_t (/tmp/a\\x0a\\x1b[2J\\xff)"],
+    1,
+)
+
+# Not root: /proc/<pid>/exe of another user's process cannot be read, kernel
+# threads' included, so the KERNEL check cannot tell a program from a thread.
+spec = importlib.util.spec_from_file_location("audit", TOOL)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+def main_as(euid, root, unreadable_exe):
+    """mod.main() on root as user euid; /proc/<pid>/exe refused (EACCES)
+    when unreadable_exe. (status, stdout, stderr)"""
+    readlink, geteuid = os.readlink, os.geteuid
+
+    def denied(path, *a, **k):
+        if os.path.basename(path) == "exe":
+            raise PermissionError(13, "Permission denied", path)
+        return readlink(path, *a, **k)
+
+    if unreadable_exe:
+        os.readlink = denied
+    os.geteuid = lambda: euid
+    out, err = io.StringIO(), io.StringIO()
+    sys.argv = ["selinux-audit", "--root", root]
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = mod.main()
+    finally:
+        os.readlink, os.geteuid = readlink, geteuid
+    return status, out.getvalue(), err.getvalue()
+
+
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {}, others=[(2, "kernel_t", None), (300, "kernel_t", "/early")])
+    status, out, err = main_as(1000, root, True)
+    assert status == 1, (status, out, err)
+    assert "KERNEL check" in err and "sudo" in err, err
+    print("ok   not root: says the KERNEL check was not made, exits 1")
+    # root, and the policy refuses the read all the same: sudo would not help
+    status, out, err = main_as(0, root, True)
+    assert status == 1, (status, out, err)
+    assert "KERNEL check" in err and "sudo" not in err and "policy denies" in err, err
+    print("ok   root refused by the policy: says so, not 'run it with sudo'")
+
+# root, only kernel threads in kernel_t (their exe: ENOENT): nothing to report
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {}, others=[(2, "kernel_t", None), (3, "kernel_t", None)])
+    status, out, err = main_as(0, root, False)
+    assert (status, out, err) == (0, FINE + "\n", ""), (status, out, err)
+print("ok   root, only kernel threads in kernel_t: all fine, exits 0")
+
+# Booleans: one whose running value differs from the configured one (the
+# linked policy's list, which has the configured values) is reported, with
+# no change of the exit status; ones that agree, and ones only one side
+# knows (another policy loaded), are not
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {})
+    pol = os.path.join(root, "run/current-system/selinux/policy")
+    with open(os.path.join(pol, "booleans"), "w") as f:
+        f.write("httpd_can_network_connect=0\nssh_sysadm_login=1\nsame_bool=1\nonly_here=0\n")
+    sysb = os.path.join(root, "sys/fs/selinux/booleans")
+    for name, value in (
+        ("httpd_can_network_connect", "1 1"),
+        ("ssh_sysadm_login", "0 0"),
+        ("same_bool", "1 1"),
+        ("only_running", "1 1"),
+    ):
+        with open(os.path.join(sysb, name), "w") as f:
+            f.write(value)
     status, out = run(root)
-    assert (status, out) == (0, "UNCONFINED a.service\n"), (status, out)
-    print("ok   no report: units are audited without a prediction")
+    assert status == 0, (status, out)
+    assert out.splitlines() == [
+        "BOOLEAN httpd_can_network_connect: on at run time, configured off",
+        "BOOLEAN ssh_sysadm_login: off at run time, configured on",
+    ], out
+    status, jout = run(root, "--json")
+    got = [(f["kind"], f["boolean"], f["running"], f["configured"]) for f in json.loads(jout)]
+    assert got == [
+        ("BOOLEAN", "httpd_can_network_connect", 1, 0),
+        ("BOOLEAN", "ssh_sysadm_login", 0, 1),
+    ], got
+    print("ok   a boolean whose running value differs from the configured one is reported")
+
+# no list of configured booleans (an older generation): the BOOLEAN check was
+# not made, which is no "all fine"
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {})
+    os.remove(os.path.join(root, "run/current-system/selinux/policy/booleans"))
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "configured booleans" in err and "BOOLEAN check was not made" in err, err
+print("ok   no list of configured booleans: says the BOOLEAN check was not made, exits 1")
+
+# running booleans it cannot read (a directory: EISDIR, also for root; a value
+# that is no number) are counted; one the loaded policy lacks is no failure
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {})
+    with open(os.path.join(root, "run/current-system/selinux/policy/booleans"), "w") as f:
+        f.write("a_bool=1\nb_bool=0\nc_bool=1\nnot_loaded=1\n")
+    sysb = os.path.join(root, "sys/fs/selinux/booleans")
+    os.mkdir(os.path.join(sysb, "a_bool"))
+    with open(os.path.join(sysb, "b_bool"), "w") as f:
+        f.write("garbage")
+    with open(os.path.join(sysb, "c_bool"), "w") as f:
+        f.write("1 1")
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "cannot read the running value of 2 booleans (a_bool, b_bool" in err, err
+    assert "not_loaded" not in err, err
+print("ok   unreadable running booleans: counted, not all fine, exits 1")

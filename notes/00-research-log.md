@@ -20,7 +20,7 @@ when it is recall, inference, or something a third party claims.
 
 - Host: NixOS 26.11 (Zokor), nixpkgs rev `dd3cfcafd3168dacca0c76edcb40f60247041ade`,
   kernel 6.18.66, Nix 2.35.6.
-- 2 cores, 3.7 GiB RAM, 69 GiB free disk.
+- 2 cores, about 4 GiB of RAM, tens of GiB of free disk.
 - No `/dev/kvm` (no vmx/svm flags) -> any VM test runs under QEMU TCG, i.e. slow.
 - The research ran as an unprivileged user (`uid=1000`), not in `trusted-users`. Flakes enabled.
   Substituter: cache.nixos.org only.
@@ -798,7 +798,7 @@ It lasts until labels are next applied (boot, switch). Responses, in order of st
   the program*. If a copy is already canonical, the program is linked to it at once and the
   shared inode gets the label. Cost: hashing the special files once, 185 MB for the test
   system (823 programs and units, 7,294 kernel modules). Unit-tested without root
-  (`tests/applier-unit-test.sh`: a user namespace with a tmpfs accepts `security.*`
+  (a script, since removed: a user namespace with a tmpfs accepts `security.*`
   xattrs). VM test: see §20.
 - **Hook on `nix-optimise.service`** (`ExecStartPost=selinux-relabel-store`).
   **[verified]**: restores both labels in 2 s. Belt and braces now.
@@ -870,7 +870,6 @@ are skipped). Cost: hashing new system paths once at activation; nothing when
 `auto-optimise-store` is on, since Nix has linked every file already. `--deep` (used on
 switch and after the optimiser) additionally re-checks every entry of every trusted path.
 
-A run of all of this without a VM, printing the labels for inspection (no assertions): `prototype/tests/applier-unit-test.sh`.
 VM verification: §20.
 
 **A domain for the Nix daemon (`security.selinux.nixDaemonDomain`, default on).** Until
@@ -1152,14 +1151,14 @@ So a GNOME desktop added two new one-line fixes and one name, on top of what the
 server work had found. Not yet done: the same system **enforcing** (next), Flatpak,
 a browser, printing from an app, Bluetooth, KDE.
 
-### 24. Real machines (Hetzner Cloud), enforcing desktop, and two bugs VMs could not show
+### 24. Real machines (cloud VMs), enforcing desktop, and two bugs VMs could not show
 
-Machines: a 16-core builder (`cpx62`) that runs builds, VM tests and nixos-anywhere, and
-a small target (`cx23`, BIOS boot, 38 GB disk) installed and reinstalled from it.
-Configurations: `prototype/nixos/hetzner.nix` (keys only, no passwords; public IP).
+Machines: a 16-core builder that runs builds, VM tests and nixos-anywhere, and
+a small target (BIOS boot, about 40 GB disk) installed and reinstalled from it.
+Configurations: `prototype/nixos/cloud.nix` (keys only, no passwords; public IP).
 
 **Enabling SELinux on an existing installation** [verified]: plain NixOS installed,
-used (a user's file, a store path added), switched to `hetzner-selinux` (the running
+used (a user's file, a store path added), switched to `cloud-selinux` (the running
 kernel has no SELinux: the switch installs the policy and nothing else), rebooted: back
 in 42 s, enforcing, no failed units, first-boot labelling 21 s for 676 store paths /
 148,432 files, daemons in their upstream domains, nix-daemon in `nix_daemon_t`; only
@@ -1253,10 +1252,10 @@ Rootless podman as alice: `container_t` too.
 
 ## 26. File system matrix on a real machine (2026-12-07)
 
-Fresh installs with nixos-anywhere + disko on the Hetzner target, SELinux enforcing from
+Fresh installs with nixos-anywhere + disko on the target, SELinux enforcing from
 the first boot, each checked after the first boot and after a reboot
 (`experiments/lab/fs-test.sh` and `fs-check.sh`: state, failed units, denials, label
-audit, daemon domains; results `22-hetzner-fs-*`).
+audit, daemon domains; results `22-cloud-fs-*`).
 
 | Layout | Result |
 |---|---|
@@ -1299,7 +1298,7 @@ domain Fedora's own policy declares permissive: logged, never enforced.
 
 **Harness lessons.** Installing over a running system kexecs into the installer; from a
 tmpfs-root system on a 4 GB machine that never came back, so the matrix now goes
-through Hetzner's rescue system (with the builder's key added) after a failed or
+through the provider's rescue system (with the builder's key added) after a failed or
 tmpfs layout.
 
 ## 27. A critical review before publishing, and what it changed (2026-12-07)
@@ -1350,15 +1349,15 @@ Nix access, executing and mapping `bin_t`, name collisions in the closure, the
 
 ## 28. Migration of an optimised store, and an overhead benchmark (2026-12-08)
 
-Two questions from the Discourse thread, tested on Hetzner (builder cpx62, target
-ccx23 with 4 dedicated vCPUs). Scripts: `experiments/lab/migrate-optimised.sh`,
+Two questions from the Discourse thread, tested on cloud VMs (a 16-core builder, a
+target with 4 dedicated vCPUs). Scripts: `experiments/lab/migrate-optimised.sh`,
 `experiments/bench/`.
 
 **Enabling SELinux on a store that is already full of hard links** [verified], results
 `26`. Plain NixOS installed; bob (an ordinary user) adds byte-identical copies of the
 programs of sshd, nginx, chronyd, cron and auditd, and an empty file; a full
 `nix-store --optimise` links each program to his copy (one inode each, 3 links; the
-empty file shares an inode with 73 others). Then switched to `hetzner-selinux` and
+empty file shares an inode with 73 others). Then switched to `cloud-selinux` and
 rebooted (a new boot id is required, see below):
 
 - every program carries its Fedora entrypoint type, on the inode it shares with bob's
@@ -1393,7 +1392,7 @@ current state, not what the design can reach.
 
 ## 29. Importable flake: aarch64 on real hardware, deploy tools, desktops in CI (2026-12-08)
 
-**aarch64** [verified], results `28`. A Hetzner CAX31 (Ampere Altra, UEFI) installed from
+**aarch64** [verified], results `28`. An arm64 cloud VM (Ampere Altra, UEFI) installed from
 `experiments/user-flake`, the flake a user would write (`nixos-selinux` from GitHub,
 nixpkgs followed, one line to enable). The first install came up without SELinux and
 refused SSH logins. Two causes: arm64's defconfig lacks `CONFIG_SECURITY_SELINUX` (x86's
@@ -1465,8 +1464,8 @@ PID 1's descriptor store), is now `dontaudit`.
 **CI and cache.** GitHub Actions: lint, build on x86_64 and aarch64 for unstable and
 26.11, and the VM tests with KVM [verified: the first fully green run has all 16 jobs].
 GitHub's aarch64 runners have no `/dev/kvm`: there the build runs and the VM test is
-skipped; aarch64 is booted on the Hetzner machine instead. The job logs need a login,
-so failures were reproduced on an x86 Hetzner machine without KVM (slow, but with the
+skipped; aarch64 is booted on a cloud machine instead. The job logs need a login,
+so failures were reproduced on an x86 cloud machine without KVM (slow, but with the
 whole log). What CI builds goes to the binary cache `nixos-selinux.cachix.org`
 (signed by Cachix), which helps users whose nixpkgs revision CI has built; hence a
 daily run. Dependabot updates the Fedora policy inputs, which now follow branches.
@@ -1476,7 +1475,7 @@ shared config) until the module has users.
 
 ## 30. Who reads `~/.nix-profile` as `system_dbusd_t`, and the `jaq` denial (2026-12-12)
 
-**What was seen** [verified by the owner, gaming PC, GNOME, permissive]: `system_dbusd_t`
+**What was seen** [verified on a bare-metal desktop, GNOME, permissive]: `system_dbusd_t`
 denied `read` on a user's `~/.nix-profile` (`user_home_t`, `lnk_file`), and `jaq` in
 `initrc_t` denied `map` on a pipe. Odd, because the session bus runs as
 `unconfined_dbusd_t` and the system bus never looks at homes.
@@ -1488,7 +1487,7 @@ standard directories from `system.conf` and keeps them in `session.conf` ("becau
 includes XDG dirs and therefore user Nix profile"). So the reader is a *session* bus that
 runs in the system bus' domain. Fedora's policy has `dbusd_exec_t` lead to
 `system_dbusd_t` from `init_t` and `initrc_t` (and to `unconfined_dbusd_t` from
-`unconfined_t`). The owner's configuration uses Home Manager as a NixOS module:
+`unconfined_t`). That configuration uses Home Manager as a NixOS module:
 `home-manager-<user>.service` is a system unit with `User=<user>` whose `ExecStart=` is a
 one-file shell script (`hm-setup-env`, a login shell, so `XDG_DATA_DIRS` holds
 `$HOME/.nix-profile/share`). The module labels such a script as an init script
@@ -1511,8 +1510,8 @@ same dbus-run-session and jaq calls):
   search }` hides that it may not enter the home. jaq: `map` denied on its own pipe
   (`initrc_t` → `initrc_t`, `fifo_file`, `mmap` returns `EACCES`); jaq then reads the pipe
   and succeeds.
-- Permissive (as on the owner's machine): the silent directory denial lets the bus pass,
-  and the next step is audited, exactly what the owner saw:
+- Permissive (as on that desktop): the silent directory denial lets the bus pass,
+  and the next step is audited, exactly what was seen there:
   `comm=dbus-daemon exe=…/dbus-1.16.4/bin/dbus-daemon syscall=openat
   name=/home/alice/.nix-profile/share/dbus-1/services`, `avc: denied { read }` on
   `.nix-profile` (`user_home_t`, `lnk_file`) and on `profile` in
@@ -1544,7 +1543,7 @@ same dbus-run-session and jaq calls):
 - jaq: harmless. A pipe cannot be mapped (`ENODEV` without the denial); jaq falls back to
   reading it. It also disappears with `startAsUserService`.
 
-**For the owner** [open]: on the gaming PC, to confirm it is the same,
+**Still to check** [open]: on that desktop, to confirm it is the same,
 `sudo ausearch -m avc,syscall -i -c dbus-daemon` and `sudo ausearch -m avc,syscall -i -c jaq`
 (the PROCTITLE should read `dbus-daemon --nofork --print-address 4 --session` and
 `jaq … --slurpfile … /dev/fd/63`), and `systemctl status home-manager-<user>.service`.
@@ -1806,7 +1805,7 @@ mounted differently, a read-only root holding `/etc` (B2).
 
 ## 35. rabbitmq confined, tomcat left unconfined on purpose (2026-12-13)
 
-The owner's rule for both: no policy of our own, and no mapping that would need upkeep
+The rule for both: no policy of our own, and no mapping that would need upkeep
 when nixpkgs, NixOS or Fedora change.
 
 **rabbitmq** [verified, VM tests `enforcing` (unstable, 26.11), `etc-overlay`,
@@ -1863,12 +1862,12 @@ check `domain-check` builds a system in that mode; the matrix is not in CI.
 
 ## 36. Home Manager's activation: the units of login users are not init scripts (2026-12-13)
 
-**What was seen** [verified by the owner, NixOS 26.11, enforcing, Home Manager as a
+**What was seen** [verified on a bare-metal desktop, NixOS 26.11, enforcing, Home Manager as a
 NixOS module]: `home-manager-<user>.service` failed after about 25 s in its
 `dconfSettings` step ("Timeout was reached" while activating `ca.desrt.dconf`). The
 session bus it started with `dbus-run-session` ran as `system_dbusd_t`: `read` on
 `~/.nix-profile` denied, the inotify on `~/.local/share/dbus-1/services` refused without
-an AVC (dontaudit). §30 in enforcing mode on the owner's machine, which does not set
+an AVC (dontaudit). §30 in enforcing mode on that desktop, which does not set
 `startAsUserService`.
 
 **Options weighed.**
@@ -1910,7 +1909,7 @@ instead), listed as known. The same steps in alice's user manager
 
 ## 37. The units of login users run as the login (2026-12-13)
 
-The owner asked for "proper domains" for what ran in `initrc_t`, `system_dbusd_t` or
+The goal: proper domains for what ran in `initrc_t`, `system_dbusd_t` or
 `unconfined_service_t` (Home Manager's activation, NixOS' unit scripts, session buses),
 without policy of our own and without anything that names an application. What Fedora's
 policy has for it, without new rules: the context a login gets when systemd starts it.
@@ -1966,7 +1965,7 @@ and `minimal-system` build.
 
 ## 38. A confined administrator: staff_u on GNOME, and nixos-rebuild from sysadm_t (2026-12-13)
 
-The owner asked for their own login to be confined, as Fedora documents it: `staff_u`,
+The goal: an administrator's own login confined, as Fedora documents it: `staff_u`,
 the session in `staff_t`, `sudo` into an administrator role. The module had the parts
 (`security.selinux.logins`, and for `staff_u` the sudo rule `Defaults:<user>
 role=sysadm_r, type=sysadm_t`), and the server test logged carol in over ssh as
@@ -2028,7 +2027,7 @@ sesearch].
 Each gap can be avoided by configuration: `home-manager.startAsUserService = true` runs
 the activation in the login's user manager, on the session's bus (the stand-in's first
 run), and `nix.settings.use-xdg-base-directories = true` moves the link to
-`~/.local/state/nix/profile`, which is `gconf_home_t`, a `gnome_home_type`. The owner
+`~/.local/state/nix/profile`, which is `gconf_home_t`, a `gnome_home_type`. The project
 chose two rules instead, which spare every confined login both settings
 (`modules/selinux.nix`: a login's session buses; design 3.7): `allow <role>_dbusd_t
 <role>_t:process noatsecure` for user, staff, sysadm and xguest, and `allow
@@ -2066,11 +2065,12 @@ unconfined_t <command>` (tested in `desktop-staff`).
 
 ## 39. Enforcing mode cheap to keep: no full relabel between generations (2026-12-13)
 
-The owner asked that enforcing mode be cheap to keep: labels that survive generations, so
-that no one faces the 18-minute relabel again, and a test that fails on any denial. Their
-18 minutes were the first boot with SELinux, which labels every file once, whatever
-anyone does; the walk of a laptop's home on LUKS dominates it (relabel.py: 825 s in one
-run, 432 s split into 12 since 2026-12-11).
+The goal: enforcing mode cheap to keep: labels that survive generations, so that no one
+faces a long relabel again, and a test that fails on any denial. A long relabel (about
+20 minutes on one test machine) is the first boot with SELinux, which labels every file
+once, whatever anyone does; on that machine the walk of a large home directory on an
+encrypted disk dominates it (relabel.py: about 14 minutes in one run, about 7 split into
+12 since 2026-12-11).
 
 **What survives already** (design 3.4, 3.6): a switch, a boot of another generation
 with SELinux, or a rollback labels the store paths new to it from that generation's
@@ -2095,8 +2095,7 @@ change of the workflow.
 
 ## 40. Closing gaps to other distributions (2026-12-14)
 
-The owner asked for a comparison with how other distributions integrate SELinux, and for
-the gaps that are simple and self-contained to be closed. A research agent compared the
+The task: a comparison with how other distributions integrate SELinux, and the gaps that are simple and self-contained to be closed. A research agent compared the
 module with Fedora/RHEL (policycoreutils, semanage, fixfiles, setroubleshoot, the RHEL
 system role), openSUSE (Tumbleweed, the Micro family), bootc/ostree, Android, Debian
 (selinux-basics), Gentoo, SENix and Guix; what follows was checked against the code, the
@@ -2145,13 +2144,13 @@ built policy and the VM before it was relied on.
 **Not done**, and why: design section 10. Two that were meant to be: audit2allow and
 audit2why, because nixpkgs' `selinux-python` does not build on unstable (libselinux's
 Python bindings fail with Python 3.14: `PyString_FromString` in the SWIG wrapper); and
-a full relabel that keeps customizable types as Fedora's does: the owner kept the forced
+a full relabel that keeps customizable types as Fedora's does: the project kept the forced
 one, since it repairs every label (design section 10).
 
 ## 41. Defaults no weaker than Fedora (2026-12-14)
 
-The owner asked which differences from Fedora leave a machine worse protected, and for
-generic fixes. Three looked like it: two defaults, now the stricter ones (the owner's
+The question: which differences from Fedora leave a machine worse protected, and what
+generic fixes exist. Three looked like it: two defaults, now the stricter ones (a project
 decision), and cron, which turned out to be closed already:
 
 - *`store.trust = "system"`.* With `"everything"` a confined daemon could execute what any
@@ -2180,7 +2179,7 @@ Fedora's `unconfined_service_t`; tomcat, which only a rule naming it would confi
 
 ## 42. Containers and guests (2026-12-14)
 
-The owner asked for the gaps that a module can close; containers and virtual machines
+The task: the gaps that a module can close; containers and virtual machines
 were the largest.
 
 - *podman* needed nothing: nixpkgs links it with libselinux, and containers.conf labels
@@ -2353,7 +2352,7 @@ Left out, and why:
   for SELinux file contexts to work as intended"). So on NixOS the modules would not
   confine podman's pasta, only a `passt` started directly (from `unconfined_t`), which
   nothing tested does. An override of nixpkgs' passt that copies the binary would make
-  it work; that is per-package work, left to the owner.
+  it work; that is per-package work, left as a project decision.
 - *tpm2-abrmd* (`tabrmd`; github tpm2-software/tpm2-abrmd, `selinux/`, BSD-2-Clause):
   built and linked at first, then taken out. nixpkgs wraps the daemon (`wrapProgram`,
   for `LD_LIBRARY_PATH`): `bin/tpm2-abrmd` is a bash script that execs
@@ -2366,7 +2365,7 @@ Left out, and why:
   store labelling keeps a launcher's type when its target is generic
   (`tools/compute-labels.py`);
   giving a `.X-wrapped` program the type of its script instead would be a general
-  labelling rule, left to the owner.
+  labelling rule, left as a project decision.
 
 - *swtpm* (libvirt's TPM): its file contexts are a template (`swtpm.fc.in`, `@prefix@`)
   that its autotools build fills in; using it means a substitution step of our own.
@@ -2717,8 +2716,8 @@ about 2 MB), so each read first checks that `audit.log.1` does not exist.
 GitHub's arm runners have no `/dev/kvm`, and a TCG run of an aarch64 VM on the x86
 builder would emulate another architecture (much slower than the x86 runs without KVM,
 which already take 40 minutes). What a booted test needs is an aarch64 machine with KVM:
-a dedicated Ampere server, or a self-hosted runner on one. Hetzner's CAX machines are
-virtual machines themselves; whether they offer nested KVM was not checked. The test
+a dedicated Ampere server, or a self-hosted runner on one. Rented arm64 cloud machines are
+usually virtual machines themselves; whether they offer nested KVM was not checked. The test
 script has no x86 assumption on that path (the libvirt guest, `arch='x86_64'`, is in the
 container test, which is x86-only). The aarch64 kernel is built with `SECURITY_SELINUX`
 (§29) and is not in the cache on most revisions: about an hour on the builder per
@@ -2820,7 +2819,7 @@ switched from, which go with the policy that is still loaded.
 
 §48 left one difference from Fedora: a program that a domain transition starts with
 AT_SECURE (the policy refuses `noatsecure` for most pairs) and that resolves a zone name
-in `TZ` itself, before anything has set `TZDIR` again, does not find it. The owner
+in `TZ` itself, before anything has set `TZDIR` again, does not find it. The project
 approved a small layout fix.
 
 **Where glibc looks.** glibc's loader removes `TZDIR` from the environment of a program
@@ -2917,7 +2916,7 @@ own threads, where Fedora's uses libaio. `innodb_linux_aio=aio` (MariaDB 11.4 ha
 variable) does not help: with no libaio in the build it gives no AIO either.
 
 *Options, and the choice.* A rule allowing `mysqld_t` io_uring would be policy of the
-module's own for one domain, which the owner's rules exclude. A Fedora boolean or a newer
+module's own for one domain, which the project's rules exclude. A Fedora boolean or a newer
 upstream module that grants it: none (above). A configuration default that avoids the
 denial (`innodb_use_native_aio=0`) would only hide the denial: the I/O path stays
 the same, still not Fedora's, and a hardcoded MariaDB setting in the module. Building
@@ -3020,7 +3019,7 @@ that 1198e24 expects; the branch is now on top of it.
 The Nix daemon (`nix_daemon_t`) is unconfined, and until now so was everything it
 executed: a sandbox escape in a build, or a build without the sandbox, ran with no MAC
 limit. Fedora's `rpm_t` is unconfined too, but runs signed packages; the daemon runs any
-allowed user's derivations. Roadmap C5. The owner allows a small self-written module
+allowed user's derivations. Roadmap C5. The project allows a small self-written module
 here, if it stays general and small.
 
 **Where SELinux can attach.** Nix has no SELinux support: its sources (2.35.6) mention

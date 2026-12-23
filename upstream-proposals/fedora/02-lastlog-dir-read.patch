@@ -1,0 +1,14 @@
+diff --git a/policy/modules/system/authlogin.if b/policy/modules/system/authlogin.if
+index 310c0dc..8d2327d 100644
+--- a/policy/modules/system/authlogin.if
++++ b/policy/modules/system/authlogin.if
+@@ -1051,6 +1051,9 @@ interface(`auth_create_lastlog',`
+ 	files_search_var_lib($1)
+ 	create_files_pattern($1, lastlog_t, lastlog_t)
+ 	delete_files_pattern($1, lastlog_t, lastlog_t)
++	# SQLite opens the directory to fsync it after creating or deleting
++	# the journal, unless built with SQLITE_DISABLE_DIRSYNC
++	allow $1 lastlog_t:dir list_dir_perms;
+ ')
+
+ ########################################

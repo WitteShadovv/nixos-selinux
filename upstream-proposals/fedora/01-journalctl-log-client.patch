@@ -1,0 +1,23 @@
+diff --git a/policy/modules/contrib/journalctl.te b/policy/modules/contrib/journalctl.te
+index d53597d..75b8cfd 100644
+--- a/policy/modules/contrib/journalctl.te
++++ b/policy/modules/contrib/journalctl.te
+@@ -48,6 +48,9 @@ logging_watch_generic_log_dirs(journalctl_t)
+ logging_read_syslog_pid(journalctl_t)
+ logging_mmap_journal(journalctl_t)
+ logging_watch_journal_dir(journalctl_t)
++# journalctl --follow --synchronize-on-exit, which systemd-run --wait
++# --output=cat starts (systemd 261 and later), asks journald to flush
++logging_send_syslog_msg(journalctl_t)
+
+ term_use_generic_ptys(journalctl_t)
+
+@@ -57,6 +60,8 @@ userdom_use_user_ptys(journalctl_t)
+ userdom_use_user_ttys(journalctl_t)
+ userdom_rw_inherited_user_tmp_files(journalctl_t)
+ userdom_rw_inherited_user_home_content_files(journalctl_t)
++# sd_notify READY=1 to the systemd-run that started it
++userdom_users_dgram_send(journalctl_t)
+
+ optional_policy(`
+ 	rhcd_read_fifo_files(journalctl_t)

@@ -3,8 +3,10 @@ python3 -I tests/relabel-plan.py tools/relabel.py   (just test-applier)"""
 
 import importlib.util
 import os
+import struct
 import sys
 import tempfile
+import types
 
 spec = importlib.util.spec_from_file_location("relabel", sys.argv[1])
 relabel = importlib.util.module_from_spec(spec)
@@ -173,6 +175,84 @@ assert len(walks) == 5003 and all(len(ex) <= 7 for _, ex, _, _ in walks), max(
     len(ex) for _, ex, _, _ in walks
 )
 print("ok   ... thousands of them: no excludes for them")
+
+
+# The planning is linear in the subvolumes (a user can make thousands, and
+# it runs at every boot and switch): count the path comparisons it makes.
+def comparisons(n):
+    vols = {"0:40": [("/@home", None)] + [(f"/@home/alice/v{i}", None) for i in range(n)]}
+    mounts = relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS))
+    calls = [0]
+    real = relabel.under
+
+    def counting(path, top):
+        calls[0] += 1
+        return real(path, top)
+
+    relabel.under = counting
+    try:
+        assert len(relabel.plan(mounts, subvols=vols)) == n + 3
+    finally:
+        relabel.under = real
+    return calls[0]
+
+
+small, large = comparisons(1000), comparisons(4000)
+assert large < 5 * small, (small, large)
+print(f"ok   ... planning grows linearly with them ({small} and {large} comparisons)")
+
+
+# Listing them (btrfs' ioctls stubbed): a user can nest a thousand and more
+# (cd v; btrfs subvolume create v, again and again), and a reference that
+# cannot be followed is logged and listed, never a crash.
+def listed(refs, lookup=lambda fd, req, buf: 0):
+    """btrfs_subvolumes with ROOT_REF items refs {(parent, child): (dirid,
+    name)}, no ROOT_ITEMs, and lookup as the ioctl (which leaves the
+    directory "": the top of the parent)"""
+    items = {
+        key: struct.pack("<QQH", dirid, 0, len(name)) + name for key, (dirid, name) in refs.items()
+    }
+    real_items, real_fcntl = relabel.btrfs_items, relabel.fcntl
+    relabel.btrfs_items = lambda fd, typ: items if typ == relabel.ROOT_REF else {}
+    relabel.fcntl = types.SimpleNamespace(ioctl=lookup)
+    problems = []
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            return relabel.btrfs_subvolumes(d, problems), problems
+    finally:
+        relabel.btrfs_items, relabel.fcntl = real_items, real_fcntl
+
+
+# (each made first and moved into the next later: the deepest has the
+# lowest id, and btrfs lists the references in the order of their keys)
+ids = list(range(256 + 1000, 256, -1))
+deep = dict(
+    sorted({(5 if k == 0 else ids[k - 1], i): (256, b"v") for k, i in enumerate(ids)}.items())
+)
+found, problems = listed(deep)
+assert len(found) == 1000 and not problems, (len(found), problems)
+assert ("/v" * 1000, None) in found
+print("ok   1000 nested btrfs subvolumes are listed")
+
+# a loop of references (a corrupt tree), and a lookup that fails oddly
+odd = {
+    (5, 256): (256, b"ok"),
+    (258, 257): (256, b"a"),
+    (257, 258): (256, b"b"),
+    (5, 259): (1, b"x"),
+}
+
+
+def lookup(fd, req, buf):
+    if struct.unpack_from("=QQ", buf) == (5, 1):
+        raise ValueError("odd")
+    return 0
+
+
+found, problems = listed(odd, lookup)
+assert found == [("/ok", None)], found
+assert len(problems) == 3 and all("btrfs subvolume" in p for p in problems), problems
+print("ok   ... one whose place cannot be found is listed as a problem, the rest go on")
 # only what keep keeps, and the subvolumes seen in it (--late)
 check(
     "... only the walks of the mounts kept",
@@ -328,11 +408,53 @@ for line in (
     'Can\'t stat exclude path "/persist-root/nix/store", No such file or directory - ignoring.',
 ):
     assert relabel.PER_FILE.match(line), line
-m = relabel.NOT_SET.match(f"{SF}: Could not set context for /a b:  c:  Operation not permitted")
-assert m and m.groups() == ("/a b:  c", "Operation not permitted"), m and m.groups()
+m = relabel.named(f"{SF}: Could not set context for /a b:  c:  Operation not permitted")
+assert m == ("set", "/a b:  c", "Operation not permitted"), m
 for line in (f"{SF}: Directory cycle on /persist-root.", "Error obtaining file context handle"):
     assert not relabel.PER_FILE.match(line), line
-print("ok   setfiles' messages: about one file, or not")
+# file names with newlines, made to look like the end of a message (a reason
+# that is no strerror, or more lines after one that is): the whole name
+EPERM, EIO = "Operation not permitted", "Input/output error"
+for name in ("/h/x:  y\nfoo", "/h/q\nr/empty:  " + EPERM + "\nz", "/h/a\nb", "/h/c: d.\ne"):
+    for kind, fmt in (
+        ("set", "Could not set context for {}:  {}"),
+        ("stat", "Could not stat {}: {}."),
+        ("read", "Could not read directory {}: {}."),
+    ):
+        text = f"{SF}: " + fmt.format(name, EIO) + "\nError obtaining file context handle\n"
+        got = relabel.messages(text)
+        assert len(got) == 2 and relabel.named(got[0]) == (kind, name, EIO), (name, got)
+assert not relabel.plain("/h/a\nb") and relabel.plain("/h/bad\udcff")
+# whether a run went through: setfiles -C's exit status and its first
+# message only (what follows can be made with file names)
+EACCES = "Permission denied"
+forged = (
+    f"{SF}: Could not set context for /h/a:  {EACCES}\nJUNK\nDirectory cycle on /h.\n"
+    f"open(/h) failed: {EACCES}\nCould not read /h: {EACCES}\nb:  {EPERM}\n"
+)
+for code, text, want in (
+    (0, "", True),
+    (1, forged, True),
+    (1, f"Could not open /h/a: {EACCES}.\n", True),
+    (
+        1,
+        f'{SF}: Can\'t stat exclude path "/x", No such file or directory - ignoring.\n'
+        f"{SF}: Could not read /h: {EACCES}\n",
+        False,
+    ),
+    (1, f"Could not read /h: {EACCES}\n", False),
+    # setfiles -C can exit 0 after a file it could not label
+    (0, f"Could not read /h: {EACCES}\n", False),
+    (1, f"Could not read directory /h: {EIO}.\n", True),
+    (255, f"open(/h) failed: {relabel.ENOENT}\n", True),
+    (255, f"open(/h) failed: {os.strerror(40)}\n", False),
+    (255, f"Could not set context for /h/a:  {EACCES}\nopen(/h) failed: {relabel.ENOENT}\n", False),
+    (255, "Error obtaining file context handle\n", False),
+    (-9, "", False),
+):
+    assert relabel.through(code, text, "/h") == want, (code, text)
+print("ok   a run went through: by setfiles -C's exit status and first message")
+print("ok   setfiles' messages: about one file, or not; names that look like messages")
 # mountinfo's escapes: space, tab, newline, backslash
 m = relabel.parse_mountinfo(
     mountinfo(
@@ -345,6 +467,22 @@ assert [(x.root, x.path) for x in m] == [("/", "/"), ("/a b\tc\nd\\e", "/x y")],
 m = relabel.parse_mountinfo(mountinfo(("8:1", "/", "/", "ext4"), ("8:2", "/", "/home", "xfs")), "/")
 assert [x.path for x in m] == ["/", "/home"], m
 print("ok   mountinfo: escapes, and a live system")
+
+# A file system mounted with context= has one label for all its files and
+# cannot be relabelled (setfiles fails on every file): not walked, and left
+# out of the walk above it. defcontext=, fscontext= and rootcontext= can.
+text = (
+    mountinfo(("8:1", "/", "/sysroot", "ext4"))
+    + "3 1 8:2 / /sysroot/data rw shared:3 - ext4 /dev/y rw,context=system_u:object_r:tmp_t:s0\n"
+    + "4 1 8:3 / /sysroot/old rw shared:4 - xfs /dev/z rw,defcontext=system_u:object_r:tmp_t:s0\n"
+    + '5 1 8:4 / /sysroot/usb rw,context="system_u:object_r:tmp_t:s0" shared:5 - xfs /dev/w rw\n'
+)
+skipped = []
+got = {p: ex for p, ex, *_ in relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)}
+assert sorted(got) == ["/", "/old"], got
+assert "/data" in got["/"] and "/usb" in got["/"], got
+assert [p for p, _ in skipped] == ["/data", "/usb"] and "context=" in skipped[0][1], skipped
+print("ok   a file system mounted with context= is not walked")
 
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.
@@ -469,6 +607,15 @@ assert r == ["/srv/a"], r
 many = "".join(f"/srv/d{i}(/.*)?\tx_t\n" for i in range(relabel.MAX_ROOTS + 1))
 r, broad = roots({"file_contexts": ""}, {"file_contexts": many})
 assert r == [] and broad and "directories" in broad[0], (r, broad)
+# the same specs in another order: the last of equal ones wins, which
+# files that changes cannot be told
+two = "/srv/a(/.*)?\tx_t\n/srv/[ab](/.*)?\ty_t\n"
+swapped = "/srv/[ab](/.*)?\ty_t\n/srv/a(/.*)?\tx_t\n"
+r, broad = roots({"file_contexts": two}, {"file_contexts": swapped})
+assert r == [] and broad == ["(the order of file_contexts)"], (r, broad)
+# one added between them is no reorder
+r, broad = roots({"file_contexts": two}, {"file_contexts": two.replace("\n", "\n/opt/c\tz_t\n", 1)})
+assert r == ["/opt/c"] and not broad, (r, broad)
 print("ok   a change of the file contexts: what it touches")
 
 # where each changed directory is walked: within the walk that holds it
@@ -491,4 +638,31 @@ assert got == [
     ("/var/lib/bound", "/var/lib/bound/x", ()),
 ], got
 print("ok   ... each walked where it is used (bind mounts, the store left out)")
+
+with tempfile.TemporaryDirectory() as top:
+    # setfiles is given no exclude of another file system (it stops there by
+    # itself; a thousand FUSE mounts of a user would make its arguments too long)
+    os.makedirs(f"{top}/same")
+    assert relabel.needed(top, [f"{top}/same", "/proc"]) == [f"{top}/same"]
+    assert relabel.needed("/t", ["/t/same", "/t/gone"], bind=(top, "/t")) == ["/t/same"]
+    # a bind mount's mount point is made without following a symbolic link a
+    # user put on the way; the walk is left out and listed
+    os.makedirs(f"{top}/src/d")
+    open(f"{top}/src/f", "w").close()
+    os.makedirs(f"{top}/etc")
+    os.symlink(f"{top}/etc", f"{top}/home")
+    problems = []
+    for src, target in (("d", "home/u/d"), ("f", "home/f")):
+        walk = (f"{top}/{target}", [], [], f"{top}/src/{src}")
+        assert relabel.prepare(walk, problems) is None, target
+    assert os.listdir(f"{top}/etc") == [] and len(problems) == 2, problems
+    for src, target in (("d", "new/a/d"), ("f", "new/b/f")):
+        walk = (f"{top}/{target}", [], [], f"{top}/src/{src}")
+        assert relabel.prepare(walk, problems) == walk
+    assert os.path.isdir(f"{top}/new/a/d") and os.path.isfile(f"{top}/new/b/f")
+    # a --since root reached through a symbolic link (/var/run/x) is not walked
+    assert relabel.reachable(f"{top}/etc")
+    os.makedirs(f"{top}/etc/x")
+    assert not relabel.reachable(f"{top}/home/x")
+print("ok   no exclude of another file system; mount points made without following links")
 print("OK")

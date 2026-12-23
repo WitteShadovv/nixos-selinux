@@ -70,10 +70,18 @@ import argparse
 import errno
 import hashlib
 import os
+import re
 import stat
 import struct
 import sys
 import time
+
+# the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
+# which would be written into the tool's store path
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import selinux_lib  # noqa: E402
+from selinux_lib import ctx_type as type_of  # noqa: E402
 
 XATTR = "security.selinux"
 SELINUXFS = "/sys/fs/selinux"
@@ -98,11 +106,6 @@ def getcon(path):
     return ctx
 
 
-def type_of(ctx):
-    parts = ctx.split(":") if ctx else []
-    return parts[2] if len(parts) > 2 else None
-
-
 def setcon(path, ctx):
     os.setxattr(path, XATTR, ctx.encode(), follow_symlinks=False)
 
@@ -114,7 +117,7 @@ def policy_knows(ctx):
     try:
         fd = os.open(os.path.join(SELINUXFS, "context"), os.O_RDWR)
     except OSError:
-        return None
+        return None  # skip-ok: no policy loaded, or not permitted: None says so to the caller
     try:
         os.write(fd, ctx.encode() + b"\0")
         return True
@@ -167,28 +170,25 @@ def write_state(path, text):
             if f.read() == text:
                 return
     except FileNotFoundError:
-        pass
+        pass  # skip-ok: no file yet: write it
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    selinux_lib.write_state(path, text)
     ctx = getcon(os.path.dirname(path))
     if ctx is not None and getcon(path) != ctx:
         setcon(path, ctx)
 
 
-def read_manifest(path):
-    """ctx \\t path per line -> dict path -> ctx"""
-    m = {}
-    with open(path, encoding="utf-8", errors="surrogateescape") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line or line.startswith("#"):
-                continue
-            ctx, p = line.split("\t", 1)
-            m[p] = ctx
-    return m
+INODE = re.compile(r"[0-9]+")
+
+
+def read_record(path, store, key=selinux_lib.CONTEXT):
+    """The manifest, or a record this tool keeps in its format: a line that is
+    not well formed is dropped with a warning (one written before the format
+    was checked may have one), so its path is never acted on."""
+    entries, bad = selinux_lib.read_manifest(path, store, key)
+    for b in bad:
+        print(f"warning: {b}; dropped", file=sys.stderr)
+    return entries
 
 
 def walk(top):
@@ -201,7 +201,7 @@ def walk(top):
         try:
             it = os.scandir(d)
         except (NotADirectoryError, FileNotFoundError):
-            continue
+            continue  # skip-ok: collected meanwhile: no label needed
         with it:
             for e in it:
                 yield e.path
@@ -211,7 +211,9 @@ def walk(top):
 
 def main():
     ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="apply-labels",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--manifest")
     ap.add_argument("--default-context")
@@ -287,6 +289,9 @@ def main():
     ap.add_argument("--dry-run", "-n", action="store_true")
     ap.add_argument("--verbose", "-v", action="store_true")
     args = ap.parse_args()
+    # a store file's name may be bytes that are not UTF-8 (--verbose prints it)
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.stderr.reconfigure(errors="backslashreplace")
 
     if args.hash_file:
         print(links_name(args.hash_file, os.lstat(args.hash_file)))
@@ -296,11 +301,14 @@ def main():
 
     t0 = time.time()
     default = args.default_context
-    manifest = read_manifest(args.manifest)
-    for a in args.alias:
-        path, like = a.split("=", 1)
-        if like in manifest:
-            manifest[path] = manifest[like]
+    # A line that is not well formed (selinux_lib.py) is dropped with a
+    # warning and the rest is applied. compute-labels.py writes no such line
+    # now, but one from before it checked names may (selinux-pre-switch runs
+    # this labeller on the manifest of the system switched to, which can be
+    # an old generation). Dropping a line is no less safe than refusing the
+    # manifest: its path keeps the store default. Refusing would block the
+    # switch, or a boot's labelling.
+    manifest = selinux_lib.with_aliases(read_record(args.manifest, args.store), args.alias)
 
     two_tier = args.untrusted_context is not None
     untrusted = args.untrusted_context
@@ -413,7 +421,7 @@ def main():
     # labels applied by earlier runs (step 2)
     old = {}
     if os.path.exists(args.state):
-        old = read_manifest(args.state)
+        old = read_record(args.state, args.store)
     # Step 1 leaves alone what has a label of its own: the manifest's paths,
     # and with --add-only also those of the record that still carry the
     # recorded label (the running system's, which a raising or a repair would
@@ -425,7 +433,7 @@ def main():
                 if getcon(p) == ctx:
                     own.add(p)
             except FileNotFoundError:
-                pass
+                pass  # skip-ok: collected meanwhile
 
     # 1. bulk default for unlabelled (or all, with --force) store paths, and
     #    raising of newly trusted ones
@@ -447,7 +455,7 @@ def main():
                 try:
                     st = os.lstat(p)
                 except FileNotFoundError:
-                    continue
+                    continue  # skip-ok: collected meanwhile
                 if not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
                     trusted_inodes.add((st.st_dev, st.st_ino))
     for top in tops:
@@ -457,7 +465,7 @@ def main():
         try:
             cur = getcon(top)
         except FileNotFoundError:
-            continue  # collected meanwhile
+            continue  # skip-ok: collected meanwhile
         # trusted (all paths are, with one tier) but labelled untrusted
         raise_ = (is_trusted or not two_tier) and cur is not None and type_of(cur) == untrusted_type
         lower_ = lower and not is_trusted and cur is not None and type_of(cur) == default_type
@@ -502,7 +510,7 @@ def main():
                 else:
                     shared = False
             except FileNotFoundError:
-                continue  # collected meanwhile
+                continue  # skip-ok: collected meanwhile
             # An entry of a trusted path can carry the untrusted label although
             # the path itself is done: it is a hard link to a file that an
             # untrusted path got labelled through.
@@ -522,7 +530,7 @@ def main():
             try:
                 tst = os.lstat(top)
             except FileNotFoundError:
-                continue  # collected meanwhile
+                continue  # skip-ok: collected meanwhile
             if (tst.st_dev, tst.st_ino) in trusted_inodes:
                 continue
         if top not in own and (cur is None or type_of(cur) != type_of(want)):
@@ -541,7 +549,7 @@ def main():
         try:
             cur = getcon(p)
         except FileNotFoundError:
-            continue
+            continue  # skip-ok: collected meanwhile: nothing to reset
         # None: the loaded policy no longer knows the type this tool gave it
         # (a switch back to a policy without it), which reads as unlabeled
         if (cur == ctx or cur is None) and set_label(p, default):
@@ -559,7 +567,7 @@ def main():
         try:
             st = os.lstat(p)
         except FileNotFoundError:
-            continue  # collected meanwhile
+            continue  # skip-ok: collected meanwhile
         if stat.S_ISREG(st.st_mode) and st.st_size == 0:
             # `nix-store --optimise` hard-links files by content with no size
             # threshold, so every empty file in an optimised store is one inode.
@@ -594,10 +602,9 @@ def main():
         reg_state = args.state + ".links"
         registered = {}
         if os.path.exists(reg_state):
-            with open(reg_state, encoding="utf-8", errors="surrogateescape") as f:
-                for line in f:
-                    ino, p = line.rstrip("\n").split("\t", 1)
-                    registered[p] = int(ino)
+            registered = {
+                p: int(ino) for p, ino in read_record(reg_state, args.store, INODE).items()
+            }
         now = {}
         if args.add_only:
             now = {p: ino for p, ino in registered.items() if p not in manifest}
@@ -607,7 +614,7 @@ def main():
             try:
                 st = os.lstat(p)
             except FileNotFoundError:
-                continue
+                continue  # skip-ok: collected meanwhile: nothing to register
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
                 continue
             if registered.get(p) == st.st_ino and st.st_nlink > 1:

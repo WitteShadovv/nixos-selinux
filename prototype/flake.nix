@@ -11,7 +11,7 @@
       url = "github:fedora-selinux/selinux-policy/2f55041dfeda22498d1696510de1ac60eb4fb9a1";
       flake = false;
     };
-    # Partitioning for the real-machine experiments (nixos/hetzner.nix).
+    # Partitioning for the real-machine experiments (nixos/cloud.nix).
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -137,23 +137,23 @@
           }
         );
 
-      mkHetzner =
+      mkCloud =
         rootFs: withSelinux:
         lib.nixosSystem {
           inherit system;
           specialArgs = {
             inherit rootFs;
-            # Your SSH public key(s), one per line, in prototype/hetzner-key.pub
+            # Your SSH public key(s), one per line, in prototype/ssh-key.pub
             # (git-ignored). A git flake reference does not see untracked files;
-            # use a path one: --flake "path:$PWD#hetzner-selinux".
-            sshKeys = lib.optionals (builtins.pathExists ./hetzner-key.pub) (
-              lib.filter (k: k != "") (lib.splitString "\n" (builtins.readFile ./hetzner-key.pub))
+            # use a path one: --flake "path:$PWD#cloud-selinux".
+            sshKeys = lib.optionals (builtins.pathExists ./ssh-key.pub) (
+              lib.filter (k: k != "") (lib.splitString "\n" (builtins.readFile ./ssh-key.pub))
             );
           };
           modules = [
             disko.nixosModules.disko
             selinuxModule
-            ./nixos/hetzner.nix
+            ./nixos/cloud.nix
             {
               security = {
                 selinux = {
@@ -180,17 +180,17 @@
       nixosModules.selinux = selinuxModule;
       nixosConfigurations = {
 
-        # Real machines (Hetzner Cloud, installed with nixos-anywhere). "plain" is
+        # Real machines (cloud VMs, installed with nixos-anywhere). "plain" is
         # the same system without SELinux: install it, then switch to "selinux"
         # to test enabling SELinux on a running installation.
-        hetzner-plain = mkHetzner "ext4" false;
-        hetzner-selinux = mkHetzner "ext4" true;
-        hetzner-btrfs-selinux = mkHetzner "btrfs" true;
-        hetzner-btrfs-plain = mkHetzner "btrfs" false;
-        hetzner-xfs-selinux = mkHetzner "xfs" true;
-        hetzner-split-selinux = mkHetzner "split" true;
-        hetzner-zfs-selinux = mkHetzner "zfs" true;
-        hetzner-tmpfs-selinux = mkHetzner "tmpfs" true;
+        cloud-plain = mkCloud "ext4" false;
+        cloud-selinux = mkCloud "ext4" true;
+        cloud-btrfs-selinux = mkCloud "btrfs" true;
+        cloud-btrfs-plain = mkCloud "btrfs" false;
+        cloud-xfs-selinux = mkCloud "xfs" true;
+        cloud-split-selinux = mkCloud "split" true;
+        cloud-zfs-selinux = mkCloud "zfs" true;
+        cloud-tmpfs-selinux = mkCloud "tmpfs" true;
 
         # A plain NixOS system without SELinux. Used as realistic input for the
         # label-computation experiments (what would the closure be labelled as?).

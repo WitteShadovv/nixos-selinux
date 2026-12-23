@@ -1,0 +1,80 @@
+# The first boot
+
+What happens the first time a machine boots with the module, and how to tell that it
+went well.
+
+## What happens
+
+The first boot with SELinux gives every file its label, once. It runs in the initrd,
+before the login screen, in two steps:
+
+1. `selinux-label` labels the Nix store of the system being booted, from the label
+   manifest that the build computed.
+2. `selinux-relabel` labels everything outside the store (`relabel.py --boot`). It
+   walks every file system the initrd mounts. File systems mounted later (a `/home`
+   that is not needed for boot, ZFS datasets) are labelled in the same boot by
+   `selinux-relabel-mounts`, before the rest of the system starts.
+
+Later boots and switches label only what is new or what a policy update changed. A full
+pass runs again only when you ask for one (`sudo touch /var/lib/selinux/autorelabel`),
+or after a boot without SELinux (an older generation, `selinux=0`): such a boot leaves
+new files without labels.
+
+## How long it takes
+
+It depends on the number of files, not on the size of the disk.
+
+- In our tests: about 15 s for 400,000 files on an SSD, plus up to a few minutes for
+  the store.
+- A big `/home` (millions of files: source trees, game libraries, mail), a hard disk,
+  or a slow encrypted disk: several minutes, up to about 20 on one test machine.
+
+## What you see
+
+The lines go to the console. A boot splash or `quiet` hides them: press Esc to see
+them. A full pass prints lines like these:
+
+```
+relabelling all file systems (one-off)...
+relabelling / -e /nix/store, in 12 runs
+relabel: 7/12 runs done, 45 s, still running /home/alice /var/lib
+relabelled in 61 s
+```
+
+A progress line comes every 15 s. As long as they come, the pass is working, even if
+it seems slow.
+
+On an encrypted disk, the passphrase systemd caches after unlocking (for about two and
+a half minutes) may run out during a long first pass. Then GDM's autologin cannot unlock
+the GNOME keyring, which asks for its password once.
+
+## Do not power off
+
+Let the pass finish. If it is cut off (power loss, a forced reset, out of memory):
+
+- the next boot starts the full pass again from the beginning;
+- each try is counted. After three tries that did not finish, it stops trying and
+  writes `/var/lib/selinux/relabel-gave-up`. The machine still boots, root's and
+  `wheel` members' shells warn, and `selinux-relabel-mounts` fails at every boot. See
+  [The relabel gave up](recovery.md#the-relabel-gave-up).
+
+With the recommended first setting (`mode = "permissive"`), files that are not labelled
+yet show up as denials, but nothing is blocked.
+
+## How to check that it finished
+
+The state files are readable by root only.
+
+```sh
+sudo test -e /var/lib/selinux/.relabelled && echo done   # a full pass went through
+sudo cat /var/lib/selinux/relabel-report.json            # "went_through": true, and how long
+sudo journalctl -b -o cat -u selinux-relabel -u selinux-relabel-mounts   # the lines of this boot
+sudo cat /var/lib/selinux/relabel-failures               # files it could not label, if any
+```
+
+The next boot should print no `relabelling all file systems` line. If it does, the
+state directory is probably not kept across reboots (a tmpfs root): persist
+`/var/lib/selinux`. The boot log says so too.
+
+Every file in `/var/lib/selinux` and every unit is listed in
+[state-and-units.md](state-and-units.md).

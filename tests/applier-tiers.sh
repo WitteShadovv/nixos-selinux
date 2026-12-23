@@ -304,4 +304,72 @@ if grep -q /g1-pg/ state; then
   echo "FAIL: still on record"
   exit 1
 fi
+echo "== a record line that is not well formed is dropped, its path left alone"
+# (as an earlier version may have written it: the file carries the label on record)
+SH=system_u:object_r:shadow_t:s0
+echo secret > outside
+setfattr -h -n security.selinux -v "$SH" outside
+{
+  printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres
+  printf '%s\t%s\n' "$SH" "$PWD"/outside "$SH" "$S"/g2-pg/../../outside "$SH" "$S/g2-pg/bin/x\r"
+} > state
+two --deep 2> err > /dev/null
+want outside shadow_t
+grep -q "rejected line" err || {
+  echo "FAIL: not reported"
+  exit 1
+}
+if grep -q outside state; then
+  echo "FAIL: kept on record"
+  exit 1
+fi
+
+echo "== a manifest line that is not well formed is dropped, the rest applied"
+{
+  printf '%s\t%s\n' "$PG" "$S"/g2-pg/bin/postgres
+  printf '%s\t%s\n' "$SH" "$PWD"/outside
+} > manifest
+setfattr -h -n security.selinux -v "$T" "$S"/g2-pg/bin/postgres
+# (not run(): its pipe would hide the exit status)
+python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
+  --manifest manifest --default-context "$T" 2> err > /dev/null || {
+  echo "FAIL: refused"
+  cat err
+  exit 1
+}
+grep -q "rejected line" err || {
+  echo "FAIL: not reported"
+  exit 1
+}
+want outside shadow_t
+want "$S"/g2-pg/bin/postgres postgresql_exec_t
+
+echo "== pre-switch to a generation whose manifest the old writer made"
+# Before names were checked, compute-labels wrote any name: a tab, a carriage
+# return, C1 controls, a Unicode line separator, a byte that is not UTF-8. The
+# running system's labeller must apply the good lines of such a manifest, not
+# refuse it, or a switch (--rollback) to that generation fails.
+mkdir -p "$S"/g4-old/bin
+good="$S"/g4-old/bin/good
+echo good > "$good"
+bad_names=("$(printf 'a\tb')" "$(printf 'a\rb')" "$(printf 'a\302\205b')" "$(printf 'a\342\200\250b')" "$(printf 'a\351b')")
+for n in "${bad_names[@]}"; do echo bad > "$S/g4-old/bin/$n"; done
+{
+  printf '%s\t%s\n' "$PG" "$good"
+  for n in "${bad_names[@]}"; do printf '%s\t%s\n' "$PG" "$S/g4-old/bin/$n"; done
+} > manifest
+python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
+  --manifest manifest --default-context "$T" --untrusted-context "$U" --trusted-paths trusted \
+  --deep --add-only --trust "$S"/g4-old 2> err > /dev/null || {
+  echo "FAIL: refused"
+  cat err
+  exit 1
+}
+want "$good" postgresql_exec_t
+for n in "${bad_names[@]}"; do want "$S/g4-old/bin/$n" bin_t; done
+[ "$(grep -c "rejected line" err)" = "${#bad_names[@]}" ] || {
+  echo "FAIL: not every bad line reported"
+  cat err
+  exit 1
+}
 echo "OK"
