@@ -48,6 +48,10 @@ an invalid context, a `logins` entry with a role its SELinux user may not have, 
 no denial in the log. Without `sudo` it cannot read the audit log: it says so and exits
 with an error.
 
+A denial that systemd or D-Bus logs has room for about 1 KB. A long command line can
+fill it and push out the contexts, or put the caller's own text in their place. Such a
+record is printed as logged, as "a record cut off", and counted as unresolved.
+
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
 stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
 says it could not check.

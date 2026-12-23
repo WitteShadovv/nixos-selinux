@@ -66,6 +66,11 @@ SELinux user may not have, a bad SELinuxContext=, a bounded transition).
 They are printed as they were logged, with a count, and not checked;
 records that differ only in pid=, uid=, auid= and ses= count as one.
 
+A USER_AVC record that fills libselinux' 1024 bytes (systemd writes the
+caller's command line into it as it is) may have lost its contexts, or end
+with the caller's: it is printed as logged too, as "a record cut off", and
+counted as unresolved. Of the others, the contexts are the last in the record.
+
 Not root, ausearch cannot read the audit log: it says so and exits 1, rather
 than report no denials.
 
@@ -246,6 +251,26 @@ def selinux_errors(lines):
                     }
                 groups[key]["count"] += 1
     return list(groups.values())
+
+
+def cut_off(records):
+    """The USER_AVC records denials() could not take (cut off: they may not
+    say who was denied), as logged, those that differ only in PER_PROCESS
+    fields together with a count. Not left out: no denials would read as
+    leave to enforce."""
+    groups = collections.OrderedDict()
+    for line in records:
+        text = HEADER.sub("", line)
+        key = PER_PROCESS.sub("", text)
+        if key not in groups:
+            groups[key] = {"perms": [], "count": 0, "type": "USER_AVC", "record": text}
+            groups[key]["verdict"] = ["cut-off"]
+        groups[key]["count"] += 1
+    return list(groups.values())
+
+
+# results that are a record as it was logged, not a denial explained
+AS_LOGGED = (["selinux-error"], ["cut-off"])
 
 
 # --- the file a denial is about ---------------------------------------------
@@ -456,7 +481,11 @@ class SetoolsPolicy(PolicyQuery):
 
         self.st = setools
         # no path: the policy the kernel has loaded
-        self.p = setools.SELinuxPolicy(path) if path else setools.SELinuxPolicy()
+        try:
+            self.p = setools.SELinuxPolicy(path) if path else setools.SELinuxPolicy()
+        except (OSError, SyntaxError) as e:  # (its InvalidPolicy is a SyntaxError)
+            why = "" if path else " (SELinux is not running: is a reboot due? See sestatus)"
+            sys.exit(f"selinux-why: cannot read the policy: {e}{why}")
         self.selinuxfs = None if path else selinuxfs
         self._rules = {}
         self._index = {}  # class -> [(source, target, perms, Rule)]
@@ -750,7 +779,9 @@ class Files:
 
     def current(self, path):
         try:
-            return os.getxattr(path, "security.selinux", follow_symlinks=False).decode().strip("\0")
+            label = os.getxattr(path, "security.selinux", follow_symlinks=False)
+            # (replace: a damaged file system can have anything here)
+            return label.decode(errors="replace").strip("\0")
         except OSError:
             return None  # skip-ok: no label (shown as current: null)
 
@@ -840,7 +871,9 @@ class Files:
             pass  # skip-ok: no block device: dev is a file system type (tmpfs)
         found = {}
         try:
-            with open(self.mountinfo, encoding="utf-8", errors="surrogateescape") as f:
+            with open(
+                self.mountinfo, encoding="utf-8", errors="surrogateescape", newline="\n"
+            ) as f:
                 mounts = selinux_lib.parse_mountinfo(f.read())
         except OSError:
             return None  # skip-ok: the caller says no file system of dev was found
@@ -1091,6 +1124,13 @@ def render(r):
         return (
             f"SELinux error {r['count']}x ({r['type']}): not a denial; the policy refused"
             " a context or a transition. As logged, not checked here:\n"
+            f"  {r['record']}"
+        )
+    if r["verdict"] == ["cut-off"]:
+        return (
+            f"denied {r['count']}x, a record cut off ({r['type']}): what the program wrote"
+            " into it (a command line) filled it, so it may not say who was denied, or say"
+            " it wrong. As logged, not checked here:\n"
             f"  {r['record']}"
         )
     perms = " ".join(r["perms"])
@@ -1368,7 +1408,7 @@ def redact(r):
     there, and, of an SELinux error's record, the fields that can name the
     host or a person."""
     r = json.loads(json.dumps(r))  # a copy
-    if r["verdict"] == ["selinux-error"]:
+    if r["verdict"] in AS_LOGGED:
         r["record"] = redact_record(r["record"])
         return r
     path = r.get("path")
@@ -1620,24 +1660,29 @@ def render_service(r):
 def read_input(args):
     if not args.files:
         types = "avc,user_avc,selinux_err,user_selinux_err"
-        cmd = [args.ausearch, "-m", types, "-ts", "boot", "--raw"]
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="surrogateescape")
-        err = shown(r.stderr.strip())
+        # (--input-logs: else ausearch reads our standard input where that is
+        # no terminal, under cron or in a pipe, and finds no denials there)
+        cmd = [args.ausearch, "--input-logs", "-m", types, "-ts", "boot", "--raw"]
+        r = subprocess.run(cmd, capture_output=True)
+        out = r.stdout.decode(errors="surrogateescape")
+        err = shown(r.stderr.decode(errors="surrogateescape").strip())
         # ausearch exits 1 both when nothing matches and when it cannot read
         # the log: only its stderr tells them apart
         if r.returncode == 1 and err in ("", "<no matches>"):
-            return r.stdout.split("\n")
+            return out.split("\n")
         if r.returncode != 0 and "Permission denied" in err:
             sys.exit(f"selinux-why: cannot read the audit log: run it with sudo ({err})")
         if r.returncode != 0:
             sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
-        return r.stdout.split("\n")
+        return out.split("\n")
+    # (newline="\n": a carriage return, which a command line in a record can
+    # hold as it is, ends no line)
     lines = []
     for name in args.files:
         if name == "-":
-            lines += sys.stdin.read().split("\n")
+            lines += sys.stdin.buffer.read().decode(errors="surrogateescape").split("\n")
         else:
-            with open(name, encoding="utf-8", errors="surrogateescape") as f:
+            with open(name, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
                 lines += f.read().split("\n")
     return lines
 
@@ -1645,7 +1690,8 @@ def read_input(args):
 def analyse(lines, files, policy, known=()):
     """The results: every group of denials explained, then the SELinux errors."""
     values = policy.booleans()
-    groups = group(denials(lines), files)
+    cut = []
+    groups = group(denials(lines, cut), files)
     policy.prepare({g["tclass"] for g in groups})
     results = []
     for g in groups:
@@ -1655,7 +1701,7 @@ def analyse(lines, files, policy, known=()):
             r["known"] = reason
             r.pop("stopgap", None)
         results.append(r)
-    return results + selinux_errors(lines)
+    return results + cut_off(cut) + selinux_errors(lines)
 
 
 def run(lines, files, policy, as_json=False, out=sys.stdout, known=()):
