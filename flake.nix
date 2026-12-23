@@ -878,6 +878,30 @@
                     { nix.settings.build-dir = "/var/tmp/nix-builds"; }
                     # Fedora's per-package modules, one left out
                     { security.selinux.policy.packageModules.cockpit = null; }
+                    # an alias below a directory that is looked up as one in /etc
+                    {
+                      environment.etc.cups.source = "/var/lib/cups";
+                      security.selinux.pathAliases."/var/lib/cups/www" = "/var/www";
+                    }
+                    # a .cil module whose store path starts with a digit, which
+                    # no module's name may
+                    {
+                      security.selinux.policy.extraModules = [
+                        (lib.findFirst (f: builtins.match "[0-9].*" (baseNameOf f) != null)
+                          (throw "no hash starts with a digit")
+                          (
+                            map (
+                              n:
+                              builtins.toFile "local_test.cil" ''
+                                ; ${toString n}
+                                (type local_test_t)
+                                (roletype object_r local_test_t)
+                              ''
+                            ) (lib.range 1 99)
+                          )
+                        )
+                      ];
+                    }
                   ];
                 }).config.security.selinux.policy.package;
               # A misspelled boolean, permissive domain, port type or SELinux
@@ -893,11 +917,25 @@
                     };
                     security.selinux = {
                       booleans.httpd_can_network_conect = true;
-                      permissiveDomains = [ "httpd" ];
+                      # a misspelled domain, a file's type, an older name
+                      permissiveDomains = [
+                        "httpd"
+                        "var_lib_t"
+                      ];
                       ports = [
                         {
                           port = 2222;
                           type = "ssh_port";
+                        }
+                        # a domain
+                        {
+                          port = 8123;
+                          type = "httpd_t";
+                        }
+                        # an alias of container_port_t
+                        {
+                          port = 2375;
+                          type = "docker_port_t";
                         }
                       ];
                       logins.alice = "staf_u";
@@ -906,6 +944,39 @@
                 ];
               };
               failed = pkgs.testers.testBuildFailure typos.config.security.selinux.policy.package;
+              refused =
+                policy:
+                pkgs.testers.testBuildFailure
+                  ((minimal system).extendModules {
+                    modules = [ { security.selinux = { inherit policy; }; } ];
+                  }).config.security.selinux.policy.package;
+              # A module of the user's named like one of Fedora's would take
+              # its place (audit2allow -M postgresql: no postgresql_t) ...
+              clash = file: refused { extraModules = [ (builtins.toFile file "") ]; };
+              # ... a .pp too, whose name is inside, whatever the file is called
+              clashInside = refused {
+                extraModules = [
+                  (pkgs.runCommand "mine.pp"
+                    {
+                      nativeBuildInputs = [
+                        pkgs.checkpolicy
+                        pkgs.semodule-utils
+                      ];
+                    }
+                    ''
+                      printf 'module gpg 1.0;\nrequire { type bin_t; }\ntype mine_t;\n' > gpg.te
+                      checkmodule -M -m -o gpg.mod gpg.te
+                      semodule_package -o $out -m gpg.mod
+                    ''
+                  )
+                ];
+              };
+              # a module that does not link says why, with its line
+              broken = refused {
+                extraModules = [
+                  "${pkgs.writeTextDir "broken.cil" "(allow nosuch_t bin_t (file (read)))\n"}/broken.cil"
+                ];
+              };
               staff = (minimal system).extendModules {
                 modules = [ { security.selinux.logins.alice = "staff"; } ];
               };
@@ -970,9 +1041,29 @@
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
-              grep -qF 'security.selinux.permissiveDomains: the policy has no type httpd (did you mean httpd_t' $log
-              grep -qF 'security.selinux.ports (port 2222): the policy has no type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.permissiveDomains: the policy has no domain httpd (did you mean httpd_t' $log
+              grep -qF 'security.selinux.permissiveDomains: var_lib_t is not a domain' $log
+              grep -qF 'security.selinux.ports (port 2222): the policy has no port type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.ports (port 8123): httpd_t is not a port type' $log
+              grep -qF 'security.selinux.ports (port 2375): docker_port_t is now called container_port_t' $log
               grep -qF 'security.selinux.logins.alice: the policy has no user staf_u (did you mean staff_u' $log
+              grep -F 'there is a module postgresql already' ${clash "postgresql.pp"}/testBuildFailure.log
+              # (from a package of its own)
+              grep -F 'there is a module mysql already' ${clash "mysql.cil"}/testBuildFailure.log
+              grep -F 'a module has the name of another one inside' ${clashInside}/testBuildFailure.log
+              grep -F 'broken: (allow nosuch_t bin_t (file (read)))' ${broken}/testBuildFailure.log
+              # the module with a digit first is in
+              seinfo "$p" -t local_test_t | grep -q local_test_t
+              # libselinux takes the last line that matches: what is below
+              # another one comes after it
+              grep -E '^/var/lib/cups(/www)? ' $fc/file_contexts.subs > subs
+              diff subs - <<'EOF'
+              /var/lib/cups /etc/cups
+              /var/lib/cups/www /var/www
+              EOF
+              # the version that the oldest kernels in nixpkgs load (6.12 and
+              # 6.6 know none newer)
+              [ "''${p##*.}" = 33 ]
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
