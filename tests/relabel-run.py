@@ -491,6 +491,28 @@ with tempfile.TemporaryDirectory() as tmp:
         assert has(state, ".relabelled")
     print("ok   a btrfs subvolume made during a pass is walked after it (also --late)")
 
+    # ... not through a symbolic link a user put there (to /: /etc would be
+    # labelled as a home directory): listed instead
+    shutil.rmtree(os.path.join(tree, "new1"))
+    os.symlink(elsewhere, os.path.join(tree, "new1"))
+    os.unlink(walked)
+    state = os.path.join(tmp, "s8c")
+    r = subprocess.run(
+        [sys.executable, "-I", wrapped, relabel_py, "appear", "--file-contexts", fc]
+        + ["--setfiles", fake, "--state", state],
+        input=mountinfo.replace("ext4", "btrfs"),
+        capture_output=True,
+        text=True,
+        env={"FAKE": "ok", "WALKED": walked, "PATH": os.environ["PATH"]},
+    )
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    with open(walked) as f:
+        runs = f.read().split()
+    assert not any("new1" in x or "elsewhere" in x for x in runs), runs
+    assert f"{tree}/new1: not relabelled" in read(state, "relabel-failures"), r.stderr
+    os.unlink(os.path.join(tree, "new1"))
+    print("ok   a subvolume reached through a user's symbolic link is not walked")
+
     # A bind mount's source that is a symbolic link, or is reached through
     # one (a user's persisted directory, which the user swapped for a link to
     # / or /etc/ssh): not mounted and not walked (it would label what the

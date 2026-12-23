@@ -53,9 +53,10 @@ it sees the mounts as they are below /sysroot.
    gets the flag lifted for the moment: not one whose name holds a control
    character (setfiles' messages about it cannot be read for sure), nor one
    reached through a symbolic link not root's, nor one whose label does not
-   differ from what the file contexts give it (setfiles -n -v on it alone:
-   a message made with a file name can name one). Which file that is, is noted first, and
-   the next run sets the flag again if this one died before it could.
+   differ from what the file contexts give it (setfiles -n -v on it alone,
+   the same file still: a message made with a file name can name one).
+   Which file that is, is noted first, and the next run sets the flag again
+   if this one died before it could.
 3. Mark the pass done (/var/lib/selinux/.relabelled) when setfiles went
    through: files and directories it could still not label are listed in
    /var/lib/selinux/relabel-failures and show up as denials, which is far
@@ -770,7 +771,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         print(shown(f"  cannot run setfiles on {path}: {e}"), file=sys.stderr)
         return 255, [f"cannot run setfiles on {path}: {e}"]
     lines = messages(r.stderr)
-    for line in lines:
+    for line in lines if not dry else ():
         print(shown(line), file=sys.stderr)
     if dry:
         lines += r.stdout.split("\n")
@@ -1129,7 +1130,16 @@ def prepare(walk, problems=None):
     # (setfiles warns about one that does not exist: a deleted bind source)
     excludes = [e for e in excludes if os.path.lexists(e)]
     if not source:
-        return (path, excludes, detach, source)
+        # (a user's btrfs subvolume, whose directory above was swapped for
+        # a link to /, would have /etc labelled as a home directory)
+        why = linked(path)
+        if not why or not os.path.lexists(path):
+            return (path, excludes, detach, source)
+        problem = f"{path}: not relabelled, {why}"
+        print(shown(f"SELinux: {problem}"), file=sys.stderr)
+        if problems is not None:
+            problems.append(problem)
+        return None
     if not os.path.lexists(source):
         return None
     # A link (a user's persisted directory, swapped for one to / or
@@ -1205,7 +1215,14 @@ def execute(args, runs, cpus, full=True, problems=()):
         t = time.time()
         with lock:
             running[d] = t
-        code, lines = setfiles(args, args.file_contexts, d, excludes, THREADS, detach, bind, force)
+        # (again: a user can swap a directory above it for a link meanwhile)
+        why = None if bind or not os.path.lexists(d) else linked(d)
+        if why:
+            code, lines = 0, [f"{d}: not relabelled, {why}"]
+        else:
+            code, lines = setfiles(
+                args, args.file_contexts, d, excludes, THREADS, detach, bind, force
+            )
         with lock:
             del running[d]
             done[0] += 1
@@ -1271,11 +1288,11 @@ def execute(args, runs, cpus, full=True, problems=()):
             fd = immutable(seen(p), seen(d)) if lift else None
             if fd is not None:
                 try:
-                    wrong = differs(args, p, excludes, detach, bind, force)
-                    done = wrong and lifted(args, fd, seen(p), p, excludes, detach, bind, force)
+                    right = differs(args, fd, seen(p), p, excludes, detach, bind, force) is False
+                    done = right or lifted(args, fd, seen(p), p, excludes, detach, bind, force)
                 finally:
                     os.close(fd)
-                if wrong is False:
+                if right:
                     # (a message made with a file name can name one)
                     print(shown(f"  {p}: immutable, already labelled; its flag left as it is"))
                     continue
@@ -1369,13 +1386,20 @@ def immutable(real, top):
     return None
 
 
-def differs(args, p, excludes, detach, bind, force):
-    """Whether the label of p (in the run's mounts) differs from the one the
-    file contexts give it, by setfiles -n -v on p alone (the same rules as
-    the run: -F or not, its mounts); None when that cannot be told. An
-    immutable flag is lifted only then."""
+def differs(args, fd, real, p, excludes, detach, bind, force):
+    """Whether the label of p (in the run's mounts; real, open as fd)
+    differs from the one the file contexts give it, by setfiles -n -v on p
+    alone (the same rules as the run: -F or not, its mounts); None when that
+    cannot be told, also when p is no longer the file of fd (a user can swap
+    a directory above it). An immutable flag is lifted unless it is False."""
     code, lines = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force, dry=True)
     if code not in (0, 1):
+        return None
+    try:
+        st, now = os.fstat(fd), os.lstat(real)
+    except OSError:
+        return None
+    if (st.st_dev, st.st_ino) != (now.st_dev, now.st_ino):
         return None
     starts = tuple(f"{w} {p} from " for w in ("Would relabel", "Relabeled"))
     return any(re.sub(PREFIX, "", x).startswith(starts) for x in lines)
@@ -1582,7 +1606,7 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     if not went_through:
         msg = (
             "SELinux: relabelling the file systems mounted after the initrd ("
-            + " ".join(sorted({w[0] for w, _, _, _ in runs}))
+            + (" ".join(sorted({w[0] for w, _, _, _ in runs})) or "btrfs subvolumes made meanwhile")
             + ") failed; not trying again (touch /var/lib/selinux/autorelabel and reboot to)"
         )
         print(shown(msg), file=sys.stderr)
