@@ -637,6 +637,13 @@
               grep -qx '   mysqld_t' types
               grep -qx '   fail2ban_t' types
               if grep -qx '   cockpit_ws_t' types; then exit 1; fi
+              # A build may change code in memory (execmod, wrapBuddy) in new
+              # store paths (nix_store_t), not in the system's (two tiers).
+              sesearch "$p" -A -s nix_build_t -t nix_store_t -c file -p execmod | tee execmod
+              grep -q 'allow nix_build_t nix_store_t:file' execmod
+              for t in bin_t lib_t usr_t; do
+                test -z "$(sesearch "$p" -A -s nix_build_t -t $t -c file -p execmod)"
+              done
               # the build-dir set above, labelled as new store paths are (two tiers)
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               log=${failed}/testBuildFailure.log
