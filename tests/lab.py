@@ -768,7 +768,8 @@ make
 ./hello > "$out"
 """
 
-# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced. Every
+# dhcpc_hook_t: permissive in Fedora's own policy, so never enforced; each of
+# its denials must be in tools/known-denials.txt (end_of_suite). Every
 # other expected denial is one entry of `expected`, matched on its fields
 # exactly (expect()): source and target type, class, permissions, and the
 # file or process name where the type pair alone would say too little. Any
@@ -4194,6 +4195,18 @@ def end_of_suite():
     with subtest("end of suite: no denials but the expected ones"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
+
+    with subtest("end of suite: selinux-why knows each denial of the domains not checked here"):
+        # KNOWN leaves out dhcpc_hook_t whole. What it is denied must still be
+        # a line of tools/known-denials.txt, so that a new denial there shows
+        # up as unresolved in selinux-why, and here, not only on a user's
+        # machine
+        unknown = [
+            f"{r['source']} -> {r['target']} {r['class']} {{ {' '.join(r['perms'])} }}"
+            for r in json.loads(machine.succeed("selinux-why --json"))
+            if r["source"] in KNOWN["exclude"] and not r.get("known")
+        ]
+        assert not unknown, "not in tools/known-denials.txt:\n" + "\n".join(unknown)
 
 
 prepare_disk()
