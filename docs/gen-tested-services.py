@@ -75,7 +75,7 @@ TEST_LEGEND = {
     "package-modules": "services confined by Fedora's per-package policy modules",
 }
 
-# Known issues and the usual fix, by domain: from the README's "Known gaps"
+# Known issues and the usual fix, by domain: from docs/status.md, "Known gaps"
 # and docs/recipes.md. (known issue, situation, Nix line, recipe anchor); each
 # anchor is checked against recipes.md.
 FIXES = {
@@ -92,7 +92,7 @@ FIXES = {
         "data-in-another-place",
     ),
     "mysqld_t": (
-        "io_uring is refused; InnoDB runs without native AIO (README, Known gaps)",
+        "io_uring is refused; InnoDB runs without native AIO ([known gaps](status.md#known-gaps))",
         "data directory elsewhere",
         '`pathAliases."<dir>" = "/var/lib/mysql";`',
         "data-in-another-place",
@@ -124,12 +124,13 @@ DOMAIN_NOTES = {
     "sshd_t": LOGIN,
     "xdm_t": LOGIN,
 }
-# Units the README names as unconfined on purpose (Known gaps), and others.
+# Units docs/status.md names as unconfined on purpose (Known gaps), and others.
 UNIT_NOTES = {
     "nix-daemon.service": "its unit enters `nix_daemon_t` by `SELinuxContext=`,"
     " which the prediction does not read",
-    "tomcat.service": "on purpose: NixOS lays tomcat out unlike Fedora (README, Known gaps)",
-    "libvirt-guests.service": "unconfined as on Fedora (README, Known gaps)",
+    "tomcat.service": "on purpose: NixOS lays tomcat out unlike Fedora"
+    " ([known gaps](status.md#known-gaps))",
+    "libvirt-guests.service": "unconfined as on Fedora ([known gaps](status.md#known-gaps))",
 }
 
 

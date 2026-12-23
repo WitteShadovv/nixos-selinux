@@ -103,7 +103,8 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
 - unmodified Fedora policy builds in the Nix sandbox and loads on the stock NixOS kernel;
 - an unattended first boot labels the store and the rest, and reaches enforcing
   multi-user with no failed units;
-- 25 services exercised; those Fedora has policy for land in Fedora's domains. A
+- 30 services checked in VM tests, 25 of them in a confining domain ([tested
+  services](tested-services.md)); those Fedora has policy for land in Fedora's domains. A
   build-time check predicts the domain of each service (over 200 units of about 75
   modules) and flags those that would silently run unconfined. It currently reports tomcat (see
   [Known gaps](#known-gaps)); it cannot catch every such case (`notes/02-design.md`
