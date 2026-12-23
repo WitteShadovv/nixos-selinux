@@ -610,6 +610,15 @@ What the module allows a confined login beyond Fedora, and why:
   does). Fedora's policy refuses three steps of that to a confined login; the module
   allows them to `staff_t`. Not to `user_t`, as on Fedora: a `user_u` login's own
   sandboxed units do not start (`notes/00-research-log.md` §66).
+- **Mounts on `~/.config`, `~/.cache` and `~/.local`.** Fedora lets a login mount on its
+  home and on `~/.local/share`. A bubblewrap sandbox that binds `~/.config/dconf`, and a
+  user unit with `CacheDirectory=`, `StateDirectory=` or `LogsDirectory=` and
+  `ProtectHome=read-only`, also mount on these, so the module allows that too.
+- **Home Manager's and transient user units.** Home Manager builds each user unit as a
+  store path of its own; such a unit file of the system is labelled as a unit file
+  (`systemd_unit_file_t`), as Fedora labels `~/.config/systemd/user`. A login may start,
+  stop, reload and ask the status of its transient and generated units
+  (`/run/user/<uid>/systemd`, `user_tmp_t`), which Fedora allows on unit files only.
 
 What stays closed:
 

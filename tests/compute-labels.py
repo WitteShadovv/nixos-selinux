@@ -48,6 +48,10 @@ cases = {
     ("/etc/rc.d/rc3.d/S10foo", True, False): "/usr/share/etc/rc.d/rc3.d/S10foo",
     ("/etc/init.dx", True, False): "/etc/init.dx",
     ("/share/systemd/user/a.service", True, False): "/usr/lib/systemd/user/a.service",
+    ("/foo@.service", True, False): "/usr/lib/systemd/user/foo@.service",
+    ("/default.target", True, False): "/usr/lib/systemd/user/default.target",
+    ("/a/foo.service", True, False): "/usr/a/foo.service",
+    ("/foo.service.d", True, False): "/usr/foo.service.d",
     ("/lib/x.so", True, False): "/usr/lib/x.so",
 }
 got = {k: cl.fhs_path(*k) for k in cases}

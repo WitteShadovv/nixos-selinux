@@ -81,6 +81,14 @@ class Equivalences:
 
 UNIT_DIRS = (("/share/systemd/user", "/lib/systemd/user"),)
 
+# A unit file alone at the top of its store path: what Home Manager builds for
+# each user unit (<hash>-foo.service/foo.service), linked from
+# ~/.config/systemd/user. Fedora labels that directory, and /usr/lib/systemd/user,
+# as unit files (systemd_unit_file_t); the user manager checks a login's
+# start, stop and status against the label of the file the link resolves to.
+# NixOS' own units are named by the module (equivalences), which wins.
+UNIT_SUFFIXES = (".service .socket .timer .target .path .mount .automount .swap .slice").split()
+
 # A package's SysV init scripts (etc/init.d, etc/rc.d/init.d, etc/rc.d/rc*).
 # NixOS never runs them (its systemd has no SysV generator, and nothing links
 # them into /etc), and Fedora's packages delete them or do not ship them.
@@ -108,6 +116,8 @@ def fhs_path(rel, top_is_dir, top_exec):
         return "/usr/share" + rel
     if rel == "/etc" or rel.startswith("/etc/"):
         return rel
+    if rel.count("/") == 1 and rel.endswith(tuple(UNIT_SUFFIXES)):
+        return "/usr/lib/systemd/user" + rel
     # systemd also looks for user units in $XDG_DATA_DIRS/systemd/user, and
     # some packages install theirs there (GNOME's); a distribution installs
     # them in /usr/lib/systemd/user, which is what its file contexts name
