@@ -1431,12 +1431,12 @@ Not tested at all:
   `tabrmd_exec_t`, the program `bin_t`, so the daemon's domain would have to run a
   shell, which it may not (the build-time check says DENIED and fails the build).
   Labelling such a `.X-wrapped` program like its script would be a general rule of
-  the store labelling, not written (owner's decision). passt's (passt, pasta,
+  the store labelling, not written (a project decision). passt's (passt, pasta,
   passt-repair, pesto): nixpkgs installs `bin/pasta` as a symlink to `bin/passt`, as
   passt's Makefile does, so podman's pasta runs `passt_exec_t` and is not confined by
   `pasta.te` (Fedora's spec copies the binary for this reason); the module would
   confine only a `passt` started directly, which nothing here does or tests. Making
-  nixpkgs copy it would be an override of one package (owner's decision). swtpm's (file contexts filled in by its build), xrdp's (a few
+  nixpkgs copy it would be an override of one package (a project decision). swtpm's (file contexts filled in by its build), xrdp's (a few
   allow rules for `unconfined_service_t`, nothing confined), greetd's (only file
   contexts, its module source written by Fedora's spec), and those for software NixOS
   has no service for.
@@ -1524,7 +1524,7 @@ non-SELinux generation stay unlabelled when the user boots back. This module has
     restore`, which leaves the types `customizable_types` names (`container_file_t`,
     `svirt_image_t`, `httpd_user_*`, ...) alone unless `/.autorelabel` holds `-F`; here
     every full pass forces (`tools/relabel.py`), so a recovery relabel resets a user's
-    `chcon -t`. Kept so (the owner's decision, 2026-12-14): a relabel then repairs every
+    `chcon -t`. Kept so (a project decision, 2026-12-14): a relabel then repairs every
     label, also a wrong customizable one (podman's `:Z` on a home directory makes it all
     `container_file_t`, and Fedora's plain autorelabel leaves that); it resets the user,
     role and level too; and the labels stay those the build computes. podman labels its

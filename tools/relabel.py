@@ -147,8 +147,8 @@ PROGRESS = 15
 # the split: how deep, how many runs (CPUs times RUNS_PER_CPU; a cap), and a
 # directory with more subdirectories than this stays in one run (each is an
 # exclusion, checked against every file). Each run labels with THREADS
-# threads. Measured (cold cache): a laptop's home directory, whose walk is
-# slow (LUKS), 825 s in one run with 12 threads, 432 s in 12 runs; a cloud
+# threads. Measured (cold cache): a large home directory, whose walk is
+# slow (encrypted disk), 825 s in one run with 12 threads, 432 s in 12 runs; a cloud
 # machine (8 CPUs, NVMe, 400,000 files), where labelling is the work, 14.2 s
 # in one run with one thread, 10.0 s with 8, 14.3 s in 413 runs with one
 # (each setfiles takes 33 ms to start), 8.1 s in 12 runs with 2.

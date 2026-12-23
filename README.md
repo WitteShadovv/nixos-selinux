@@ -31,7 +31,8 @@ Contents: [Status and limits](#status-and-limits) ·
 [When something is denied](#when-something-is-denied) ·
 [The research behind it](#the-research-behind-it) ·
 [Recipes for common problems](docs/recipes.md) ·
-[State files and units](docs/state-and-units.md)
+[State files and units](docs/state-and-units.md) ·
+[The first boot](docs/first-boot.md) · [FAQ](docs/faq.md)
 
 ## Status and limits
 
@@ -168,7 +169,7 @@ about 15 s for 400,000 files on an SSD, plus up to a few minutes for the store. 
 `/home` (millions of files: source trees, game libraries, mail) or a hard disk takes
 minutes. A boot splash or `quiet` hides the progress lines: press Esc to see them. Do
 not power off during this pass: the next boot starts it again, and after three tries it
-gives up ([The relabel gave up](#the-relabel-gave-up)).
+gives up ([The relabel gave up](#the-relabel-gave-up)). More: [docs/first-boot.md](docs/first-boot.md).
 
 ### 4. Check it
 
