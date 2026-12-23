@@ -295,10 +295,18 @@ let
   # line for that group or for ALL, with every declared user and every mapping
   # that resolves to another SELinux user taken out: sudo would refuse an
   # unconfined_u or user_u login the role, and so fail completely. Declared
-  # system users get no line: a daemon's sudo runs from system_u, which may not
-  # have sysadm_r (a system user's login would get staff_u from __default__,
-  # and its sudo stays staff_t unless it is named in logins). Root stays
-  # unconfined_u unless named (Fedora's seusers maps it).
+  # system users without a login shell get no line: a daemon's sudo runs from
+  # system_u, which may not have sysadm_r. A named line still fails for sudo
+  # run by a service as that user (root mapped to staff_u, a service with
+  # User= a staff_u login). Root stays unconfined_u unless named (Fedora's
+  # seusers maps it).
+  # Whether a declared user has a shell to log in with (not nologin, false).
+  loginShell =
+    u:
+    let
+      p = if u.useDefaultShell then "sh" else u.shell.shellPath or (toString u.shell);
+    in
+    p != "" && !(lib.hasSuffix "nologin" p || lib.hasSuffix "/false" p);
   sudoSeuserOf =
     name: user: if name == "root" then cfg.logins.root or "unconfined_u" else seuserOf name user;
   sudoRoleConfig =
@@ -306,9 +314,11 @@ let
       role = "role=sysadm_r, type=sysadm_t";
       isStaff = s: s == "staff_u";
       declared = config.users.users;
-      # (system users that resolve to staff_u are left to the group or ALL line)
+      # (system users with a login shell count: a deploy account in wheel)
       declaredStaff = lib.attrNames (
-        lib.filterAttrs (n: u: (cfg.logins ? ${n} || u.isNormalUser) && isStaff (sudoSeuserOf n u)) declared
+        lib.filterAttrs (
+          n: u: (cfg.logins ? ${n} || u.isNormalUser || loginShell u) && isStaff (sudoSeuserOf n u)
+        ) declared
       );
       # everyone else, system users too: a daemon's sudo would ask for
       # system_u:sysadm_r, which the policy refuses, and so fail completely

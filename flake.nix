@@ -950,6 +950,26 @@
               && lib.any (
                 l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!nobody," l && lib.hasInfix ",!carol" l
               ) byDefault
+              # a system user with a login shell is a login: it gets the role
+              && lib.elem "Defaults:deploy ${role}" (
+                lib.filter (l: l != "") (
+                  lib.splitString "\n"
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          users.groups.deploy = { };
+                          users.users.deploy = {
+                            isSystemUser = true;
+                            group = "deploy";
+                            useDefaultShell = true;
+                            extraGroups = [ "wheel" ];
+                          };
+                          security.selinux.logins.__default__ = "staff_u";
+                        }
+                      ];
+                    }).config.security.sudo.extraConfig
+                )
+              )
               # names are escaped for sudoers, names like an alias too
               && lib.elem "Defaults:%domain\\ admins ${role}" (lines {
                 "%domain admins" = "staff_u";

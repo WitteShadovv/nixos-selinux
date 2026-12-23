@@ -591,8 +591,11 @@ What changes for her:
   that get another SELinux user. A user in two mapped groups gets the first by name
   (`%admins` before `%wheel`), as in seusers. A declared normal user with a uid in two
   mapped groups must be mapped by name: the policy build refuses it, so the evaluation
-  fails first and names them. System users get no line: a service's sudo would ask for
-  `system_u` with `sysadm_r`, which the policy refuses, so it would fail completely.
+  fails first and names them. System users without a login shell get no line: a service's sudo would
+  ask for `system_u` with `sysadm_r`, which the policy refuses, so it would fail
+  completely. The same holds for a service that runs as a `staff_u` user (or as root
+  mapped to `staff_u`) and calls sudo: its sudo fails. A system user with a login shell
+  (a deploy account in `wheel`) gets the line like a normal user.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step
   with sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test
   `enforcing` runs the first two the way they run as root.
