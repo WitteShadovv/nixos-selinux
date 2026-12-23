@@ -123,6 +123,11 @@ with tempfile.TemporaryDirectory() as tmp:
             '    [ "$FAKE" = eloop ] && why="Too many levels of symbolic links"\n'
             '    [ "$FAKE" = gone ] && why="No such file or directory"\n'
             '    printf \'open(%s) failed: %s\\n\' "$last" "$why" >&2; exit 255 ;;\n'
+            # no room for a label: the disk is full, or one file's attributes are
+            '  enospc) echo "Could not set context for $TREE/x:  No space left on device" >&2\n'
+            "    exit 1 ;;\n"
+            '  edquot) echo "Could not set context for $TREE/x:  Disk quota exceeded" >&2\n'
+            "    exit 1 ;;\n"
             "esac\n"
             "exit 0\n"
         )
@@ -150,8 +155,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "sys.exit(relabel.main())\n"
         )
 
-    def run(state, mode, odd=False, since=False, code="", same=False):
-        cmd = [sys.executable, "-I", *([flagged] if odd else []), relabel_py]
+    def run(state, mode, odd=False, since=False, code="", same=False, wrap=()):
+        cmd = [sys.executable, "-I", *wrap, *([flagged] if odd else []), relabel_py]
         cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
             cmd.append("--since")
@@ -255,6 +260,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 1 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
     assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
     print("ok   a setfiles that cannot be started fails the pass")
+
+    # a full disk: files without labels, not a matter of one file (full: the
+    # file system has no space left, for root either)
+    full = (
+        "import os, runpy, sys, types\n"
+        "del sys.argv[0]\n"
+        "os.statvfs = lambda p: types.SimpleNamespace(\n"
+        "    f_bavail=0, f_bfree=2, f_frsize=4096, f_fsid=1, f_flag=0)\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    for mode in ("enospc", "edquot"):
+        state = os.path.join(tmp, f"s6-{mode}")
+        r = run(state, mode, wrap=("-c", full))
+        assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+        assert "free some space" in r.stderr and "enforcing=0" in r.stderr, r.stderr
+    # ... but one file without room for its label is one (user.* attributes
+    # fill it, or its owner's quota): a user cannot keep the pass from going through
+    state = os.path.join(tmp, "s6-enospc-file")
+    r = run(state, "enospc")
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert f"{tree}/x: No space left on device" in read(state, "relabel-failures")
+    print("ok   a full disk fails the pass, one full file does not")
 
     # nor one that could not load the file contexts, and walked nothing
     state = os.path.join(tmp, "s6-contexts")

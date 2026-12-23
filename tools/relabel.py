@@ -146,6 +146,8 @@ LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "bcachefs", "zfs", "
 # never walked
 BASE_EXCLUDES = ("/proc", "/sys", "/dev", "/run")
 ATTEMPTS = 3
+# what a full disk says: an enforcing system can refuse every login then
+NO_LOGIN = "If nobody can log in: add enforcing=0 to the kernel command line in the boot menu"
 # the file whose immutable flag is lifted for the moment (in the state directory)
 IMMUTABLE = ".relabel-immutable"
 # seconds between progress lines of a long pass
@@ -917,6 +919,9 @@ def run(args):
                 attempts = int(f.read().strip() or 0)
         except (FileNotFoundError, ValueError):
             pass  # skip-ok: no count yet, or a broken one: start at 0
+        # (asked for at the boot menu, after passes that gave up: a new count)
+        if args.boot and on_cmdline(args):
+            attempts = 0
         if attempts < ATTEMPTS:
             write(attempts_file, f"{attempts + 1}\n", sync=True)
 
@@ -1016,6 +1021,11 @@ AUTORELABEL = "/.autorelabel"
 JOURNAL = "/var/log/journal"
 
 
+def on_cmdline(args):
+    """--boot: autorelabel (or autorelabel=...) is on the kernel command line"""
+    return any(w == "autorelabel" or w.startswith("autorelabel=") for w in args.cmdline.split())
+
+
 def boot_full(args):
     """--boot: whether this boot is to relabel everything. When no pass has
     gone through yet (.relabelled), when one is asked for (autorelabel on the
@@ -1025,7 +1035,7 @@ def boot_full(args):
     leaves files without labels. A generation with this module marks that
     itself (selinux-autorelabel-mark), one from before SELinux was turned on
     does not."""
-    if any(w == "autorelabel" or w.startswith("autorelabel=") for w in args.cmdline.split()):
+    if on_cmdline(args):
         print("autorelabel on the kernel command line")
         return True
     state = args.state
@@ -1262,6 +1272,7 @@ def execute(args, runs, cpus, full=True, problems=()):
         stop.set()
 
     went_through = True
+    full_disk = False
     failed = list(problems)
     spent = {}
     for ((path, excludes, detach, source), d, _, force), (code, lines, t, t1) in zip(
@@ -1308,6 +1319,12 @@ def execute(args, runs, cpus, full=True, problems=()):
                 if done:
                     print(shown(f"  {p}: immutable, labelled with the flag lifted"))
                     continue
+            # no room for the label: the disk is full, and nothing more is
+            # labelled (not one file's attributes, full of user.* ones, or its
+            # owner's quota: a user cannot keep the pass from going through)
+            if why in (os.strerror(errno.ENOSPC), os.strerror(errno.EDQUOT)) and full_up(seen(d)):
+                went_through = False
+                full_disk = True
             # one line per file in the list
             name = p.replace("\n", "\\n")
             failed.append(f"{name}: {why}" if kind == "set" else line.replace("\n", "\\n"))
@@ -1320,7 +1337,8 @@ def execute(args, runs, cpus, full=True, problems=()):
                 failed = [x for x in f.read().split("\n") if x] + failed
         write(failures_file, "".join(f + "\n" for f in dict.fromkeys(failed)))
         print(
-            f"SELinux: {len(failed)} files could not be labelled (listed in {failures_file})",
+            f"SELinux: {len(failed)} files could not be labelled (listed in {failures_file})"
+            + (f": the disk is full, free some space. {NO_LOGIN}" if full_disk else ""),
             file=sys.stderr,
         )
     elif full and os.path.exists(failures_file):
@@ -1367,6 +1385,15 @@ def appeared(args, mounts, binds, walks, cpus, problems, keep=None):
         if not fresh:
             break
     return went_through
+
+
+def full_up(path):
+    """Whether the file system of path has no space left, for root either"""
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return False
+    return st.f_bfree * st.f_frsize < 1 << 20
 
 
 def immutable(real, top):

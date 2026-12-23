@@ -7,7 +7,8 @@ python3 -I tests/relabel-boot.py tools/relabel.py   (just test-applier)
   last boot is not in the list of boots with SELinux
 - else: what activation rewrites (--label) with -F, then --since, then the
   home directories (--home) that exist and have no label yet
-- a full pass counts an attempt; the others do not
+- a full pass counts an attempt; the others do not; autorelabel on the
+  kernel command line starts the count again
 - bind mounts whose paths hold '=' and newlines are kept apart
 - the mount points of later bind mounts are made and labelled, not through
   a symbolic link; the bind mount is made from and onto what was opened
@@ -166,6 +167,14 @@ with tempfile.TemporaryDirectory() as tmp:
         assert f.read() == "1\n"
     assert boot(state)[0] and not os.path.exists(attempts)
     print("ok   a full pass at boot counts an attempt")
+
+    # after passes that never finished (the next would give up without a
+    # walk), autorelabel on the kernel command line walks, with a new count
+    with open(attempts, "w") as f:
+        f.write("3\n")
+    full, runs, out = boot(state, "autorelabel")
+    assert full and f"F {tree}" in runs and not os.path.exists(attempts), (runs, out)
+    print("ok   autorelabel on the kernel command line starts the count again")
 
     # bind mounts made later, with '=' and a newline in their paths: kept
     # apart, in the plan and in the record of them (and one in the form
