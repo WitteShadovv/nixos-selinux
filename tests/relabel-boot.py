@@ -13,7 +13,9 @@ python3 -I tests/relabel-boot.py tools/relabel.py   (just test-applier)
 - bind mounts whose paths hold '=' and newlines are kept apart
 - the mount points of later bind mounts are made and labelled, not through
   a symbolic link; the bind mount is made from and onto what was opened
-  without following one"""
+  without following one
+- a root without /dev and /proc (a first boot with nixos-init) is labelled,
+  and what setfiles writes to stdout is not shown"""
 
 import importlib.util
 import os
@@ -334,4 +336,42 @@ with tempfile.TemporaryDirectory() as tmp:
         print("ok   a bind mount made from what was opened; through root's links only")
     else:
         print("skip a bind mount (no user namespaces here)")
+
+    # The first boot as nixos-init has it: a root with the store and the
+    # machine's own directories, and neither /dev nor /proc (nothing was
+    # labelled once, for want of a /dev/null). For real, chrooted: whatever
+    # else the tool comes to need shows here.
+    bare = os.path.join(tmp, "bare")
+    for d in ("nix/store", "etc", "home/a", "var/lib", "tool"):
+        os.makedirs(os.path.join(bare, d))
+    for f in (relabel_py, os.path.join(os.path.dirname(relabel_py), "selinux_lib.py"), fc):
+        shutil.copy(f, os.path.join(bare, "tool"))
+    python = os.path.realpath(sys.executable)
+    with open(os.path.join(bare, "tool", "setfiles"), "w") as f:
+        f.write(
+            f"#!{python} -I\nimport sys\nopen('/walked', 'a').write(sys.argv[-1] + '\\n')\n"
+            "print('/x has no default label')\n"
+        )
+    os.chmod(os.path.join(bare, "tool", "setfiles"), 0o755)
+    # (--rbind: in Nix's sandbox each store path is a mount of its own)
+    enter = 'mount --rbind /nix/store "$0/nix/store" && exec chroot "$0" "$@"'
+    if (
+        python.startswith("/nix/store/")
+        and subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0
+    ):
+        r = subprocess.run(
+            ["unshare", "-Urm", "sh", "-c", enter, bare, python, "-I", "/tool/relabel.py", "--boot"]
+            + ["--file-contexts", "/tool/file_contexts", "--setfiles", "/tool/setfiles"],
+            input="2 1 8:1 / /sysroot rw,relatime - ext4 /dev/x rw\n",
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        with open(os.path.join(bare, "walked")) as f:
+            assert "/" in f.read().split("\n"), r.stdout
+        assert os.path.exists(os.path.join(bare, "var/lib/selinux/.relabelled")), r.stdout
+        assert "no default label" not in r.stdout, r.stdout
+        print("ok   the first boot labels a root that has neither /dev nor /proc yet")
+    else:
+        print("skip a root without /dev (no user namespaces, or a Python outside the store)")
 print("OK")

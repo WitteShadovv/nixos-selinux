@@ -132,6 +132,8 @@ with tempfile.TemporaryDirectory() as tmp:
             '  edquot) echo "Could not set context for $TREE/x:  Disk quota exceeded" >&2\n'
             "    exit 1 ;;\n"
             "esac\n"
+            # (setfiles names on stdout the files the contexts give no label)
+            'echo "$TREE/u has no default label"\n'
             "exit 0\n"
         )
     os.chmod(fake, 0o755)
@@ -206,6 +208,8 @@ with tempfile.TemporaryDirectory() as tmp:
     rep = json.loads(read(state, "relabel-report.json"))
     assert rep["went_through"] and rep["attempt"] == 2 and rep["runs"] >= 1, rep
     assert rep["walks"] == {tree: rep["runs"]}, rep
+    # what setfiles writes to stdout (names as a user made them) is not shown
+    assert "no default label" not in r.stdout + r.stderr, r.stdout
     print("ok   a pass that dies counts; one that goes through records and reports")
 
     # fails three times: gives up, says so, counts as done

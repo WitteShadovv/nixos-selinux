@@ -700,4 +700,40 @@ with tempfile.TemporaryDirectory() as top:
     os.makedirs(f"{top}/etc/x")
     assert not relabel.reachable(f"{top}/home/x")
 print("ok   no exclude of another file system; mount points made without following links")
+
+# setfiles' messages are read in linear time, and not all kept: a user can
+# make a million files with a message of 4 KB each, or a name of many lines
+# that never ends like a message
+import time  # noqa: E402
+
+t = time.time()
+text = f"{SF}: Could not set context for /h/x\n" + "y\n" * 200000
+got = relabel.messages(text)
+assert len(got) == 200001 and time.time() - t < 10, (len(got), time.time() - t)
+text = "".join(f"Could not set context for /h/{i}:  {EPERM}\nz:  {EPERM}\n" for i in range(20000))
+t = time.time()
+got = relabel.messages(text)
+assert len(got) == 20000 and time.time() - t < 10, (len(got), time.time() - t)
+# (the newline at the end is part of no name)
+assert relabel.messages(f"Could not set context for /h/x:  {EPERM}\n") == [
+    f"Could not set context for /h/x:  {EPERM}"
+]
+code, text = relabel.said(
+    ["sh", "-c", "head -c 3000000 /dev/zero | tr '\\0' 'a' | fold >&2; exit 1"]
+)
+assert code == 1 and len(text) < 2 * relabel.KEPT + 100 and "messages left out: " in text, len(text)
+print("ok   setfiles' messages: read in linear time, the start and the end kept")
+
+# On a first boot with nixos-init the chroot has no /dev yet: setfiles runs
+# without /dev/null (nothing was labelled once, and no service started), and
+# what it writes to stdout, however much, holds nothing up and is not kept
+kept, os.devnull = os.devnull, "/nowhere/null"
+try:
+    got = relabel.said(["sh", "-c", "head -c 300000 /dev/zero; echo x >&2; exit 3"])
+finally:
+    os.devnull = kept
+assert got == (3, "x\n"), got
+got = relabel.said(["sh", "-c", "echo out; echo err >&2"], stdout=True)
+assert got == (0, "err\n", "out\n"), got
+print("ok   setfiles runs where there is no /dev/null")
 print("OK")

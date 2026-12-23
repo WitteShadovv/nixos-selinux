@@ -173,7 +173,7 @@ PREFIX = r"^(?:\S*setfiles: )?"
 PER_FILE = re.compile(
     PREFIX + r"(Could not set context for |Could not read |Could not open |Could not stat "
     r"|lstat\(|open\(|Could not set digest on |Path name too long|conflicting specifications for "
-    r"|treating conflicting specifications|\s+from: |Can't stat exclude path )"
+    r"|treating conflicting specifications|\s+from: |Can't stat exclude path |messages left out)"
 )
 EXCLUDE_WARNING = re.compile(PREFIX + "Can't stat exclude path ")
 # setfiles' messages that name a file and end with why (strerror: %m), each
@@ -197,6 +197,11 @@ NAMED_START = re.compile(
     r"|lstat\(|open\()"
 )
 TOO_LONG = re.compile(PREFIX + "Path name too long")
+# the longest message: a path (PATH_MAX), and setfiles' own words
+LONGEST = 4096 + 1024
+# of what one setfiles says, so much of its start and of its end is kept: a
+# user can make a million files that it has a message of 4 KB for
+KEPT = 1 << 20
 REASONS = {os.strerror(e) for e in range(1, 256)}
 ENOENT = os.strerror(2)
 
@@ -216,22 +221,72 @@ def messages(text):
     lines, up to the one that ends it with a reason; a line after a message
     that names a file, which starts like no message and ends with a reason,
     was part of that name too. (So that a name made to look like the end of
-    a message neither fails the pass nor names another file.)"""
-    out, pending = [], []
-    for line in text.split("\n"):
+    a message neither fails the pass nor names another file.) In linear
+    time: no message is longer than LONGEST, and the regular expressions,
+    which read all of one again, only at a line that ends with a reason."""
+    out, pending = [], ""
+    for line in text.removesuffix("\n").split("\n"):
+        ends = line.rpartition(": ")[2].strip().removesuffix(".") in REASONS
         if pending:
-            pending.append(line)
-            if named("\n".join(pending)):
-                out.append("\n".join(pending))
-                pending = []
+            pending += "\n" + line
+            if ends and named(pending):
+                out.append(pending)
+                pending = ""
+            elif len(pending) > LONGEST:
+                # never ended: lines that are not understood
+                out += [x for x in pending.split("\n") if x.strip()]
+                pending = ""
         elif NAMED_START.match(line) and not named(line):
-            pending = [line]
-        elif out and not PER_FILE.match(line) and named(out[-1]) and named(out[-1] + "\n" + line):
+            pending = line
+        elif (
+            ends
+            and out
+            and len(out[-1]) < LONGEST
+            and not PER_FILE.match(line)
+            and named(out[-1])
+            and named(out[-1] + "\n" + line)
+        ):
             out[-1] += "\n" + line
         elif line.strip():
             out.append(line)
     # never ended: lines that are not understood (the pass did not go through)
-    return out + [x for x in pending if x.strip()]
+    return out + [x for x in pending.split("\n") if x.strip()]
+
+
+def said(cmd, prepare=None, stdout=False):
+    """Run cmd: (its exit status, what it wrote to stderr: KEPT of its start
+    and of its end, where it says whether it went through), and with stdout
+    what it wrote there (KEPT of its start). Else its stdout is read and
+    dropped: it names files the file contexts give no label as they are,
+    for the console to take as it will, and a first boot with nixos-init
+    has no /dev yet, so no /dev/null."""
+    pipes = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = []
+    with subprocess.Popen(cmd, preexec_fn=prepare, **pipes) as p:
+
+        def drain():
+            kept = 0
+            while block := p.stdout.read(KEPT):
+                if stdout and kept < KEPT:
+                    out.append(block[: KEPT - kept])
+                    kept += len(out[-1])
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        text, tail, size = p.stderr.read(KEPT), b"", 0
+        while block := p.stderr.read(KEPT):
+            size += len(block)
+            tail = (tail + block)[-KEPT:]
+        reader.join()
+    if size > len(tail):
+        left_out = f"messages left out: {(size - len(tail)) >> 10} KB".encode()
+        text = b"\n".join((text.rpartition(b"\n")[0], left_out, tail.partition(b"\n")[2]))
+    else:
+        text += tail
+    text = text.decode("utf-8", "surrogateescape")
+    if stdout:
+        return p.returncode, text, b"".join(out).decode("utf-8", "surrogateescape")
+    return p.returncode, text
 
 
 def through(code, text, d):
@@ -770,12 +825,10 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
             c += ["-e", e]
         return c + [fc, path]
 
-    run = dict(
-        stderr=subprocess.PIPE,
-        text=True,
-        errors="surrogateescape",
-        **({"stdout": subprocess.PIPE} if dry else {}),
-    )
+    def run(c, prepare=None):
+        r = said(c, prepare, stdout=dry)
+        return r if dry else (*r, "")
+
     excludes = needed(path, excludes, bind)
     try:
         try:
@@ -783,7 +836,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
             # (setfiles would warn)
             there = [e for e in excludes if not any(e != d and under(e, d) for d in detach)]
             prepare = detached(detach, bind) if detach or bind else None
-            r = subprocess.run(cmd(there), preexec_fn=prepare, **run)
+            code, text, out = run(cmd(there), prepare)
         except subprocess.SubprocessError as e:
             if bind:
                 # without its mount, the walk would label something else
@@ -791,18 +844,18 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
                 return 255, [f"cannot bind {bind[0]} to {bind[1]}"]
             # the exclusions alone, then
             print(shown(f"  cannot detach {' '.join(detach)}: {e}"), file=sys.stderr)
-            r = subprocess.run(cmd(excludes), **run)
+            code, text, out = run(cmd(excludes))
     except OSError as e:
         # setfiles did not start (missing, or an argument list too long): a
         # walk that failed, not a pass that dies
         print(shown(f"  cannot run setfiles on {path}: {e}"), file=sys.stderr)
         return 255, [f"cannot run setfiles on {path}: {e}"]
-    lines = messages(r.stderr)
+    lines = messages(text)
     for line in lines if not dry else ():
         print(shown(line), file=sys.stderr)
     if dry:
-        lines += r.stdout.split("\n")
-    return r.returncode, lines
+        lines += out.split("\n")
+    return code, lines
 
 
 def main():
@@ -1776,9 +1829,11 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
             if reachable(source + d[len(path) :] if source else d):
                 runs.append((walk, d, excludes, False))
         # of what exists: a new Fedora release changes some hundred specs,
-        # most of them of programs that are not here
-        if len(runs) > MAX_ROOTS:
-            broad.append(f"({len(runs)} directories)")
+        # most of them of programs that are not here. (Not the walks below
+        # them: a user can make btrfs subvolumes, each a walk of its own.)
+        there = [r for r in roots if any(under(run[1], r) for run in runs)]
+        if len(there) > MAX_ROOTS:
+            broad.append(f"({len(there)} directories)")
             runs = []
         walked = " ".join(r[1] for r in runs) or "nothing here"
         print(shown(f"file contexts changed: relabelling {walked}"))
