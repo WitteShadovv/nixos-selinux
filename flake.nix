@@ -1051,6 +1051,8 @@
               # (from a package of its own)
               grep -F 'there is a module mysql already' ${clash "mysql.cil"}/testBuildFailure.log
               grep -F 'a module has the name of another one inside' ${clashInside}/testBuildFailure.log
+              # a name no module may have
+              grep -F "a module's name starts with a letter" ${clash "00-local.cil"}/testBuildFailure.log
               grep -F 'broken: (allow nosuch_t bin_t (file (read)))' ${broken}/testBuildFailure.log
               # the module with a digit first is in
               seinfo "$p" -t local_test_t | grep -q local_test_t

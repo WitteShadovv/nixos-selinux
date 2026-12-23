@@ -390,6 +390,10 @@ let
             echo "security.selinux.policy.extraModules: there is a module $name already ($file); give yours another name" >&2
             exit 1
           fi
+          if ! [[ $name =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]]; then
+            echo "security.selinux.policy.extraModules: $file: a module's name starts with a letter and has letters, digits, _ and - only: rename the file" >&2
+            exit 1
+          fi
           names+="$name "
           if [ "''${file%.cil}" != "$file" ]; then
             ln -s "$file" "cil/$name.cil"
@@ -433,7 +437,8 @@ let
           cat semodule.log >&2
           # It names lines of a module's CIL in its store, gone now: show the
           # lines of a .cil module of the user's
-          sed -nE 's|^.*/modules/[0-9]+/([^/ ]+)/cil:([0-9]+).*$|\1 \2|p' semodule.log | sort -u |
+          { grep -oE '/modules/[0-9]+/[^/ ]+/cil:[0-9]+' semodule.log || true; } |
+            sed -E 's|^/modules/[0-9]+/([^/]+)/cil:([0-9]+)$|\1 \2|' | sort -u |
             while read -r mod n; do
               if [ -e "cil/$mod.cil" ]; then
                 sed -n "''${n}s|^|$mod: |p" "cil/$mod.cil" >&2
@@ -448,7 +453,7 @@ let
         # module for each file, or one took another's place
         installed=($out/var/lib/selinux/${name}/active/modules/100/*/)
         if [ "''${#installed[@]}" != "$(( ''${#args[@]} / 2 ))" ]; then
-          echo "security.selinux.policy.extraModules: a module has the name of another one inside, and took its place;" \
+          echo "security.selinux.policy.extraModules or packageModules: a module has the name of another one inside, and took its place;" \
             "give yours another name (policy_module(...) or module ... in its .te)" >&2
           exit 1
         fi
@@ -548,7 +553,7 @@ let
         touch $fc/derived-subs
         # libselinux takes the last line that matches a path: what is below
         # another one comes after it
-        grep -v '^$' $fc/file_contexts.subs | LC_ALL=C sort > subs || true
+        { grep -v '^$' $fc/file_contexts.subs || true; } | LC_ALL=C sort > subs
         cp subs $fc/file_contexts.subs
         cat > $fc/file_contexts.local <<'EOF'
         ${localFileContexts}
