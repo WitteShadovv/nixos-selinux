@@ -1041,7 +1041,8 @@
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
-          # extraRules, nnpTransitions = "all", allowSuidMount = false); and
+          # extraRules, nnpTransitions = "all", allowSuidMount = false,
+          # store.trust = "everything", nixForConfinedLogins = true); and
           # (x86_64) on the GNOME desktop. A policy build, no VM. And the check
           # itself: a rule in an extra module that lets logins write shadow_t
           # fails it.
@@ -1053,8 +1054,14 @@
                     {
                       security = {
                         auditd.enable = true;
-                        selinux.policy.nnpTransitions = "all";
-                        selinux.store.allowSuidMount = false;
+                        selinux = {
+                          policy.nnpTransitions = "all";
+                          store = {
+                            allowSuidMount = false;
+                            trust = "everything";
+                          };
+                          nixForConfinedLogins = true;
+                        };
                       };
                       networking = {
                         networkmanager.enable = true;
