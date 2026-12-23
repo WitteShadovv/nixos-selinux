@@ -705,7 +705,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         c = [args.setfiles, *(["-F"] if force else []), "-q", "-A", "-T", str(threads)]
         for e in excludes:
             c += ["-e", e]
-        return c + [fc, path]
+        return c + [fc, selinux_lib.setfiles_path(path)]
 
     run = dict(stderr=subprocess.PIPE, text=True, errors="surrogateescape")
     excludes = needed(path, excludes, bind)
@@ -1013,7 +1013,10 @@ def labelled(args, paths):
     if not paths:
         return
     try:
-        subprocess.run([args.setfiles, "-F", "-q", args.file_contexts, *paths])
+        subprocess.run(
+            [args.setfiles, "-F", "-q", args.file_contexts]
+            + [selinux_lib.setfiles_path(p) for p in paths]
+        )
     except OSError as e:
         print(f"SELinux: cannot run setfiles: {e}", file=sys.stderr)
 

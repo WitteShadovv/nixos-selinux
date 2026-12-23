@@ -359,12 +359,13 @@ def label_facts(d, path, files, policy, values):
         if want and type_of(want) != type_of(cur):
             if files.customizable(type_of(cur)):
                 # restorecon keeps a customizable type; -F resets it all the same
+                # (the path escaped: restorecon globs it)
                 out["relabel_to"] = want
                 out["customizable"] = True
-                out["fix"] = f"restorecon -F -v {quoted(path)}"
+                out["fix"] = f"restorecon -F -v {quoted(selinux_lib.setfiles_path(path))}"
             else:
                 out["relabel_to"] = retyped(cur, want)
-                out["fix"] = f"restorecon -v {quoted(path)}"
+                out["fix"] = f"restorecon -v {quoted(selinux_lib.setfiles_path(path))}"
     else:
         want = files.manifest(path)
         out["manifest"] = want
