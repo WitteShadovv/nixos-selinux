@@ -428,6 +428,15 @@ let
     # a named type transition for a directory called network created in /run.
     /run/nixos/network(/.*)?	gen_context(system_u:object_r:net_conf_t,s0)
 
+    # nftables' state (networking.nftables: RuntimeDirectory=nftables). The
+    # unit's scripts write the deletions file there and nft (iptables_t) reads
+    # it when the unit stops. Without an entry the directory is var_run_t and
+    # the file initrc_var_run_t, which iptables_t may not read.
+    /run/nftables(/.*)?		gen_context(system_u:object_r:iptables_var_run_t,s0)
+    # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
+    # links of /etc but not of its own run directory.
+    /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
+
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
     /run/wrappers(/.*)?		gen_context(system_u:object_r:bin_t,s0)
