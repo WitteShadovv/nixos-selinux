@@ -677,6 +677,33 @@ if key >= 0:
         ctypes.c_long(-3),
     )
 r.append("key:" + ("ok" if key >= 0 else err()))
+# A program in its own output that is changed in memory and made executable
+# again, as a loader that patches code does (wrapBuddy): a private, writable
+# mapping of $out, one byte changed, then mprotect(PROT_READ | PROT_EXEC),
+# which SELinux checks as execmod on the file.
+with open(os.environ["out"], "wb") as f:
+    f.write(b"\xc3" * 4096)
+fd = os.open(os.environ["out"], os.O_RDONLY)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_long,
+]
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+addr = libc.mmap(None, 4096, 1 | 2, 2, fd, 0)  # PROT_READ | PROT_WRITE, MAP_PRIVATE
+os.close(fd)
+if addr in (None, ctypes.c_void_p(-1).value):
+    r.append("execmod:mmap-" + err())
+else:
+    ctypes.memset(addr, 0x90, 1)
+    ok = libc.mprotect(addr, 4096, 1 | 4) == 0  # PROT_READ | PROT_EXEC
+    r.append("execmod:" + ("ok" if ok else err()))
+    libc.munmap(addr, 4096)
 
 
 def nested():
@@ -727,7 +754,7 @@ with open(os.environ["out"], "w") as f:
     f.write(" ".join(r) + "\n")
 """.replace("@SYSCALL_NUMBERS@", repr(SYSCALL_NUMBERS))
 BUILD_PROBES_EXPECTED = (
-    "builddir:ok io_uring:ok userfaultfd:ok key:ok mount:ok bind:ok port80:ok proc:ok"
+    "builddir:ok io_uring:ok userfaultfd:ok key:ok execmod:ok mount:ok bind:ok port80:ok proc:ok"
 )
 # A builder that compiles and runs a C program with make and gcc in the
 # build directory.
