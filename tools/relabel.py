@@ -32,7 +32,9 @@ it sees the mounts as they are below /sysroot.
    subvolumes are listed (ioctls, as btrfs-progs does it) and each is a run
    of its own, at the path where it is seen; a read-only one (a snapshot)
    cannot take labels and is left out; one whose place cannot be found is
-   listed in relabel-failures. (bcachefs gives its subvolumes the
+   listed in relabel-failures. One made while the pass runs is walked
+   after it, as a run of its own; one made after that is listed in
+   relabel-failures. (bcachefs gives its subvolumes the
    file system's device number: setfiles walks into them.)
    A mount of a tree that another mount already shows in full is not run
    twice. Where two mounts show the same files, the deeper directory of the
@@ -50,7 +52,9 @@ it sees the mounts as they are below /sysroot.
    (chattr +i: NixOS' /var/empty, also a stray copy below a persistent volume)
    gets the flag lifted for the moment: not one whose name holds a control
    character (setfiles' messages about it cannot be read for sure), nor one
-   reached through a symbolic link not root's. Which file that is, is noted first, and
+   reached through a symbolic link not root's, nor one whose label does not
+   differ from what the file contexts give it (setfiles -n -v on it alone:
+   a message made with a file name can name one). Which file that is, is noted first, and
    the next run sets the flag again if this one died before it could.
 3. Mark the pass done (/var/lib/selinux/.relabelled) when setfiles went
    through: files and directories it could still not label are listed in
@@ -722,7 +726,10 @@ def needed(path, excludes, bind=None):
     return excludes if top is None else [e for e in excludes if dev(e) == top]
 
 
-def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True):
+def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True, dry=False):
+    """(exit status, messages); dry: setfiles -n -v (change nothing, say what
+    it would relabel), its standard output among the messages, not printed"""
+
     def cmd(excludes):
         # -A: no table of every file labelled (only good for warnings about
         # hard links with conflicting labels), which takes memory by the file.
@@ -730,11 +737,17 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         # -C: exit status 1 for files it could not label, 255 for a fatal
         # error (see through()).
         c = [args.setfiles, *(["-F"] if force else []), "-C", "-q", "-A", "-T", str(threads)]
+        c += ["-n", "-v"] if dry else []
         for e in excludes:
             c += ["-e", e]
         return c + [fc, path]
 
-    run = dict(stderr=subprocess.PIPE, text=True, errors="surrogateescape")
+    run = dict(
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="surrogateescape",
+        **({"stdout": subprocess.PIPE} if dry else {}),
+    )
     excludes = needed(path, excludes, bind)
     try:
         try:
@@ -759,6 +772,8 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
     lines = messages(r.stderr)
     for line in lines:
         print(shown(line), file=sys.stderr)
+    if dry:
+        lines += r.stdout.split("\n")
     return r.returncode, lines
 
 
@@ -952,6 +967,7 @@ def run(args):
         )
         runs += [(walk, d, ex, True) for d, ex in parts]
     went_through = execute(args, runs, cpus, problems=problems)
+    went_through = appeared(args, mounts, binds, walks, cpus, problems) and went_through
     report(args, runs, cpus, went_through, attempts + 1, t0)
     if went_through:
         # the labels on disk before the record that says they are there
@@ -1255,9 +1271,14 @@ def execute(args, runs, cpus, full=True, problems=()):
             fd = immutable(seen(p), seen(d)) if lift else None
             if fd is not None:
                 try:
-                    done = lifted(args, fd, seen(p), p, excludes, detach, bind, force)
+                    wrong = differs(args, p, excludes, detach, bind, force)
+                    done = wrong and lifted(args, fd, seen(p), p, excludes, detach, bind, force)
                 finally:
                     os.close(fd)
+                if wrong is False:
+                    # (a message made with a file name can name one)
+                    print(shown(f"  {p}: immutable, already labelled; its flag left as it is"))
+                    continue
                 if done:
                     print(shown(f"  {p}: immutable, labelled with the flag lifted"))
                     continue
@@ -1278,6 +1299,47 @@ def execute(args, runs, cpus, full=True, problems=()):
         )
     elif full and os.path.exists(failures_file):
         os.unlink(failures_file)
+    return went_through
+
+
+def appeared(args, mounts, binds, walks, cpus, problems, keep=None):
+    """After a full pass (or --late's): the btrfs subvolumes made while it
+    ran (a user can make them in a home directory). setfiles stops at their
+    device number, and the plan (walks) did not know them, so they are
+    walked now, each as a run of its own, as the plan would have; one made
+    after that is listed in relabel-failures. (Mounts cannot appear: the
+    initrd's mounts are read once, and --late runs when they are made.)
+    problems: those listed already. Whether the runs went through."""
+    walked = {w[0] for w in walks}
+    went_through = True
+    for last in (False, True):
+        listed = []
+        fresh = [
+            w
+            for w in plan(mounts, binds=binds, subvols=subvolumes(mounts, listed), keep=keep)
+            if w[0] not in walked
+        ]
+        runs = []
+        for walk in fresh:
+            if last:
+                listed.append(
+                    f"{walk[0]}: a btrfs subvolume made during the pass, not relabelled"
+                    " (touch /var/lib/selinux/autorelabel and reboot to)"
+                )
+                continue
+            walked.add(walk[0])
+            walk = prepare(walk, listed)
+            if walk is None:
+                continue
+            path, excludes, _, source = walk
+            print(shown(f"a btrfs subvolume made during the pass: relabelling {path}"))
+            runs += [(walk, d, ex, True) for d, ex in split(path, excludes, cpus, source)]
+        listed = [x for x in listed if x not in problems]
+        if runs or listed:
+            went_through = execute(args, runs, cpus, full=False, problems=listed) and went_through
+            problems += listed
+        if not fresh:
+            break
     return went_through
 
 
@@ -1305,6 +1367,18 @@ def immutable(real, top):
         pass
     os.close(fd)
     return None
+
+
+def differs(args, p, excludes, detach, bind, force):
+    """Whether the label of p (in the run's mounts) differs from the one the
+    file contexts give it, by setfiles -n -v on p alone (the same rules as
+    the run: -F or not, its mounts); None when that cannot be told. An
+    immutable flag is lifted only then."""
+    code, lines = setfiles(args, args.file_contexts, p, excludes, 1, detach, bind, force, dry=True)
+    if code not in (0, 1):
+        return None
+    starts = tuple(f"{w} {p} from " for w in ("Would relabel", "Relabeled"))
+    return any(re.sub(PREFIX, "", x).startswith(starts) for x in lines)
 
 
 def lifted(args, fd, real, p, excludes, detach, bind, force):
@@ -1469,14 +1543,8 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         return later[m]
 
     skipped = []
-    walks = [
-        w
-        for w in (
-            prepare(w, problems)
-            for w in plan(mounts, binds=binds, subvols=subvols, keep=new, skipped=skipped)
-        )
-        if w is not None
-    ]
+    planned = plan(mounts, binds=binds, subvols=subvols, keep=new, skipped=skipped)
+    walks = [w for w in (prepare(w, problems) for w in planned) if w is not None]
     for path, why in skipped:
         print(shown(f"{path}: {why}"))
     runs = []
@@ -1505,6 +1573,7 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         went_through = True
     else:
         went_through = execute(args, runs, cpus, full=False, problems=problems)
+    went_through = appeared(args, mounts, binds, planned, cpus, problems, keep=new) and went_through
     # once, whether it went through or not (it is not repeated at every
     # boot); a full pass asked for (touch /var/lib/selinux/autorelabel) walks them again
     write(done_file, json.dumps(sorted(done | trees(mounts, binds)), indent=0) + "\n")

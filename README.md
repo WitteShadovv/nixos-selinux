@@ -178,7 +178,7 @@ Use the machine as usual for a while, then:
 getenforce                      # Permissive
 ps -eZ | grep -E 'sshd|nginx'   # daemons in their Fedora domains (sshd_t, httpd_t, ...)
 sudo selinux-why                # what enforcing mode would have denied, and what fixes it
-sudo selinux-audit              # services that do not run in the domain predicted for them
+sudo selinux-audit              # services not in their predicted domain, booleans not as configured
 sudo selinux-why --service nginx   # what a service's domain may do, and how to widen it
 ```
 
@@ -716,7 +716,7 @@ to do when nobody can log in. It also says what has been tested with which setup
 ```sh
 sudo selinux-why --report                  # this boot's denials as a block for a denial report
 sudo selinux-why --service <unit>          # what the unit's domain may do, and the lines that widen it
-sudo selinux-audit                         # services not in the domain the build predicted
+sudo selinux-audit                         # services not in the predicted domain, booleans not as configured
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 sudo ausearch -m selinux_err,user_selinux_err -ts recent   # contexts the policy refused
 sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy

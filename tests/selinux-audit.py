@@ -215,3 +215,44 @@ with tempfile.TemporaryDirectory() as root:
     status, out, err = main_as(0, root, False)
     assert (status, out, err) == (0, FINE + "\n", ""), (status, out, err)
 print("ok   root, only kernel threads in kernel_t: all fine, exits 0")
+
+# Booleans: one whose running value differs from the configured one (the
+# linked policy's list, which has the configured values) is reported, with
+# no change of the exit status; ones that agree, and ones only one side
+# knows (another policy loaded), are not
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {})
+    pol = os.path.join(root, "run/current-system/selinux/policy")
+    os.makedirs(pol)
+    with open(os.path.join(pol, "booleans"), "w") as f:
+        f.write("httpd_can_network_connect=0\nssh_sysadm_login=1\nsame_bool=1\nonly_here=0\n")
+    sysb = os.path.join(root, "sys/fs/selinux/booleans")
+    os.makedirs(sysb)
+    for name, value in (
+        ("httpd_can_network_connect", "1 1"),
+        ("ssh_sysadm_login", "0 0"),
+        ("same_bool", "1 1"),
+        ("only_running", "1 1"),
+    ):
+        with open(os.path.join(sysb, name), "w") as f:
+            f.write(value)
+    status, out = run(root)
+    assert status == 0, (status, out)
+    assert out.splitlines() == [
+        "BOOLEAN httpd_can_network_connect: on at run time, configured off",
+        "BOOLEAN ssh_sysadm_login: off at run time, configured on",
+    ], out
+    status, jout = run(root, "--json")
+    got = [(f["kind"], f["boolean"], f["running"], f["configured"]) for f in json.loads(jout)]
+    assert got == [
+        ("BOOLEAN", "httpd_can_network_connect", 1, 0),
+        ("BOOLEAN", "ssh_sysadm_login", 0, 1),
+    ], got
+    print("ok   a boolean whose running value differs from the configured one is reported")
+
+# no list of configured booleans (an older generation) and none at run time: nothing
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {})
+    status, out = run(root)
+    assert (status, out) == (0, FINE + "\n"), (status, out)
+print("ok   no boolean lists: nothing about booleans")
