@@ -117,6 +117,54 @@
             }
           ];
         };
+
+      # The throwaway VM of `nix run .#demo-vm` (examples/demo-vm.nix).
+      demo =
+        system:
+        lib.nixosSystem {
+          modules = [
+            module
+            ./examples/demo-vm.nix
+            { nixpkgs.hostPlatform = system; }
+          ];
+        };
+
+      # The demo's launcher: a copy-on-write disk over an ext4 image of the
+      # whole system (as the VM tests boot), then QEMU.
+      demoVm =
+        pkgs:
+        let
+          inherit (demo pkgs.stdenv.hostPlatform.system) config;
+          # the whole closure on an ext4 file system, unlabelled, as in the VM
+          # tests: the first boot labels it
+          rootImage = pkgs.callPackage "${nixpkgs}/nixos/lib/make-ext4-fs.nix" {
+            storePaths = [ config.system.build.toplevel ];
+            volumeLabel = "nixos";
+          };
+        in
+        pkgs.writeShellApplication {
+          name = "nixos-selinux-demo-vm";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.qemu-utils
+          ];
+          text = ''
+            dir=$(mktemp -d "''${TMPDIR:-/tmp}/nixos-selinux-demo.XXXXXX")
+            trap 'rm -rf "$dir"' EXIT
+            if [ ! -w /dev/kvm ]; then
+              echo "/dev/kvm is missing or not writable (no virtualisation, or you are not in" >&2
+              echo "the kvm group): the VM runs emulated, and its first boot takes many minutes." >&2
+            fi
+            # what the VM writes goes here, in $TMPDIR (/tmp by default)
+            qemu-img create -q -f qcow2 -b ${rootImage} -F raw "$dir/disk.qcow2" 10G
+            echo "Booting. The first boot labels every file once, before the login." >&2
+            echo "Stop the VM: Ctrl-a then x (always works; Ctrl-c goes to the VM), or" >&2
+            echo "sudo poweroff (password demo). If the terminal looks odd afterwards: reset" >&2
+            cd "$dir"
+            NIX_DISK_IMAGE="$dir/disk.qcow2" TMPDIR="$dir" USE_TMPDIR=1 \
+              ${config.system.build.vm}/bin/run-${config.networking.hostName}-vm "$@"
+          '';
+        };
     in
     {
       # imports = [ nixos-selinux.nixosModules.default ];
@@ -127,9 +175,62 @@
       nixosModules.default = module;
       nixosModules.selinux = module;
 
+      # nix flake init -t github:WitteShadovv/nixos-selinux
+      templates.default = {
+        path = ./templates/default;
+        description = "Add SELinux (permissive first) to an existing NixOS configuration";
+        welcomeText = ''
+          Added flake.nix and selinux.nix. They belong next to your
+          configuration.nix (and the hardware-configuration.nix it imports): in
+          /etc/nixos, or a copy of both. Elsewhere: delete the two files and
+          run this there.
+
+          1. In flake.nix, set nixpkgs to the NixOS you run now:
+             `sudo nix-channel --list` shows it (nixos-26.11, nixos-unstable).
+             Another one upgrades or downgrades the whole system.
+             Rename myhost to your hostname (`hostname`; `nixos` if you never
+             set networking.hostName).
+          2. If this directory is a git repository: git add flake.nix selinux.nix
+             (a flake sees only the files git knows). Imports of channels in
+             configuration.nix (<nixpkgs>, <home-manager/nixos>, ...) do not
+             work in a flake: `grep -n '<' configuration.nix` finds them.
+          3. Build for the next boot (boot, not switch: files are labelled at
+             boot), with the binary cache for this one run:
+               sudo nixos-rebuild boot --flake . \
+                 --option extra-substituters https://nixos-selinux.cachix.org \
+                 --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+             The cache has only what CI built for the nixpkgs revisions it
+             tested; for another revision your machine builds systemd and a
+             few others itself (systemd alone: 10-30 minutes).
+          4. Reboot. The first boot labels every file once (seconds to minutes,
+             longer with a big /home or a hard disk): do not power off during
+             it. SELinux runs permissive (selinux.nix): it logs and blocks
+             nothing. If the machine does not come up, pick the previous
+             generation in the boot menu.
+
+          From now on the system follows this flake: `sudo nix flake update`
+          here updates it, nix-channel no longer does.
+        '';
+      };
+
+      nixosConfigurations.demo = demo "x86_64-linux";
+
+      # nix run github:WitteShadovv/nixos-selinux#demo-vm: an enforcing system
+      # in a VM, on a copy-on-write disk in a temporary directory that is
+      # deleted when the VM stops. Console only (Ctrl-a x stops QEMU).
+      apps = forAllSystems (pkgs: {
+        demo-vm = {
+          type = "app";
+          program = lib.getExe (demoVm pkgs);
+          meta.description = "Boot an enforcing NixOS system with SELinux in a throwaway VM";
+        };
+      });
+
       packages = forAllSystems (pkgs: rec {
         policy = (minimal pkgs.stdenv.hostPlatform.system).config.security.selinux.policy.package;
         default = policy;
+        # the launcher of `nix run .#demo-vm` (examples/demo-vm.nix)
+        demo-vm = demoVm pkgs;
         # policy-diff OLD NEW: what a policy update changes on machines, as
         # markdown (the weekly policy-update pull request; tools/policy-diff.py)
         policy-diff = pkgs.writeShellApplication {
@@ -359,6 +460,54 @@
                   ((minimal system).extendModules { inherit modules; }).config.system.build.toplevel.drvPath;
             in
             lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") variants);
+          # Evaluation only, as optionMatrix: each file in examples/ on a
+          # minimal system, the template's selinux.nix, the list of modules
+          # its flake.nix gives nixosSystem (nix flake init -t), and the demo VM's
+          # launcher (nix run .#demo-vm) with the VM in it. (Part of
+          # checks.assertions.)
+          examples =
+            let
+              base = lib.nixosSystem {
+                modules = [
+                  module
+                  {
+                    nixpkgs.hostPlatform = system;
+                    boot.loader.grub.enable = false;
+                    fileSystems."/" = lib.mkDefault {
+                      device = "/dev/vda";
+                      fsType = "ext4";
+                    };
+                    system.stateVersion = lib.trivial.release;
+                  }
+                ];
+              };
+              drvPath = c: builtins.unsafeDiscardStringContext c.config.system.build.toplevel.drvPath;
+              example = file: drvPath (base.extendModules { modules = [ file ]; });
+              # the template's flake, with a nixosSystem that returns its modules
+              templateModules =
+                ((import ./templates/default/flake.nix).outputs {
+                  nixpkgs.lib.nixosSystem = args: args.modules;
+                  nixos-selinux.nixosModules.default = "module";
+                }).nixosConfigurations.myhost;
+            in
+            assert
+              templateModules == [
+                ./templates/default/configuration.nix
+                "module"
+                ./templates/default/selinux.nix
+              ];
+            lib.concatLines (
+              map (name: "${name} ${example ./examples/${name}.nix}") [
+                "desktop-permissive"
+                "server"
+                "impermanence"
+                "confined-admin"
+              ]
+              ++ [
+                "template ${example ./templates/default/selinux.nix}"
+                "demo-vm ${builtins.unsafeDiscardStringContext (demoVm pkgs).drvPath}"
+              ]
+            );
         in
         {
           # evaluates and builds a whole system with SELinux (no VM)
@@ -1264,8 +1413,9 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
-            pkgs.runCommand "selinux-assertions" { inherit optionMatrix; } ''
+            pkgs.runCommand "selinux-assertions" { inherit optionMatrix examples; } ''
               echo "$optionMatrix"
+              echo "$examples"
               touch $out
             '';
           # nixpkgs' perlless profile, the usual base of an image-based system:
