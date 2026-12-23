@@ -153,6 +153,12 @@ Store files get their type from their name. So any package that ships a program 
 `$toplevel/selinux/labels/collisions.tsv` lists every store file that got such a type
 (those programs' exec types and the `*shadow*` types). It marks `COLLISION` where
 packages of different names got the same one. It is a report; nothing fails on it.
+The build and every switch print the `COLLISION` lines, except a short list that
+ordinary systems have (`expectedCollisions` in `modules/selinux.nix`: PAM's and tcb's
+`unix_chkpwd`, the `login` of shadow and util-linux, file systems' `mount` helpers,
+the SELinux tools, `su` and Kerberos' `ksu`). That list matches the package name, which
+a package chooses itself, so it only keeps the warning short.
+`unexpected-collisions.tsv` next to it holds the lines that are printed.
 
 A file whose name has a control character (a line break, a tab), a Unicode line
 separator or a byte that is not UTF-8 never gets a type of its own: it keeps the store
