@@ -204,7 +204,7 @@ other store programs itself. The same program works from a unit's `script =`.
   or `ExecStart = "${pkgs.mything}/bin/server"`), and switch.
 - Start it through an installed program: `systemd-run env /home/alice/app/result/bin/server`.
 - `security.selinux.store.trust = "everything";` makes every store path installed
-  software (see the README, "What differs from Fedora").
+  software (see [What differs from Fedora](how-it-works.md#what-differs-from-fedora)).
 
 **Check:** `systemctl status <unit>` is running.
 

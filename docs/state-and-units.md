@@ -46,7 +46,7 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `selinux-record-boot` | boots with SELinux | adds the boot to `boots` |
 | `selinux-autorelabel-mark` | boots without SELinux | asks for a full relabel at the next boot with SELinux |
 | `selinux-store-suid` | every boot | fails if the store is `nosuid` after all: programs in it would not enter their domains |
-| `selinux-inactive` | boots without SELinux | fails when SELinux is configured but the kernel runs without it (see the README, "SELinux is configured but not active") |
+| `selinux-inactive` | boots without SELinux | fails when SELinux is configured but the kernel runs without it (see [Recovery](recovery.md#selinux-is-configured-but-not-active)) |
 
 A switch started by `nixos-rebuild` runs as the unit
 `nixos-rebuild-switch-to-configuration`. With `store.trust = "system"` (the default),

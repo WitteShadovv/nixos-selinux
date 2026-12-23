@@ -25,6 +25,7 @@ nix-lint:
 py-lint:
     git ls-files '*.py' | xargs ruff format --check
     git ls-files '*.py' | xargs ruff check
+    python3 -I tests/lint-silent.py
 
 # Every tracked shell script: *.sh and anything with a sh/bash shebang.
 sh-lint:

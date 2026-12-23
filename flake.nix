@@ -89,11 +89,14 @@
       ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      module = import ./modules/selinux.nix {
-        fedoraPolicySrc = fedora-selinux-policy;
-        containerSelinuxSrc = container-selinux;
-        packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
-      };
+      # with its file name, for the error messages and for bareCommands
+      module = lib.setDefaultModuleLocation ./modules/selinux.nix (
+        import ./modules/selinux.nix {
+          fedoraPolicySrc = fedora-selinux-policy;
+          containerSelinuxSrc = container-selinux;
+          packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
+        }
+      );
 
       # A minimal system with SELinux, to build the policy and to check that the
       # module evaluates on its own.
@@ -114,6 +117,54 @@
             }
           ];
         };
+
+      # The throwaway VM of `nix run .#demo-vm` (examples/demo-vm.nix).
+      demo =
+        system:
+        lib.nixosSystem {
+          modules = [
+            module
+            ./examples/demo-vm.nix
+            { nixpkgs.hostPlatform = system; }
+          ];
+        };
+
+      # The demo's launcher: a copy-on-write disk over an ext4 image of the
+      # whole system (as the VM tests boot), then QEMU.
+      demoVm =
+        pkgs:
+        let
+          inherit (demo pkgs.stdenv.hostPlatform.system) config;
+          # the whole closure on an ext4 file system, unlabelled, as in the VM
+          # tests: the first boot labels it
+          rootImage = pkgs.callPackage "${nixpkgs}/nixos/lib/make-ext4-fs.nix" {
+            storePaths = [ config.system.build.toplevel ];
+            volumeLabel = "nixos";
+          };
+        in
+        pkgs.writeShellApplication {
+          name = "nixos-selinux-demo-vm";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.qemu-utils
+          ];
+          text = ''
+            dir=$(mktemp -d "''${TMPDIR:-/tmp}/nixos-selinux-demo.XXXXXX")
+            trap 'rm -rf "$dir"' EXIT
+            if [ ! -w /dev/kvm ]; then
+              echo "/dev/kvm is missing or not writable (no virtualisation, or you are not in" >&2
+              echo "the kvm group): the VM runs emulated, and its first boot takes many minutes." >&2
+            fi
+            # what the VM writes goes here, in $TMPDIR (/tmp by default)
+            qemu-img create -q -f qcow2 -b ${rootImage} -F raw "$dir/disk.qcow2" 10G
+            echo "Booting. The first boot labels every file once, before the login." >&2
+            echo "Stop the VM: Ctrl-a then x (always works; Ctrl-c goes to the VM), or" >&2
+            echo "sudo poweroff (password demo). If the terminal looks odd afterwards: reset" >&2
+            cd "$dir"
+            NIX_DISK_IMAGE="$dir/disk.qcow2" TMPDIR="$dir" USE_TMPDIR=1 \
+              ${config.system.build.vm}/bin/run-${config.networking.hostName}-vm "$@"
+          '';
+        };
     in
     {
       # imports = [ nixos-selinux.nixosModules.default ];
@@ -124,9 +175,62 @@
       nixosModules.default = module;
       nixosModules.selinux = module;
 
+      # nix flake init -t github:WitteShadovv/nixos-selinux
+      templates.default = {
+        path = ./templates/default;
+        description = "Add SELinux (permissive first) to an existing NixOS configuration";
+        welcomeText = ''
+          Added flake.nix and selinux.nix. They belong next to your
+          configuration.nix (and the hardware-configuration.nix it imports): in
+          /etc/nixos, or a copy of both. Elsewhere: delete the two files and
+          run this there.
+
+          1. In flake.nix, set nixpkgs to the NixOS you run now:
+             `sudo nix-channel --list` shows it (nixos-26.11, nixos-unstable).
+             Another one upgrades or downgrades the whole system.
+             Rename myhost to your hostname (`hostname`; `nixos` if you never
+             set networking.hostName).
+          2. If this directory is a git repository: git add flake.nix selinux.nix
+             (a flake sees only the files git knows). Imports of channels in
+             configuration.nix (<nixpkgs>, <home-manager/nixos>, ...) do not
+             work in a flake: `grep -n '<' configuration.nix` finds them.
+          3. Build for the next boot (boot, not switch: files are labelled at
+             boot), with the binary cache for this one run:
+               sudo nixos-rebuild boot --flake . \
+                 --option extra-substituters https://nixos-selinux.cachix.org \
+                 --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+             The cache has only what CI built for the nixpkgs revisions it
+             tested; for another revision your machine builds systemd and a
+             few others itself (systemd alone: 10-30 minutes).
+          4. Reboot. The first boot labels every file once (seconds to minutes,
+             longer with a big /home or a hard disk): do not power off during
+             it. SELinux runs permissive (selinux.nix): it logs and blocks
+             nothing. If the machine does not come up, pick the previous
+             generation in the boot menu.
+
+          From now on the system follows this flake: `sudo nix flake update`
+          here updates it, nix-channel no longer does.
+        '';
+      };
+
+      nixosConfigurations.demo = demo "x86_64-linux";
+
+      # nix run github:WitteShadovv/nixos-selinux#demo-vm: an enforcing system
+      # in a VM, on a copy-on-write disk in a temporary directory that is
+      # deleted when the VM stops. Console only (Ctrl-a x stops QEMU).
+      apps = forAllSystems (pkgs: {
+        demo-vm = {
+          type = "app";
+          program = lib.getExe (demoVm pkgs);
+          meta.description = "Boot an enforcing NixOS system with SELinux in a throwaway VM";
+        };
+      });
+
       packages = forAllSystems (pkgs: rec {
         policy = (minimal pkgs.stdenv.hostPlatform.system).config.security.selinux.policy.package;
         default = policy;
+        # the launcher of `nix run .#demo-vm` (examples/demo-vm.nix)
+        demo-vm = demoVm pkgs;
         # policy-diff OLD NEW: what a policy update changes on machines, as
         # markdown (the weekly policy-update pull request; tools/policy-diff.py)
         policy-diff = pkgs.writeShellApplication {
@@ -210,6 +314,105 @@
                 exit 1
               fi
             '';
+          # The module's shell code where the PATH is short: its activation
+          # snippets (NixOS's activation PATH has no sed: once a bare sed there
+          # failed every switch), the scripts of its units in the initrd (/bin
+          # there is the initrd's) and after it (the unit's PATH), and every
+          # script these name by store path. Each command must be a builtin, a
+          # function, a store path or on that PATH (tests/bare-commands.py).
+          # Checked: the minimal system, and with checks.domains = "warn".
+          bareCommands =
+            let
+              # what one definition sets, without mkIf, mkMerge, mkBefore, mkForce
+              values =
+                v:
+                let
+                  t = v._type or "";
+                in
+                if t == "if" then
+                  lib.optionals v.condition (values v.content)
+                else if t == "merge" then
+                  lib.concatMap values v.contents
+                else if t == "order" || t == "override" then
+                  values v.content
+                else
+                  [ v ];
+              strings = v: lib.concatMap (x: map toString (lib.toList x)) (values v);
+              # this module's definitions of an option
+              ours =
+                opt:
+                lib.concatMap (d: values d.value) (
+                  lib.filter (d: d.file == toString ./modules/selinux.nix) opt.definitionsWithLocations
+                );
+              contexts =
+                sys:
+                let
+                  inherit (sys) config options;
+                  initrd = config.boot.initrd.systemd;
+                  units =
+                    where: opt: pathOf: dirs:
+                    let
+                      defs = ours opt;
+                      names = lib.unique (lib.concatMap lib.attrNames defs);
+                      unit =
+                        name:
+                        let
+                          svc = lib.concatMap (d: lib.optionals (d ? ${name}) (values d.${name})) defs;
+                          sc = lib.concatMap (s: values (s.serviceConfig or { })) svc;
+                        in
+                        {
+                          where = "${where} ${name}";
+                          path = pathOf name;
+                          inherit dirs;
+                          scripts = lib.concatMap (
+                            s:
+                            lib.concatMap (a: strings (s.${a} or [ ])) [
+                              "script"
+                              "preStart"
+                              "postStart"
+                              "reload"
+                              "preStop"
+                              "postStop"
+                            ]
+                          ) svc;
+                          refs = lib.concatMap (
+                            s: lib.concatMap strings (lib.attrValues (lib.filterAttrs (k: _: lib.hasPrefix "Exec" k) s))
+                          ) sc;
+                        };
+                    in
+                    map unit names;
+                in
+                map (name: {
+                  where = "activation snippet ${name}";
+                  activation = config.system.activationScripts.script;
+                  scripts = [ config.system.activationScripts.${name}.text ];
+                }) (lib.unique (lib.concatMap lib.attrNames (ours options.system.activationScripts)))
+                ++
+                  units "initrd unit" options.boot.initrd.systemd.services
+                    (name: initrd.services.${name}.environment.PATH or "/bin:/sbin")
+                    {
+                      "/bin" = initrd.contents."/bin".source;
+                      "/sbin" = initrd.contents."/sbin".source;
+                    }
+                ++ units "unit" options.systemd.services (
+                  name: config.systemd.services.${name}.environment.PATH
+                ) { };
+              spec = pkgs.writeText "bare-commands.json" (
+                builtins.toJSON (
+                  contexts (minimal system)
+                  ++ contexts (
+                    (minimal system).extendModules {
+                      modules = [ { security.selinux.checks.domains = "warn"; } ];
+                    }
+                  )
+                )
+              );
+            in
+            pkgs.runCommand "selinux-bare-commands" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+              ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
+              python3 -I ${./tests/bare-commands.py} ${spec} builtins ${pkgs.shfmt}/bin/shfmt
+              touch $out
+            '';
           # Evaluation only: the minimal system with each option away from its
           # default, one at a time, and with the Reference Policy. A nixpkgs
           # change that makes an assertion (the fall-open checks above all)
@@ -257,10 +460,59 @@
                   ((minimal system).extendModules { inherit modules; }).config.system.build.toplevel.drvPath;
             in
             lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") variants);
+          # Evaluation only, as optionMatrix: each file in examples/ on a
+          # minimal system, the template's selinux.nix, the list of modules
+          # its flake.nix gives nixosSystem (nix flake init -t), and the demo VM's
+          # launcher (nix run .#demo-vm) with the VM in it. (Part of
+          # checks.assertions.)
+          examples =
+            let
+              base = lib.nixosSystem {
+                modules = [
+                  module
+                  {
+                    nixpkgs.hostPlatform = system;
+                    boot.loader.grub.enable = false;
+                    fileSystems."/" = lib.mkDefault {
+                      device = "/dev/vda";
+                      fsType = "ext4";
+                    };
+                    system.stateVersion = lib.trivial.release;
+                  }
+                ];
+              };
+              drvPath = c: builtins.unsafeDiscardStringContext c.config.system.build.toplevel.drvPath;
+              example = file: drvPath (base.extendModules { modules = [ file ]; });
+              # the template's flake, with a nixosSystem that returns its modules
+              templateModules =
+                ((import ./templates/default/flake.nix).outputs {
+                  nixpkgs.lib.nixosSystem = args: args.modules;
+                  nixos-selinux.nixosModules.default = "module";
+                }).nixosConfigurations.myhost;
+            in
+            assert
+              templateModules == [
+                ./templates/default/configuration.nix
+                "module"
+                ./templates/default/selinux.nix
+              ];
+            lib.concatLines (
+              map (name: "${name} ${example ./examples/${name}.nix}") [
+                "desktop-permissive"
+                "server"
+                "impermanence"
+                "confined-admin"
+              ]
+              ++ [
+                "template ${example ./templates/default/selinux.nix}"
+                "demo-vm ${builtins.unsafeDiscardStringContext (demoVm pkgs).drvPath}"
+              ]
+            );
         in
         {
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
+          bare-commands = bareCommands;
           # upstream-proposals/nixpkgs: each draft applies to the pinned nixpkgs
           # and evaluates (apply and evaluate only, no package build)
           upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
@@ -304,6 +556,8 @@
                 }).config.system.build.toplevel;
             in
             pkgs.runCommand "selinux-domain-check" { nativeBuildInputs = [ pkgs.setools ]; } ''
+              # (CI builds this check: it stands for bare-commands as well)
+              test -e ${bareCommands}
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
               keep() { bash ${./tools/keep-types.sh} "$p" kept --generic-attr base_ro_file_type "$@"; }
               anchors="--anchor init_exec_t --anchor sshd_exec_t --anchor shell_exec_t --anchor systemd_unit_file_t"
@@ -500,6 +754,10 @@
               cat ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tpasswd\tCOLLISION\t${fake}/bin/passwd$' ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tshadow\tCOLLISION\t/nix/store/[^\t]*/bin/passwd$' ${labels}/collisions.tsv
+              # the build and the switch name only collisions that are not
+              # expected: here the second passwd and the real one, nothing else
+              cat ${labels}/unexpected-collisions.tsv
+              [ "$(cut -f1,2 ${labels}/unexpected-collisions.tsv | sort -u)" = "$(printf 'passwd_exec_t\tpasswd\npasswd_exec_t\tshadow')" ]
               touch $out
             '';
           # Template units are checked through the instances the system names,
@@ -701,6 +959,13 @@
               if grep -qE 'gina|hank|/run/user/1006' $fc/file_contexts.homedirs; then exit 1; fi
               # everyone else's home keeps the generic entry
               grep -E '^/home/\[\^/\]\+/\.\+\s+unconfined_u:object_r:user_home_t:s0$' $fc/file_contexts.homedirs
+              # A build may change code in memory (execmod, wrapBuddy) in new
+              # store paths (nix_store_t), not in the system's (two tiers).
+              sesearch "$p" -A -s nix_build_t -t nix_store_t -c file -p execmod | tee execmod
+              grep -q 'allow nix_build_t nix_store_t:file' execmod
+              for t in bin_t lib_t usr_t; do
+                test -z "$(sesearch "$p" -A -s nix_build_t -t $t -c file -p execmod)"
+              done
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
@@ -929,7 +1194,108 @@
               && !(lib.any (lib.hasPrefix "Defaults:ALL") byGroup)
               && !(lib.any (lib.hasInfix "sysadm_r") (lines {
                 carol = "unconfined_u";
-              }));
+              }))
+              # a member of two mapped groups gets the first by name (seusers'
+              # order): %admins before %wheel, %users after %admins
+              && lib.elem "Defaults:%wheel,!carol,!%admins ${role}" (lines {
+                "%wheel" = "staff_u";
+                "%admins" = "unconfined_u";
+                carol = "unconfined_u";
+              })
+              && lib.elem "Defaults:%admins ${role}" (lines {
+                "%admins" = "staff_u";
+                "%users" = "user_u";
+              })
+              # system users get no line: a service's sudo would ask for
+              # system_u:sysadm_r and fail
+              && lib.any (
+                l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!nobody," l && lib.hasInfix ",!carol" l
+              ) byDefault
+              # a system user with a login shell is a login: it gets the role
+              && lib.elem "Defaults:deploy ${role}" (
+                lib.filter (l: l != "") (
+                  lib.splitString "\n"
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          users.groups.deploy = { };
+                          users.users.deploy = {
+                            isSystemUser = true;
+                            group = "deploy";
+                            useDefaultShell = true;
+                            extraGroups = [ "wheel" ];
+                          };
+                          security.selinux.logins.__default__ = "staff_u";
+                        }
+                      ];
+                    }).config.security.sudo.extraConfig
+                )
+              )
+              # names are escaped for sudoers, names like an alias too
+              && lib.elem "Defaults:%domain\\ admins ${role}" (lines {
+                "%domain admins" = "staff_u";
+              })
+              && lib.any (l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!%a\\,b\\!c" l) (lines {
+                __default__ = "staff_u";
+                "%a,b!c" = "unconfined_u";
+              })
+              && lib.elem "Defaults:\\ADMIN ${role}" (
+                lib.filter (l: l != "") (
+                  lib.splitString "\n"
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          users.users.ADMIN = {
+                            isNormalUser = true;
+                            uid = 1003;
+                          };
+                          security.selinux.logins.ADMIN = "staff_u";
+                        }
+                      ];
+                    }).config.security.sudo.extraConfig
+                )
+              );
+            # A login in two mapped groups: with a uid the policy build refuses
+            # it, so it needs a mapping of its own; without one the first group
+            # wins, with a warning when they differ. A normal user's group is
+            # users by default.
+            assert
+              let
+                clash = trips "is in the mapped groups %users, %wheel";
+                shadow = warns "alice is in the mapped groups %users, %wheel";
+                alice = uid: logins: {
+                  users.users.alice = {
+                    isNormalUser = true;
+                    inherit uid;
+                    extraGroups = [ "wheel" ];
+                  };
+                  security.selinux.logins = logins;
+                };
+                both = {
+                  "%users" = "user_u";
+                  "%wheel" = "staff_u";
+                };
+                same = {
+                  "%users" = "staff_u";
+                  "%wheel" = "staff_u";
+                };
+              in
+              clash (alice 1000 both)
+              && clash (alice 1000 same)
+              && !(clash (alice null both))
+              && shadow (alice null both)
+              && !(clash (alice null same))
+              && !(shadow (alice null same))
+              && !(clash (alice 1000 (both // { alice = "staff_u"; })))
+              && !(clash (alice 1000 { "%wheel" = "staff_u"; }));
+            # sudoers cannot hold these names
+            assert trips "ALL is a reserved word of sudoers" { security.selinux.logins.ALL = "staff_u"; };
+            assert trips "has a line break or a tab" {
+              security.selinux.logins."%a\nDefaults:x y" = "staff_u";
+            };
+            assert trips "means something else to sudoers" {
+              security.selinux.logins."%:domain admins" = "staff_u";
+            };
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
@@ -1047,8 +1413,9 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
-            pkgs.runCommand "selinux-assertions" { inherit optionMatrix; } ''
+            pkgs.runCommand "selinux-assertions" { inherit optionMatrix examples; } ''
               echo "$optionMatrix"
+              echo "$examples"
               touch $out
             '';
           # nixpkgs' perlless profile, the usual base of an image-based system:

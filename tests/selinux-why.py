@@ -994,6 +994,25 @@ with tempfile.TemporaryDirectory() as root:
     assert any(x.startswith("boolean c is off") and "c = false;" in x for x in head), head
     assert not any(x.startswith("boolean b ") for x in head), head
     assert all(x.isprintable() for x in head) and any("d\\x1b" in x for x in head), head
+    assert not any(x.startswith("booleans:") for x in head), head
+    # a running value it cannot read (a directory: EISDIR, for root too) is
+    # named, not taken for "as configured"; one the loaded policy lacks is not
+    with open(os.path.join(root, "run/current-system/selinux/policy/booleans"), "a") as f:
+        f.write("e=1\nnot_loaded=1\n")
+    os.mkdir(os.path.join(root, "sys/fs/selinux/booleans/e"))
+    head = why.status(root)
+    assert "booleans: cannot read the running value of 1 (e): not compared" in head, head
+    # no list of the configured booleans: says that they were not compared
+    os.rename(
+        os.path.join(root, "run/current-system/selinux/policy/booleans"),
+        os.path.join(root, "booleans.away"),
+    )
+    head = why.status(root)
+    assert "booleans: no list of the configured ones: not compared" in head, head
+    os.rename(
+        os.path.join(root, "booleans.away"),
+        os.path.join(root, "run/current-system/selinux/policy/booleans"),
+    )
     put("sys/fs/selinux/enforce", "0")
     put("var/lib/selinux/relabel-pending", "")
     put("var/lib/selinux/relabel-gave-up", "")
@@ -1012,7 +1031,9 @@ with tempfile.TemporaryDirectory() as root:
         " they show up as denials. Once they are fixed, a full relabel clears the list:"
         " sudo touch /var/lib/selinux/autorelabel and reboot" in head
     ), head
-print("ok   status header: mode, relabel, booleans that differ, with the Nix line")
+print(
+    "ok   status header: mode, relabel, booleans that differ or cannot be read, with the Nix line"
+)
 
 # --- the real Files: restorecon's rule, the search's limit -----------------------
 
@@ -1039,6 +1060,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert files.search(ino, "vda", "f9") == ([(target, True)], True), files.search(
         ino, "vda", "f9"
     )
+
+    # a mount point or a directory it cannot read: the search is not complete,
+    # so a file not found there is no "it is gone"
+    class Unread(why.Files):
+        def mounts(self, dev):
+            return [os.path.join(tmp, "no-such-mount"), tmp]
+
+    assert Unread().search(10**9, "vda", "x") == ([], False)
+    if os.geteuid() != 0:  # root reads it all the same
+        os.chmod(os.path.join(tmp, "d3"), 0)
+        try:
+            assert Walked().search(10**9, "vda", "x") == ([], False)
+        finally:
+            os.chmod(os.path.join(tmp, "d3"), 0o755)
+    print("ok   a search that could not read everything is not complete")
     why.SEARCH_LIMIT, limit = 100, why.SEARCH_LIMIT
     try:
         files = Walked()
@@ -1183,6 +1219,14 @@ with tempfile.TemporaryDirectory() as root:
     assert "not confined" in r["note"] and "ports" not in r, r
     r = why.service("x\x1b[2J", web, web_files, root)
     assert "\x1b" not in why.render_service(r) and "x\\x1b[2J" in why.render_service(r), r
+    # running, but its domain cannot be read (attr/current a directory: EISDIR):
+    # not "not running"
+    fake_root(root, [("hidden.service", 43, "httpd_t")], {"hidden.service": "httpd_t"})
+    cur = os.path.join(root, "proc/43/attr/current")
+    os.remove(cur)
+    os.mkdir(cur)
+    r = why.service("hidden", web, web_files, root)
+    assert r["how"] == "pid 43 runs, its domain cannot be read; the build predicts httpd_t", r
 print("ok   --service: domain from the process or the prediction, ports, files, booleans")
 
 # --- --report: a block for the issue, without private paths and names -----------

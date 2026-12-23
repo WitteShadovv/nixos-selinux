@@ -45,15 +45,20 @@ def fake(root, procs, prediction, others=()):
             },
             f,
         )
+    # SELinux on, and a configured boolean list (empty: nothing to compare)
+    os.makedirs(os.path.join(root, "sys/fs/selinux/booleans"))
+    pol = os.path.join(root, "run/current-system/selinux/policy")
+    os.makedirs(pol)
+    open(os.path.join(pol, "booleans"), "w").close()
 
 
-def run(root, *extra):
+def run(root, *extra, err=False):
     r = subprocess.run(
         [sys.executable, "-I", TOOL, "--root", root, *extra],
         capture_output=True,
         text=True,
     )
-    return r.returncode, r.stdout
+    return (r.returncode, r.stdout, r.stderr) if err else (r.returncode, r.stdout)
 
 
 def check(name, procs, prediction, want_lines, want_status, others=()):
@@ -155,9 +160,35 @@ check(
 with tempfile.TemporaryDirectory() as root:
     fake(root, {"a.service": [(1, "unconfined_service_t", "/a")]}, {})
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
-    status, out = run(root)
-    assert (status, out) == (0, "UNCONFINED a.service\n"), (status, out)
-    print("ok   no report: units are audited without a prediction")
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, "UNCONFINED a.service\n"), (status, out)
+    assert "no prediction" in err and "MISMATCH check was not made" in err, err
+    print(
+        "ok   no report: units audited without a prediction; the MISMATCH check not made, exits 1"
+    )
+
+# a process whose domain may not be read (the policy refuses it) is not gone:
+# it is counted, never taken for all fine (attr/current a directory: EISDIR,
+# which root gets too)
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {"nginx.service": [(10, "httpd_t", NGINX)]}, {"nginx.service": "httpd_t"})
+    cur = os.path.join(root, "proc/10/attr/current")
+    os.remove(cur)
+    os.mkdir(cur)
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "cannot read the domain of 1 processes (10)" in err, err
+    print("ok   a process whose domain cannot be read: counted, not all fine, exits 1")
+
+# no /sys/fs/selinux: SELinux is off, nothing can be checked
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {"nginx.service": [(10, "httpd_t", NGINX)]}, {"nginx.service": "httpd_t"})
+    os.rmdir(os.path.join(root, "sys/fs/selinux/booleans"))
+    os.rmdir(os.path.join(root, "sys/fs/selinux"))
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "SELinux is not enabled" in err, err
+    print("ok   SELinux off: says nothing was checked, exits 1")
 
 check(
     "a program name with control characters and bytes that are not UTF-8",
@@ -223,11 +254,9 @@ print("ok   root, only kernel threads in kernel_t: all fine, exits 0")
 with tempfile.TemporaryDirectory() as root:
     fake(root, {}, {})
     pol = os.path.join(root, "run/current-system/selinux/policy")
-    os.makedirs(pol)
     with open(os.path.join(pol, "booleans"), "w") as f:
         f.write("httpd_can_network_connect=0\nssh_sysadm_login=1\nsame_bool=1\nonly_here=0\n")
     sysb = os.path.join(root, "sys/fs/selinux/booleans")
-    os.makedirs(sysb)
     for name, value in (
         ("httpd_can_network_connect", "1 1"),
         ("ssh_sysadm_login", "0 0"),
@@ -250,9 +279,30 @@ with tempfile.TemporaryDirectory() as root:
     ], got
     print("ok   a boolean whose running value differs from the configured one is reported")
 
-# no list of configured booleans (an older generation) and none at run time: nothing
+# no list of configured booleans (an older generation): the BOOLEAN check was
+# not made, which is no "all fine"
 with tempfile.TemporaryDirectory() as root:
     fake(root, {}, {})
-    status, out = run(root)
-    assert (status, out) == (0, FINE + "\n"), (status, out)
-print("ok   no boolean lists: nothing about booleans")
+    os.remove(os.path.join(root, "run/current-system/selinux/policy/booleans"))
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "configured booleans" in err and "BOOLEAN check was not made" in err, err
+print("ok   no list of configured booleans: says the BOOLEAN check was not made, exits 1")
+
+# running booleans it cannot read (a directory: EISDIR, also for root; a value
+# that is no number) are counted; one the loaded policy lacks is no failure
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {})
+    with open(os.path.join(root, "run/current-system/selinux/policy/booleans"), "w") as f:
+        f.write("a_bool=1\nb_bool=0\nc_bool=1\nnot_loaded=1\n")
+    sysb = os.path.join(root, "sys/fs/selinux/booleans")
+    os.mkdir(os.path.join(sysb, "a_bool"))
+    with open(os.path.join(sysb, "b_bool"), "w") as f:
+        f.write("garbage")
+    with open(os.path.join(sysb, "c_bool"), "w") as f:
+        f.write("1 1")
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "cannot read the running value of 2 booleans (a_bool, b_bool" in err, err
+    assert "not_loaded" not in err, err
+print("ok   unreadable running booleans: counted, not all fine, exits 1")
