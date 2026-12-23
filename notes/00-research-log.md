@@ -1805,7 +1805,7 @@ mounted differently, a read-only root holding `/etc` (B2).
 
 ## 35. rabbitmq confined, tomcat left unconfined on purpose (2026-12-13)
 
-The owner's rule for both: no policy of our own, and no mapping that would need upkeep
+The rule for both: no policy of our own, and no mapping that would need upkeep
 when nixpkgs, NixOS or Fedora change.
 
 **rabbitmq** [verified, VM tests `enforcing` (unstable, 26.11), `etc-overlay`,
@@ -1909,7 +1909,7 @@ instead), listed as known. The same steps in alice's user manager
 
 ## 37. The units of login users run as the login (2026-12-13)
 
-The owner asked for "proper domains" for what ran in `initrc_t`, `system_dbusd_t` or
+The goal: proper domains for what ran in `initrc_t`, `system_dbusd_t` or
 `unconfined_service_t` (Home Manager's activation, NixOS' unit scripts, session buses),
 without policy of our own and without anything that names an application. What Fedora's
 policy has for it, without new rules: the context a login gets when systemd starts it.
@@ -1965,7 +1965,7 @@ and `minimal-system` build.
 
 ## 38. A confined administrator: staff_u on GNOME, and nixos-rebuild from sysadm_t (2026-12-13)
 
-The owner asked for their own login to be confined, as Fedora documents it: `staff_u`,
+The goal: an administrator's own login confined, as Fedora documents it: `staff_u`,
 the session in `staff_t`, `sudo` into an administrator role. The module had the parts
 (`security.selinux.logins`, and for `staff_u` the sudo rule `Defaults:<user>
 role=sysadm_r, type=sysadm_t`), and the server test logged carol in over ssh as
@@ -2027,7 +2027,7 @@ sesearch].
 Each gap can be avoided by configuration: `home-manager.startAsUserService = true` runs
 the activation in the login's user manager, on the session's bus (the stand-in's first
 run), and `nix.settings.use-xdg-base-directories = true` moves the link to
-`~/.local/state/nix/profile`, which is `gconf_home_t`, a `gnome_home_type`. The owner
+`~/.local/state/nix/profile`, which is `gconf_home_t`, a `gnome_home_type`. The project
 chose two rules instead, which spare every confined login both settings
 (`modules/selinux.nix`: a login's session buses; design 3.7): `allow <role>_dbusd_t
 <role>_t:process noatsecure` for user, staff, sysadm and xguest, and `allow
@@ -2065,11 +2065,12 @@ unconfined_t <command>` (tested in `desktop-staff`).
 
 ## 39. Enforcing mode cheap to keep: no full relabel between generations (2026-12-13)
 
-The owner asked that enforcing mode be cheap to keep: labels that survive generations, so
-that no one faces the 18-minute relabel again, and a test that fails on any denial. Their
-18 minutes were the first boot with SELinux, which labels every file once, whatever
-anyone does; the walk of a laptop's home on LUKS dominates it (relabel.py: 825 s in one
-run, 432 s split into 12 since 2026-12-11).
+The goal: enforcing mode cheap to keep: labels that survive generations, so that no one
+faces a long relabel again, and a test that fails on any denial. A long relabel (about
+20 minutes on one test machine) is the first boot with SELinux, which labels every file
+once, whatever anyone does; on that machine the walk of a large home directory on an
+encrypted disk dominates it (relabel.py: about 14 minutes in one run, about 7 split into
+12 since 2026-12-11).
 
 **What survives already** (design 3.4, 3.6): a switch, a boot of another generation
 with SELinux, or a rollback labels the store paths new to it from that generation's
@@ -2094,8 +2095,7 @@ change of the workflow.
 
 ## 40. Closing gaps to other distributions (2026-12-14)
 
-The owner asked for a comparison with how other distributions integrate SELinux, and for
-the gaps that are simple and self-contained to be closed. A research agent compared the
+The task: a comparison with how other distributions integrate SELinux, and the gaps that are simple and self-contained to be closed. A research agent compared the
 module with Fedora/RHEL (policycoreutils, semanage, fixfiles, setroubleshoot, the RHEL
 system role), openSUSE (Tumbleweed, the Micro family), bootc/ostree, Android, Debian
 (selinux-basics), Gentoo, SENix and Guix; what follows was checked against the code, the
@@ -2144,13 +2144,13 @@ built policy and the VM before it was relied on.
 **Not done**, and why: design section 10. Two that were meant to be: audit2allow and
 audit2why, because nixpkgs' `selinux-python` does not build on unstable (libselinux's
 Python bindings fail with Python 3.14: `PyString_FromString` in the SWIG wrapper); and
-a full relabel that keeps customizable types as Fedora's does: the owner kept the forced
+a full relabel that keeps customizable types as Fedora's does: the project kept the forced
 one, since it repairs every label (design section 10).
 
 ## 41. Defaults no weaker than Fedora (2026-12-14)
 
-The owner asked which differences from Fedora leave a machine worse protected, and for
-generic fixes. Three looked like it: two defaults, now the stricter ones (the owner's
+The question: which differences from Fedora leave a machine worse protected, and what
+generic fixes exist. Three looked like it: two defaults, now the stricter ones (a project
 decision), and cron, which turned out to be closed already:
 
 - *`store.trust = "system"`.* With `"everything"` a confined daemon could execute what any
@@ -2179,7 +2179,7 @@ Fedora's `unconfined_service_t`; tomcat, which only a rule naming it would confi
 
 ## 42. Containers and guests (2026-12-14)
 
-The owner asked for the gaps that a module can close; containers and virtual machines
+The task: the gaps that a module can close; containers and virtual machines
 were the largest.
 
 - *podman* needed nothing: nixpkgs links it with libselinux, and containers.conf labels
@@ -2352,7 +2352,7 @@ Left out, and why:
   for SELinux file contexts to work as intended"). So on NixOS the modules would not
   confine podman's pasta, only a `passt` started directly (from `unconfined_t`), which
   nothing tested does. An override of nixpkgs' passt that copies the binary would make
-  it work; that is per-package work, left to the owner.
+  it work; that is per-package work, left as a project decision.
 - *tpm2-abrmd* (`tabrmd`; github tpm2-software/tpm2-abrmd, `selinux/`, BSD-2-Clause):
   built and linked at first, then taken out. nixpkgs wraps the daemon (`wrapProgram`,
   for `LD_LIBRARY_PATH`): `bin/tpm2-abrmd` is a bash script that execs
@@ -2365,7 +2365,7 @@ Left out, and why:
   store labelling keeps a launcher's type when its target is generic
   (`tools/compute-labels.py`);
   giving a `.X-wrapped` program the type of its script instead would be a general
-  labelling rule, left to the owner.
+  labelling rule, left as a project decision.
 
 - *swtpm* (libvirt's TPM): its file contexts are a template (`swtpm.fc.in`, `@prefix@`)
   that its autotools build fills in; using it means a substitution step of our own.
@@ -2819,7 +2819,7 @@ switched from, which go with the policy that is still loaded.
 
 §48 left one difference from Fedora: a program that a domain transition starts with
 AT_SECURE (the policy refuses `noatsecure` for most pairs) and that resolves a zone name
-in `TZ` itself, before anything has set `TZDIR` again, does not find it. The owner
+in `TZ` itself, before anything has set `TZDIR` again, does not find it. The project
 approved a small layout fix.
 
 **Where glibc looks.** glibc's loader removes `TZDIR` from the environment of a program
@@ -2916,7 +2916,7 @@ own threads, where Fedora's uses libaio. `innodb_linux_aio=aio` (MariaDB 11.4 ha
 variable) does not help: with no libaio in the build it gives no AIO either.
 
 *Options, and the choice.* A rule allowing `mysqld_t` io_uring would be policy of the
-module's own for one domain, which the owner's rules exclude. A Fedora boolean or a newer
+module's own for one domain, which the project's rules exclude. A Fedora boolean or a newer
 upstream module that grants it: none (above). A configuration default that avoids the
 denial (`innodb_use_native_aio=0`) would only hide the denial: the I/O path stays
 the same, still not Fedora's, and a hardcoded MariaDB setting in the module. Building
@@ -3019,7 +3019,7 @@ that 1198e24 expects; the branch is now on top of it.
 The Nix daemon (`nix_daemon_t`) is unconfined, and until now so was everything it
 executed: a sandbox escape in a build, or a build without the sandbox, ran with no MAC
 limit. Fedora's `rpm_t` is unconfined too, but runs signed packages; the daemon runs any
-allowed user's derivations. Roadmap C5. The owner allows a small self-written module
+allowed user's derivations. Roadmap C5. The project allows a small self-written module
 here, if it stays general and small.
 
 **Where SELinux can attach.** Nix has no SELinux support: its sources (2.35.6) mention
