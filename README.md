@@ -588,11 +588,11 @@ What changes for her:
 - `sudo` takes her to `sysadm_t`, `staff_u`'s administrator role. The module gives sudo
   `Defaults:alice role=sysadm_r, type=sysadm_t`. A `%group` or `__default__` mapped to
   `staff_u` gets such a line for the group or for `ALL`, without the users and groups
-  mapped to someone else. A user who is not declared in NixOS (LDAP) and is in a
-  `staff_u` group and in another mapped group gets no line, because which group wins
-  depends on the order of the seusers file: their sudo stays `staff_t` until they are
-  mapped by name. A declared normal user in two mapped groups must be mapped by name;
-  the evaluation fails otherwise and names them.
+  that get another SELinux user. A user in two mapped groups gets the first by name
+  (`%admins` before `%wheel`), as in seusers. A declared normal user with a uid in two
+  mapped groups must be mapped by name: the policy build refuses it, so the evaluation
+  fails first and names them. System users get no line: a service's sudo would ask for
+  `system_u` with `sysadm_r`, which the policy refuses, so it would fail completely.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step
   with sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test
   `enforcing` runs the first two the way they run as root.

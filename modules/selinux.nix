@@ -222,20 +222,17 @@ let
     ++ user.extraGroups
     ++ lib.attrNames (lib.filterAttrs (_: g: lib.elem name g.members) config.users.groups);
   # The SELinux user pam_selinux gives a declared user: their own mapping, else
-  # that of a group of theirs, else __default__. A login in two mapped groups
-  # must be mapped by name (loginGroupClashes); for a system user in two of
-  # them a confined one is assumed.
+  # that of the first mapped group of theirs, else __default__. libselinux
+  # takes the first `%group` line of seusers that matches, and seusers keeps
+  # the order of seusers.local, which is that of the attribute names (byte
+  # order: `%admins` before `%wheel`).
   seuserOf =
     name: user:
     let
-      byGroup = lib.filter (s: s != null) (map (g: cfg.logins."%${g}" or null) (groupsOf name user));
+      g = lib.findFirst (g: lib.elem g (groupsOf name user)) null loginGroupNames;
     in
-    cfg.logins.${name} or (
-      if byGroup == [ ] then
-        cfg.logins.__default__ or "unconfined_u"
-      else
-        lib.findFirst (s: s != "unconfined_u") "unconfined_u" byGroup
-    );
+    cfg.logins.${name}
+      or (if g == null then cfg.logins.__default__ or "unconfined_u" else cfg.logins."%${g}");
   # Whether that is a confined one. Only logins: system users run as what their
   # unit says, and root keeps Nix whatever it is mapped to (nixos-rebuild needs it).
   confinedLogin =
@@ -246,20 +243,28 @@ let
   confinedLogins = lib.attrNames (lib.filterAttrs confinedLogin config.users.users);
   # Logins (normal users, not named by a mapping of their own) in more than one
   # mapped `%group`, with those groups. libsemanage refuses the policy for a
-  # member with a uid (genhomedircon: "Add an explicit mapping"), and without
-  # one pam_selinux takes the first group in the seusers file, an order this
-  # module does not model: refused when the groups map to different users.
+  # member with a uid (genhomedircon: "Add an explicit mapping"): an
+  # assertion. Without a uid, the first group wins (seuserOf): a warning when
+  # the groups map to different SELinux users.
   loginGroupClashes = lib.filterAttrs (_: gs: lib.length gs > 1) (
-    lib.mapAttrs (n: u: lib.filter (g: lib.elem g loginGroupNames) (lib.unique (groupsOf n u))) (
+    lib.mapAttrs (n: u: lib.filter (g: lib.elem g (groupsOf n u)) loginGroupNames) (
       lib.filterAttrs (
         n: u: n != "root" && (u.enable or true) && u.isNormalUser && !(userLogins ? ${n})
       ) config.users.users
     )
   );
-  loginGroupConflicts = lib.filterAttrs (
+  loginGroupConflicts = lib.filterAttrs (n: _: config.users.users.${n}.uid != null) loginGroupClashes;
+  loginGroupShadows = lib.filterAttrs (
     n: gs:
-    config.users.users.${n}.uid != null || lib.length (lib.unique (map (g: cfg.logins."%${g}") gs)) > 1
+    config.users.users.${n}.uid == null && lib.length (lib.unique (map (g: cfg.logins."%${g}") gs)) > 1
   ) loginGroupClashes;
+  describeClashes =
+    c:
+    lib.concatStringsSep "; " (
+      lib.mapAttrsToList (
+        n: gs: "${n} is in the mapped groups ${lib.concatMapStringsSep ", " (g: "%${g}") gs}"
+      ) c
+    );
   # A logins key as a sudoers name: special characters backslash-escaped, a
   # group's `%` kept. Line breaks, tabs and `ALL` are refused (assertions).
   sudoersName =
@@ -278,8 +283,10 @@ let
         ")"
         "\""
       ];
+      # a name like an alias (ADMIN, ALL) would be read as one; `\A` is a name
+      plain = n: if builtins.match "[A-Z][A-Z0-9_]*" n != null then "\\" + n else esc n;
     in
-    if lib.hasPrefix "%" n then "%" + esc (lib.removePrefix "%" n) else esc n;
+    if lib.hasPrefix "%" n then "%" + esc (lib.removePrefix "%" n) else plain n;
   # sudoers lines that take staff_u's sudo to sysadm_r. A sudoers rule names
   # users or groups, not SELinux users, so each staff_u login is named. A
   # declared user gets a line of its own when it resolves to staff_u (by its
@@ -287,11 +294,11 @@ let
   # created imperatively), a `%group` or __default__ mapped to staff_u becomes a
   # line for that group or for ALL, with every declared user and every mapping
   # that resolves to another SELinux user taken out: sudo would refuse an
-  # unconfined_u or user_u login the role, and so fail completely. Such a user
-  # in a staff_u group and in another mapped group gets no line (which group
-  # wins depends on the order of the seusers file): their sudo stays staff_t
-  # until they are mapped by name. Root stays unconfined_u unless named
-  # (Fedora's seusers maps it).
+  # unconfined_u or user_u login the role, and so fail completely. Declared
+  # system users get no line: a daemon's sudo runs from system_u, which may not
+  # have sysadm_r (a system user's login would get staff_u from __default__,
+  # and its sudo stays staff_t unless it is named in logins). Root stays
+  # unconfined_u unless named (Fedora's seusers maps it).
   sudoSeuserOf =
     name: user: if name == "root" then cfg.logins.root or "unconfined_u" else seuserOf name user;
   sudoRoleConfig =
@@ -303,10 +310,14 @@ let
       declaredStaff = lib.attrNames (
         lib.filterAttrs (n: u: (cfg.logins ? ${n} || u.isNormalUser) && isStaff (sudoSeuserOf n u)) declared
       );
-      declaredOther = lib.attrNames (lib.filterAttrs (n: u: !isStaff (sudoSeuserOf n u)) declared);
+      # everyone else, system users too: a daemon's sudo would ask for
+      # system_u:sysadm_r, which the policy refuses, and so fail completely
+      declaredOther = lib.filter (n: !(lib.elem n declaredStaff)) (lib.attrNames declared);
       groupMaps = lib.filterAttrs (n: _: lib.hasPrefix "%" n) cfg.logins;
       staffGroups = lib.attrNames (lib.filterAttrs (_: isStaff) groupMaps);
       otherGroups = lib.attrNames (lib.filterAttrs (_: s: !isStaff s) groupMaps);
+      # (a member of `%g` who is also in a group of another SELinux user that
+      # comes first in seusers gets that user, see seuserOf)
       # sudoers user lists: the last item that matches decides, so the
       # exceptions (`!name`) come last.
       except = names: lib.concatMapStrings (n: ",!${sudoersName n}") names;
@@ -316,7 +327,7 @@ let
     in
     lib.concatMapStrings (n: line (sudoersName n)) declaredStaff
     + lib.concatMapStrings (
-      g: line "${sudoersName g}${except (members g declaredOther ++ otherGroups)}"
+      g: line "${sudoersName g}${except (members g declaredOther ++ lib.filter (h: h < g) otherGroups)}"
     ) staffGroups
     + lib.optionalString (isStaff (cfg.logins.__default__ or "unconfined_u")) (
       line "ALL${except (declaredOther ++ otherGroups)}"
@@ -2478,8 +2489,9 @@ in
         one, their home keeps the generic entries (those of `__default__`). A
         normal user in two mapped groups needs an entry of their own (an
         assertion names them): the policy build fails without it, as `semanage`
-        does. Every normal user is in the group `users`, so mapping `%users`
-        and `%wheel` needs an entry for each member of `wheel`. A login mapped to `staff_u` needs sudo, not sudo-rs,
+        does. A normal user's group is `users` by default, so mapping `%users`
+        and `%wheel` needs an entry for each member of `wheel`. Without a uid
+        the first of the groups by name wins, with a warning. A login mapped to `staff_u` needs sudo, not sudo-rs,
         to become `sysadm_r`.
       '';
     };
@@ -2870,19 +2882,17 @@ in
           ++ [
             {
               assertion = loginGroupConflicts == { };
-              message = "security.selinux.logins: ${
-                lib.concatStringsSep "; " (
-                  lib.mapAttrsToList (
-                    n: gs: "${n} is in the mapped groups ${lib.concatMapStringsSep ", " (g: "%${g}") gs}"
-                  ) loginGroupConflicts
-                )
-              }. A login in more than one mapped group needs a mapping of its own, for example security.selinux.logins.${lib.head (lib.attrNames loginGroupConflicts)} = \"staff_u\"; (and a uid): the policy build refuses it otherwise (\"Add an explicit mapping\"), and which group would win is not defined. Every normal user is in the group users, so mapping %users and %wheel needs this for each member of wheel.";
+              message = "security.selinux.logins: ${describeClashes loginGroupConflicts}. A login with a uid in more than one mapped group needs a mapping of its own, for example security.selinux.logins.${lib.head (lib.attrNames loginGroupConflicts)} = \"staff_u\";: the policy build refuses it otherwise (\"Add an explicit mapping\"). By default every normal user's group is users, so mapping %users and %wheel needs this for each member of wheel.";
             }
           ]
           ++ map (name: {
             assertion = !(lib.hasInfix "\n" name || lib.hasInfix "\r" name || lib.hasInfix "\t" name);
             message = "security.selinux.logins: the name ${builtins.toJSON name} has a line break or a tab; sudoers and seusers cannot hold it.";
           }) (lib.attrNames cfg.logins)
+          ++ map (g: {
+            assertion = builtins.match "[:#+].*" g == null;
+            message = "security.selinux.logins.\"%${g}\": a group name that starts with :, # or + means something else to sudoers (a non-Unix group, a gid, a netgroup).";
+          }) loginGroupNames
           ++ [
             {
               assertion = !(cfg.logins ? ALL);
@@ -2890,7 +2900,11 @@ in
             }
           ];
 
-          warnings = map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen);
+          warnings =
+            map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen)
+            ++
+              lib.optional (loginGroupShadows != { })
+                "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users; the first by name wins (the order of seusers). Map such a login by name (with a uid) to choose.";
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's

@@ -934,27 +934,54 @@
               && !(lib.any (lib.hasInfix "sysadm_r") (lines {
                 carol = "unconfined_u";
               }))
-              # an undeclared member of %wheel and of another mapped group
-              # gets no role line: which one wins depends on the seusers file
+              # a member of two mapped groups gets the first by name (seusers'
+              # order): %admins before %wheel, %users after %admins
               && lib.elem "Defaults:%wheel,!carol,!%admins ${role}" (lines {
                 "%wheel" = "staff_u";
                 "%admins" = "unconfined_u";
                 carol = "unconfined_u";
               })
-              # names are escaped for sudoers
+              && lib.elem "Defaults:%admins ${role}" (lines {
+                "%admins" = "staff_u";
+                "%users" = "user_u";
+              })
+              # system users get no line: a service's sudo would ask for
+              # system_u:sysadm_r and fail
+              && lib.any (
+                l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!nobody," l && lib.hasInfix ",!carol" l
+              ) byDefault
+              # names are escaped for sudoers, names like an alias too
               && lib.elem "Defaults:%domain\\ admins ${role}" (lines {
                 "%domain admins" = "staff_u";
               })
               && lib.any (l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!%a\\,b\\!c" l) (lines {
                 __default__ = "staff_u";
                 "%a,b!c" = "unconfined_u";
-              });
-            # A login in two mapped groups needs a mapping of its own: with a
-            # uid the policy build refuses it, without one which group wins is
-            # not defined. Every normal user is in the group users.
+              })
+              && lib.elem "Defaults:\\ADMIN ${role}" (
+                lib.filter (l: l != "") (
+                  lib.splitString "\n"
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          users.users.ADMIN = {
+                            isNormalUser = true;
+                            uid = 1003;
+                          };
+                          security.selinux.logins.ADMIN = "staff_u";
+                        }
+                      ];
+                    }).config.security.sudo.extraConfig
+                )
+              );
+            # A login in two mapped groups: with a uid the policy build refuses
+            # it, so it needs a mapping of its own; without one the first group
+            # wins, with a warning when they differ. A normal user's group is
+            # users by default.
             assert
               let
                 clash = trips "is in the mapped groups %users, %wheel";
+                shadow = warns "alice is in the mapped groups %users, %wheel";
                 alice = uid: logins: {
                   users.users.alice = {
                     isNormalUser = true;
@@ -974,14 +1001,19 @@
               in
               clash (alice 1000 both)
               && clash (alice 1000 same)
-              && clash (alice null both)
+              && !(clash (alice null both))
+              && shadow (alice null both)
               && !(clash (alice null same))
+              && !(shadow (alice null same))
               && !(clash (alice 1000 (both // { alice = "staff_u"; })))
               && !(clash (alice 1000 { "%wheel" = "staff_u"; }));
             # sudoers cannot hold these names
             assert trips "ALL is a reserved word of sudoers" { security.selinux.logins.ALL = "staff_u"; };
             assert trips "has a line break or a tab" {
               security.selinux.logins."%a\nDefaults:x y" = "staff_u";
+            };
+            assert trips "means something else to sudoers" {
+              security.selinux.logins."%:domain admins" = "staff_u";
             };
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
