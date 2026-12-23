@@ -150,6 +150,9 @@ options (`store.labeling = "uniform"`, `store.trust = "system"`):
 | Confined logins may watch store files with inotify | Fedora lets them watch `/usr` and `/etc`, which are in the store here | none |
 | Logins may write `/proc/sys/user` | bubblewrap's `--disable-userns` (Flatpak) | none |
 | `staff_t` may build the mount sandbox of its own user units | `PrivateTmp=` and the like in user units | none |
+| Logins may mount on their `~/.config`, `~/.cache` and `~/.local` directories (`config_home_t`, `cache_home_t`, `gconf_home_t`); Fedora allows `~` and `~/.local/share` | a bubblewrap sandbox binding `~/.config/dconf`; `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=` with `ProtectHome=read-only` in user units | none |
+| Confined logins (`user_t`, `staff_t`) may start, stop, reload and ask the status of their transient and generated user units (`user_tmp_t`, in `/run/user/<uid>/systemd`) | `systemd-run --user`, a desktop's `app-*.scope`; Fedora gives them this on unit files only | none |
+| A unit file alone at the top of a store path of the system (as Home Manager builds them) is labelled as a unit file (`systemd_unit_file_t`), as Fedora labels `~/.config/systemd/user` and `/usr/lib/systemd/user`; before, it was `bin_t` | a confined login may manage its Home Manager user units | none |
 | A login's session bus starts its services without `AT_SECURE`, and may follow `~/.nix-profile` | GLib ignores the bus address under `AT_SECURE`; NixOS puts the profile in `XDG_DATA_DIRS` | none |
 | The service manager may delete files of every temporary type; systemd-tmpfiles may set the immutable flag | a unit's private `/tmp` is removed when it stops; NixOS marks `/var/empty` immutable | none |
 | `journalctl` may log as a log client; login programs may read the lastlog directory | `systemd-run --wait` (nh); nixpkgs' SQLite syncs directories | none |
