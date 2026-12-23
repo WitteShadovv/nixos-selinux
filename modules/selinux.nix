@@ -3746,7 +3746,7 @@ in
               lib.optionalString (cfg.checks.domains == "warn") ''
                 if [ -s "$systemConfig/selinux/domains/problems" ]; then
                   echo "warning: SELinux: these services would not run as the upstream policy intends (they run unconfined, or are refused):" >&2
-                  sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
+                  ${pkgs.gnused}/bin/sed 's/^/  /' "$systemConfig/selinux/domains/problems" >&2
                 fi
               ''
               + ''
