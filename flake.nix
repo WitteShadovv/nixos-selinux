@@ -461,8 +461,8 @@
             in
             lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") variants);
           # Evaluation only, as optionMatrix: each file in examples/ on a
-          # minimal system, the template's selinux.nix and the modules its
-          # flake.nix gives nixosSystem (nix flake init -t), and the demo VM's
+          # minimal system, the template's selinux.nix, the list of modules
+          # its flake.nix gives nixosSystem (nix flake init -t), and the demo VM's
           # launcher (nix run .#demo-vm) with the VM in it. (Part of
           # checks.assertions.)
           examples =

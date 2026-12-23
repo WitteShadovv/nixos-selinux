@@ -30,8 +30,8 @@
     mode = "permissive";
 
     # nginx (httpd_t) may not connect to other programs' ports by default.
-    # Port 3000 is labelled ntop_port_t in Fedora's policy, so without this
-    # the proxy answers 502 and the audit log shows
+    # Port 3000 is labelled ntop_port_t in Fedora's policy, so without this,
+    # once enforcing, the proxy answers 502 and the audit log shows
     #   denied { name_connect } ... scontext=...:httpd_t ... tclass=tcp_socket
     #
     # What it costs: nginx may then connect to any TCP port, PostgreSQL's

@@ -9,8 +9,9 @@
   inputs = {
     # The NixOS you run now: `sudo nix-channel --list` shows it. Another one
     # upgrades or downgrades the whole system. nixos-selinux is tested on
-    # nixos-26.11 and nixos-unstable (github:NixOS/nixpkgs/nixos-unstable);
-    # other releases are untested.
+    # nixos-26.11 and nixos-unstable (github:NixOS/nixpkgs/nixos-unstable;
+    # CI tests the revision in its flake.lock, so the binary cache rarely
+    # matches an unstable system); other releases are untested.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     nixos-selinux.url = "github:WitteShadovv/nixos-selinux";
     # build the module against your nixpkgs, not a second copy
@@ -23,7 +24,7 @@
       # The architecture comes from nixpkgs.hostPlatform in your
       # hardware-configuration.nix (nixos-generate-config writes it since
       # 23.05). If the build says it is not set, add to configuration.nix:
-      #   nixpkgs.hostPlatform = "x86_64-linux";
+      #   nixpkgs.hostPlatform = "x86_64-linux";  # or "aarch64-linux"
       nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
         modules = [
           ./configuration.nix

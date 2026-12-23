@@ -9,8 +9,8 @@
 # have; SELinux needs nothing from it.
 #
 # This file is evaluated in CI. The same desktops are booted enforcing in
-# CI's VM tests: GNOME (GDM), KDE Plasma 6 (SDDM) and Xfce (LightDM). On bare
-# metal: one desktop so far. Other desktops: untested.
+# CI's VM tests (x86_64): GNOME (GDM), KDE Plasma 6 (SDDM) and Xfce
+# (LightDM). On bare metal: one desktop so far. Other desktops: untested.
 {
   security.selinux = {
     enable = true;

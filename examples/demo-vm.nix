@@ -1,7 +1,8 @@
 # The system `nix run github:WitteShadovv/nixos-selinux#demo-vm` boots: an
 # enforcing SELinux system in a throwaway VM, with a few confined services
 # and a confined administrator. The VM's disk is a temporary copy-on-write
-# file, deleted when the VM stops; on the host only the Nix store gains the
+# file, deleted when the VM stops (not after a kill -9 or a crash of the
+# host); on the host only the Nix store gains the
 # system and a disk image of it (`nix-collect-garbage` frees them: nix run
 # leaves no GC root). Inside the VM only: no ports are forwarded to the host.
 #
@@ -13,15 +14,14 @@
 #     nix --extra-experimental-features 'nix-command flakes' run github:WitteShadovv/nixos-selinux#demo-vm
 # - KVM (/dev/kvm) for a boot of a minute or two; without it, many minutes.
 # - 2 GB of RAM for the VM.
-# - The SELinux builds of systemd, PAM, OpenSSH, sudo and D-Bus come from the
-#   project's binary cache only if your Nix trusts it. Unless your user is in
+# - The SELinux builds of systemd, PAM, OpenSSH, coreutils, sudo and D-Bus
+#   (on aarch64 also the kernel) come from the project's binary cache only
+#   if your Nix trusts it. Unless your user is in
 #   trusted-users (NixOS default: only root), Nix ignores the cache the flake
 #   offers and compiles them first: half an hour or more. To use the cache,
 #   build once as root, then run as yourself:
 #     sudo nix build --no-link --accept-flake-config github:WitteShadovv/nixos-selinux#demo-vm
 #     nix run github:WitteShadovv/nixos-selinux#demo-vm
-#   (If Nix asks whether to trust the flake's settings, "y" is enough;
-#   "permanently" stores the answer in ~/.local/share/nix.)
 # - The demo's policy and a disk image of the whole system are built on your
 #   machine in any case: a few minutes, and about 3 GB in the store (the
 #   system and the image). The VM writes its changes to $TMPDIR (/tmp,
@@ -83,8 +83,8 @@
         sudo selinux-why                  # this boot's denials, and what would allow each
         sudo selinux-why --service nginx  # what nginx may do, and how to widen it
 
-      Stop the VM: sudo poweroff, or Ctrl-a then x (in tmux or screen, press
-      Ctrl-a twice). Its disk is thrown away.
+      Stop the VM: sudo poweroff, or Ctrl-a then x (inside screen: Ctrl-a a,
+      then x). Its disk is thrown away.
     '';
   };
 
