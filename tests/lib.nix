@@ -357,6 +357,8 @@ rec {
           ];
           # one machine runs: no test network, whose addresses differ by node
           virtualisation.vlans = lib.mkForce [ ];
+          # the test switches between the two (off by default in NixOS tests)
+          system.switch.enable = true;
         };
     in
     pkgs.testers.runNixOSTest {

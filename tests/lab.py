@@ -4237,6 +4237,7 @@ def upgrade_state(what, system, since, relabels):
     records readable and none of a failure, the login notice saying what they
     say, logins in their SELinux users, the services in the domains the build
     predicted, and no denial but the known ones since byte `since`."""
+    pending = machine.execute("test -e /var/lib/selinux/relabel-pending")[0] == 0
     with subtest(f"{what}: enforcing, no failed units"):
         assert machine.succeed("readlink -f /run/current-system").strip() == system
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -4258,9 +4259,9 @@ def upgrade_state(what, system, since, relabels):
         print(files)
         odd = [x for x in files.splitlines() if not x.startswith("f root ")]
         assert not odd, odd
-        out = machine.succeed("selinux-why status")
+        # its status header (and this boot's denials)
+        out = machine.succeed("selinux-why")
         print(out)
-        pending = machine.execute("test -e /var/lib/selinux/relabel-pending")[0] == 0
         assert ("relabel: pending" in out) == pending, out
 
     with subtest(f"{what}: the login notice"):
@@ -4269,12 +4270,17 @@ def upgrade_state(what, system, since, relabels):
         assert ("relabel-pending" in out) == pending, out
 
     with subtest(f"{what}: logins and services in their domains"):
+        # over ssh, with the key core_setup() left
         for user, context in (
-            ("bob", "user_u:user_r:user_t"),
-            ("carol", "staff_u:staff_r:staff_t"),
+            ("alice", "unconfined_u:unconfined_r:unconfined_t:"),
+            ("bob", "user_u:user_r:user_t:"),
+            ("carol", "staff_u:staff_r:staff_t:"),
         ):
-            out = machine.succeed(f"su - {user} -c 'id -Z'")
+            out = machine.succeed(
+                f"{SSH} {user}@localhost \"tr -d '\\0' < /proc/self/attr/current\""
+            )
             assert out.startswith(context), f"{user}: {out}"
+        managers_gone()
         wait_unit_context("sshd", "sshd_t")
         status, out = machine.execute("selinux-audit")
         print(out)
@@ -4292,6 +4298,7 @@ def upgrade_checks():
     the records of the relabel the other one wrote: none of them relabels all
     file systems again, or fails at boot."""
     since = 0
+    core_setup()
     machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
     # the first boot, with the previous release, relabels everything once
     upgrade_state("previous release, first boot", OLD_SYSTEM, since, True)
