@@ -28,7 +28,10 @@ escape_sh = os.path.abspath(sys.argv[2])
 real = shutil.which("setfiles")
 assert real, "setfiles is not on PATH (nix develop)"
 
+# (the last five as in PR #63's test, fdcc928: a trailing backslash, an
+# escaped star, a space, a byte that is not UTF-8)
 NAMES = ["{..", "tgt,q}", "[bc]", "*", "?", "~x", "x\\{y", "a{b", "[!z]", "\\", "{b,c}"]
+NAMES += ["~", "a\\", "\\*", "x y", os.fsdecode(b"\xff{")]
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = os.path.realpath(tmp)
@@ -39,6 +42,9 @@ with tempfile.TemporaryDirectory() as tmp:
         "a/c",
         "a/[bc]/keep",
         "a/{../tgt,q}",
+        # GLOB_PERIOD: `.{.,x}` stands for `..` (PR #63's case)
+        "a/.{.,x}/b",
+        "b",
         "{..,q}/{..,q}/victim",
         "tgt/sub",
         *(f"s/{n}/in" for n in NAMES),
