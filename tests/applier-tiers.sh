@@ -449,7 +449,8 @@ want "$S"/k3-sys/bin/job bin_t
 # labelled (BAD: parts of their paths, comma separated) are left out and
 # counted; init, sshd and login get their types all the same. CUT=n stops
 # the run (as a power cut) after its n-th label; JUNK gives the path that
-# ends in it a label that is no text.
+# ends in it a label that is no text; SETERR: only labels are refused, with
+# that error.
 broken() {
   BAD=$1 python3 -I - "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
     --manifest manifest --default-context "$T" "${@:2}" << 'PY'
@@ -485,10 +486,14 @@ def setxattr(path, name, *a, **kw):
         os._exit(9)
 
 
-os.getxattr = refuse(getxattr, errno.EIO)
-os.setxattr = refuse(setxattr, errno.ENOSPC)
-os.lstat = refuse(os.lstat, errno.EUCLEAN)
-os.scandir = refuse(os.scandir, errno.EIO)
+seterr = os.environ.get("SETERR")
+os.setxattr = refuse(setxattr, getattr(errno, seterr or "ENOSPC"))
+if seterr:  # (only the labels are refused)
+    os.getxattr = getxattr
+else:
+    os.getxattr = refuse(getxattr, errno.EIO)
+    os.lstat = refuse(os.lstat, errno.EUCLEAN)
+    os.scandir = refuse(os.scandir, errno.EIO)
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 PY
@@ -615,4 +620,55 @@ want "$S"/m1-sys/bin/svc httpd_exec_t
   echo "FAIL: the directory's time changed"
   exit 1
 }
+
+echo "== a store that cannot be labelled at all (read-only, no permission): the run stops"
+echo ro > "$S"/m3-ro # (born untrusted: trusted, it is raised)
+for e in EROFS EACCES EPERM; do
+  if SETERR=$e broken /m3-ro --untrusted-context "$U" --trusted-paths trusted --trust "$S"/m3-ro > /dev/null 2> err; then
+    echo "FAIL: $e: went on"
+    exit 1
+  fi
+  grep -q Traceback err || { cat err; exit 1; }
+done
+rm "$S"/m3-ro
+
+echo "== on the way to one tier, the mode cannot be recorded: nothing is raised"
+two --allow-lower > /dev/null
+mode two
+mkdir tiers.tmp
+run > /dev/null 2>&1 && exit 1
+rmdir tiers.tmp
+mode two
+want "$S"/m2-user nix_store_t
+want "$S"/m2-user/svc httpd_exec_t # (one inode with the system's, see above)
+want "$S"/h2-sys/bin/sshd nix_store_t
+
+echo "== a lowering boot: a directory that cannot be read is walked again"
+rm -rf "$S" state state.links state.redo tiers
+mkdir -p "$S"/n1-sys/bin "$S"/n1-sys/lost "$S"/n2-user
+echo a > "$S"/n1-sys/bin/t
+echo l > "$S"/n1-sys/lost/x
+echo u > "$S"/n2-user/u
+: > manifest
+echo "$S"/n1-sys > trusted
+find "$S" -exec setfattr -h -n security.selinux -v "$U" {} +
+echo one > tiers
+broken /n1-sys/lost --untrusted-context "$U" --trusted-paths trusted --allow-lower > /dev/null 2>&1 && exit 1
+mode one # (the system's files were not all seen: nothing lowered)
+grep -qx "$S"/n1-sys state.redo
+two --allow-lower > /dev/null
+want "$S"/n1-sys/lost/x bin_t
+want "$S"/n2-user/u nix_store_t
+mode two
+
+echo "== a lowering boot: a failure elsewhere does not keep it from being done"
+mkdir -p "$S"/n3-user
+echo u > "$S"/n3-user/u
+setfattr -h -n security.selinux -v "$T" "$S"/n3-user "$S"/n3-user/u # (labelled under one tier)
+echo sshd > "$S"/n1-sys/bin/sshd
+printf '%s\t%s\n' "$SSHD" "$S"/n1-sys/bin/sshd > manifest
+echo one > tiers
+SETERR=ENOSPC broken /n1-sys/bin/sshd --untrusted-context "$U" --trusted-paths trusted --allow-lower > /dev/null 2>&1 && exit 1
+want "$S"/n3-user/u nix_store_t
+mode two
 echo "OK"

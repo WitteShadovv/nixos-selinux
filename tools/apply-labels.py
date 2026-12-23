@@ -211,9 +211,13 @@ def read_record(path, store, key=selinux_lib.CONTEXT):
 # disk). One such path must not keep init, sshd and login from their types:
 # the run goes on without it, says so, exits 1, and the next run tries again.
 errors = {}
+# every failure, also one more of a path already in errors (step 1 counts
+# them per store path)
+failures = [0]
 
 
 def failed(path, e):
+    failures[0] += 1
     if path not in errors:
         errors[path] = e.strerror or str(e)
         if len(errors) <= 20:
@@ -428,8 +432,12 @@ def main():
             # Where the policy could not be asked, the refusal is the answer
             # while one is loaded: for this attribute EINVAL means just that.
             # Without a loaded policy every context is accepted.
-            # Anything else (also a context the policy says it knows,
-            # refused) is this path's failure, not the run's.
+            # A store that is not writable, or a caller that may not
+            # label, fails for every path: that stops the run. Anything else
+            # (also a context the policy says it knows, refused) is this
+            # path's failure, not the run's.
+            if e.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+                raise
             if not (
                 e.errno == errno.EINVAL
                 and known[ctx] is None
@@ -449,8 +457,12 @@ def main():
 
     # One tier: on record before the first path is raised. A run that is cut
     # off has raised some, which the next boot with two tiers has to lower.
+    # If that cannot be written, nothing is raised in this run.
+    may_raise = True
     if not two_tier and not args.dry_run:
+        n = failures[0]
         save(args.tiers_state, "one\n")
+        may_raise = failures[0] == n
 
     links = os.path.join(args.store, ".links")
     register = args.register_links and not args.dry_run
@@ -498,8 +510,11 @@ def main():
                 finally:
                     if os.path.lexists(tmp):
                         os.unlink(tmp)
-                os.utime(parent, ns=(pst.st_atime_ns, pst.st_mtime_ns), follow_symlinks=False)
                 stats["links_adopted"] += 1
+                try:
+                    os.utime(parent, ns=(pst.st_atime_ns, pst.st_mtime_ns), follow_symlinks=False)
+                except OSError as e:
+                    failed(parent, e)  # (p is the link all the same)
                 return est.st_ino
         except OSError as e:
             print(f"warning: cannot enter {p} into {links}: {e}", file=sys.stderr)
@@ -533,6 +548,7 @@ def main():
     # the daemon's away.
     own_labels = {*old.values(), *manifest.values()}
     own_inodes = set()
+    manifest_inodes = set()  # (step 2 leaves these to step 3)
     for p in (*old, *manifest):
         try:
             st = os.lstat(p)
@@ -542,6 +558,8 @@ def main():
             failed(p, e)
             continue
         own_inodes.add((st.st_dev, st.st_ino))
+        if p in manifest:
+            manifest_inodes.add((st.st_dev, st.st_ino))
 
     def foreign(p, ctx):
         """Whether ctx, the label of p, is neither tier's nor one this tool
@@ -584,7 +602,9 @@ def main():
     # contents are that file's anyway. A link to the file's own entry in
     # .links or to another untrusted file is no reason to keep it.
     trusted_inodes = set()
+    lower_failed = False
     if lower:
+        n = failures[0]
         for top in trusted:
             for p in (top, *walk(top)):
                 try:
@@ -596,11 +616,15 @@ def main():
                     continue
                 if not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1:
                     trusted_inodes.add((st.st_dev, st.st_ino))
+        if failures[0] > n:
+            # a file of the system missed here could be lowered: not this run
+            lower = False
+            lower_failed = True
     for top in tops:
         stats["store_paths"] += 1
         is_trusted = two_tier and top in trusted
         want = untrusted if two_tier and not is_trusted else default
-        before = len(errors)
+        before = failures[0]
         try:
             cur = getcon(top)
             # Neither tier's type nor this tool's: something else has
@@ -615,7 +639,11 @@ def main():
             again.add(top)
             continue
         # trusted (all paths are, with one tier) but labelled untrusted
-        raise_ = (is_trusted or not two_tier) and cur is not None and type_of(cur) == untrusted_type
+        raise_ = (
+            (is_trusted or (not two_tier and may_raise))
+            and cur is not None
+            and type_of(cur) == untrusted_type
+        )
         # (also a top that has the untrusted label: a run on the way to one
         # tier that was cut off raised entries of it, not yet the top)
         lower_ = (
@@ -676,9 +704,10 @@ def main():
             ):
                 set_label(p, want)
                 stats["bulk_files"] += 1
-        if len(errors) > before:
+        if failures[0] > before:
             again.add(top)
             if lower_:
+                lower_failed = True
                 continue  # keeps its label, and is lowered again at the next boot
         # top-level last: its label is the "this path has been done" marker
         # (also with entries left out: no domain could enter it without one;
@@ -718,10 +747,12 @@ def main():
 
     # 2. reset specials applied earlier that the current manifest no longer wants
     for p in old:
-        if p in manifest or args.add_only:
+        # (a path step 1 could not label is left as it is)
+        if p in manifest or args.add_only or p in errors:
             continue
         try:
             cur = getcon(p)
+            st = os.lstat(p)
         except FileNotFoundError:
             continue  # skip-ok: collected meanwhile: nothing to reset
         except OSError as e:
@@ -732,6 +763,9 @@ def main():
         # Not only the label on record: a run that was cut off may have given
         # it another. Never from the untrusted type to the trusted: raising is
         # step 1's, for the paths of the closure.
+        # One inode with a path of the manifest: its label is step 3's.
+        if (st.st_dev, st.st_ino) in manifest_inodes:
+            continue
         if (cur is None or type_of(cur) not in (default_type, untrusted_type)) and set_label(
             p, default
         ):
@@ -850,7 +884,7 @@ def main():
                 again |= redo & set(tops)
             save(redo_state, "".join(f"{p}\n" for p in sorted(again)))
         # "two" only once a lowering is done in full (it is done again)
-        if record_mode is not None and not (lower and errors):
+        if record_mode is not None and not lower_failed:
             save(args.tiers_state, record_mode + "\n")
 
     stats["deferred"] = len(deferred)
