@@ -1,8 +1,10 @@
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="nixos-selinux" src="docs/media/logo-light.svg" width="420"></picture></p>
+
 # nixos-selinux: SELinux for NixOS
 
 [![CI](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/ci.yml?query=branch%3Amain)
 [![Status: experimental](https://img.shields.io/badge/status-experimental-orange.svg)](#status-and-limits)
-[![Policy: Fedora targeted](https://img.shields.io/badge/policy-Fedora%20targeted-51A2DA.svg?logo=fedora&logoColor=white)](https://github.com/fedora-selinux/selinux-policy)
+[![Policy: Fedora targeted](https://img.shields.io/badge/policy-Fedora%20targeted-51A2DA.svg)](https://github.com/fedora-selinux/selinux-policy)
 [![nixpkgs: unstable | 26.11](https://img.shields.io/badge/nixpkgs-unstable%20%7C%2026.11-5277C3.svg?logo=nixos&logoColor=white)](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -330,3 +332,5 @@ More: [docs/how-it-works.md](docs/how-it-works.md).
 - One person maintains this; answers may take a while.
 
 MIT licensed. Fedora's policy sources keep their own licenses.
+
+Not affiliated with or endorsed by the NixOS Foundation, the Fedora Project or Red Hat.
