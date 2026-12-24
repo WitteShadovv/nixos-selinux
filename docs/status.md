@@ -115,8 +115,9 @@ Established by running it (details and raw logs: `notes/02-design.md` §7):
   unprivileged `nix-build` work under enforcement;
 - switch to a generation with another confined service and back;
 - GNOME enforcing with no denials observed (summary only, see design §8); podman and
-  docker containers in `container_t` and libvirt guests in `svirt_t`, each with
-  categories of its own (VM test `containers`);
+  docker containers in `container_t` and a libvirt guest without KVM in `svirt_tcg_t`,
+  each with categories of its own (VM test `containers`). A guest with KVM runs in
+  `svirt_t` by Fedora's rules; that is not tested;
 - fresh installs on cloud VMs with ext4, XFS, btrfs, ZFS, a separate `/nix` and a tmpfs
   root, and enabling SELinux on an existing installation;
 - NixOS' `/etc` overlay, mutable and immutable (with userborn), and nixos-init: boot

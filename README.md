@@ -59,17 +59,19 @@ keep working.
 - **A broken-into daemon is held to its domain**, as long as the kernel holds. If nginx
   is taken over, the attacker gets what Fedora's policy gives `httpd_t`: web content, its
   own logs and ports. Not users' home directories (`httpd_enable_homedirs` is off) or the
-  data of other confined services. It can still read the whole Nix store, as every user
-  can, including the generated configuration of other services. Unconfined services
-  are not protected from it by type.
+  data of most services Fedora knows, such as PostgreSQL, MariaDB and Redis. But the
+  policy lets it read generic state in `/var/lib` (`var_lib_t`, the type of most
+  services Fedora does not know) and certificates and keys labelled `cert_t`: there only
+  the file modes protect. It can also read the whole Nix store, as every user can,
+  including the generated configuration of other services.
 - **The policy is Fedora's.** Fedora has shipped and maintained it for many years; it
   has about 500 modules, most of them for one service each. The NixOS-specific module is
   about 150 rules and file-label lines. Some of them allow more than Fedora
   does; [docs/status.md](docs/status.md#rules-beyond-fedora) lists them.
 - **Containers and VM guests are labelled apart** as on Fedora: podman's and docker's
-  containers in `container_t`, libvirt guests in `svirt_t`, each with categories of its
-  own: a per-container tag, so that two containers cannot read each other's files (VM
-  test `containers`). The container runtimes themselves are unconfined, as on Fedora,
+  containers in `container_t`, libvirt guests in `svirt_t` (`svirt_tcg_t`
+  without KVM), each with categories of its own: a per-container tag that keeps one container from another's files (VM test
+  `containers`). The container runtimes themselves are unconfined, as on Fedora,
   and `--privileged` turns the separation off. nixos-container (systemd-nspawn) is not
   covered.
 - **Confined logins are a line or two.** `security.selinux.logins.alice = "staff_u";`
@@ -339,7 +341,8 @@ More: [docs/how-it-works.md](docs/how-it-works.md).
 - **AppArmor on NixOS** (`security.apparmor`, part of NixOS and not experimental).
   Profiles are written per program and name paths, so on NixOS they name store paths; a
   handful of NixOS modules ship one. Simpler than SELinux, needs no rebuilt systemd,
-  PAM or sshd, but has far less policy available for NixOS.
+  PAM or sshd, but has far less policy available for NixOS. You have to choose: this
+  module refuses a configuration that also enables `security.apparmor`.
 - **Fedora, RHEL and their derivatives.** SELinux on by default, maintained by the
   policy's authors and used by many people for many years. If you need SELinux you can
   rely on today, use one of those.

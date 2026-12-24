@@ -30,6 +30,15 @@ ports unless a boolean allows it.
 security.selinux.booleans.httpd_can_network_connect = true;
 ```
 
+This lets nginx connect to every TCP port, databases included. Narrower: label the
+application's port (here 3000) as a web port, and allow only web and proxy ports, a few
+similar ones and the ephemeral range (32768 to 60999):
+
+```nix
+security.selinux.ports = [ { port = 3000; type = "http_port_t"; } ];
+security.selinux.booleans.httpd_can_network_relay = true;
+```
+
 A whole server with nginx in front of an application:
 [examples/server.nix](../examples/server.nix).
 
@@ -96,8 +105,9 @@ agenix or `/var/lib/secrets`: `could not open file ...: Permission denied`.
 **Why:** sops-nix and agenix keep secrets on a ramfs below `/run/secrets.d` and
 `/run/agenix.d`, whose files get a generic type (`tmpfs_t` or `initrc_state_t`, by
 who writes them). `/var/lib/secrets` is `var_lib_t`. Most confined daemons
-(PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. They may
-read `cert_t`, the type of `/etc/pki`.
+(PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. nginx
+(`httpd_t`) may read `var_lib_t`, but not the other two. All of them may read `cert_t`,
+the type of `/etc/pki`.
 
 **Fix:** label the secrets directory as `/etc/pki/tls/private` (`cert_t`). For a ramfs,
 also let tmpfiles restore the labels after the secrets are written. It runs at boot,
@@ -299,7 +309,8 @@ The table is about the rest: daemons, file labels and the boot.
 | Rootless podman | tested by hand once (`notes/00-research-log.md` §25) |
 | Flatpak | its system helper is tested in CI (VM test `package-modules`); apps run as your login |
 | flatnix and bubblewrap sandboxes | bubblewrap's `--disable-userns` is tested in CI; flatnix itself is untested |
-| Home Manager as a NixOS module | its activation steps are tested in CI, also for a `staff_u` login |
+| AppArmor (`security.apparmor`) | not together with SELinux: the evaluation refuses both |
+| Home Manager as a NixOS module | its activation steps are tested in CI, also for a `staff_u` login (a confined login needs `nixForConfinedLogins = true`, which undoes much of the confinement) |
 | Home Manager standalone | untested; with an unconfined login it runs as you |
 | ZFS | tested on fresh cloud installs; datasets mounted late are labelled at boot |
 | impermanence | tested in CI (VM test `impermanence`) and on one bare-metal desktop |

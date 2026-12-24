@@ -140,9 +140,11 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
+from functools import partial
 
 # the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
 # which would be written into the tool's store path
@@ -179,7 +181,7 @@ FILE_CLASSES = {
 # one run (Files.search): a denial about a file that is gone costs a walk of
 # its whole file system, and a log can hold many
 SEARCH_LIMIT = 2_000_000
-# the most denials with the same types, class and permissions the text shows
+# the most findings with the same types, class and permissions the text shows
 # (a user can have as many names refused as they like); --json has them all
 SHOW_ALIKE = 20
 
@@ -235,11 +237,13 @@ GENERIC = {
 }
 # directories many services and users share: a copy of one on another file system
 # (/persist/etc) is no directory of one service's data either
-SHARED = ("/etc", "/home", "/root", "/run", "/var", "/var/lib", "/var/log", "/var/cache")
+SHARED = ("/etc", "/home", "/root", "/run", "/srv", "/opt", "/usr")
+SHARED += ("/var", "/var/lib", "/var/log", "/var/cache")
 # ... nor is one of keys, secrets or a home, or what is in a copy of /etc
 PRIVATE = re.compile(
     r"(?i)[^/]/etc(?:/|$)|/(?:root|home)(?:/|$)|/\.|/keys?(?:/|$)"
-    r"|secret|private|passw|credential|vault|agenix|sops|gnupg|ssh"
+    r"|secret|private|passw|credential|vault|agenix|sops|gnupg|ssh|backup"
+    r"|(?<![a-z])(?:acme|pki|certs?|tokens?|wireguard|iwd|tailscale|step-ca|bitwarden_rs)(?![a-z])"
 )
 # the types the policy gives ports no service has: only these are relabelled
 GENERIC_PORTS = {
@@ -273,6 +277,16 @@ APART = ("/etc/", "/run/", "/var/cache/", "/var/log/")
 # transition (an invalid context, a login mapped to a role its SELinux user
 # may not have, a bad SELinuxContext=, a bounded transition): not denials
 ERRORS = ("SELINUX_ERR", "USER_SELINUX_ERR")
+# (their numbers, where a tool does not know the name: linux/audit.h, libaudit.h)
+ERROR_NUMBERS = {"1401": "SELINUX_ERR", "1122": "USER_SELINUX_ERR"}
+
+
+def error_type(line):
+    """Which of ERRORS a record is, however its type is written; None if none"""
+    m = re.match(r"(?:node=\S+\s+)?type=(?:UNKNOWN\[)?(\w+)", line)
+    t = m.group(1).upper() if m else ""
+    t = ERROR_NUMBERS.get(t, t)
+    return t if t in ERRORS else None
 
 
 def quoted(path):
@@ -323,9 +337,9 @@ def selinux_errors(lines):
     first record as it was logged, and the types it names."""
     groups = collections.OrderedDict()
     for records in events(lines):
-        for rtype, line in records:
-            if rtype in ERRORS:
-                text = HEADER.sub("", line)
+        for _, line in records:
+            if rtype := error_type(line):
+                text = re.sub(r"^.*?msg=audit\([^)]*\)\s*:\s*", "", line)
                 key = PER_PROCESS.sub("", text)
                 if key not in groups:
                     f = fields(text)
@@ -927,17 +941,13 @@ def shared(path, source, files):
         return True
     if path.endswith(SHARED) or PRIVATE.search(path):
         return True
-    m = re.search(r"[^/](/(?:var|run|srv)/.*)", path)
-    if not m:
-        return False
-    best = ("", None)
-    for spec, _kind, context in files.contexts():
-        tree = TREE.fullmatch(spec)
-        name = tree.group(1).replace("\\.", ".") if tree else ""
-        if name and (m.group(1) + "/").startswith(name + "/"):
-            best = max(best, (name, type_of(context) or ""), key=lambda x: len(x[0]))
-    t = best[1]
-    return bool(t) and t not in GENERIC and not t.startswith(stem(source) + "_")
+    # what the file contexts give each copied path in its usual place, as
+    # libselinux says it (their entries are regular expressions)
+    for m in re.finditer(r"(?<=[^/])/(?:var|run|srv|opt|usr)(?=/)", path):
+        t = type_of(files.usual(path[m.start() :]))
+        if t is None or (t not in GENERIC and not t.startswith(stem(source) + "_")):
+            return True
+    return False
 
 
 # --- the files ----------------------------------------------------------------
@@ -996,6 +1006,14 @@ class Files:
             mode = os.lstat(path).st_mode
         except OSError:
             return None  # skip-ok: no such file: nothing is expected of it
+        return self.lookup(path, mode)
+
+    def usual(self, path):
+        """The context the file contexts give a directory of this name, whether
+        there is one or not; None if there is none, or it cannot be looked up"""
+        return self.lookup(path, stat.S_IFDIR)
+
+    def lookup(self, path, mode):
         if self._lookup is None:
             try:
                 self._lookup = selinux_lib.FileContexts(self.libselinux, self.fc_path())
@@ -1396,12 +1414,12 @@ def explain(g, files, policy, values, memo):
         r["label"] = label_facts(g, g["resolved"], files, policy, values)
         if r["label"].get("relabel_to"):
             r["verdict"].append("relabel")
-    missing = [x for x in (s, t) if not policy.has_type(x)]
+    missing = [x for x in (s, t) if not once(memo, ("type", x), partial(policy.has_type, x))]
     if missing:
         r["missing_types"] = missing
         r["verdict"].append("unknown-type")
         return r
-    if policy.permissive(s):
+    if once(memo, ("permissive", s), lambda: policy.permissive(s)):
         r["permissive_domain"] = True
     if once(memo, ("now", s, t, c, *perms), lambda: policy.allows(s, t, c, perms, values)):
         # (each container has two categories of its own, and what `:Z` gave it
@@ -1699,27 +1717,35 @@ def render(r, first_port=True):
 
 def render_all(results):
     """The results as text: the known and harmless denials first, so that the
-    end, which a terminal shows, is what somebody has to look at."""
+    end, which a terminal shows, is what somebody has to look at. Of those
+    alike in all but a name (the same types and the same answer) the first
+    SHOW_ALIKE, and how many more there are."""
     out, first_port = [], True
     alike = collections.defaultdict(list)
     for r in sorted(results, key=lambda r: not r.get("known")):
-        if r["verdict"] not in AS_LOGGED:
-            # (one with another answer is always shown)
-            same = ("verdict", "known", "source", "target", "class", "perms")
-            key = repr([r.get(k) for k in same])
-            alike[key].append(r)
-            if len(alike[key]) > SHOW_ALIKE:
-                continue
+        # (one with another answer is always shown)
+        same = ("verdict", "known", "source", "target", "class", "perms")
+        if r["verdict"] in AS_LOGGED:
+            same = ("verdict", "type")
+        key = repr([r.get(k) for k in same])
+        alike[key].append(r)
+        if len(alike[key]) > SHOW_ALIKE:
+            continue
         out.append(render(r, first_port))
         first_port = first_port and (bool(r.get("known")) or not r.get("ports"))
     for rs in alike.values():
         if rest := rs[SHOW_ALIKE:]:
             r = safe(rest[0])
-            out.append(
-                f"and {len(rest)} more: {r['source']} -> {r['target']} {r['class']}"
-                f" {{ {' '.join(r['perms'])} }}, {summary(rest).partition(': ')[2]};"
-                " --json has them all"
-            )
+            if r["verdict"] == ["selinux-error"]:
+                what = f" SELinux errors ({r['type']})"
+            elif r["verdict"] == ["cut-off"]:
+                what = f" records cut off ({r['type']})"
+            else:
+                what = (
+                    f": {r['source']} -> {r['target']} {r['class']} {{ {' '.join(r['perms'])} }},"
+                    f" {summary(rest).partition(': ')[2]}"
+                )
+            out.append(f"and {len(rest)} more{what}; --json has them all")
     return out
 
 
@@ -1867,9 +1893,11 @@ def own_names(root="/"):
     names = {read_below(root, "/proc/sys/kernel/hostname"), read_below(root, "/etc/hostname")}
     for line in (read_below(root, "/etc/passwd") or "").split("\n"):
         f = line.split(":")
-        # (a person: by the home, the login shell or the number)
-        if len(f) > 6 and f[2] != "0" and not re.match("nixbld|nobody", f[0]):
+        # (a person: by the home, the number, or a login shell; postgres and git
+        # have one too, but their home is a service's)
+        if len(f) > 6 and f[2].isdecimal() and f[2] != "0" and not re.match("nixbld|nobody", f[0]):
             shell = os.path.basename(f[6]) not in ("nologin", "false", "")
+            shell = shell and not f[5].startswith(("/var/", "/run/"))
             if f[5].startswith("/home/") or shell or 1000 <= int(f[2]) < 30000:
                 names.add(f[0])
     names = [re.escape(n) for n in names - {None, "", "nixos", "localhost"}]
@@ -2237,18 +2265,29 @@ def no_sudo(proc="/proc"):
 
 
 def skipped(text, all_boots):
-    """The SELinux records that ausearch (--debug) says it skipped because it
-    cannot read them, this boot's only unless all_boots"""
-    out = []
+    """(records, note): what ausearch (--debug) says it skipped, this boot's
+    only unless all_boots. It leaves out a whole event for one record it
+    cannot read, and names that record only: the SELinux ones among them are
+    denials, and in any other event there can be some"""
+    out, serials = [], []
     boot = re.search(r"^btime (\d+)$", read_below("/", PROC_STAT) or "", re.MULTILINE)
     for m in re.finditer(r"^Malformed event skipped, rc=\d+\. (.*)$", text, re.MULTILINE):
         line = m.group(1)
-        t, at = TYPE.search(line), re.search(r"msg=audit\((\d+)", line)
-        if not t or t.group(1) not in ("AVC", "USER_AVC", *ERRORS):
+        t, at = TYPE.search(line), re.search(r"msg=audit\((\d+)\.\d+:(\d+)", line)
+        if not all_boots and boot and at and int(at.group(1)) < int(boot.group(1)):
             continue
-        if all_boots or not (boot and at) or int(at.group(1)) >= int(boot.group(1)):
+        serials.append(at.group(2) if at else "?")
+        if (t and t.group(1) in ("AVC", "USER_AVC")) or error_type(line):
             out.append(line)
-    return out
+    if not serials:
+        return out, []
+    n = len(serials)
+    note = (
+        f"{n} event{'s' if n > 1 else ''} that ausearch cannot read (other denials can be in"
+        f" {'them' if n > 1 else 'it'}: sudo grep -h ':{serials[0]})' /var/log/audit/audit.log*"
+        f"{', and so on' if n > 1 else ''})"
+    )
+    return out, [("the audit log", note)]
 
 
 def unread(lines, given=True):
@@ -2287,7 +2326,8 @@ def read_input(args):
         r = subprocess.run(cmd, capture_output=True)
         out = r.stdout.decode(errors="surrogateescape")
         said = r.stderr.decode(errors="surrogateescape")
-        lost = skipped(said, args.all)
+        lost, left_out = skipped(said, args.all)
+        notes += left_out
         said = re.sub(r"(?m)^Malformed event skipped.*\n?", "", said)
         err = shown(said.strip())
         # ausearch exits 1 both when nothing matches and when it cannot read

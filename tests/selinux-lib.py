@@ -347,6 +347,25 @@ for bad in (
 cut = []
 said = "type=USER_CMD msg=audit(1.5:9): pid=1 msg='cmd=\"avc:  denied  { x } for\"'"
 check("denials: words in another record", (lib.denials([said], cut), cut) == ([], []), repr(cut))
+# what has no file or port: a field of one is of the command's name; and a key
+# the kernel does not write
+for tclass, comm in (
+    ("process", "x path=/etc"),
+    ("capability", "x name=y"),
+    ("process2", "x path=/etc dev=vda ino=9"),
+    ("bpf", "x path=/etc dev=vda ino=9"),
+    ("sem", "x path=/etc dev=vda ino=9"),
+    ("system", "x path=/etc"),
+    ("tcp_socket", "x path=/etc"),
+    ("file", "x path=/etc"),
+    ("file", "x a-path=/etc"),
+):
+    text = f"type=AVC msg=audit({DATE}) : avc:  denied  {{ getsched }} for  pid=1 comm={comm} "
+    text += f"scontext=u:r:a_t:s0 tcontext=u:r:b_t:s0 tclass={tclass} permissive=0 "
+    d = lib.denials([text])[0]
+    check(f"denials: ausearch -i, {tclass}: {comm}", tuple(d[k] for k in KEYS) == NOTHING, repr(d))
+text = text.replace(f"comm={comm}", "comm=modprobe x kmod=net-pf-10").replace("=file", "=system")
+check("denials: ausearch -i, kmod=", lib.denials([text])[0]["comm"] == "modprobe x", text)
 cut = []
 granted = [AVC.replace("denied", "granted"), USER.replace("denied", "granted")]
 notice = USER.replace("denied  { send_msg } for", "received setenforce notice (enforcing=1)")

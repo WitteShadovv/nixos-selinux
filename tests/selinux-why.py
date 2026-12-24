@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -44,6 +45,7 @@ class FakeFiles(why.Files):
         self.searched = []
         self.points = {"/"}
         self._mounts = []
+        self.other = "default_t"  # what the file contexts give any other path
 
     def is_mount(self, path):
         return path in self.points
@@ -71,6 +73,10 @@ class FakeFiles(why.Files):
     def expected(self, path):
         t = self.files[path][2]
         return ctx(t) if t else None
+
+    def usual(self, path):
+        hits = [(len(spec), t) for spec, _, t in self.fc if re.fullmatch(spec, path)]
+        return ctx(max(hits)[1]) if hits else self.other and ctx(self.other)
 
     def customizable(self, t):
         return t in self.custom
@@ -797,6 +803,9 @@ check(
     [["no-boolean"], ["no-boolean"]],
 )
 
+PRIVATE_NAMES = (
+    "acme pki cert certs token tokens wireguard backup backups iwd tailscale step-ca bitwarden_rs"
+).split()
 # a whole volume, or a copy of a system directory on one: an alias would give
 # the service the keys and homes on it too. Said, with no line for it
 for path, points in (
@@ -819,6 +828,13 @@ for path, points in (
     ("/persist/var/lib/pgsql/data/x", ()),
     ("/persist/run/secrets.d/3/x", ()),
     ("/srv/Vault/x", ()),
+    # (their entries are regular expressions)
+    ("/persist/var/lib/postgresql/16/base.x", ()),
+    ("/persist/var/lib/mysql/x", ()),
+    ("/persist/opt/x", ()),
+    ("/persist/srv/x", ()),
+    ("/persist/usr/x", ()),
+    *((f"/tank/{name}/data/x", ()) for name in PRIVATE_NAMES),
     # below another mount point: the directory the data is in
     ("/mnt/disk/site/x", ("/mnt/disk",)),
     ("/persist/var/www/x", ()),
@@ -829,6 +845,8 @@ for path, points in (
         contexts=[
             ("/var/www(/.*)?", None, "httpd_sys_content_t"),
             ("/var/lib/pgsql(/.*)?", None, "postgresql_db_t"),
+            ("/var/lib/postgres(ql)?(/.*)?", None, "postgresql_db_t"),
+            ("/var/lib/mysql(-files|-keyring)?(/.*)?", None, "mysqld_db_t"),
         ],
     )
     files.points |= set(points)
@@ -848,6 +866,12 @@ for path, points in (
         assert 'pathAliases."' not in text and res[0]["path_aliases"] == [], text
         assert f"no alias for {where} itself" in text and res[0]["verdict"] == ["policy"], text
         assert "directory of its own" in text and "on purpose" not in text, text
+# names that only hold such a word are no secret
+assert not why.PRIVATE.search("/srv/concert/turkey/pkis"), "a word in a word"
+# file contexts that cannot be asked: no alias for a copy
+files = FakeFiles({"/persist/var/www/x": (47, "default_t", "default_t")}, contexts=PG_FC)
+files.usual = lambda path: None
+assert why.shared("/persist/var/www", "httpd_t", files), "not known: no alias"
 files = why.Files()
 files.mountinfo = "/nonexistent"
 assert files.is_mount("/srv/site"), "not known: no alias"
@@ -1169,7 +1193,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # ausearch leaves out a record it cannot read, and says so with --debug only
     damaged = avc(990, "read", "a_t", "b_t", "file").partition(" tcontext=")[0]
     old = damaged.replace("1765530000", "1000000000")
-    other = damaged.replace("type=AVC", "type=SYSCALL")
+    other = "type=SYSCALL msg=audit(1765530000.100:991): arch=c000003e syscall=257 succ"
     skipped = "\n".join(f"Malformed event skipped, rc=9. {x}" for x in (damaged, old, other))
     btime = os.path.join(tmp, "stat")
     with open(btime, "w") as f:
@@ -1177,7 +1201,10 @@ with tempfile.TemporaryDirectory() as tmp:
     why.PROC_STAT = btime
     for status in (0, 1):
         got, notes = why.read_input(fake_ausearch(skipped, status))
-        assert [x for x in got if x] == [damaged] and notes == [], (got, notes)
+        # (another type: an intact denial of the same event is left out with it)
+        assert [x for x in got if x] == [damaged], got
+        assert len(notes) == 1 and "2 events that ausearch cannot read" in notes[0][1], notes
+        assert "990)' /var/log/audit/audit.log" in notes[0][1], notes
     with open(os.path.join(tmp, "argv")) as f:
         assert "--debug" in f.read().split()
     print("ok   a record of this boot that ausearch skips is not lost")
@@ -1831,12 +1858,15 @@ with tempfile.TemporaryDirectory() as root:
     with open(os.path.join(root, "etc/passwd"), "a") as f:
         f.write("mac:x:501:20::/Users/mac:/run/current-system/sw/bin/zsh\n")
         f.write("berta:x:70000:100::/home/berta:/run/current-system/sw/bin/nologin\n")
+        f.write("+::::::\nx:x:\u00b2:::/x:/bin/nologin\n\nbad\n")
+        f.write("postgres:x:71:71::/var/lib/postgresql:/run/current-system/sw/bin/bash\n")
         f.write("nginx:x:60:60::/var/empty:/run/current-system/sw/bin/nologin\n")
     put("proc/sys/kernel/hostname", "zeus\n")
     os.makedirs(os.path.join(root, "run/current-system/sw/bin"))
     for tool, target in (
         ("bash", "/nix/store/b-bash/bin/bash"),
         ("alice", "/nix/store/b-berta/bin/alice"),
+        ("postgres", "/nix/store/b-postgresql/bin/postgres"),
         ("m", "/nix/store/b-mac-tools/bin/m"),
     ):
         os.symlink(target, os.path.join(root, "run/current-system/sw/bin", tool))
@@ -1859,6 +1889,7 @@ with tempfile.TemporaryDirectory() as root:
         named(1712, "bash", dots, 11),
         # (a command named after a user; a path that leaves the store; packages
         # named after users; a file somebody added to the store)
+        named(1723, "postgres", "/x", 19),
         named(1717, "alice", "/nix/store/b-bash/../../../srv/Kuendigung", 14),
         named(1718, "bash", "/nix/store/b-berta/x", 15),
         named(1719, "bash", "/nix/store/b-mac-tools/x", 16),
@@ -1910,6 +1941,7 @@ with tempfile.TemporaryDirectory() as root:
         "(by nginx)",
         "(by <program>)",
         "(by bash)",
+        "(by postgres)",
         "/nix/store/b-bash/lib/y",
         "/nix/store/<path>",
         'invalid_context="staff_u:sysadm_r:sysadm_t:s0"',
@@ -2137,12 +2169,24 @@ assert "on purpose" not in text and "no label;" not in text and "does not list" 
 
 # a user chooses how many names there are: the policy is asked once for each
 # pair of types, and the text shows the first files only, and counts the others
+
+
+# a user chooses how many names there are: the policy is asked once for each
+# pair of types, and the text shows the first findings only, and counts the others
 class Counted(FakePolicy):
     asked = 0
 
     def rules(self, *a):
         self.asked += 1
         return super().rules(*a)
+
+    def has_type(self, name):
+        self.asked += 1
+        return super().has_type(name)
+
+    def permissive(self, name):
+        self.asked += 1
+        return super().permissive(name)
 
 
 asked = []
@@ -2152,25 +2196,30 @@ for n in (30, 300):
         contexts=PG_FC,
     )
     policy = Counted(PG_ALLOW + PORT_ALLOW, {"nis_enabled": False}, attrs=NSS, ports=PORTS)
-    lines = [
-        avc(i, "write", "", "default_t", "file", f'path="/data/app/{i}" ino={i}', pg)
-        for i in range(1000, 1000 + n)
-    ] + [
-        avc(i, "name_bind", "", "unreserved_port_t", "tcp_socket", f"src={i}", http)
-        for i in range(5000, 5000 + n)
-    ]
+    lines = []
+    for i in range(1000, 1000 + n):
+        cut = f"type=AVC msg=audit(1.0:{i}): avc:  denied  {{ read }} for  pid={i} comm=x{i}"
+        lines += [
+            avc(i, "write", "", "default_t", "file", f'path="/data/app/{i}" ino={i}', pg),
+            avc(i, "name_bind", "", "unreserved_port_t", "tcp_socket", f"src={i}", http),
+            avc(i, "connectto", "", "init_t", "unix_stream_socket", f'path="/run/{i}"', http),
+            cut,
+            f"type=SELINUX_ERR msg=audit(1.0:{i}): op=x invalid_context=u:r:x{i}_t:s0",
+        ]
     other = avc(9999, "read", "", "shadow_t", "file", 'name="s" ino=1', http)
     out = io.StringIO()
     res = why.run([*lines, other], files, policy, out=out)
     asked.append(policy.asked)
     text, rest = out.getvalue(), n - why.SHOW_ALIKE
-    assert len(res) == 2 * n + 1 and text.count("\n\n") < 50, (n, len(res))
+    assert len(res) == 5 * n + 1 and text.count("\n\n") < 120, (n, len(res))
     assert text.count("denied 1x: postgresql_t") == why.SHOW_ALIKE, text
     for w in (
         f"and {rest} more: postgresql_t -> default_t file {{ write }}, {rest} fixable by alias",
         f"and {rest} more: httpd_t -> unreserved_port_t tcp_socket",
+        f"and {rest} more: httpd_t -> init_t unix_stream_socket",
+        f"and {rest} more records cut off (AVC)",
+        f"and {rest} more SELinux errors (SELINUX_ERR)",
         "httpd_t -> shadow_t file { read }",
-        f"{2 * n + 1} kinds of denial",
         "--json has them all",
     ):
         assert w in text, f"{w} not in\n{text[-3000:]}"
@@ -2194,6 +2243,17 @@ for path, t, dev, want, verdict in (
         [verdict],
     )
     assert ("restorecon" in why.render(results[0])) == (verdict == ["relabel"]), results
+check(
+    "an SELinux error whose type is a number",
+    [
+        f"type={t} msg=audit(1.0:{i}): op=x{i} invalid_context=u:r:x_t:s0"
+        for i, t in enumerate(("1401", "UNKNOWN[1401]", "1122", "UNKNOWN[1122]", "selinux_err"))
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    ["5 SELinux errors", "(SELINUX_ERR)", "(USER_SELINUX_ERR)"],
+    [["selinux-error"]] * 5,
+)
 
 # denials on different sockets or paths are different findings: none stands for
 # another; the number of a nameless one says nothing
