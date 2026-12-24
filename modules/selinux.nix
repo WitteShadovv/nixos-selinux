@@ -3212,10 +3212,15 @@ in
             "/var/lib/usbguard/rules.conf" = "/etc/usbguard/rules.conf";
             "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
           }
-          // lib.optionalAttrs (
-            config.services.usbguard.ruleFolder or null != null
-            && !lib.hasPrefix builtins.storeDir (toString config.services.usbguard.ruleFolder)
-          ) { ${toString config.services.usbguard.ruleFolder} = "/etc/usbguard/rules.d"; };
+          // (
+            let
+              # a path literal is copied to the store, which usbguard reads
+              folder = config.services.usbguard.ruleFolder or null;
+            in
+            lib.optionalAttrs (
+              folder != null && !lib.isPath folder && !lib.hasPrefix "${builtins.storeDir}/" folder
+            ) { ${lib.removeSuffix "/" folder} = "/etc/usbguard/rules.d"; }
+          );
         })
         # Only the daemon runs in nix_daemon_t (see the policy text).
         (lib.mkIf nixDomain {

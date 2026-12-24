@@ -4182,6 +4182,12 @@ def package_module_checks():
 
     with subtest("usbguard: its daemon answers"):
         machine.succeed(f"{root} usbguard list-devices")
+        # its rule folder (nixpkgs with services.usbguard.ruleFolder) is
+        # Fedora's /etc/usbguard/rules.d
+        machine.succeed(
+            "test ! -d /var/lib/usbguard/rules.d"
+            " || stat -c %C /var/lib/usbguard/rules.d | grep -q ':usbguard_rules_t:'"
+        )
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
