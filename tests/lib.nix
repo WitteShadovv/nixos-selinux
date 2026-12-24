@@ -924,6 +924,8 @@ rec {
             nodontaudit.configuration = {
               security.selinux.policy.disableDontaudit = true;
             };
+            # Same system without /usr/bin (tests/lab.py)
+            nousrbin.configuration.environment.usrbinenv = null;
             # Same system, permissive: switching to it and back sets the mode.
             permissive.configuration = {
               security.selinux.mode = lib.mkForce "permissive";

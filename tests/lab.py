@@ -2423,6 +2423,22 @@ def checks_switches():
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
+    with subtest("a system without /usr/bin (environment.usrbinenv = null) switches"):
+        # Twice there, so that the second finds /usr/bin gone, and back, where
+        # it is made again before the module labels it. (From the booted
+        # system: a specialisation has none of its own.)
+        stc = "/run/booted-system/specialisation/nousrbin/bin/switch-to-configuration test"
+        launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        for _ in range(2):
+            out = machine.succeed(f"{rebuild} {launcher}{stc} 2>&1")
+            assert "relabelling /etc failed" not in out, out
+        machine.succeed("test ! -e /usr/bin")
+        out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        assert "relabelling /etc failed" not in out, out
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.succeed("test -e /usr/bin/env")
+        assert label("/usr/bin") == "system_u:object_r:bin_t:s0", label("/usr/bin")
+
     with subtest("a switch whose policy does not load changes nothing and fails"):
         # load_policy refuses (a policy too new for the running kernel, say):
         # the switch to the permissive generation must not flip the mode, and
@@ -4371,6 +4387,16 @@ def package_module_checks():
 
     with subtest("usbguard: its daemon answers"):
         machine.succeed(f"{root} usbguard list-devices")
+        out = machine.succeed("matchpathcon -n /var/lib/usbguard/rules.conf")
+        assert ":usbguard_rules_t:" in out, out
+        # (nixpkgs has the daemon read rules.d as well since the end of 2026)
+        # labelled as Fedora's /etc/usbguard/rules.d; which type that is depends
+        # on the version of usbguard's module (older ones do not name it)
+        ours, fedora = (
+            machine.succeed(f"matchpathcon -n {p}").strip()
+            for p in ("/var/lib/usbguard/rules.d", "/etc/usbguard/rules.d")
+        )
+        assert ours == fedora, (ours, fedora)
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
