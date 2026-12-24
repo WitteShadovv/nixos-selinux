@@ -6,7 +6,7 @@
 # add `./desktop-permissive.nix` to `modules`, next to
 # `nixos-selinux.nixosModules.default`. It is what the template's selinux.nix
 # sets, without the binary cache: use one of the two. Keep the desktop you
-# have; SELinux needs nothing from it.
+# have. SELinux needs nothing from it.
 #
 # This file is evaluated in CI. The same desktops are booted enforcing in
 # CI's VM tests (x86_64): GNOME (GDM), KDE Plasma 6 (SDDM) and Xfce
@@ -22,7 +22,7 @@
     # this line (the default is "enforcing"), `sudo nixos-rebuild boot` and
     # reboot: if something breaks, the previous generation in the boot menu
     # is permissive again. For other denials selinux-why prints what would
-    # allow each; when unsure, stay permissive and open an issue with
+    # allow each. When unsure, stay permissive and open an issue with
     # `sudo selinux-why --report`.
     mode = "permissive";
   };
@@ -34,7 +34,7 @@
 
   # Your login is not confined: everyone maps to unconfined_u, as on Fedora.
   # Daemons (sshd, NetworkManager, CUPS, ...) run in their Fedora domains.
-  # Desktop applications are not sandboxed one by one; Fedora does not do
+  # Desktop applications are not sandboxed one by one. Fedora does not do
   # that either. For a confined login see confined-admin.nix.
 
   # The first boot labels every file once, before the login screen: seconds

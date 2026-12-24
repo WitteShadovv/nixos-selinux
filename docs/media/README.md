@@ -8,7 +8,7 @@ Every terminal picture here is real output, from a test VM: the system of the VM
 
 | Picture | Raw text | What it shows |
 |---|---|---|
-| [demo.svg](demo.svg) | the three below | the README's animation: status, denial and fixed, one command after the other; at most 9 lines of each output, the cut marked |
+| [demo.svg](demo.svg) | the three below | the README's animation of status, denial and fixed. It shows at most 9 lines of each output and marks the cut |
 | [status.svg](status.svg) | [raw/status.txt](raw/status.txt) | `getenforce`, and the domains of selected programs (`ps -eZ`, filtered by `grep`, one process per program name) |
 | [denial.svg](denial.svg) | [raw/denial.txt](raw/denial.txt) | a request through nginx refused, and `selinux-why` on **nginx's denials only** (`ausearch -c nginx`) |
 | [denials-all.svg](denials-all.svg) | [raw/denials-all.txt](raw/denials-all.txt) | `selinux-why` on all of that boot's denials, dhcpcd's hook's included |
@@ -17,8 +17,7 @@ Every terminal picture here is real output, from a test VM: the system of the VM
 | [first-boot.svg](first-boot.svg) | [raw/first-boot.txt](raw/first-boot.txt) | the first boot's labelling, as the journal has it. The VM's root holds little besides the store, so its relabel takes no time |
 
 [capture.sh](capture.sh) builds and boots that VM, runs each command in it in a root
-shell (so without `sudo`), and saves the commands with their output, unchanged, in
-[raw/](raw); a command that fails gets a line with its exit status. [render.py](render.py)
+shell (so without `sudo`), and saves the commands with their output, unchanged, in [raw/](raw). A command that fails gets a line with its exit status. [render.py](render.py)
 draws the pictures from those files: the same text in a terminal window, a `#` prompt
 before each command, long lines wrapped at a space. Where an output is longer than a
 picture, the picture stops, says so, and names the raw file with the rest. Nothing is

@@ -74,8 +74,9 @@ sudo reboot
 ```
 
 The first boot labels every file. This took about 15 seconds for 400,000 files on an SSD,
-plus up to a few minutes for the store. A big `/home` or a slow disk takes longer, up to about
-20 minutes in our tests. **Don't power off while it runs.** [More about the first boot](docs/first-boot.md).
+plus up to a few minutes for the store. A big `/home` or a slow disk takes longer, up to
+about 20 minutes in our tests. **Don't power off while it runs.** [More about the first
+boot](docs/first-boot.md).
 
 Use the machine normally for a few days. Then look at what would have been blocked:
 
@@ -86,9 +87,9 @@ sudo selinux-why
 Apply the fixes it suggests for the services you use. You can ignore denials marked
 `known and harmless` or `never refused`.
 
-On a remote machine, log in over SSH once while it is still permissive. Check that
-`sudo selinux-why` succeeds and shows no denial and no SELinux error for sshd or your login. An sshd that
-[can't read its keys](docs/recipes.md#ssh-keys-in-another-place) locks you out.
+On a remote machine, log in over SSH once while it is still permissive. Check that `sudo
+selinux-why` succeeds and shows no denial and no SELinux error for sshd or your login. An
+sshd that [can't read its keys](docs/recipes.md#ssh-keys-in-another-place) locks you out.
 
 Then remove the `mode` line to enforce, rebuild with `boot` and reboot.
 
@@ -173,9 +174,10 @@ need vendor support. [The comparison](docs/why-selinux-on-nixos.md#how-it-compar
 
 ## Contributing
 
-Please open a [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-when something is blocked that shouldn't be. Reports that it works help too. Paste the output
-of `sudo selinux-why --report`, which leaves out your paths and names.
+Please open a [denial
+report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml) when
+something is blocked that shouldn't be. Reports that it works help too. Paste the output of
+`sudo selinux-why --report`, which leaves out your paths and names.
 
 To work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems
 privately as described in [SECURITY.md](SECURITY.md). One person maintains this, so answers

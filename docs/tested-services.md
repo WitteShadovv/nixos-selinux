@@ -6,9 +6,9 @@ Made from commit `218c76b` (2026-12-23) by `docs/gen-tested-services.py`.
 Which services run in which SELinux domain, whether that domain confines them,
 and how we know.
 
-In short: 30 services are checked in VM tests, 25 of them in a
+30 services are checked in VM tests, 25 of them in a
 confining domain. The build predicts the domain of about 220
-units of about 75 service modules; about 120 of them land in a
+units of about 75 service modules. About 120 of them land in a
 confining domain.
 
 ## Your own system
@@ -48,7 +48,7 @@ Three levels of evidence, strongest first:
   write to disks, by design.
 - **no**: the domain is unconfined, and the policy allows it almost everything.
   The policy marks about 90 domains so (attribute
-  `unconfined_domain_type`; `seinfo -a unconfined_domain_type -x` lists them),
+  `unconfined_domain_type`, listed by `seinfo -a unconfined_domain_type -x`),
   2 of them this project's (`nix_daemon_t`, `nix_hook_t`).
   Some are services of their own, such as cron (`crond_t`), udev (`udev_t`), udisks
   (`devicekit_disk_t`) and container runtimes (`container_runtime_t`). Units that
@@ -78,28 +78,28 @@ VM tests:
 
 | Service | Domain | Confined | VM tests | Notes |
 |---|---|---|---|---|
-| `accounts-daemon.service` | `accountsd_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` | checked in the desktops that run it |
+| `accounts-daemon.service` | `accountsd_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` | Checked in the desktops that run it |
 | `auditd.service` | `auditd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` |  |
 | `bluetooth.service` | `bluetooth_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` |  |
 | `chronyd.service` | `chronyd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` |  |
 | `cron.service` | `crond_t` | no | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` |  |
 | `cups.service` | `cupsd_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` |  |
 | `dbus-broker.service` | `system_dbusd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` |  |
-| `display-manager.service` | `xdm_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` | starts logins in `unconfined_t`, as on Fedora: taking it over is close to unconfined |
+| `display-manager.service` | `xdm_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` | Starts logins in `unconfined_t`, as on Fedora: taking it over is close to unconfined |
 | `fail2ban.service` | `fail2ban_t` | yes | `package-modules` |  |
 | `frr.service` | `frr_t` | yes | `package-modules` |  |
 | `grafana.service` | `grafana_t` | yes | `package-modules` |  |
 | `haproxy.service` | `haproxy_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` |  |
-| `mysql.service` | `mysqld_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | Known issue: io_uring is refused; InnoDB runs without native AIO ([known gaps](status.md#known-gaps)); data directory elsewhere: `pathAliases."<dir>" = "/var/lib/mysql";` ([recipe](recipes.md#data-in-another-place)) |
+| `mysql.service` | `mysqld_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | Known issue: io_uring is refused. InnoDB runs without native AIO ([known gaps](status.md#known-gaps)). Data directory elsewhere: `pathAliases."<dir>" = "/var/lib/mysql";` ([recipe](recipes.md#data-in-another-place)) |
 | `NetworkManager.service` | `NetworkManager_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` |  |
-| `nginx.service` | `httpd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` | a backend or an unusual port is refused: `booleans.httpd_can_network_connect = true;`, `ports = [ ... ];` ([recipe](recipes.md#web-server-and-reverse-proxy)) |
-| `nix-daemon.service` | `nix_daemon_t` | no | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | unconfined on purpose: a domain of this project's own, so that confined logins can be let in to the daemon alone; builds run confined, in `nix_build_t` |
+| `nginx.service` | `httpd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` | A backend or an unusual port is refused: `booleans.httpd_can_network_connect = true;`, `ports = [ ... ];` ([recipe](recipes.md#web-server-and-reverse-proxy)) |
+| `nix-daemon.service` | `nix_daemon_t` | no | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | Unconfined on purpose: a domain of this project's own, so that confined logins can be let in to the daemon alone. Builds run confined, in `nix_build_t` |
 | `nscd.service` | `nscd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` |  |
 | `polkit.service` | `policykit_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` |  |
-| `postgresql.service` | `postgresql_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | data directory elsewhere: `pathAliases."/data/pg" = "/var/lib/postgresql";` ([recipe](recipes.md#data-in-another-place)) |
-| `power-profiles-daemon.service` | `powerprofiles_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` | checked in the desktops that run it |
+| `postgresql.service` | `postgresql_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` | Data directory elsewhere: `pathAliases."/data/pg" = "/var/lib/postgresql";` ([recipe](recipes.md#data-in-another-place)) |
+| `power-profiles-daemon.service` | `powerprofiles_t` | yes | `desktop`, `desktop-plasma`, `desktop-staff`, `desktop-xfce` | Checked in the desktops that run it |
 | `rabbitmq.service` | `rabbitmq_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay` |  |
-| `sshd.service` | `sshd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` | starts logins in `unconfined_t`, as on Fedora: taking it over is close to unconfined; host keys outside `/etc/ssh` stop sshd: `pathAliases."/persist/etc/ssh" = "/etc/ssh";` ([recipe](recipes.md#ssh-keys-in-another-place)) |
+| `sshd.service` | `sshd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` | Starts logins in `unconfined_t`, as on Fedora: taking it over is close to unconfined. Host keys outside `/etc/ssh` stop sshd: `pathAliases."/persist/etc/ssh" = "/etc/ssh";` ([recipe](recipes.md#ssh-keys-in-another-place)) |
 | `systemd-journald.service` | `syslogd_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` |  |
 | `systemd-logind.service` | `systemd_logind_t` | yes | `enforcing`, `enforcing-trust-everything`, `etc-overlay`, `etc-overlay-immutable`, `image-store`, `image-store-verity`, `nixos-init` |  |
 | `systemd-networkd.service` | `systemd_networkd_t` | yes | `etc-overlay-immutable`, `nixos-init` |  |
@@ -152,7 +152,7 @@ VM tests:
 | `getty@tty1.service` | `getty_t` | yes |  |
 | `gpm.service` | `gpm_t` | yes |  |
 | `grafana.service` | `grafana_t` | yes | VM test: runs in `grafana_t` |
-| `httpd.service` | `httpd_t` | yes | a backend or an unusual port is refused: `booleans.httpd_can_network_connect = true;`, `ports = [ ... ];` ([recipe](recipes.md#web-server-and-reverse-proxy)) |
+| `httpd.service` | `httpd_t` | yes | A backend or an unusual port is refused: `booleans.httpd_can_network_connect = true;`, `ports = [ ... ];` ([recipe](recipes.md#web-server-and-reverse-proxy)) |
 | `irqbalance.service` | `irqbalance_t` | yes |  |
 | `keepalived.service` | `keepalived_t` | yes |  |
 | `lldpd.service` | `lldpad_t` | yes |  |
@@ -160,14 +160,14 @@ VM tests:
 | `logrotate.service` | `logrotate_t` | yes |  |
 | `memcached.service` | `memcached_t` | yes |  |
 | `ModemManager.service` | `modemmanager_t` | yes |  |
-| `mysql.service` | `mysqld_t` | yes | Known issue: io_uring is refused; InnoDB runs without native AIO ([known gaps](status.md#known-gaps)); data directory elsewhere: `pathAliases."<dir>" = "/var/lib/mysql";` ([recipe](recipes.md#data-in-another-place)); VM test: runs in `mysqld_t` |
+| `mysql.service` | `mysqld_t` | yes | Known issue: io_uring is refused. InnoDB runs without native AIO ([known gaps](status.md#known-gaps)). Data directory elsewhere: `pathAliases."<dir>" = "/var/lib/mysql";` ([recipe](recipes.md#data-in-another-place)). VM test: runs in `mysqld_t` |
 | `NetworkManager-dispatcher.service` | `NetworkManager_dispatcher_t` | yes |  |
 | `NetworkManager-initrd.service` | `NetworkManager_t` | yes |  |
 | `NetworkManager.service` | `NetworkManager_t` | yes | VM test: runs in `NetworkManager_t` |
 | `nfs-idmapd.service` | `rpcd_t` | yes |  |
 | `nfs-mountd.service` | `nfsd_t` | yes |  |
 | `nfsdcld.service` | `rpcd_t` | yes |  |
-| `nginx.service` | `httpd_t` | yes | a backend or an unusual port is refused: `booleans.httpd_can_network_connect = true;`, `ports = [ ... ];` ([recipe](recipes.md#web-server-and-reverse-proxy)); VM test: runs in `httpd_t` |
+| `nginx.service` | `httpd_t` | yes | A backend or an unusual port is refused: `booleans.httpd_can_network_connect = true;`, `ports = [ ... ];` ([recipe](recipes.md#web-server-and-reverse-proxy)). VM test: runs in `httpd_t` |
 | `nm-priv-helper.service` | `NetworkManager_priv_helper_t` | yes |  |
 | `nscd.service` | `nscd_t` | yes | VM test: runs in `nscd_t` |
 | `openldap.service` | `slapd_t` | yes |  |
@@ -175,7 +175,7 @@ VM tests:
 | `polkit.service` | `policykit_t` | yes | VM test: runs in `policykit_t` |
 | `postfix-setup.service` | `postfix_master_t` | yes |  |
 | `postfix.service` | `postfix_master_t` | yes |  |
-| `postgresql.service` | `postgresql_t` | yes | data directory elsewhere: `pathAliases."/data/pg" = "/var/lib/postgresql";` ([recipe](recipes.md#data-in-another-place)); VM test: runs in `postgresql_t` |
+| `postgresql.service` | `postgresql_t` | yes | Data directory elsewhere: `pathAliases."/data/pg" = "/var/lib/postgresql";` ([recipe](recipes.md#data-in-another-place)). VM test: runs in `postgresql_t` |
 | `power-profiles-daemon.service` | `powerprofiles_t` | yes | VM test: runs in `powerprofiles_t` |
 | `prepare-kexec.service` | `kdump_t` | yes |  |
 | `privoxy.service` | `privoxy_t` | yes |  |
@@ -193,7 +193,7 @@ VM tests:
 | `smartd.service` | `fsdaemon_t` | yes |  |
 | `squid.service` | `squid_t` | yes |  |
 | `sshd-keygen.service` | `ssh_keygen_t` | yes |  |
-| `sshd.service` | `sshd_t` | yes | starts logins in `unconfined_t`, as on Fedora: taking it over is close to unconfined; host keys outside `/etc/ssh` stop sshd: `pathAliases."/persist/etc/ssh" = "/etc/ssh";` ([recipe](recipes.md#ssh-keys-in-another-place)); VM test: runs in `sshd_t` |
+| `sshd.service` | `sshd_t` | yes | Starts logins in `unconfined_t`, as on Fedora: taking it over is close to unconfined. Host keys outside `/etc/ssh` stop sshd: `pathAliases."/persist/etc/ssh" = "/etc/ssh";` ([recipe](recipes.md#ssh-keys-in-another-place)). VM test: runs in `sshd_t` |
 | `sssd.service` | `sssd_t` | yes |  |
 | `syslog.service` | `syslogd_t` | yes |  |
 | `systemd-ask-password-console.service` | `systemd_passwd_agent_t` | yes |  |
@@ -257,8 +257,8 @@ not follow (for example, a program started through a link in `/run`).
 | `dbus-org.freedesktop.portable1.service` | `init_t` | no |  |
 | `dbus-org.freedesktop.thermald.service` | `unconfined_service_t` | no |  |
 | `debug-shell.service` | `initrc_t` | no |  |
-| `docker-prune.service` | `container_runtime_t` | no | host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
-| `docker.service` | `container_runtime_t` | no | host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
+| `docker-prune.service` | `container_runtime_t` | no | Host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
+| `docker.service` | `container_runtime_t` | no | Host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
 | `emergency.service` | `init_t` | no |  |
 | `epmd.service` | `unconfined_service_t` | no |  |
 | `flatpak-system-helper.service` | `flatpak_helper_t` | no |  |
@@ -271,7 +271,7 @@ not follow (for example, a program started through a link in `/run`).
 | `kea-dhcp4-server.service` | `unconfined_service_t` | no |  |
 | `kmod-static-nodes.service` | `kmod_t` | no |  |
 | `lastlog2-import.service` | `unconfined_service_t` | no |  |
-| `libvirt-guests.service` | `unconfined_service_t` | no | unconfined as on Fedora ([known gaps](status.md#known-gaps)); Fedora's policy has `virsh_t` |
+| `libvirt-guests.service` | `unconfined_service_t` | no | Unconfined as on Fedora ([known gaps](status.md#known-gaps)). Fedora's policy has `virsh_t` |
 | `libvirtd-config.service` | `virtd_lxc_t` | no |  |
 | `libvirtd.service` | `virtd_t` | no |  |
 | `linger-users.service` | `initrc_t` | no |  |
@@ -290,15 +290,15 @@ not follow (for example, a program started through a link in `/run`).
 | `NetworkManager-wait-online.service` | `unconfined_service_t` | no |  |
 | `nfs-server.service` | `initrc_t` | no |  |
 | `nfs-utils.service` | `unconfined_service_t` | no |  |
-| `nix-daemon.service` | `unconfined_service_t` | no | its unit enters `nix_daemon_t` by `SELinuxContext=`, which the prediction does not read; VM test: runs in `nix_daemon_t` |
+| `nix-daemon.service` | `unconfined_service_t` | no | Its unit enters `nix_daemon_t` by `SELinuxContext=`, which the prediction does not read. VM test: runs in `nix_daemon_t` |
 | `nix-gc.service` | `initrc_t` | no |  |
 | `nix-optimise.service` | `unconfined_service_t` | no |  |
 | `nm-cloud-setup.service` | `unconfined_service_t` | no |  |
-| `podman-auto-update.service` | `container_runtime_t` | no | host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
-| `podman-clean-transient.service` | `container_runtime_t` | no | host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
-| `podman-prune.service` | `container_runtime_t` | no | host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
-| `podman-restart.service` | `container_runtime_t` | no | host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
-| `podman.service` | `container_runtime_t` | no | host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
+| `podman-auto-update.service` | `container_runtime_t` | no | Host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
+| `podman-clean-transient.service` | `container_runtime_t` | no | Host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
+| `podman-prune.service` | `container_runtime_t` | no | Host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
+| `podman-restart.service` | `container_runtime_t` | no | Host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
+| `podman.service` | `container_runtime_t` | no | Host volumes are refused inside the container: add `:Z` or `:z` to the volume ([recipe](recipes.md#container-volumes)) |
 | `post-boot.service` | `initrc_t` | no |  |
 | `postgresql-setup.service` | `initrc_t` | no |  |
 | `prometheus-node-exporter.service` | `unconfined_service_t` | no |  |
@@ -334,7 +334,7 @@ not follow (for example, a program started through a link in `/run`).
 | `systemd-user-sessions.service` | `init_t` | no |  |
 | `systemd-vconsole-setup.service` | `init_t` | no |  |
 | `thermald.service` | `unconfined_service_t` | no |  |
-| `tomcat.service` | `unconfined_service_t` | no | on purpose: NixOS lays tomcat out unlike Fedora ([known gaps](status.md#known-gaps)) |
+| `tomcat.service` | `unconfined_service_t` | no | On purpose: NixOS lays tomcat out unlike Fedora ([known gaps](status.md#known-gaps)) |
 | `tpm2-abrmd.service` | `unconfined_service_t` | no |  |
 | `tpm2-udev-trigger.service` | `udev_t` | no |  |
 | `udisks2.service` | `devicekit_disk_t` | no | VM test: runs in `devicekit_disk_t` |

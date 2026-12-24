@@ -1,9 +1,8 @@
 # The research behind it
 
-The question this started from: how should SELinux be done on NixOS, so that it can be
-switched on like on other distributions and reuse the policies that already exist, with
-any necessary adaptation done automatically? The notes record the answer, the
-experiments behind it, and what is still open.
+This project started with a question. Can SELinux on NixOS be switched on like on other
+distributions, with the policies that already exist? The notes record the answer, the
+experiments and what is still open.
 
 ## Related work
 
@@ -17,14 +16,14 @@ compared in `notes/01-prior-art.md`.
 | Path | What |
 |---|---|
 | `notes/03-roadmap.md` | **Status**: what is done, what is planned and what each item needs |
-| `notes/02-design.md` | **The proposed design**: how it works, why, what was verified, what was not, path to nixpkgs |
+| `notes/02-design.md` | The design: how it works, why, what was verified, what was not, path to nixpkgs |
 | `notes/01-prior-art.md` | The existing attempts (SENix and at least five others) compared |
 | `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and bugs |
-| `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents (their claims carry their own verified/unverified marks; the ones the design rests on were re-checked) |
+| `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents with their own verified and unverified marks. The claims the design rests on were re-checked |
 | `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
 | `prototype/` | The research flake: lab VMs, the service matrix, the real-machine configurations |
 | `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
-| `upstream-proposals/` | Drafts for nixpkgs, Fedora's policy and Nix; most would remove a workaround here. None is posted yet, and the one for Nix is a sketch |
+| `upstream-proposals/` | Drafts for nixpkgs, Fedora's policy and Nix. Most would remove a workaround here. None is posted yet, and the one for Nix is a sketch |
 
 ## Reproducing the research
 

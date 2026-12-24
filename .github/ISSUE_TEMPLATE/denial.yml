@@ -5,18 +5,17 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing. Reports that it just works help too: say what you run,
-        and leave the denials empty if there are none.
+        Reports that it works help too. Say what you run and leave the denials empty
+        if there are none.
 
-        Every denial is either a label this module gets wrong or a known gap; the
-        output of `sudo selinux-why --report` is usually all it takes to tell which.
+        The output of `sudo selinux-why --report` is usually all we need.
         It leaves out paths outside /nix/store, file names, and host and account
         names (`--include-paths` keeps the paths). Check it before you post.
   - type: textarea
     id: what
     attributes:
       label: What did you do, and what happened?
-      placeholder: "Enabled services.foo; it fails to start in enforcing mode. Or: it just works."
+      placeholder: "Enabled services.foo. It fails to start in enforcing mode. Or: it works."
     validations:
       required: true
   - type: textarea
@@ -28,7 +27,7 @@ body:
     id: domains
     attributes:
       label: Domains of the affected services
-      description: "`ps -eZ | grep <name>` and `ls -Z` of the files involved; or `sudo selinux-audit`."
+      description: "`ps -eZ | grep <name>` and `ls -Z` of the files involved, or `sudo selinux-audit`."
       render: text
   - type: textarea
     id: setup

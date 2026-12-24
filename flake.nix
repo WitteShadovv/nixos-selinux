@@ -196,7 +196,7 @@
           run this there.
 
           1. In flake.nix, set nixpkgs to the NixOS you run now (nixos-26.11,
-             nixos-unstable); another one upgrades or downgrades the whole
+             nixos-unstable). Another one upgrades or downgrades the whole
              system. This command shows it:
 
              ```
@@ -227,7 +227,7 @@
              ```
 
              The cache has only what CI built for the nixpkgs revisions it
-             tested; for another revision your machine builds systemd and a
+             tested. For another revision your machine builds systemd and a
              few others itself (systemd alone: 10-30 minutes).
           4. Reboot. The first boot labels every file once (seconds to minutes,
              longer with a big /home or a hard disk): do not power off during
@@ -236,7 +236,7 @@
              generation in the boot menu.
 
           From now on the system follows this flake: sudo nix flake update in
-          this directory updates it; nix-channel no longer does.
+          this directory updates it. nix-channel no longer does.
         '';
       };
 
