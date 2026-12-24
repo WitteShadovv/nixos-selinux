@@ -498,11 +498,28 @@ def records(since=0):
     would then prove nothing."""
     audit_not_rotated()
     log = "/var/log/audit/audit.log"
-    # grep exits 1 when nothing matches, 2 on an error
-    out = machine.succeed(
-        f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}'"
-        " || test $? -le 1; }"
-    )
+    # The test driver's shell sometimes loses part of a long output under load:
+    # one record then ends in the middle of another (seen as
+    # "tcontext=system_u:system_r:unconfpid=..."), while the log itself is
+    # whole. The guest sends the checksum of what it read first; a read that
+    # does not match it is done again. grep exits 1 when nothing matches, 2 on
+    # an error.
+    found_file = "/tmp/lab-records"
+    for _ in range(5):
+        out = machine.succeed(
+            f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}'"
+            f" || test $? -le 1; }} > {found_file} && sha256sum < {found_file}"
+            f" && cat {found_file} && rm {found_file}"
+        )
+        digest, _, out = out.partition("\n")
+        if hashlib.sha256(out.encode()).hexdigest() == digest.split(" ")[0]:
+            break
+        print(f"audit records read at offset {since}: checksum mismatch, reading again")
+    else:
+        raise AssertionError(
+            f"the audit records after offset {since} arrived damaged 5 times"
+            " (or hold bytes that are not UTF-8)"
+        )
     found = []
     # split on newlines only: auditd appends its enriched fields after a 0x1d
     # byte, which str.splitlines() would treat as a line break
@@ -1871,6 +1888,73 @@ def checks_core():
             assert "No space left on device" in out, (user, out)
         assert not unexpected, explain(unexpected)
 
+    with subtest("a confined login manages its own user units (Home Manager's, transient)"):
+        # tools/compute-labels.py: a unit alone at the top of its store path,
+        # as Home Manager builds them, is a unit file (systemd_unit_file_t, as
+        # Fedora's ~/.config/systemd/user and /usr/lib/systemd/user); bin_t,
+        # the user manager refused the login start, stop and status. A
+        # transient unit's file is in /run/user/<uid>/systemd (user_tmp_t).
+        unit = machine.succeed("selinux-lab-hm-unit").strip()
+        assert label(unit) == "system_u:object_r:systemd_unit_file_t:s0", label(unit)
+        script = " && ".join(
+            (
+                "mkdir -p ~/.config/systemd/user",
+                f"ln -sf {unit} ~/.config/systemd/user/",
+                "systemctl --user daemon-reload",
+                "systemctl --user start selinux-lab-hm.service",
+                "systemctl --user status selinux-lab-hm.service >/dev/null",
+                "systemctl --user stop selinux-lab-hm.service",
+                "systemd-run --user --quiet --unit=selinux-lab-transient"
+                " /run/current-system/sw/bin/sleep infinity",
+                "systemctl --user status selinux-lab-transient.service >/dev/null",
+                "systemctl --user stop selinux-lab-transient.service",
+                "echo units-ok",
+            )
+        )
+        since = audit_offset()
+        seen = {}
+        for user in ("bob", "carol"):
+            seen[user] = machine.execute(f'{SSH} {user}@localhost "{script} 2>&1"')
+        print(seen)
+        unexpected = denials(**KNOWN, since=since)
+        for user, (status, out) in seen.items():
+            assert status == 0 and "units-ok" in out, (user, out, explain(unexpected))
+        assert not unexpected, explain(unexpected)
+
+    with subtest("a login may mount on its ~/.config, ~/.cache and ~/.local/state"):
+        # A bubblewrap sandbox binding ~/.config/x (a Flatpak-like app's
+        # dconf), and a user unit's CacheDirectory=, StateDirectory= and
+        # LogsDirectory= under ProtectHome=read-only, which systemd binds
+        # writable. Fedora allows mounts on ~ and ~/.local/share only.
+        dirs = (".config/selinux-lab", ".cache/selinux-lab", ".local/state/selinux-lab")
+        for user in ("bob", "carol"):
+            machine.succeed(
+                f"{SSH} {user}@localhost 'mkdir -p {' '.join(dirs)} .local/state/log/selinux-lab'"
+            )
+            home = f"/home/{user}"
+            machine.succeed(f"restorecon -R {home}/.config {home}/.cache {home}/.local")
+        types = {d: label(f"/home/carol/{d}").split(":")[2] for d in dirs}
+        print("types:", types)
+        assert list(types.values()) == ["config_home_t", "cache_home_t", "gconf_home_t"], types
+        binds = " ".join(f"--bind ~/{d} ~/{d}" for d in dirs)
+        bwrap = f"bwrap --unshare-user --dev-bind / / {binds} true"
+        unit = (
+            "systemd-run --user --wait --collect --quiet -p ProtectHome=read-only"
+            " -p CacheDirectory=selinux-lab -p StateDirectory=selinux-lab"
+            " -p LogsDirectory=selinux-lab /run/current-system/sw/bin/true"
+        )
+        since = audit_offset()
+        seen = {}
+        for user in ("bob", "carol"):
+            seen[f"{user} bwrap"] = machine.execute(f'{SSH} {user}@localhost "{bwrap} 2>&1"')
+        # staff_t only: user_t may not build a unit's mount sandbox (above)
+        seen["carol unit"] = machine.execute(f"{SSH} carol@localhost '{unit} 2>&1'")
+        print(seen)
+        unexpected = denials(**KNOWN, since=since)
+        for what, (status, out) in seen.items():
+            assert status == 0, (what, out, explain(unexpected))
+        assert not unexpected, explain(unexpected)
+
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let
         # user_t message (sesearch -A -s user_t -t systemd_importd_t -c dbus)
@@ -2310,6 +2394,22 @@ def checks_switches():
         assert machine.succeed("getenforce").strip() == "Permissive"
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
+
+    with subtest("a system without /usr/bin (environment.usrbinenv = null) switches"):
+        # Twice there, so that the second finds /usr/bin gone, and back, where
+        # it is made again before the module labels it. (From the booted
+        # system: a specialisation has none of its own.)
+        stc = "/run/booted-system/specialisation/nousrbin/bin/switch-to-configuration test"
+        launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        for _ in range(2):
+            out = machine.succeed(f"{rebuild} {launcher}{stc} 2>&1")
+            assert "relabelling /etc failed" not in out, out
+        machine.succeed("test ! -e /usr/bin")
+        out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        assert "relabelling /etc failed" not in out, out
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.succeed("test -e /usr/bin/env")
+        assert label("/usr/bin") == "system_u:object_r:bin_t:s0", label("/usr/bin")
 
     with subtest("a switch whose policy does not load changes nothing and fails"):
         # load_policy refuses (a policy too new for the running kernel, say):
@@ -3085,6 +3185,15 @@ def impermanence_checks():
     OLD_HOOK_ANSWER = expect(
         "chronyd_t", "NetworkManager_dispatcher_custom_t", "unix_dgram_socket", "sendto"
     )
+    # the hook's shell, started with the switch's label (so in its domain), as
+    # the step below gives the script the older label: the kernel checks a
+    # read again when the file's label changed, and refuses it
+    HOOK_RELABELLED_UNDER_IT = expect(
+        "NetworkManager_dispatcher_chronyc_t",
+        "NetworkManager_dispatcher_script_t",
+        "file",
+        "read",
+    )
 
     def chrony_hook_runs():
         """A network change runs chrony's hook; chronyc runs in chronyc_t (the
@@ -3133,8 +3242,10 @@ def impermanence_checks():
     # refuse the hook's chronyc (OLD_HOOK_ANSWER): NetworkManager may still be
     # running its dispatcher scripts for the network change above when the
     # next step gives chrony's the older label, and runs them again going
-    # down. Taken before that step, so a denial between it and the reboot is
-    # in the window too.
+    # down. A hook running at that moment (NetworkManager's connectivity
+    # check comes a moment after the network) may also be refused its next
+    # read of the script (HOOK_RELABELLED_UNDER_IT). Taken before that step,
+    # so a denial between it and the reboot is in the window too.
     old_hook_from = audit_offset()
 
     with subtest("a persisted dispatcher script with an older version's label"):
@@ -3169,7 +3280,7 @@ def impermanence_checks():
         ).split()
         restart = next((int(s) for s in starts if int(s) >= start), None)
         assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
-        ACKNOWLEDGED.append((old_hook_from, restart, (OLD_HOOK_ANSWER,)))
+        ACKNOWLEDGED.append((old_hook_from, restart, (OLD_HOOK_ANSWER, HOOK_RELABELLED_UNDER_IT)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
@@ -4248,6 +4359,16 @@ def package_module_checks():
 
     with subtest("usbguard: its daemon answers"):
         machine.succeed(f"{root} usbguard list-devices")
+        out = machine.succeed("matchpathcon -n /var/lib/usbguard/rules.conf")
+        assert ":usbguard_rules_t:" in out, out
+        # (nixpkgs has the daemon read rules.d as well since the end of 2026)
+        # labelled as Fedora's /etc/usbguard/rules.d; which type that is depends
+        # on the version of usbguard's module (older ones do not name it)
+        ours, fedora = (
+            machine.succeed(f"matchpathcon -n {p}").strip()
+            for p in ("/var/lib/usbguard/rules.d", "/etc/usbguard/rules.d")
+        )
+        assert ours == fedora, (ours, fedora)
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(

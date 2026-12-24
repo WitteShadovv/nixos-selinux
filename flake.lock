@@ -3,16 +3,16 @@
     "cockpit": {
       "flake": false,
       "locked": {
-        "lastModified": 1796311649,
-        "narHash": "sha256-KoiVt73Ea9vcWTsNgOmX5gNBSif59lCaSg0IgdgH/BQ=",
+        "lastModified": 1797419623,
+        "narHash": "sha256-AsY2OdsNnEcpHQhoCLRaqRRA6553CN5V8wrs9lx//S8=",
         "owner": "cockpit-project",
         "repo": "cockpit",
-        "rev": "b7de6156607a02d729eb5ed51b0ae618b1afab5c",
+        "rev": "eef5145fe0caaf1a312ec8f3b5d300fb8a242a0b",
         "type": "github"
       },
       "original": {
         "owner": "cockpit-project",
-        "ref": "374",
+        "ref": "375",
         "repo": "cockpit",
         "type": "github"
       }
@@ -91,16 +91,16 @@
     "fedora-selinux-policy": {
       "flake": false,
       "locked": {
-        "lastModified": 1796135904,
-        "narHash": "sha256-EE1DTWKtXQS+h0ZISWpcwtpEaB1x8chDkia8iCkPS5E=",
+        "lastModified": 1797527684,
+        "narHash": "sha256-D0P1DtqmWCBXpSNVjzJaGJcEUExoDdbHhumMUtATeR0=",
         "owner": "fedora-selinux",
         "repo": "selinux-policy",
-        "rev": "db5fef6de040f4f2ce798b1ac9d1ac20a7f6d290",
+        "rev": "0bc1f569f730774761087e08377b1a6cc29f33a4",
         "type": "github"
       },
       "original": {
         "owner": "fedora-selinux",
-        "ref": "v45.27",
+        "ref": "v45.34",
         "repo": "selinux-policy",
         "type": "github"
       }

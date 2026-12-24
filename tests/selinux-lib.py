@@ -275,6 +275,21 @@ check(
     lib.denials([AVC.replace("2F612062", "2025")])[0]["name"] == " %",
 )
 
+# a name that holds msg=audit(...), as the header does: only the header's goes
+d = lib.denials(
+    [
+        AVC,
+        'type=PATH msg=audit(1.5:7): item=0 name="/tmp/msg=audit(1.0:1)/x" inode=4 nametype=NORMAL',
+        'type=CWD msg=audit(1.5:7): cwd="/home/a/msg=audit(2.0:2):"',
+    ]
+)
+check(
+    "denials: a PATH name and a cwd that hold msg=audit(...) are read as they are",
+    d[0]["paths"] == [("/tmp/msg=audit(1.0:1)/x", "4", "NORMAL")]
+    and d[0]["cwd"] == "/home/a/msg=audit(2.0:2):",
+    repr(d[0]),
+)
+
 # -- file contexts: the real lookup ----------------------------------------------
 
 LIBSELINUX = os.environ.get("LIBSELINUX")
