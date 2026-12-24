@@ -1719,8 +1719,10 @@ def status(root="/", boot=True, every=False):
         mode = "enforcing" if enforce == "1" else "permissive"
         line = f"SELinux: {mode}"
         if want and want != mode:
+            back = "1 enforces again" if want == "enforcing" else "0 makes it so"
             line += (
-                f' (the configuration says {want}; to keep it: security.selinux.mode = "{mode}";)'
+                f" (the configuration says {want}: sudo setenforce {back}; to stay so:"
+                f' security.selinux.mode = "{mode}";)'
             )
         out.append(line)
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-pending")):
@@ -1759,6 +1761,7 @@ def status(root="/", boot=True, every=False):
         on = now.split()[0] == "1"
         out.append(
             f"boolean {name} is {onoff(on)}, the configuration says {onoff(value == '1')};"
+            f" back to that: sudo setsebool {name} {onoff(value == '1')};"
             f" to keep it: security.selinux.booleans.{name} = {str(on).lower()};"
         )
     if unread:

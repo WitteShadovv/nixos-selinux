@@ -1398,7 +1398,7 @@ with tempfile.TemporaryDirectory() as root:
     assert "audit log: read (this boot's denials)" in head, head
     assert "audit log: read (every boot's denials)" in why.status(root, every=True)
     assert (
-        "boolean a is on, the configuration says off;"
+        "boolean a is on, the configuration says off; back to that: sudo setsebool a off;"
         " to keep it: security.selinux.booleans.a = true;" in head
     ), head
     assert any(x.startswith("boolean c is off") and "c = false;" in x for x in head), head
@@ -1428,8 +1428,8 @@ with tempfile.TemporaryDirectory() as root:
     put("var/lib/selinux/relabel-gave-up", "")
     head = why.status(root)
     assert head[0] == (
-        "SELinux: permissive (the configuration says enforcing;"
-        ' to keep it: security.selinux.mode = "permissive";)'
+        "SELinux: permissive (the configuration says enforcing: sudo setenforce 1 enforces"
+        ' again; to stay so: security.selinux.mode = "permissive";)'
     ), head
     assert any(x.startswith("relabel: pending") for x in head), head
     assert any(x.startswith("relabel: failed") for x in head), head
