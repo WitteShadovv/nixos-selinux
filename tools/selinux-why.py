@@ -2,10 +2,11 @@
 """selinux-why: what the system can say for certain about an SELinux denial.
 
 Reads AVC and USER_AVC denials (default: this boot's, from
-`ausearch -m avc,user_avc,selinux_err,user_selinux_err -ts boot`; or audit
-records in `ausearch` output, interpreted (-i) or raw, or audit.log lines,
-from files or `-` for stdin), groups identical denials with a count, and
-prints for each only what it checked:
+`ausearch -m avc,user_avc,selinux_err,user_selinux_err -ts boot`; --all: those
+of every boot in the audit log; or audit records in `ausearch` output,
+interpreted (-i) or raw, or audit.log lines, from files or `-` for stdin),
+groups identical denials with a count, and prints for each only what it
+checked:
 
   label     for a denial on a file: the file (from the record's path=, an
             absolute name=, or the event's PATH and CWD records, accepted only
@@ -76,7 +77,8 @@ command line or path (-i rewrites them). Of every denial the contexts are
 the last in the record, and of a USER_AVC nothing before them is taken.
 
 Not root, ausearch cannot read the audit log: it says so and exits 1, rather
-than report no denials.
+than report no denials, and says what somebody without sudo can do. Without
+auditd there is no audit log: it says where the denials are.
 
 Nothing here is a heuristic: a line is printed only for what a lookup in the
 file contexts, on the file or in the policy confirmed. Only the order of the
@@ -135,6 +137,7 @@ from selinux_lib import (  # noqa: E402, F401 (tests)
 from selinux_lib import ctx_type as type_of  # noqa: E402
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
+AUDITD_PID = "/run/audit/auditd.pid"
 KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-denials.txt")
 SELINUXFS = "/sys/fs/selinux"
 FILE_CLASSES = {
@@ -1349,10 +1352,11 @@ def read_below(root, path):
         return None  # skip-ok: the callers tell a missing file from one they cannot read
 
 
-def status(root="/", boot=True):
+def status(root="/", boot=True, every=False):
     """The status header: lines on the mode, the relabel, and the booleans
     whose value now differs from the configuration's, with the Nix line that
-    keeps each. boot: the denials are this boot's, from the audit log."""
+    keeps each. boot: the denials are this boot's, from the audit log; every:
+    every boot's."""
 
     def read(path):
         return read_below(root, path)
@@ -1388,7 +1392,7 @@ def status(root="/", boot=True):
             " sudo touch /var/lib/selinux/autorelabel and reboot"
         )
     if boot:
-        out.append("audit log: read (this boot's denials)")
+        out.append(f"audit log: read ({'every' if every else 'this'} boot's denials)")
     conf = read("/run/current-system/selinux/policy/booleans")
     if conf is None and enforce is not None:
         out.append("booleans: no list of the configured ones: not compared")
@@ -1698,12 +1702,38 @@ def render_service(r):
     return "\n".join(lines)
 
 
+def no_sudo(proc="/proc"):
+    """What somebody who may not read the audit log can know, and do"""
+    mine = selinux_lib.domain_of(proc, "self")
+    text = (
+        "No sudo? Tell the administrator what failed, and when: sudo selinux-why --all has what"
+        " was refused."
+    )
+    if mine == "unconfined_t":
+        text += (
+            "\nSELinux does not confine the programs you start (unconfined_t), so it is hardly why"
+            " one of them fails. It may refuse what a system service does for you: printing, a"
+            " shared folder, a web page."
+        )
+    elif mine:
+        text += f"\nThis login is confined ({shown(mine)}): what you start may be refused too."
+    return text
+
+
 def read_input(args):
     if not args.files:
+        if not os.path.exists(AUDITD_PID):
+            print(
+                "warning: auditd does not run, so this boot's denials are not in the audit log,"
+                " only in the kernel's: sudo journalctl -k -b -g 'avc: .*denied'",
+                file=sys.stderr,
+            )
         types = "avc,user_avc,selinux_err,user_selinux_err"
         # (--input-logs: else ausearch reads our standard input where that is
         # no terminal, under cron or in a pipe, and finds no denials there)
-        cmd = [args.ausearch, "--input-logs", "-m", types, "-ts", "boot", "--raw"]
+        cmd = [args.ausearch, "--input-logs", "-m", types, "--raw"]
+        if not args.all:
+            cmd += ["-ts", "boot"]
         r = subprocess.run(cmd, capture_output=True)
         out = r.stdout.decode(errors="surrogateescape")
         err = shown(r.stderr.decode(errors="surrogateescape").strip())
@@ -1712,7 +1742,9 @@ def read_input(args):
         if r.returncode == 1 and err in ("", "<no matches>"):
             return out.split("\n")
         if r.returncode != 0 and "Permission denied" in err:
-            sys.exit(f"selinux-why: cannot read the audit log: run it with sudo ({err})")
+            sys.exit(
+                f"selinux-why: cannot read the audit log: run it with sudo ({err})\n{no_sudo()}"
+            )
         if r.returncode != 0:
             sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
         return out.split("\n")
@@ -1745,14 +1777,17 @@ def analyse(lines, files, policy, known=()):
     return results + cut_off(cut) + selinux_errors(lines)
 
 
-def run(lines, files, policy, as_json=False, out=sys.stdout, known=()):
+def run(lines, files, policy, as_json=False, out=sys.stdout, known=(), one_boot=False):
+    """one_boot: the lines are this boot's, from the audit log"""
     results = analyse(lines, files, policy, known)
     if as_json:
         json.dump(results, out, indent=1)
         out.write("\n")
     elif not results:
         out.write(
-            "no denials and no SELinux errors. Denials that dontaudit rules hide are not logged:"
+            f"no denials and no SELinux errors{' in this boot' if one_boot else ''}."
+            f"{' In every boot of the audit log: sudo selinux-why --all.' if one_boot else ''}"
+            " Denials that dontaudit rules hide are not logged:"
             " security.selinux.policy.disableDontaudit = true links the policy without them.\n"
         )
     else:
@@ -1764,6 +1799,7 @@ def run(lines, files, policy, as_json=False, out=sys.stdout, known=()):
 EPILOG = """\
 examples:
   sudo selinux-why                      this boot's denials, what fixes each
+  sudo selinux-why --all                the denials of every boot in the audit log
   sudo selinux-why --report             the same as a block for a denial report
   sudo ausearch -m avc -ts today | selinux-why -
                                         denials from ausearch output
@@ -1791,6 +1827,7 @@ def main():
         help="audit records (ausearch output or audit.log); - for stdin."
         " Default: this boot's denials, from ausearch",
     )
+    ap.add_argument("--all", action="store_true", help="the denials of every boot in the audit log")
     ap.add_argument("--json", action="store_true", help="print a JSON list")
     ap.add_argument(
         "--report",
@@ -1823,6 +1860,8 @@ def main():
     args = ap.parse_args()
     if args.service and (args.files or args.report):
         ap.error("--service reads no audit records: give it neither files nor --report")
+    if args.all and (args.files or args.service):
+        ap.error("--all is for the audit log: give it neither files nor --service")
     if args.report and args.json:
         ap.error("--report and --json: choose one")
     if args.include_paths and not args.report:
@@ -1843,14 +1882,15 @@ def main():
     known = read_known(args.known)
     if args.report:
         results = analyse(lines, files, policy, known)
-        head = facts() + status(boot=not args.files)
+        head = facts() + status(boot=not args.files, every=args.all)
         if args.files:
             head.append("denials: from the records given, not this boot's log")
         sys.stdout.write(report(results, head, args.include_paths))
         return 0
     if not args.files and not args.json:
-        print("\n".join(status()) + "\n")
-    run(lines, files, policy, args.json, known=known)
+        print("\n".join(status(every=args.all)) + "\n")
+    one_boot = not args.files and not args.all
+    run(lines, files, policy, args.json, known=known, one_boot=one_boot)
     return 0
 
 

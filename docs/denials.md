@@ -12,6 +12,7 @@ sudo selinux-audit                         # services not in the predicted domai
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 sudo ausearch -m selinux_err,user_selinux_err -ts recent   # contexts the policy refused
 sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
+sudo selinux-why --all                     # the same for every boot in the audit log
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (see Recovery)
@@ -36,8 +37,9 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 - otherwise, that no label or boolean allows it;
 - last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
 
-Denials reviewed as harmless (`tools/known-denials.txt`) are marked "known and harmless".
-Each denial ends with a next step, and a last line counts them by fix. Reading this boot's
+Denials reviewed as harmless (`tools/known-denials.txt`) are marked "known and harmless"
+and come first, in two lines each.
+Each other denial ends with a next step, and a last line counts them by fix. Reading this boot's
 log, a header first shows the mode, a pending or failed relabel, and booleans set at run
 time, with the Nix line that keeps each. `selinux-audit` prints one line when all is fine.
 When SELinux runs permissive, or `permissiveDomains` names domains, a line after it says
@@ -48,8 +50,8 @@ It also prints the SELinux errors that are not denials (`SELINUX_ERR`,
 `USER_SELINUX_ERR`), as they were logged. The policy refused a context or a transition:
 an invalid context, a `logins` entry with a role its SELinux user may not have, a bad
 `SELinuxContext=`, or a refused bounded transition. A login or a service then fails with
-no denial in the log. Without `sudo` it cannot read the audit log: it says so and exits
-with an error.
+no denial in the log. Without `sudo` it cannot read the audit log: it says so, whether
+your login is confined, and exits with an error.
 
 A denial that systemd or D-Bus logs has room for about 1 KB. A long command line can
 fill it and push out the contexts, or put the caller's own text in their place. Such a

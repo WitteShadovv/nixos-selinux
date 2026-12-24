@@ -2,6 +2,7 @@
 and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-applier)"""
 
 import argparse
+import contextlib
 import importlib.util
 import io
 import json
@@ -844,7 +845,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 f"printf '%s\\n' {shlex.quote(stderr)} >&2\nexit {status}\n"
             )
         os.chmod(exe, 0o755)
-        return argparse.Namespace(files=[], ausearch=exe)
+        return argparse.Namespace(all=False, files=[], ausearch=exe)
 
     # ausearch exits 1 both when nothing matches and when it cannot read the log
     assert why.read_input(fake_ausearch("<no matches>", 1)) == [""]
@@ -856,10 +857,42 @@ with tempfile.TemporaryDirectory() as tmp:
     except SystemExit as e:
         msg = str(e.code)
         assert isinstance(e.code, str) and "cannot read the audit log" in msg, msg
-        assert "sudo" in msg, msg
+        assert "sudo" in msg and "No sudo? Tell the administrator" in msg, msg
     else:
         raise AssertionError("an unreadable audit log was taken for no denials")
     print("ok   an unreadable audit log: says to run it with sudo, exits non-zero")
+
+    # whether SELinux can be the reason, for somebody who may not look
+    assert "confine" not in why.no_sudo(tmp), why.no_sudo(tmp)
+    os.makedirs(os.path.join(tmp, "self/attr"))
+    for mine, want in (("unconfined_t", "does not confine"), ("user_t", "confined (user_t)")):
+        with open(os.path.join(tmp, "self/attr/current"), "w") as f:
+            f.write(f"x_u:x_r:{mine}:s0-s0:c0.c1023\0")
+        assert want in why.no_sudo(tmp), (mine, why.no_sudo(tmp))
+    print("ok   without sudo: whom to tell, and whether SELinux confines this login")
+
+    # nothing, and no auditd that would have written it down: where to look
+    for pid_file, warns in ((sys.argv[1], False), (os.path.join(tmp, "none"), True)):
+        why.AUDITD_PID = pid_file
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            assert why.read_input(fake_ausearch("<no matches>", 1)) == [""]
+        assert ("journalctl -k -b" in err.getvalue()) == warns, err.getvalue()
+    why.AUDITD_PID = sys.argv[1]
+    print("ok   no auditd: says that the denials are in the kernel log")
+
+    # a machine is switched off every evening: "none" is about this boot
+    for every in (False, True):
+        args = fake_ausearch("<no matches>", 1)
+        args.all = every
+        why.read_input(args)
+        with open(os.path.join(tmp, "argv")) as f:
+            assert ("boot" in f.read().split()) == (not every)
+    for one_boot in (False, True):
+        out = io.StringIO()
+        why.run([""], FakeFiles(), FakePolicy([]), out=out, one_boot=one_boot)
+        assert ("in this boot. In every" in out.getvalue()) == one_boot, out.getvalue()
+        assert ("sudo selinux-why --all" in out.getvalue()) == one_boot, out.getvalue()
+    print("ok   --all: the denials of every boot; without it, none is about this boot")
 
     # the mount points of a dev=: mountinfo escapes space, tab, newline and
     # backslash as \ooo, and leaves every other byte (UTF-8 or not) as it is
@@ -896,9 +929,11 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(forged)}; printf '\\377\\n'\n")
     with open(os.path.join(tmp, "log"), "w", newline="") as f:
         f.write(forged + "\n")
-    got = why.read_input(argparse.Namespace(files=[], ausearch=exe))
+    got = why.read_input(argparse.Namespace(all=False, files=[], ausearch=exe))
     assert got[0] == forged and got[1] == "\udcff", got
-    got = why.read_input(argparse.Namespace(files=[os.path.join(tmp, "log")], ausearch=exe))
+    got = why.read_input(
+        argparse.Namespace(all=False, files=[os.path.join(tmp, "log")], ausearch=exe)
+    )
     assert got[0] == forged, got
     r = subprocess.run(
         [
@@ -907,7 +942,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "-c",
             "import argparse, importlib.util, sys; s = importlib.util.spec_from_file_location"
             "('why', sys.argv[1]); w = importlib.util.module_from_spec(s); s.loader.exec_module(w);"
-            " print(ascii(w.read_input(argparse.Namespace(files=['-'], ausearch=''))[0]))",
+            " print(ascii(w.read_input(argparse.Namespace(files=['-']))[0]))",
             sys.argv[1],
         ],
         input=forged.encode() + b"\xff\n",
@@ -997,8 +1032,6 @@ with tempfile.TemporaryDirectory() as tmp:
             "a_t b_t file * : any permission\n"
         )
     err = io.StringIO()
-    import contextlib
-
     with contextlib.redirect_stderr(err):
         known = why.read_known(kf)
     assert len(known) == 2 and ":4: not a known denial" in err.getvalue(), (known, err.getvalue())
@@ -1106,6 +1139,7 @@ with tempfile.TemporaryDirectory() as root:
     assert head[0] == "SELinux: enforcing", head
     assert not any("relabel" in x for x in head), head
     assert "audit log: read (this boot's denials)" in head, head
+    assert "audit log: read (every boot's denials)" in why.status(root, every=True)
     assert (
         "boolean a is on, the configuration says off;"
         " to keep it: security.selinux.booleans.a = true;" in head
