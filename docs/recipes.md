@@ -83,7 +83,7 @@ security.selinux.pathAliases."/data/pg" = "/var/lib/postgresql";
 | Nextcloud's data | `/var/lib/nextcloud` |
 | Redis' data | `/var/lib/redis` |
 | sshd host keys | `/etc/ssh` (see [SSH keys](#ssh-keys-in-another-place)) |
-| a home directory root (`/data/home`) | `/home` (untested) |
+| a home directory root (`/data/home`) | `/home` |
 
 The right-hand sides come from Fedora's file contexts. The VM tests cover the default
 paths, not these moves.
@@ -131,7 +131,8 @@ security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
   decide who reads which secret, as they do without SELinux. Keep secrets mode `0400`
   or `0440` and owned by the service.
 - A secret that systemd reads for the daemon (`EnvironmentFile=`) needs none of this:
-  systemd itself is not confined. systemd's `LoadCredential=` is not tested.
+  systemd itself is not confined. The tests do not cover systemd's
+  `LoadCredential=`.
 
 The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`: a
 secret on a ramfs is refused, then read once tmpfiles relabelled it; one in
@@ -229,7 +230,7 @@ The same with `/var/lib/ssh` in place of `/persist/etc/ssh` is in the VM tests. 
 mount of the directory to `/etc/ssh` (impermanence's `directories`) needs nothing.
 
 For an `AuthorizedKeysFile` elsewhere, alias its directory to
-`/etc/ssh/authorized_keys.d` (untested). For a home outside `/home`, see the table in
+`/etc/ssh/authorized_keys.d` (not covered by CI). For a home outside `/home`, see the table in
 [Data in another place](#data-in-another-place).
 
 **Before you enforce on a remote machine:** boot it permissive once, log in over SSH, and
@@ -308,17 +309,16 @@ The table is about the rest: daemons, file labels and the boot.
 | Docker, podman (rootful) | tested in CI (VM test `containers`); host volumes need `:z`/`:Z`, see [above](#container-volumes) |
 | Rootless podman | tested by hand once (`notes/00-research-log.md` §25) |
 | Flatpak | its system helper is tested in CI (VM test `package-modules`); apps run as your login |
-| flatnix and bubblewrap sandboxes | bubblewrap's `--disable-userns` is tested in CI; flatnix itself is untested |
+| flatnix and bubblewrap sandboxes | bubblewrap's `--disable-userns` is tested in CI, flatnix itself is not |
 | AppArmor (`security.apparmor`) | not together with SELinux: the evaluation refuses both |
 | Home Manager as a NixOS module | its activation steps are tested in CI, also for a `staff_u` login (a confined login needs `nixForConfinedLogins = true`, which undoes much of the confinement) |
-| Home Manager standalone | untested; with an unconfined login it runs as you |
+| Home Manager standalone | not covered by CI; with an unconfined login it runs as you |
 | ZFS | tested on fresh cloud installs; datasets mounted late are labelled at boot |
-| impermanence | tested in CI (VM test `impermanence`) and on one bare-metal desktop |
+| impermanence | tested in CI (VM test `impermanence`) |
 | GNOME, KDE Plasma, Xfce | tested in CI |
-| Niri | tested on one bare-metal desktop |
-| Hyprland, Sway, other compositors | untested |
-| NVIDIA drivers | untested |
-| Steam | untested |
+| Niri, Hyprland, Sway, other compositors | not covered by CI |
+| NVIDIA drivers | not covered by CI |
+| Steam | not covered by CI |
 
 Please report what you find, also when it just works, with the output of
 `sudo selinux-why --report` and the

@@ -359,7 +359,7 @@ lines:
   INITRC <unit>       a daemon left in the init script's domain
   UNCONFINED <unit>   runs in unconfined_service_t (no policy for it upstream), or in
                       the other domain named
-  KERNEL <pid>        a program in the kernel's domain: nothing confines it
+  KERNEL <pid>        a program in the kernel's domain, which nothing confines
   BOOLEAN <name>      a boolean whose running value is not the configured one
 
 examples:

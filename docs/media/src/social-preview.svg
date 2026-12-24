@@ -13,6 +13,6 @@
   <rect x="563.46" y="372" width="31.41" height="11.34" fill="#F2A13A"/>
   <g font-family="Inter" text-anchor="middle">
     <text x="640" y="482" font-weight="400" font-size="36" fill="#D6CFC6">SELinux for NixOS, with Fedora’s targeted policy</text>
-    <text x="640" y="536" font-weight="400" font-size="30" fill="#A39A8F">Upstream rules unchanged, plus a small NixOS-specific policy · experimental</text>
+    <text x="640" y="536" font-weight="400" font-size="30" fill="#A39A8F">Upstream rules unchanged, plus a small NixOS-specific policy</text>
   </g>
 </svg>

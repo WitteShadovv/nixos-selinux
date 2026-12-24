@@ -17,7 +17,7 @@ Every option is under `security.selinux`; the full list with descriptions is in
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6). A sandbox path outside the store gets a warning; `programs.ccache` and `boot.binfmt.emulatedSystems` work |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
-| `checks.domains` | `"error"` | fail the build if a service would run unconfined although Fedora has a domain for its program, or would be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one). It cannot catch every case, and some it only reports (`report.txt`). Every service that runs unconfined is listed in `$toplevel/selinux/domains/unconfined` |
+| `checks.domains` | `"error"` | fail the build if a service would run unconfined although Fedora has a domain for its program, or would be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one). It cannot catch every case, and some it only reports (`report.txt`). Services without a domain of their own are listed in `$toplevel/selinux/domains/unconfined` |
 | `policy.packageModules` | Fedora's per-package modules | policy modules Fedora ships with the package they confine (MariaDB, fail2ban, ...); `{ cockpit = null; }` leaves one out |
 
 ## Confining your own login
@@ -52,7 +52,8 @@ What changes for her:
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step
   with sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test
   `enforcing` runs the first two the way they run as root.
-- What only works unconfined: `sudo -r unconfined_r -t unconfined_t <command>`.
+- What only works unconfined: `sudo -r unconfined_r -t unconfined_t <command>`. So `staff_u`
+  confines the account, not root. Whoever can use her `sudo` can become unconfined.
 - `user_u` (`user_t`) is the same without `sudo`. An administrator (in `wheel`, or named
   by a sudo or doas rule) who gets `user_u`, `guest_u` or `xguest_u`, by name, a
   `%group` or `__default__`, loses `sudo nixos-rebuild` once enforcing. The evaluation
@@ -65,8 +66,7 @@ What changes for her:
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
   `notes/02-design.md` §8).
-- Tested with GNOME (VM test `desktop-staff`) and on one bare-metal Niri desktop. Plasma
-  as `staff_u` is not tested.
+- CI tests this with GNOME (VM test `desktop-staff`), not with Plasma.
 
 What the module allows a confined login beyond Fedora, and why:
 

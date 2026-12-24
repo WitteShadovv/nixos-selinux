@@ -157,7 +157,7 @@ services.openssh.hostKeys = [
 security.selinux.pathAliases."/var/lib/ssh" = "/etc/ssh";
 ```
 
-systemd-sysusers in place of userborn is set up the same way, but not tested.
+systemd-sysusers in place of userborn is set up the same way; CI does not cover it.
 
 ## Store file names and labels
 
@@ -209,7 +209,9 @@ unmodified, whether the service is enabled or not (`policy.packageModules`).
 They are kept apart as on Fedora. podman's and docker's containers run in
 `container_t`, libvirt's guests in `svirt_t` (`svirt_tcg_t` without KVM), each with
 categories of its own. A volume
-given with `:Z` is labelled for its container alone.
+given with `:Z` is labelled for its container alone. The container runtimes themselves are
+unconfined, as on Fedora, and `--privileged` turns the separation off. nixos-container is
+not covered.
 
 With SELinux enabled, the module turns on docker's SELinux support (`selinux-enabled`)
 and builds libvirt with its SELinux driver, which nixpkgs leaves out. libvirt then comes

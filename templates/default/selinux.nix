@@ -19,7 +19,7 @@
   # without the cache, your machine builds them itself: systemd alone takes
   # 10-30 minutes, the aarch64 kernel about an hour.
   # Trusting this key means trusting it for every path it signs, not only
-  # this project's (README, "Use the binary cache"; SECURITY.md). Delete
+  # this project's (docs/install.md and SECURITY.md). Delete
   # this block to trust only cache.nixos.org.
   # It takes effect after the first rebuild; for that one, pass it on the
   # command line:

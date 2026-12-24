@@ -2049,7 +2049,7 @@ examples:
 exit status:
   0  the analysis was printed (denials or not)
   1  it could not run: the audit log is not readable (run it with sudo), ausearch
-     failed, or --service found no domain for the unit; or (part of) the input
+     failed, --service found no domain for the unit, or (part of) the input
      is not audit records (stderr says which)
   2  a wrong option
 """
@@ -2083,7 +2083,7 @@ def main():
         "--service",
         metavar="UNIT",
         help="what the unit's domain may do (ports, files, booleans) and the Nix line"
-        " that widens each; reads no audit log",
+        " that widens each. Reads no audit log",
     )
     ap.add_argument("--policy", help="a binary policy (default: the one the kernel has loaded)")
     ap.add_argument("--ausearch", default="ausearch", help=argparse.SUPPRESS)

@@ -24,7 +24,7 @@ compared in `notes/01-prior-art.md`.
 | `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
 | `prototype/` | The research flake: lab VMs, the service matrix, the real-machine configurations |
 | `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
-| `upstream-proposals/` | Drafts for nixpkgs, Fedora's policy and Nix; most would remove a workaround here. None is posted yet, and the one for Nix is an untested sketch |
+| `upstream-proposals/` | Drafts for nixpkgs, Fedora's policy and Nix; most would remove a workaround here. None is posted yet, and the one for Nix is a sketch |
 
 ## Reproducing the research
 

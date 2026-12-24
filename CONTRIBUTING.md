@@ -18,33 +18,29 @@ On first entry the shell installs the git hooks (`pre-commit`,
 
 | Hook | What it runs |
 |---|---|
-| pre-commit | over the staged files: file hygiene, detect-secrets, nixfmt, deadnix, statix, a check for hard-coded store paths, ruff, shellcheck, actionlint, zizmor |
+| pre-commit | linters, formatters and detect-secrets over the staged files |
 | commit-msg | checks that the subject is a Conventional Commit |
-| pre-push | `just check`: every linter over the whole tree, the labeller's tests, then `just flake-check` (`nix flake check --no-build`) |
+| pre-push | `just check`, which runs every linter over the whole tree, the labeller's tests and `just flake-check` |
 
 Do not bypass the hooks with `--no-verify`. CI runs the same checks, plus
 the builds and the VM tests.
 
 ## Evaluating on another machine
 
-`nix flake check --no-build` needs a few GiB of memory. To run it on
-another machine instead, set `FLAKE_CHECK_NIX` to a command that runs
-`nix` there with the arguments it is given, in a copy of the working
-tree, for example a wrapper that copies the tree to a remote machine
-over SSH and runs `nix "$@"` in it:
+`just flake-check` runs `nix flake check --no-build`, which needs a few GiB of memory. To run
+it on another machine, set `FLAKE_CHECK_NIX` to a command that runs `nix` there with the
+arguments it is given. It has to work in a copy of the working tree. For example, a wrapper
+can copy the tree over SSH and run `nix "$@"` in it:
 
 ```sh
 FLAKE_CHECK_NIX=/path/to/remote-nix git push
 ```
 
-`just flake-check` then runs `$FLAKE_CHECK_NIX flake check --no-build`
-(the variable split into words) instead of `nix flake check --no-build`;
-the linters and the labeller's tests stay local. Unset, it runs `nix`, as
-before. As the wrapper copies the working tree and not a commit, `just
-flake-check` refuses to use it unless the tree is clean (no changes, no
-untracked files), and, in the pre-push hook, unless HEAD is the commit
-being pushed: the commit that is evaluated is then the one that is
-pushed. The other machine must evaluate for the same system
-(x86_64-linux, say), and the copy must hold the tracked files only (a
-path flake there sees every file it is given, where `.` here sees only
-what git tracks).
+The variable may contain arguments, separated by spaces. The linters and the labeller's tests still run locally.
+
+- With `FLAKE_CHECK_NIX` set, the working tree must be clean, with no changes and no
+  untracked files. In the pre-push
+  hook, HEAD must be the commit you are pushing. `just flake-check` refuses to run otherwise,
+  so that it evaluates what you push.
+- The other machine must evaluate for the same system, such as x86_64-linux.
+- Copy only the tracked files. A path flake sees every file it is given.

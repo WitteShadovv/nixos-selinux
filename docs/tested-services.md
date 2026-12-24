@@ -38,7 +38,8 @@ Three levels of evidence, strongest first:
   with their defaults, which start more units than that. A prediction says where
   the service starts, not that it works there: the policy may still refuse
   something it needs.
-- **Untested**: anything not listed. Fedora may still have a domain for it.
+- **Not listed**: neither tested nor predicted here. Fedora may still have a
+  domain for it.
 
 **Confined**, in the tables:
 
