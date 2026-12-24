@@ -672,12 +672,13 @@ def denials(lines, cut=None):
         # (the header's time; the record's text can hold others)
         interpreted = not RAW.fullmatch(EVENT.search(records[0][1]).group(1))
         for rtype, line in records:
+            # (only the header's msg=audit(...): a name can hold one too)
             if rtype == "PATH":
-                f = fields(EVENT.sub("", line), interpreted)
+                f = fields(EVENT.sub("", line, count=1), interpreted)
                 if "name" in f:
                     paths.append((f["name"], f.get("inode"), f.get("nametype")))
             elif rtype == "CWD":
-                cwd = fields(EVENT.sub("", line), interpreted).get("cwd")
+                cwd = fields(EVENT.sub("", line, count=1), interpreted).get("cwd")
         for rtype, line in records:
             if rtype not in ("AVC", "USER_AVC"):
                 continue
