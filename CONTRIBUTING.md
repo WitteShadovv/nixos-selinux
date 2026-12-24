@@ -50,11 +50,27 @@ The variable may contain arguments, separated by spaces. The linters and the lab
 1. In a pull request into `development`, add the version's section to `CHANGELOG.md` and
    change the version in the README's flake URL.
 2. Merge `development` into `main` through a pull request with green CI.
-3. Tag the merge commit on `main` with a signed tag and create the GitHub release:
+3. Wait for green CI on `main`. Then tag the merge commit with a signed tag. A `v` tag can't be
+   moved or deleted on GitHub, so this checks the commit, the changelog, the README and CI
+   first and stops at the first mismatch. Set `pr` to the number of the release pull request:
 
    ```sh
-   git fetch origin
-   git tag -s v0.1.0 -m "nixos-selinux 0.1.0" origin/main
-   git push origin v0.1.0
-   gh release create v0.1.0 --verify-tag --title "nixos-selinux 0.1.0" --notes-file notes.md
+   v=0.1.0 pr=123
+   git fetch origin main &&
+     c=$(gh pr view "$pr" --json state,baseRefName,mergeCommit \
+       --jq 'select(.state == "MERGED" and .baseRefName == "main").mergeCommit.oid') &&
+     test -n "$c" && test "$c" = "$(git rev-parse origin/main)" &&
+     test -n "$(git show "$c:CHANGELOG.md" | grep -Fx "## $v")" &&
+     test -n "$(git show "$c:README.md" | grep -F "nixos-selinux/v$v\"")" &&
+     test "$(gh run list --workflow ci.yml --branch main --event push --commit "$c" \
+       --json conclusion --jq '.[0].conclusion')" = success &&
+     git tag -s "v$v" -m "nixos-selinux $v" "$c" && git tag -v "v$v" &&
+     test "$(git rev-parse "v$v^{commit}")" = "$c" && echo "v$v is ready to push: $c"
+   ```
+
+4. If it says the tag is ready, push it and create the GitHub release:
+
+   ```sh
+   git push origin "refs/tags/v$v" &&
+     gh release create "v$v" --verify-tag --title "nixos-selinux $v" --notes-file notes.md
    ```
