@@ -5,7 +5,7 @@
 # scheduled runs, or a manual run on main or development. Pull requests and
 # manual runs on any other branch (the weekly policy update's among them) only
 # read it, and push to the optional CI-only cache CACHIX_CI_NAME (secret
-# CACHIX_CI_AUTH_TOKEN) when both are set. docs/install.md, "Use the binary cache".
+# CACHIX_CI_AUTH_TOKEN) when both are set. README, "Use the binary cache".
 #
 # What runs when: every pull request (into development or main) and every push
 # to main or development runs lint, the builds for x86_64 and aarch64 and the
