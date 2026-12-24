@@ -29,13 +29,16 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 - The booleans that would allow the access, with their current values and the narrowest first.
   A boolean that covers a group of domains or types is marked broad, with what else it allows.
   `nis_enabled` is one. It lets every name-lookup daemon bind any unreserved port.
-  `httpd_can_network_connect` is another and lets the web server connect to every port.
+  `httpd_can_network_connect` is another and lets the web server connect to every port. The
+  narrower `httpd_can_network_relay` covers the proxy and cache ports.
 - If no label or boolean allows the access, it says so.
 - As a stopgap, the `security.selinux.permissiveDomains` line for that domain alone.
 
 Each denial ends with a next step. The last line counts the denials by fix. Denials reviewed
 as harmless (`tools/known-denials.txt`) are marked "known and harmless". If it can't check
 something, it says that too.
+
+Without `sudo` it can't read the audit log. It says so and exits with an error.
 
 For this boot's log, a header shows the mode, a pending or failed relabel and booleans set at
 run time, with the Nix line that keeps each.
@@ -51,8 +54,6 @@ after `setenforce 0`.
 They mean the policy refused a context or a transition. A login or a service then fails with
 no denial in the log. Causes are an invalid context, a `logins` entry with a role its SELinux
 user may not have, a bad `SELinuxContext=` or a refused bounded transition.
-
-Without `sudo` it can't read the audit log. It says so and exits with an error.
 
 ### Records that are cut off
 

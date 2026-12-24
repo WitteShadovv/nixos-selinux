@@ -180,10 +180,10 @@ container without SELinux separation, as `spc_t`:
 compose or on the command line). SELinux then does not restrict that container, as
 without SELinux.
 
-**The build warns** about a `virtualisation.oci-containers` volume that has neither `:z` nor
-`:Z`. It doesn't warn if the host path is below a `pathAliases` or `fileAliases` path, or if
-the container runs with `label=disable`.
-Files below `/etc` and the store need nothing: containers may read them.
+**The build warns** about a `virtualisation.oci-containers` volume whose host side is a path
+outside the store and `/etc` and that has neither `:z` nor `:Z`. It doesn't warn if the path
+is below a `pathAliases` or `fileAliases` path, or if the container runs with
+`label=disable`. Files below `/etc` and the store need nothing: containers may read them.
 
 **Check:** `ls -dZ /var/lib/app` shows `container_file_t`.
 

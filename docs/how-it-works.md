@@ -4,10 +4,10 @@ The mechanism in more detail, and the main differences from Fedora and from NixO
 without SELinux. The rules that allow more than Fedora's are listed in
 [status.md](status.md#rules-beyond-fedora). The design and its evidence: `notes/02-design.md`.
 
-The module builds Fedora's policy unmodified. At build time it looks every file of the
-system up under the path it would have on Fedora and records its label. The initrd writes
-those labels as ordinary xattrs before the policy loads. There is no FUSE layer and no kernel
-patch.
+The module builds an upstream policy unmodified, by default Fedora's. At build time it looks
+every file of the system up under the path it would have on Fedora and records its label. The
+initrd writes those labels as ordinary xattrs before the policy loads. There is no FUSE layer
+and no kernel patch.
 
 The NixOS-specific policy is small: a few dozen rule statements for the base system and a
 few services, about a dozen giving the Nix daemon a domain of its own, about 70 confining

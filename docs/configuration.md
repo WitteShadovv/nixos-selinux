@@ -121,11 +121,12 @@ rules) does not. The build warns of each such service while `logins` confines an
 ### Units that run as a login user
 
 This is about units whose `User=` is an account with `isNormalUser`. If such a unit only
-runs its own scripts, it runs as that user's login would. That is `unconfined_t` for an
-unconfined user and `staff_t` or `user_t` for a confined one. The module gives them a PAM
-session with `pam_selinux` alone, which takes the context from the policy. What they start
-gets the user's domains. A unit of a login user that runs a program keeps the domain the
-policy gives the program (`unconfined_service_t` if none), as on Fedora.
+runs its own scripts (`script =`, or a script of its own in the store), it runs as that
+user's login would. That is `unconfined_t` for an unconfined user and `staff_t` or `user_t`
+for a confined one. The module gives these units a PAM session with `pam_selinux` alone,
+which takes the context from the policy. What they start gets the user's domains. A unit of a
+login user that runs a program keeps the domain the policy gives the program
+(`unconfined_service_t` if none), as on Fedora.
 
 Home Manager as a NixOS module works without extra settings. Its unit
 `home-manager-<user>.service` runs as the user. A confined login also needs
