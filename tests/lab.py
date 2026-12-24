@@ -3146,6 +3146,14 @@ def impermanence_checks():
         machine.succeed(f"{REBUILD} /run/current-system/bin/switch-to-configuration test")
         chrony_hook_runs()
 
+    # From here on until auditd starts again on the next boot, chronyd may
+    # refuse the hook's chronyc (OLD_HOOK_ANSWER): NetworkManager may still be
+    # running its dispatcher scripts for the network change above when the
+    # next step gives chrony's the older label, and runs them again going
+    # down. Taken before that step, so a denial between it and the reboot is
+    # in the window too.
+    old_hook_from = audit_offset()
+
     with subtest("a persisted dispatcher script with an older version's label"):
         # what a switch without the fix above left there: the desktop where
         # this was found then took new generations only through `nh os boot`
@@ -3162,9 +3170,9 @@ def impermanence_checks():
         # Going down, NetworkManager may run its dispatcher scripts once more,
         # chrony's with the older label the step above gave it on purpose
         # (NetworkManager_dispatcher_custom_t): chronyd may not answer it. Only
-        # when the dispatcher gets there before chronyd stops. Expected up to
-        # where auditd starts again: the boot relabels the script before
-        # NetworkManager starts, so not after that.
+        # when the dispatcher gets there before chronyd stops. Expected from
+        # old_hook_from up to where auditd starts again: the boot relabels the
+        # script before NetworkManager starts, so not after that.
         start = audit_offset()
         machine.shutdown()
         boot()
@@ -3175,7 +3183,7 @@ def impermanence_checks():
         ).split()
         restart = next((int(s) for s in starts if int(s) >= start), None)
         assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
-        ACKNOWLEDGED.append((start, restart, (OLD_HOOK_ANSWER,)))
+        ACKNOWLEDGED.append((old_hook_from, restart, (OLD_HOOK_ANSWER,)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
