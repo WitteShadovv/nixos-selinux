@@ -66,6 +66,66 @@ let
     ]
   );
   isStorePath = path: lib.hasPrefix "${builtins.storeDir}/" path;
+  # What builds get from outside the store (Nix's sandbox-paths and
+  # extra-sandbox-paths, a list or a string of space-separated entries): the
+  # host path of each entry ("target=source", split at the first "=", as Nix
+  # does, and "path?" for one that may be missing). Paths set elsewhere
+  # (nix.extraOptions, NIX_CONFIG, --option) are not seen.
+  nixSandboxPaths = lib.unique (
+    map
+      (
+        entry:
+        let
+          parts = lib.splitString "=" entry;
+        in
+        lib.removeSuffix "?" (
+          if lib.length parts > 1 then lib.concatStringsSep "=" (lib.tail parts) else entry
+        )
+      )
+      (
+        lib.concatMap
+          (
+            key:
+            lib.concatMap (v: lib.filter (e: e != "") (lib.splitString " " (toString v))) (
+              lib.toList (config.nix.settings.${key} or [ ])
+            )
+          )
+          [
+            "sandbox-paths"
+            "extra-sandbox-paths"
+          ]
+      )
+  );
+
+  # The compiler cache builds share (programs.ccache), when it is given to
+  # builds as a sandbox path: labelled as builds' directories are.
+  ccacheDir = lib.removeSuffix "/" (toString config.programs.ccache.cacheDir);
+  nixBuildCache =
+    if nixBuildDomain && config.programs.ccache.enable && lib.elem ccacheDir nixSandboxPaths then
+      ccacheDir
+    else
+      null;
+  # Sandbox paths outside the store that builds in nix_build_t may not be
+  # able to use: all but /run/binfmt (binfmt_misc's interpreters, symlinks
+  # into the store that every domain may follow), the compiler cache, and
+  # paths the configuration labels itself (a line of
+  # policy.extraFileContexts for the path, or the path and what is below it).
+  labelledHere =
+    path:
+    let
+      firsts = map (line: lib.head (builtins.match "[[:space:]]*([^[:space:]]*).*" line)) (
+        lib.splitString "\n" cfg.policy.extraFileContexts
+      );
+    in
+    lib.any (re: lib.elem re firsts) [
+      path
+      (lib.escapeRegex path)
+      "${path}(/.*)?"
+      "${lib.escapeRegex path}(/.*)?"
+    ];
+  nixUnlabelledSandboxPaths = lib.filter (
+    path: !isStorePath path && path != "/run/binfmt" && path != nixBuildCache && !labelledHere path
+  ) nixSandboxPaths;
 
   # The mount of `mounts` deepest at or above `path`, or null; `at` names the
   # attribute with the mount point.
@@ -366,8 +426,10 @@ let
   # Administrators (wheel, or named by a rule of sudo, sudo-rs or doas) whose
   # login is an SELinux user without an administrator role: sudo leaves them
   # user_t (guest_t, xguest_t), so once enforcing `sudo nixos-rebuild` fails
-  # for them. Named in a warning; an assertion in enforcing mode when root has
-  # no way in either (users.mutableUsers = false, no password, no SSH key).
+  # for them. Named in a warning; an assertion in enforcing mode when they
+  # include everyone who may run any command or nixos-rebuild as root
+  # (fullAdmins) and root has no way in either (users.mutableUsers = false, no
+  # password, no SSH key).
   noAdminRole = [
     "user_u"
     "guest_u"
@@ -383,28 +445,87 @@ let
         && (
           lib.elem n (adminNames "users")
           || lib.any (g: lib.elem g ([ "wheel" ] ++ adminNames "groups")) (groupsOf n u)
+          || mayAll adminRules n u
         )
         && lib.elem (seuserOf n u) noAdminRole
       ) config.users.users
     )
   );
-  rootWayIn =
+  # Who may run any command, or nixos-rebuild, as root by a rule (wheel has one
+  # by default), not only other commands or as another user.
+  mayAll =
+    rules: n: u:
     let
-      root = config.users.users.root;
+      all =
+        c:
+        c == "ALL"
+        || (!lib.hasPrefix "!" c && baseNameOf (lib.head (lib.splitString " " c)) == "nixos-rebuild");
+    in
+    lib.any (
+      r:
+      (
+        lib.any (x: x == n || x == "ALL" || (u.uid != null && x == u.uid)) r.users
+        || lib.any (g: lib.elem g r.groups) (groupsOf n u)
+      )
+      && (
+        if r ? commands then
+          lib.any (c: all (c.command or c)) r.commands
+          && lib.elem (lib.head (lib.splitString ":" r.runAs)) [
+            "ALL"
+            "root"
+          ]
+        else
+          (r.cmd == null || all r.cmd)
+          && lib.elem r.runAs [
+            null
+            "root"
+          ]
+      )
+    ) rules;
+  fullAdmins = lib.filterAttrs (
+    n: u:
+    n != "root"
+    && (u.enable or true)
+    && (cfg.logins ? ${n} || u.isNormalUser || loginShell u)
+    && mayAll adminRules n u
+  ) config.users.users;
+  # Those who keep an administrator role and can log in. (staff_u gets the
+  # role from sudo only: doas changes none.)
+  keptAdmins = lib.filterAttrs (
+    n: u:
+    !(lib.elem (seuserOf n u) noAdminRole)
+    && loginShell u
+    && hasLogin u
+    && (
+      seuserOf n u != "staff_u"
+      || (config.security.sudo.enable && mayAll config.security.sudo.extraRules n u)
+    )
+  ) fullAdmins;
+  lockout =
+    cfg.mode == "enforcing"
+    && !rootWayIn
+    && keptAdmins == { }
+    && lib.any (n: fullAdmins ? ${n}) lockedOutAdmins;
+  # A password or an SSH key (or one could be set by passwd)
+  hasLogin =
+    u:
+    let
       # a hash that starts with ! or * locks the account
       hash = h: h != null && h != "" && !(lib.hasPrefix "!" h || lib.hasPrefix "*" h);
     in
-    !(lib.elem (sudoSeuserOf "root" root) noAdminRole)
-    && (
-      config.users.mutableUsers
-      || root.password != null
-      || root.initialPassword != null
-      || (root.hashedPasswordFile or null) != null
-      || hash root.hashedPassword
-      || hash root.initialHashedPassword
-      || root.openssh.authorizedKeys.keys != [ ]
-      || root.openssh.authorizedKeys.keyFiles != [ ]
-    );
+    config.users.mutableUsers
+    || u.password != null
+    || u.initialPassword != null
+    || (u.hashedPasswordFile or null) != null
+    || hash u.hashedPassword
+    || hash u.initialHashedPassword
+    || u.openssh.authorizedKeys.keys != [ ]
+    || u.openssh.authorizedKeys.keyFiles != [ ];
+  rootWayIn =
+    let
+      root = config.users.users.root;
+    in
+    !(lib.elem (sudoSeuserOf "root" root) noAdminRole) && hasLogin root;
   lockoutMessage =
     n:
     "security.selinux.logins makes ${n} (an administrator) ${
@@ -488,6 +609,11 @@ let
       # Builds' directories (build-dir): what the build makes, like the
       # sandbox's chroot in the store, is born with a new store path's type.
       ${lib.escapeRegex nixBuildDir}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
+    ''}
+    ${lib.optionalString (nixBuildCache != null) ''
+      # The compiler cache builds share (programs.ccache): what they write
+      # there is as what they write in their build directories.
+      ${lib.escapeRegex nixBuildCache}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
     ''}
 
     # Symlinks into the store that everything resolves.
@@ -2583,7 +2709,12 @@ in
         as one in `/etc`); the module warns about these. `ssh` for `ssh://`
         substituters also runs as a build does, and cannot read its keys. Builds that need files outside the store
         and the build directory, made visible with `sandbox-paths` or by
-        building without the sandbox (`/tmp` too), are refused them.
+        building without the sandbox (`/tmp` too), are refused them; the
+        module warns about such sandbox paths. Two work: the directory of
+        `programs.ccache` given as a sandbox path, labelled for builds (every
+        build may then change what later builds take from the cache), and
+        the interpreters of
+        `boot.binfmt.emulatedSystems` (`/run/binfmt`).
 
         Off by default with Lix: it sets up the sandbox and starts the build
         hook through helper programs of its own (`launch-builder`,
@@ -3040,6 +3171,23 @@ in
               message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false, in nix.settings and nix.extraOptions: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
             {
+              # labelled for every build to write: a directory of its own
+              assertion =
+                nixBuildCache != null
+                ->
+                  builtins.match "(/[^/[:space:]]+){2,}" nixBuildCache != null
+                  && !lib.any (top: lib.hasPrefix "/${top}/" "${nixBuildCache}/") [
+                    "nix"
+                    "etc"
+                    "proc"
+                    "sys"
+                    "dev"
+                    "run"
+                    "boot"
+                  ];
+              message = "security.selinux.nixBuildDomain: programs.ccache.cacheDir (${nixBuildCache}) is labelled for every build to read and write, so it must be a directory of its own: at least two levels deep, without spaces, and not in /nix, /etc, /run, /boot or a kernel file system.";
+            }
+            {
               # (as written to file_contexts.subs: "//" would be /)
               assertion = lib.all (p: p != "/" && builtins.match "/[^[:space:]]+" p != null) (
                 lib.attrNames aliases
@@ -3090,11 +3238,11 @@ in
             assertion = builtins.match "[:#+].*" g == null;
             message = "security.selinux.logins.\"%${g}\": a group name that starts with :, # or + means something else to sudoers (a non-Unix group, a gid, a netgroup).";
           }) loginGroupNames
-          ++ lib.optionals (cfg.mode == "enforcing" && !rootWayIn) (
+          ++ lib.optionals lockout (
             map (n: {
               assertion = false;
-              message = "${lockoutMessage n} With users.mutableUsers = false and no password or SSH key for root (users.users.root), and root has no way in either: nobody could change the configuration back.";
-            }) lockedOutAdmins
+              message = "${lockoutMessage n} No other administrator with a password or SSH key keeps a role, and root has no way in either (users.mutableUsers = false, no password or SSH key in users.users.root): nobody could change the configuration back.";
+            }) (lib.filter (n: fullAdmins ? ${n}) lockedOutAdmins)
           )
           ++ [
             {
@@ -3125,7 +3273,7 @@ in
                     )
                   )
                 )
-            ++ lib.optionals (cfg.mode != "enforcing" || rootWayIn) (map lockoutMessage lockedOutAdmins);
+            ++ lib.optionals (!lockout) (map lockoutMessage lockedOutAdmins);
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
@@ -3763,6 +3911,9 @@ in
               "d ${nixBuildDir} 0755 root root -"
               "z ${nixBuildDir} - - - -"
             ]
+            # programs.ccache creates its directory: one made before gets
+            # its label here (a switch relabels what is in it)
+            ++ lib.optional (nixBuildCache != null) "z ${nixBuildCache} - - - -"
             # A relocated state directory should exist, labelled, before the service's
             # own setup script gets to `mkdir` it with an inherited generic type.
             # tmpfiles looks the label up (through the alias); "-" leaves mode and
@@ -3800,6 +3951,12 @@ in
               hook:
               "security.selinux.nixBuildDomain: the Nix daemon would run ${hook} (a hook in nix.settings, not a store path) as a build, in nix_build_t: it could read no home directory and no file outside the store and the build directory, and a hook in /etc would not run at all. Give it as a store path (pkgs.writeShellScript, say), which runs unconfined as the build hook does, or set security.selinux.nixBuildDomain = false."
             ) (lib.optionals nixBuildDomain (lib.filter (hook: !isStorePath hook) nixHooks))
+            ++ map (
+              path:
+              "security.selinux.nixBuildDomain: builds get ${path} (a sandbox path in nix.settings), but run in nix_build_t, which may use the store, its build directory${
+                lib.optionalString (nixBuildCache != null) " and the compiler cache of programs.ccache"
+              }, and only what every domain may read elsewhere: a build that uses ${path} is likely refused (\"Permission denied\", an AVC denial of nix_build_t). If it is a directory for builds to share, label it as their build directories are, in security.selinux.policy.extraFileContexts: \"${lib.escapeRegex path}(/.*)? gen_context(system_u:object_r:${newPathType},s0)\" (every build may then read and write it), or set security.selinux.nixBuildDomain = false."
+            ) (lib.optionals nixBuildDomain nixUnlabelledSandboxPaths)
             ++
               map
                 (

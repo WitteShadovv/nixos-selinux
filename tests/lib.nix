@@ -725,12 +725,26 @@ rec {
         # makes in /run/plymouth. The boots part checks the denials of its
         # shutdowns.
         networking.nftables.enable = true;
-        boot.plymouth.enable = true;
-        # A hook the Nix daemon runs itself after each build: like the build
-        # hook it is not a build (nixBuildDomain), it records its domain.
-        nix.settings.post-build-hook = pkgs.writeShellScript "post-build-hook" ''
-          tr -d '\0' < /proc/self/attr/current > /run/post-build-hook.context
-        '';
+        boot = {
+          plymouth.enable = true;
+          # builds for another system through qemu-user (binfmt_misc): the
+          # confined-build subtest builds for it
+          binfmt.emulatedSystems = [
+            (if pkgs.stdenv.hostPlatform.isx86_64 then "aarch64-linux" else "x86_64-linux")
+          ];
+        };
+        nix.settings = {
+          # A hook the Nix daemon runs itself after each build: like the build
+          # hook it is not a build (nixBuildDomain), it records its domain.
+          post-build-hook = pkgs.writeShellScript "post-build-hook" ''
+            tr -d '\0' < /proc/self/attr/current > /run/post-build-hook.context
+          '';
+          # A compiler cache builds share, given to them as a sandbox path
+          # (as NixOS' wiki has it for programs.ccache): the confined-build
+          # subtest builds with it.
+          extra-sandbox-paths = [ config.programs.ccache.cacheDir ];
+        };
+        programs.ccache.enable = true;
         # NixOS' man page cache, built by a service at boot (rsync and mandb in
         # one script); the man pages only, not the NixOS manual
         documentation = {
@@ -786,24 +800,36 @@ rec {
           };
         };
         environment = {
-          # What builds are run with in the confined-build subtest: a C
-          # compiler, make and coreutils.
-          etc."selinux-lab-cc".text = ''
-            cc=${pkgs.stdenv.cc}
-            make=${pkgs.gnumake}
-            coreutils=${pkgs.coreutils}
-          '';
-          # nix run by a service as root, evaluating builtins.exec of a program
-          # that prints nix's domain and its own (the same subtest).
-          etc."selinux-lab-nix-client.nix".text =
-            let
-              context = pkgs.writeShellScript "selinux-lab-context" ''
-                printf '"%s %s"' \
-                  "$(${pkgs.coreutils}/bin/tr -d '\0' < /proc/$PPID/attr/current | ${pkgs.coreutils}/bin/cut -d: -f3)" \
-                  "$(${pkgs.coreutils}/bin/tr -d '\0' < /proc/self/attr/current | ${pkgs.coreutils}/bin/cut -d: -f3)"
+          etc = {
+            # What builds are run with in the confined-build subtest: a C
+            # compiler, make and coreutils.
+            "selinux-lab-cc".text = ''
+              cc=${pkgs.stdenv.cc}
+              make=${pkgs.gnumake}
+              coreutils=${pkgs.coreutils}
+            '';
+            # and a busybox of the emulated system (boot.binfmt, below), for a
+            # build of that system
+            "selinux-lab-emulated".text =
+              let
+                system = lib.head config.boot.binfmt.emulatedSystems;
+              in
+              ''
+                system=${system}
+                busybox=${(import nixpkgs { inherit system; }).busybox}
               '';
-            in
-            ''builtins.exec [ "${context}" ]'';
+            # nix run by a service as root, evaluating builtins.exec of a program
+            # that prints nix's domain and its own (the same subtest).
+            "selinux-lab-nix-client.nix".text =
+              let
+                context = pkgs.writeShellScript "selinux-lab-context" ''
+                  printf '"%s %s"' \
+                    "$(${pkgs.coreutils}/bin/tr -d '\0' < /proc/$PPID/attr/current | ${pkgs.coreutils}/bin/cut -d: -f3)" \
+                    "$(${pkgs.coreutils}/bin/tr -d '\0' < /proc/self/attr/current | ${pkgs.coreutils}/bin/cut -d: -f3)"
+                '';
+              in
+              ''builtins.exec [ "${context}" ]'';
+          };
           systemPackages = [
             # an AMQP client for the round trip through rabbitmq
             pkgs.amqpcat
