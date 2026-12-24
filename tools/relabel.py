@@ -294,16 +294,12 @@ def context_mounts(text):
     the mounts with the option context= (in the mount's options or the
     file system's); not defcontext=, fscontext= or rootcontext=, under which
     files can be relabelled."""
-    out, i = set(), 0
-    for line in text.splitlines():
-        f = line.split()
-        if "-" not in f[6:]:
-            continue
+    out = set()
+    for i, f in enumerate(selinux_lib.mountinfo_fields(text)):
         sep = f.index("-", 6)
         options = f[5].split(",") + (f[sep + 3].split(",") if len(f) > sep + 3 else [])
         if any(o.startswith("context=") for o in options):
             out.add(i)
-        i += 1
     return out
 
 
@@ -914,7 +910,8 @@ def run(args):
             write(attempts_file, f"{attempts + 1}\n", sync=True)
 
     binds = [tuple(b) for b in args.bind]
-    mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
+    # (as bytes: a carriage return in a mount point's name ends no line)
+    mounts = parse_mountinfo(sys.stdin.buffer.read().decode(errors="surrogateescape"), args.sysroot)
     if not args.plan:
         restore_immutable(args)
     if full and attempts >= ATTEMPTS:
