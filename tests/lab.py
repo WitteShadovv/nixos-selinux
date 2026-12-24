@@ -4391,14 +4391,11 @@ def package_module_checks():
         machine.succeed(f"{root} usbguard list-devices")
         out = machine.succeed("matchpathcon -n /var/lib/usbguard/rules.conf")
         assert ":usbguard_rules_t:" in out, out
-        # (nixpkgs has the daemon read rules.d as well since the end of 2026)
-        # labelled as Fedora's /etc/usbguard/rules.d; which type that is depends
-        # on the version of usbguard's module (older ones do not name it)
-        ours, fedora = (
-            machine.succeed(f"matchpathcon -n {p}").strip()
-            for p in ("/var/lib/usbguard/rules.d", "/etc/usbguard/rules.d")
-        )
-        assert ours == fedora, (ours, fedora)
+        # nixpkgs has the daemon read rules.d as well since the end of 2026.
+        # Asked for a directory: without a type, a path that does not exist
+        # matches the module's rule for links in /etc too, and gets etc_t
+        out = machine.succeed("matchpathcon -m dir -n /var/lib/usbguard/rules.d")
+        assert ":usbguard_rules_t:" in out, out
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
