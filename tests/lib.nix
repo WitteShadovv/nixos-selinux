@@ -699,9 +699,10 @@ rec {
             # flatpak, flatnix)
             pkgs.bubblewrap
             # A user unit as Home Manager builds one: a store path holding only
-            # the unit, which the system refers to (here by its name in a file);
-            # a login links it into ~/.config/systemd/user (tests/lab.py).
-            (pkgs.writeTextDir "share/selinux-lab-hm-unit" "${
+            # the unit, which the system refers to (here a program that prints
+            # its name); a login links it into ~/.config/systemd/user
+            # (tests/lab.py).
+            (pkgs.writeShellScriptBin "selinux-lab-hm-unit" "echo ${
               pkgs.writeTextFile {
                 name = "selinux-lab-hm.service";
                 destination = "/selinux-lab-hm.service";
