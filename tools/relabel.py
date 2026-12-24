@@ -242,12 +242,15 @@ def through(code, text, d):
     first = next((x for x in text.split("\n") if x.strip() and not EXCLUDE_WARNING.match(x)), "")
     first = re.sub(PREFIX, "", first)
     if code == 255:
-        return first == f"open({d}) failed: {ENOENT}"
+        # (the name as given when nothing matched it: escaped, see setfiles_path)
+        return first in {f"open({x}) failed: {ENOENT}" for x in (d, selinux_lib.setfiles_path(d))}
     if code not in (0, 1):
         return False
     # (also with status 0: setfiles -C can exit 0 after files it could not
     # label, when errno was left set)
-    return not first.startswith(f"Could not read {d}: ")
+    return not first.startswith(
+        (f"Could not read {d}: ", f"Could not read {selinux_lib.setfiles_path(d)}: ")
+    )
 
 
 def plain(name):
@@ -741,7 +744,7 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
         c += ["-n", "-v"] if dry else []
         for e in excludes:
             c += ["-e", e]
-        return c + [fc, path]
+        return c + [fc, selinux_lib.setfiles_path(path)]
 
     run = dict(
         stderr=subprocess.PIPE,
@@ -1062,7 +1065,10 @@ def labelled(args, paths):
     if not paths:
         return
     try:
-        subprocess.run([args.setfiles, "-F", "-C", "-q", args.file_contexts, *paths])
+        subprocess.run(
+            [args.setfiles, "-F", "-C", "-q", args.file_contexts]
+            + [selinux_lib.setfiles_path(p) for p in paths]
+        )
     except OSError as e:
         print(f"SELinux: cannot run setfiles: {e}", file=sys.stderr)
 

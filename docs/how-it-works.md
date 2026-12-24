@@ -70,6 +70,16 @@ It is merged by hand, after a look at the new rules.
   podman or docker gave volumes (`:z`, `:Z`); see below.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
+- An upgrade from the previous release and a rollback to it work in both directions.
+  The VM test `upgrade-rollback` boots a small enforcing server with the previous
+  release's module (the one-off relabel runs), switches to this version, reboots, rolls
+  back with `switch` and reboots into the old generation, then upgrades again. At each
+  step it checks: enforcing, no failed unit, no full relabel after the first boot, no
+  relabel failure, the relabel records readable by the tools of the running version,
+  the login notice, logins in their SELinux users, `selinux-audit` clean, no denial
+  but the known ones. It covers the previous release only, not older ones, and the
+  module's state, not your own configuration changes. The test emulates the boot loader
+  (it boots the chosen generation's kernel, initrd and init).
 
 ## The full relabel
 
