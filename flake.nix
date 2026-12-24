@@ -1483,6 +1483,7 @@
               && fails { security.selinux.pathAliases."/srv/my www" = "/var/www"; }
               && fails { security.selinux.pathAliases."/srv/www" = "/var/my www"; }
               && fails { security.selinux.pathAliases."/" = "/var/www"; }
+              && fails { security.selinux.pathAliases."//" = "/var/www"; }
               && subs { "/srv/www/" = "/var/www/"; } "/srv/www /var/www"
               && subs { "/persist/" = "/"; } "/persist /";
             # The late relabel labels a /home made anew before systemd-tmpfiles

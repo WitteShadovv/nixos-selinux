@@ -2913,8 +2913,9 @@ in
               message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false, in nix.settings and nix.extraOptions: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
             {
-              assertion = lib.all (p: builtins.match "/[^[:space:]]+" p != null) (
-                lib.attrNames (cfg.pathAliases // cfg.fileAliases)
+              # (as written to file_contexts.subs: "//" would be /)
+              assertion = lib.all (p: p != "/" && builtins.match "/[^[:space:]]+" p != null) (
+                lib.attrNames aliases
               );
               message = "security.selinux.pathAliases, fileAliases: the paths must be absolute, not /, and contain no spaces (file_contexts.subs cannot hold them).";
             }
@@ -4054,6 +4055,8 @@ in
               "users"
               "groups"
               "specialfs"
+              # which makes /usr/bin, or removes it (environment.usrbinenv)
+              "usrbinenv"
             ];
             text =
               # The report through the system's own link to it (systemBuilderCommands):

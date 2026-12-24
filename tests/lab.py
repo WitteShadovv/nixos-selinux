@@ -2339,10 +2339,10 @@ def checks_switches():
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
     with subtest("a system without /usr/bin (environment.usrbinenv = null) switches"):
-        # Its activation removes /usr/bin after the module's has labelled it:
-        # twice there, so that the second finds it gone, and back, where the
-        # module's runs before /usr/bin is made again.
-        stc = "/run/current-system/specialisation/nousrbin/bin/switch-to-configuration test"
+        # Twice there, so that the second finds /usr/bin gone, and back, where
+        # it is made again before the module labels it. (From the booted
+        # system: a specialisation has none of its own.)
+        stc = "/run/booted-system/specialisation/nousrbin/bin/switch-to-configuration test"
         launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
         for _ in range(2):
             out = machine.succeed(f"{rebuild} {launcher}{stc} 2>&1")
@@ -2352,6 +2352,7 @@ def checks_switches():
         assert "relabelling /etc failed" not in out, out
         assert machine.succeed("getenforce").strip() == "Enforcing"
         machine.succeed("test -e /usr/bin/env")
+        assert label("/usr/bin") == "system_u:object_r:bin_t:s0", label("/usr/bin")
 
     with subtest("a switch whose policy does not load changes nothing and fails"):
         # load_policy refuses (a policy too new for the running kernel, say):
