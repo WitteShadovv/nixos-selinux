@@ -3180,6 +3180,15 @@ def impermanence_checks():
     OLD_HOOK_ANSWER = expect(
         "chronyd_t", "NetworkManager_dispatcher_custom_t", "unix_dgram_socket", "sendto"
     )
+    # the hook's shell, started with the switch's label (so in its domain), as
+    # the step below gives the script the older label: the kernel checks a
+    # read again when the file's label changed, and refuses it
+    HOOK_RELABELLED_UNDER_IT = expect(
+        "NetworkManager_dispatcher_chronyc_t",
+        "NetworkManager_dispatcher_script_t",
+        "file",
+        "read",
+    )
 
     def chrony_hook_runs():
         """A network change runs chrony's hook; chronyc runs in chronyc_t (the
@@ -3228,8 +3237,10 @@ def impermanence_checks():
     # refuse the hook's chronyc (OLD_HOOK_ANSWER): NetworkManager may still be
     # running its dispatcher scripts for the network change above when the
     # next step gives chrony's the older label, and runs them again going
-    # down. Taken before that step, so a denial between it and the reboot is
-    # in the window too.
+    # down. A hook running at that moment (NetworkManager's connectivity
+    # check comes a moment after the network) may also be refused its next
+    # read of the script (HOOK_RELABELLED_UNDER_IT). Taken before that step,
+    # so a denial between it and the reboot is in the window too.
     old_hook_from = audit_offset()
 
     with subtest("a persisted dispatcher script with an older version's label"):
@@ -3264,7 +3275,7 @@ def impermanence_checks():
         ).split()
         restart = next((int(s) for s in starts if int(s) >= start), None)
         assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
-        ACKNOWLEDGED.append((old_hook_from, restart, (OLD_HOOK_ANSWER,)))
+        ACKNOWLEDGED.append((old_hook_from, restart, (OLD_HOOK_ANSWER, HOOK_RELABELLED_UNDER_IT)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
