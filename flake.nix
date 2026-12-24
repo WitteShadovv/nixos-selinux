@@ -1413,6 +1413,53 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # an oci-containers volume of a host directory without :z or :Z
+            # is named; one with :Z, below an alias, in /etc, in the store, a
+            # named volume, or in a container run with label=disable is not
+            assert
+              let
+                ociWarnings =
+                  extra:
+                  let
+                    with' = (minimal system).extendModules {
+                      modules = [
+                        {
+                          security.selinux.pathAliases."/srv/app" = "/srv/containers";
+                          virtualisation.oci-containers.containers = {
+                            app = {
+                              image = "app";
+                              volumes = [
+                                "/var/lib/app:/data"
+                                "/var/lib/ok:/ok:ro,Z"
+                                "/srv/app/x:/x"
+                                "/etc/localtime:/etc/localtime:ro"
+                                "${pkgs.hello}:/hello:ro"
+                                "named:/named"
+                              ];
+                            };
+                          }
+                          // extra;
+                        }
+                      ];
+                    };
+                  in
+                  lib.filter (lib.hasInfix "oci-containers volumes") with'.config.warnings;
+                one = ociWarnings { };
+              in
+              lib.length one == 1
+              && lib.hasInfix "app: /var/lib/app:/data." (lib.head one)
+              && !lib.any (lib.hasInfix "/var/lib/ok") one
+              && !lib.any (lib.hasInfix "/srv/app/x") one
+              && !lib.any (lib.hasInfix "localtime") one
+              && !lib.any (lib.hasInfix "named:") one
+              &&
+                ociWarnings {
+                  sock = {
+                    image = "sock";
+                    volumes = [ "/run/docker.sock:/run/docker.sock" ];
+                    extraOptions = [ "--security-opt=label=disable" ];
+                  };
+                } == one;
             pkgs.runCommand "selinux-assertions" { inherit optionMatrix examples; } ''
               echo "$optionMatrix"
               echo "$examples"

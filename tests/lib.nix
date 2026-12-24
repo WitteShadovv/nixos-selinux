@@ -1103,15 +1103,41 @@ rec {
             qemu.package = pkgs.qemu_test;
           };
           memorySize = lib.mkForce 2560;
+          # docs/recipes.md, "Container volumes": a directory of its own,
+          # labelled for every container, needs no :z
+          oci-containers.containers.shared = {
+            image = "probe:latest";
+            imageFile = probeImage;
+            volumes = [ "/srv/shared-vol:/v" ];
+            cmd = [
+              "sh"
+              "-c"
+              "echo ok > /v/oci && exec sleep 100000"
+            ];
+            extraOptions = [ "--network=none" ];
+          };
         };
-        environment.etc."containers-probe.tar".source = pkgs.dockerTools.buildImage {
-          name = "probe";
-          tag = "latest";
-          copyToRoot = [ pkgs.busybox ];
-          config.Cmd = [ "/bin/sh" ];
+        environment.etc."containers-probe.tar".source = probeImage;
+        security.selinux = {
+          pathAliases = {
+            "/srv/shared-vol" = "/srv/containers";
+            # docs/recipes.md, "Secrets": a secrets directory on disk
+            "/var/lib/secrets" = "/etc/pki/tls/private";
+          };
+          # and one on a ramfs (sops-nix, agenix), relabelled by tmpfiles
+          # at boot and at each switch
+          fileAliases."/run/secrets.d" = "/etc/pki/tls/private";
         };
+        systemd.tmpfiles.rules = [ "Z /run/secrets.d - - - -" ];
       }
     );
+
+  probeImage = pkgs.dockerTools.buildImage {
+    name = "probe";
+    tag = "latest";
+    copyToRoot = [ pkgs.busybox ];
+    config.Cmd = [ "/bin/sh" ];
+  };
 
   # The services Fedora confines with a policy module of the package's own
   # (policy.packageModules; MariaDB is in mkEnforcing),
