@@ -444,7 +444,9 @@ def relabel_failures():
         "grep -rqF 'Unable to fix SELinux security context'"
         " /run/current-system/systemd/lib/systemd/"
     )
-    machine.succeed("journalctl -b -o cat _PID=1 | grep -q .")
+    # (one line, all of it read: grep -q would end the pipe early, and the
+    # driver runs with pipefail)
+    machine.succeed("journalctl -b -o cat -n 1 _PID=1 | grep .")
 
 
 # The fields of an AVC record: `key=value`, the value quoted, or (the raw log)
