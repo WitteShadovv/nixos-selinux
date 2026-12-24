@@ -808,9 +808,20 @@ for path, points in (
     ("/persist/home/x", ()),
     ("/persist/home/alice/x", ()),
     ("/persist/root/x", ()),
+    # keys and secrets, and what is another domain's in its usual place
+    ("/persist/etc/ssh/x", ()),
+    ("/persist/etc/nixos/x", ()),
+    ("/persist/home/alice/.ssh/x", ()),
+    ("/persist/root/.ssh/x", ()),
+    ("/persist/secrets/x", ()),
+    ("/persist/var/lib/private/x", ()),
+    ("/persist/var/lib/pgsql/x", ()),
+    ("/persist/var/lib/pgsql/data/x", ()),
+    ("/persist/run/secrets.d/3/x", ()),
+    ("/srv/Vault/x", ()),
     # below another mount point: the directory the data is in
     ("/mnt/disk/site/x", ("/mnt/disk",)),
-    ("/persist/var/lib/pgsql/x", ()),
+    ("/persist/var/www/x", ()),
 ):
     tclass = "dir" if path == "/persist" else "file"
     files = FakeFiles(
@@ -830,13 +841,16 @@ for path, points in (
         out=out,
     )
     text = out.getvalue()
-    if path in ("/mnt/disk/site/x", "/persist/var/lib/pgsql/x"):
+    if path in ("/mnt/disk/site/x", "/persist/var/www/x"):
         assert f'pathAliases."{os.path.dirname(path)}" = "/var/www";' in text, text
     else:
         where = path if tclass == "dir" else os.path.dirname(path)
         assert 'pathAliases."' not in text and res[0]["path_aliases"] == [], text
         assert f"no alias for {where} itself" in text and res[0]["verdict"] == ["policy"], text
         assert "directory of its own" in text and "on purpose" not in text, text
+files = why.Files()
+files.mountinfo = "/nonexistent"
+assert files.is_mount("/srv/site"), "not known: no alias"
 print("ok   a mount point, a top-level directory or a copy of /etc or /home: no alias for it")
 
 # the path is chosen by whoever made it: a Nix string that holds it as it is
@@ -863,6 +877,7 @@ NSS = {"nsswitch_domain": {"httpd_t", "sshd_t", "postgresql_t", "named_t"}}
 PORT_ALLOW = [
     ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
     ("httpd_t", "http_cache_port_t", "tcp_socket", "name_bind", None),
+    ("httpd_t", "dns_port_t", "tcp_socket", "name_bind", None),
     ("httpd_t", "dns_port_t", "udp_socket", "name_connect", None),
     (
         "nsswitch_domain",
@@ -892,6 +907,8 @@ results = check(
 text = why.render(results[0])
 assert text.index("security.selinux.ports") < text.index("setsebool nis_enabled"), text
 assert "ssh_port_t" not in text and "nis_enabled = true" in text, text
+# (dns_port_t: it may bind that too, but it is another service's)
+assert "dns_port_t" not in text, text
 assert results[0]["ports"][0] == {
     "port": "8888",
     "protocol": "tcp",
@@ -1149,6 +1166,30 @@ with tempfile.TemporaryDirectory() as tmp:
         assert ("sudo selinux-why --all" in out.getvalue()) == one_boot, out.getvalue()
     print("ok   --all: the denials of every boot; without it, none is about this boot")
 
+    # ausearch leaves out a record it cannot read, and says so with --debug only
+    damaged = avc(990, "read", "a_t", "b_t", "file").partition(" tcontext=")[0]
+    old = damaged.replace("1765530000", "1000000000")
+    other = damaged.replace("type=AVC", "type=SYSCALL")
+    skipped = "\n".join(f"Malformed event skipped, rc=9. {x}" for x in (damaged, old, other))
+    btime = os.path.join(tmp, "stat")
+    with open(btime, "w") as f:
+        f.write("cpu 1 2\nbtime 1765000000\n")
+    why.PROC_STAT = btime
+    for status in (0, 1):
+        got, notes = why.read_input(fake_ausearch(skipped, status))
+        assert [x for x in got if x] == [damaged] and notes == [], (got, notes)
+    with open(os.path.join(tmp, "argv")) as f:
+        assert "--debug" in f.read().split()
+    print("ok   a record of this boot that ausearch skips is not lost")
+    # what it prints that is no record is not passed over
+    exe = os.path.join(tmp, "odd")
+    with open(exe, "w") as f:
+        f.write("#!/bin/sh\necho odd\n")
+    os.chmod(exe, 0o755)
+    _, notes = why.read_input(argparse.Namespace(all=False, files=[], ausearch=exe))
+    assert notes == [("the audit log", "1 line that is no audit record")], notes
+    print("ok   output of ausearch that is no record: said")
+
     # the mount points of a dev=: mountinfo escapes space, tab, newline and
     # backslash as \ooo, and leaves every other byte (UTF-8 or not) as it is
     mountinfo = os.path.join(tmp, "mountinfo")
@@ -1298,6 +1339,9 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stderr(err := io.StringIO()):
         shipped = why.read_known(why.KNOWN)
     assert len(shipped) > 30 and err.getvalue() == "", err.getvalue()
+    # nothing of a USER_AVC is taken before its contexts: no path or name can match
+    userland = [e for e in shipped if e["class"] in ("service", "system", "dbus")]
+    assert userland and not [e for e in userland if {"path", "name"} & set(e["fields"])], userland
     # no shipped line lets a field (comm= above all) do the work of a type
     assert all(e["source"] and e["target"] for e in shipped if e["fields"]), shipped
     assert all(e["class"] and e["perms"] for e in shipped), shipped
@@ -1766,7 +1810,12 @@ assert why.report([], ["SELinux: permissive"]).count("no denials") == 1
 long = why.report([], ["x ```` y"]).splitlines()
 assert long[2] == "`````text" and long[-3] == "`````", long
 # a store path stays: it is the same on every machine
-store = why.redact({"verdict": ["relabel"], "path": "/nix/store/abc-x/bin/y", "name": "y"})
+tops = frozenset({"/nix/store/abc-x"})
+store = {"verdict": ["relabel"], "path": "/nix/store/abc-x/bin/y", "name": "y"}
+assert why.redact(store)["path"] == "/nix/store/<path>", store
+out_of_it = dict(store, path="/nix/store/abc-x/../../../srv/x")
+assert why.redact(out_of_it, tops=tops)["path"] == "<path>", out_of_it
+store = why.redact(store, tops=tops)
 assert store["path"] == "/nix/store/abc-x/bin/y" and store["name"] == "<name>", store
 
 # whatever a record or the system names that is not known to be public stays out
@@ -1779,8 +1828,18 @@ with tempfile.TemporaryDirectory() as root:
             f.write(text)
 
     put("etc/passwd", "root:x:0:0::/root:/bin/sh\nalice:x:1000:100::/home/alice:/bin/sh\n")
+    with open(os.path.join(root, "etc/passwd"), "a") as f:
+        f.write("mac:x:501:20::/Users/mac:/run/current-system/sw/bin/zsh\n")
+        f.write("berta:x:70000:100::/home/berta:/run/current-system/sw/bin/nologin\n")
+        f.write("nginx:x:60:60::/var/empty:/run/current-system/sw/bin/nologin\n")
     put("proc/sys/kernel/hostname", "zeus\n")
-    put("run/current-system/sw/bin/bash", "")
+    os.makedirs(os.path.join(root, "run/current-system/sw/bin"))
+    for tool, target in (
+        ("bash", "/nix/store/b-bash/bin/bash"),
+        ("alice", "/nix/store/b-berta/bin/alice"),
+        ("m", "/nix/store/b-mac-tools/bin/m"),
+    ):
+        os.symlink(target, os.path.join(root, "run/current-system/sw/bin", tool))
     put(
         "run/current-system/selinux/domains/report.json",
         json.dumps({"nginx.service": {"program": "/nix/store/a-nginx/bin/nginx"}, "x": None}),
@@ -1798,6 +1857,15 @@ with tempfile.TemporaryDirectory() as root:
         named(1710, "nginx", tax, 9),
         named(1711, "Tax-backup.sh", zeus, 10),
         named(1712, "bash", dots, 11),
+        # (a command named after a user; a path that leaves the store; packages
+        # named after users; a file somebody added to the store)
+        named(1717, "alice", "/nix/store/b-bash/../../../srv/Kuendigung", 14),
+        named(1718, "bash", "/nix/store/b-berta/x", 15),
+        named(1719, "bash", "/nix/store/b-mac-tools/x", 16),
+        named(1720, "bash", "/nix/store/k-Kuendigung-2026.pdf", 17),
+        named(1721, "bash", "/nix/store/b-bash/lib/y", 18),
+        "type=SELINUX_ERR msg=audit(1765530000.100:1722): op=security_compute_sid"
+        ' invalid_context="staff_u:sysadm_r:sysadm_t:s0" tclass=process',
         "type=USER_AVC msg=audit(1765530000.100:1713): pid=1 uid=0 msg='avc:  denied  { start }"
         ' for auid=1000 uid=1000 gid=100 path="/home/alice/a b" cmdline="mysqldump --user alice'
         " --password hunter2 op=hunter2 tclass=hunter2 --out /home/alice/My Documents/dump.sql"
@@ -1816,9 +1884,25 @@ with tempfile.TemporaryDirectory() as root:
         | {"/run/secrets.d/7/alice": (13, "tmpfs_t", "tmpfs_t")},
         customizable=(),
     )
+    for ino, p in ((15, "b-berta/x"), (16, "b-mac-tools/x"), (17, "k-Kuendigung-2026.pdf")):
+        files.files[f"/nix/store/{p}"] = (ino, "user_home_t", "user_home_t")
+    files.files["/nix/store/b-bash/lib/y"] = (18, "user_home_t", "user_home_t")
     res = why.analyse(spied, files, FakePolicy([]))
     text = why.report(res, ["SELinux: enforcing"], root=root)
-    for bad in ("alice", "Tax", "hunter2", "Documents", "mysqldump", "zeus", "/home"):
+    for bad in (
+        "alice",
+        "Tax",
+        "hunter2",
+        "Documents",
+        "mysqldump",
+        "zeus",
+        "/home",
+        "berta",
+        "mac-",
+    ) + (
+        "Kuendigung",
+        "k-",
+    ):
         assert bad not in text, f"{bad} in\n{text}"
     for w in (
         "systemd does not start programs from here",
@@ -1826,6 +1910,9 @@ with tempfile.TemporaryDirectory() as root:
         "(by nginx)",
         "(by <program>)",
         "(by bash)",
+        "/nix/store/b-bash/lib/y",
+        "/nix/store/<path>",
+        'invalid_context="staff_u:sysadm_r:sysadm_t:s0"',
         "run restorecon -v <path>",
         "avc:  denied  { start }",
         "tclass=file oldcontext=user_u:user_r:user_t:s0 <left out>",
@@ -1917,7 +2004,7 @@ for bad in (
     )
 nul = avc(921, "read", "user_t", "etc_t", "file", "path=2F61006200 ino=3")
 status, out, err = main("-", stdin=f"{good}\n{nul}\n".encode())
-assert (status, err) == (0, "") and "denied 2x: user_t" in out, (status, out, err)
+assert (status, err) == (0, "") and "says /a\\x00b\\x00" in out, (status, out, err)
 status, out, err = main("/nonexistent/log")
 assert (status, out) == (1, "") and err.count("\n") == 1, (status, out, err)
 assert err.startswith("selinux-why: cannot read /nonexistent/log: No such file"), err
@@ -1925,7 +2012,7 @@ print("ok   a NUL in a path, a file that is not there: no traceback")
 
 OTHER = b"type=SYSCALL msg=audit(1.0:1): x=1\n"
 for name, text, says in (
-    ("empty", b"", "no audit records"),
+    ("empty", b"", "ausearch found nothing, or failed: sudo selinux-why tells which"),
     ("the kernel log", KERNEL_LOG, "no audit records"),
     ("compressed", b"\x1f\x8b\x08\x00\xff\n\x00", "no audit records"),
     ("half of it the kernel log", OTHER + KERNEL_LOG, "1 line that is no audit record"),
@@ -2107,6 +2194,32 @@ for path, t, dev, want, verdict in (
         [verdict],
     )
     assert ("restorecon" in why.render(results[0])) == (verdict == ["relabel"]), results
+
+# denials on different sockets or paths are different findings: none stands for
+# another; the number of a nameless one says nothing
+sockets = [
+    avc(960 + i, "connectto", "", "init_t", "unix_stream_socket", f"path={p}", http)
+    for i, p in enumerate(
+        ['"/run/harmless.sock"', '"/run/docker.sock"', '"/run/docker.sock"', '"socket:[1]"']
+        + ['"socket:[2]"']
+    )
+]
+files_ = [
+    avc(970 + i, "read", "", "var_t", "file", f'path="{p}"', http)
+    for i, p in enumerate(["/a/one", "/a/two"])
+]
+results = check(
+    "the path of a socket is shown, and each has its own finding",
+    sockets + files_,
+    FakeFiles(),
+    FakePolicy([]),
+    ["denied 1x: httpd_t -> init_t", "at: /run/harmless.sock", "at: /run/docker.sock"]
+    + ["at: socket:[1]", "/a/one", "/a/two"],
+    [["policy"]] * 3 + [["no-boolean"]] * 2,
+)
+assert [r["count"] for r in results] == [1, 2, 2, 1, 1], results
+text = why.report(results, ["x"], root="/nonexistent")
+assert "docker.sock" not in text and "at: <name>" in text, text
 
 # a label that is no UTF-8 (a damaged file system can have anything there)
 getxattr = os.getxattr

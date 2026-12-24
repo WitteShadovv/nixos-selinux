@@ -30,6 +30,7 @@ staff_t dma_device_t chr_file read,write,open,ioctl path=/dev/udmabuf : GNOME pr
 # pinentry-gnome3 looks into /proc of the program that asked for the PIN
 # (gpg-agent's client, a staff_t process) for the prompt's title; the prompt works
 gpg_pinentry_t staff_t dir search : pinentry-gnome3 looks up the asking program for the prompt's title and asks for the PIN anyway
+xdm_t systemd_unit_file_t service status : GDM's greeter asks its user manager about systemd's graphical-session.target; Fedora refuses it too (systemd_unit_file_t there as well) and the greeter works
 svirt_t virtd_t fifo_file write comm=swtpm : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
 svirt_t init_var_run_t sock_file write comm=swtpm name=notify : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
 svirt_tcg_t virtd_t fifo_file write comm=swtpm : a guest's emulated TPM inherits this from libvirtd, does not need it, and works
