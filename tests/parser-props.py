@@ -486,8 +486,8 @@ MUTANTS = [
     (
         "audit",
         "selinux_lib.py",
-        'cwd = fields(EVENT.sub("", line, count=1))',
-        'cwd = fields(EVENT.sub("", line))',
+        'cwd = fields(EVENT.sub("", line, count=1), interpreted)',
+        'cwd = fields(EVENT.sub("", line), interpreted)',
     ),
     (
         "binds",
