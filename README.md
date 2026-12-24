@@ -44,7 +44,7 @@ Add the module to your flake and start in permissive mode:
 
 ```nix
 {
-  inputs.nixos-selinux.url = "github:WitteShadovv/nixos-selinux";
+  inputs.nixos-selinux.url = "github:WitteShadovv/nixos-selinux/v0.1.0";
   inputs.nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
 
   outputs = { nixpkgs, nixos-selinux, ... }: {
@@ -140,8 +140,12 @@ It confines services that Fedora has a policy for. What it doesn't do:
 
 CI boots x86_64 VMs on every change, with nixos-unstable and nixos-26.11. They cover
 servers, containers, GNOME, Plasma and Xfce. aarch64 has a weekly VM test.
-[Status](docs/status.md) has the details and the known gaps. There are no numbered releases
-yet, so pin a revision of `main` in your `flake.lock`.
+[Status](docs/status.md) has the details and the known gaps.
+
+To update, change the version in the flake URL and rebuild. The [changelog](CHANGELOG.md)
+says what changed. Before 1.0 a new minor version like 0.2.0 can remove or rename options. A
+patch version like 0.1.1 only fixes things. Only the newest version and `main` get security
+fixes.
 
 I develop nixos-selinux with the help of LLM coding agents and test it in CI and on my own
 machines. It has had no outside security review.

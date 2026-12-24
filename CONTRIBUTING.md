@@ -44,3 +44,17 @@ The variable may contain arguments, separated by spaces. The linters and the lab
   so that it evaluates what you push.
 - The other machine must evaluate for the same system, such as x86_64-linux.
 - Copy only the tracked files. A path flake sees every file it is given.
+
+## Releasing
+
+1. In a pull request into `development`, add the version's section to `CHANGELOG.md` and
+   change the version in the README's flake URL.
+2. Merge `development` into `main` through a pull request with green CI.
+3. Tag the merge commit on `main` with a signed tag and create the GitHub release:
+
+   ```sh
+   git fetch origin
+   git tag -s v0.1.0 -m "nixos-selinux 0.1.0" origin/main
+   git push origin v0.1.0
+   gh release create v0.1.0 --verify-tag --title "nixos-selinux 0.1.0" --notes-file notes.md
+   ```

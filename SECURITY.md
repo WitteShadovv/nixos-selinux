@@ -6,7 +6,8 @@ Report it privately through GitHub. On the repository page, open **Security** an
 **Report a vulnerability**. Please don't open a public issue or pull request for it. The fix
 is made in the private advisory, which is published once the fix is on `main`.
 
-Fixes go to the newest version of `main`. There are no older releases to patch.
+Only the newest version and `main` get security fixes. Older versions are not patched, so
+update to the newest one.
 
 In scope:
 
