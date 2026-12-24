@@ -194,6 +194,45 @@ check(
     0,
 )
 
+# a container's or a delegated unit's own systemd names cgroups as it likes:
+# only what is below slices alone is the host's, wherever the other is sorted
+CUPS = {"cups.service": [(10, "unconfined_service_t", "/n/cupsd")]}
+for fake_host in (
+    "docker-abc.scope/system.slice/cups.service",
+    "a.scope/cups.service",
+    "docker.service/abc/system.slice/cups.service",
+    "zz.service/system.slice/cups.service",
+):
+    inside = [(500, "cupsd_t", "/c/cupsd")]
+    outer = fake_host.partition("/")[0]
+    predicted = {"cups.service": "cupsd_t", "docker.service": "cupsd_t", "zz.service": "cupsd_t"}
+    check(
+        f"a cgroup in {outer} does not stand in for the host's service",
+        {**CUPS, fake_host: inside},
+        predicted,
+        ["MISMATCH cups.service: predicted cupsd_t, runs as unconfined_service_t (/n/cupsd)"],
+        1,
+    )
+    check(
+        f"... nor blames it ({outer})",
+        {"cups.service": inside, fake_host: CUPS["cups.service"]}
+        | ({outer: inside} if outer.endswith(".service") else {}),
+        predicted,
+        [f"UNCONFINED {outer}"] if outer.endswith(".service") else [FINE],
+        0,
+    )
+check(
+    "real services, in nested slices and with cgroups of their own",
+    {
+        "system-a.slice/system-a-b.slice/w.service": [(70, "httpd_t", "/w")],
+        "user@7.service/init.scope": [(71, "sshd_t", "/u")],
+        "user@7.service/app.slice/own.service": [(72, "user_t", "/own")],
+    },
+    {"w.service": "httpd_t", "user@7.service": "sshd_t"},
+    [FINE],
+    0,
+)
+
 check(
     "an unreadable exe falls back to the command name",
     {"nginx.service": [(10, "init_t", None)]},

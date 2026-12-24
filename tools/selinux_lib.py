@@ -411,7 +411,9 @@ def units(cgroot, unread=None):
             unread.append(e.filename)
 
     for dirpath, dirnames, _ in os.walk(cgroot, onerror=failed):
-        dirnames.sort()
+        # a unit is in slices only: below a scope or a service, a container or
+        # a service of its own names cgroups as it likes
+        dirnames[:] = sorted(d for d in dirnames if d.endswith((".slice", ".service")))
         name = os.path.basename(dirpath)
         if not name.endswith(".service"):
             continue
