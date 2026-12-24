@@ -58,8 +58,8 @@ Let the pass finish. If it is cut off (power loss, a forced reset, out of memory
   shells](state-and-units.md) warn, and `selinux-relabel-mounts` fails at every boot. See
   [The relabel gave up](recovery.md#the-relabel-gave-up).
 
-With the recommended first setting (`mode = "permissive"`), files without a label
-yet show up as denials and nothing is blocked.
+With the recommended first setting (`mode = "permissive"`), files that have no
+label yet show up as denials, but nothing is blocked.
 
 ## How to check that it finished
 

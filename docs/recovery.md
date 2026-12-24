@@ -1,7 +1,8 @@
 # Recovery
 
 What to do when a boot, a login or a switch goes wrong, and how to turn SELinux off.
-Add `enforcing=0` to the kernel command line, or boot the previous generation.
+If the machine does not boot or nobody can log in, add `enforcing=0` to the kernel command
+line or boot the previous generation.
 
 ## The machine does not come up
 
@@ -10,6 +11,8 @@ If it boots but nobody can log in, see [Nobody can log in](recipes.md#nobody-can
 1. In the boot menu, edit the entry and add `enforcing=0` to the kernel command line.
    That boot is permissive. Or boot the previous generation. If that generation has no
    SELinux, the next boot with SELinux relabels every file again, as the first one did.
+   It finds that boot in the journal. If your journal is not kept on disk, ask for the
+   relabel yourself with `sudo touch /var/lib/selinux/autorelabel` and a reboot.
 2. `sudo selinux-why` shows what this boot would have denied, and what fixes it.
 3. Fix the configuration, and `sudo nixos-rebuild switch`.
 
