@@ -4280,10 +4280,16 @@ def package_module_checks():
 
     with subtest("usbguard: its daemon answers"):
         machine.succeed(f"{root} usbguard list-devices")
+        out = machine.succeed("matchpathcon -n /var/lib/usbguard/rules.conf")
+        assert ":usbguard_rules_t:" in out, out
         # (nixpkgs has the daemon read rules.d as well since the end of 2026)
-        for path in ("rules.conf", "rules.d"):
-            out = machine.succeed(f"matchpathcon -n /var/lib/usbguard/{path}")
-            assert ":usbguard_rules_t:" in out, (path, out)
+        # labelled as Fedora's /etc/usbguard/rules.d; which type that is depends
+        # on the version of usbguard's module (older ones do not name it)
+        ours, fedora = (
+            machine.succeed(f"matchpathcon -n {p}").strip()
+            for p in ("/var/lib/usbguard/rules.d", "/etc/usbguard/rules.d")
+        )
+        assert ours == fedora, (ours, fedora)
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
