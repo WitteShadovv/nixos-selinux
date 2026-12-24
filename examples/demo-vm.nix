@@ -2,7 +2,7 @@
 # enforcing SELinux system in a throwaway VM, with a few confined services
 # and a confined administrator. The VM's disk is a temporary copy-on-write
 # file, deleted when the VM stops (not after a kill -9 or a crash of the
-# host); on the host only the Nix store gains the
+# host). On the host only the Nix store gains the
 # system and a disk image of it (`nix-collect-garbage` frees them: nix run
 # leaves no GC root). Inside the VM only: no ports are forwarded to the host.
 #
@@ -13,7 +13,7 @@
 # - flakes: without them in your nix.conf, run
 #     nix --extra-experimental-features 'nix-command flakes' run github:WitteShadovv/nixos-selinux#demo-vm
 # - KVM (/dev/kvm): the first boot then takes two to three minutes (it
-#   labels the store); without KVM, many minutes.
+#   labels the store). Without KVM, many minutes.
 # - 2 GB of RAM for the VM.
 # - The SELinux builds of systemd, PAM, OpenSSH, coreutils, sudo and D-Bus
 #   (on aarch64 also the kernel) come from the project's binary cache only

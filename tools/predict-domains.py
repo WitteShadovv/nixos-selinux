@@ -603,8 +603,8 @@ def predict(
         if len(warnings) == before:
             if domain == "unresolved":
                 warnings.append(
-                    f"UNRESOLVED {name}: {steps[0][2]} not found at build time;"
-                    " its domain is unknown"
+                    f"UNRESOLVED {name}: {steps[0][2]} not found at build time,"
+                    " so its domain is unknown"
                 )
             elif domain in UNCONFINED and not seuser:
                 base = name[: -len(".service")].partition("@")[0]
@@ -682,7 +682,7 @@ def main():
     by_domain = collections.Counter(r["domain"] for r in results.values())
     with open(args.report, "w") as f:
         f.write(
-            f"# {len(results)} services (template units by the instances the system names);"
+            f"# {len(results)} services (template units by the instances the system names),"
             " predicted domains:\n"
         )
         for d, n in by_domain.most_common():
