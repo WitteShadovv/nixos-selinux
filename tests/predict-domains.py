@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as top:
     unit("ignored.service", f"[Service]\nExecStart={cd}\n")
     # a continued line: joined, with the comments in between left out
     unit(
-        "n.service", f"[Service]\nExecStart=\\\n# x\n  {ad} \\\n --foreground\nExecStartPre={bd}\n"
+        "n.service", f"[Service]\nExecStart=\\\n# x\n  {ad} \\\n --foreground\nExecStartPre={ad}\n"
     )
     # drop-ins: the last ExecStart= wins, an empty one resets
     unit("d.service", f"[Service]\nExecStart={other}\n")
