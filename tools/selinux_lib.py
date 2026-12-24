@@ -740,6 +740,9 @@ def denials(lines, cut=None):
             else:
                 unread(line)
                 continue
+            if not (f.get("tclass") and ctx_type(f["scontext"]) and ctx_type(f["tcontext"])):
+                unread(line)
+                continue
             # (a number and a name, or not what the kernel writes)
             if not re.fullmatch("[0-9]+", f.get("ino", "")):
                 f.pop("ino", None)

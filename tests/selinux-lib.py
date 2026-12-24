@@ -262,6 +262,9 @@ for name, bad in (
     ("no tcontext", AVC.replace("tcontext=", "tcon")),
     ("ssid=", AVC.replace("scontext=u:r:a_t:s0", "ssid=77")),
     ("cut in the permissions", AVC.partition(" write }")[0]),
+    ("no class", AVC.partition("tclass=")[0] + "tclass="),
+    ("no type in a context", AVC.replace("scontext=u:r:a_t:s0", "scontext=u")),
+    ("an empty type", AVC.replace("tcontext=u:o:b_t:s0", "tcontext=u:o::s0")),
     ("cut before them", AVC.partition(" denied")[0]),
 ):
     cut = []

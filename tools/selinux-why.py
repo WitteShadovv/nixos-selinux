@@ -816,7 +816,7 @@ class Files:
     def inode(self, path):
         try:
             return os.lstat(path).st_ino
-        except OSError:
+        except (OSError, ValueError):  # (ValueError: a NUL in the path)
             return None  # skip-ok: no such file: the callers say so
 
     def current(self, path):
@@ -1834,8 +1834,11 @@ def read_input(args):
         if name == "-":
             text = sys.stdin.buffer.read().decode(errors="surrogateescape")
         else:
-            with open(name, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
-                text = f.read()
+            try:
+                with open(name, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+                    text = f.read()
+            except OSError as e:
+                sys.exit(f"selinux-why: cannot read {shown(name)}: {e.strerror}")
         note = unread(text.split("\n"))
         if note:
             notes.append(("standard input" if name == "-" else name, note))

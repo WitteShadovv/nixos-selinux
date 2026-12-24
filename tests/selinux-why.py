@@ -1579,6 +1579,7 @@ def main(*args, stdin=b""):
                 "    def bools(self): return []\n"
                 "    def types(self): return []\n"
                 "    def typeattributes(self): return []\n"
+                "    def terules(self): return []\n"
                 "class TERuleQuery:\n"
                 "    def __init__(self, *a, **k): pass\n"
                 "    def results(self): return []\n"
@@ -1594,6 +1595,30 @@ def main(*args, stdin=b""):
 KERNEL_LOG = (
     b"Dec 24 10:00:00 h kernel: audit: type=1400 audit(1.5:7): avc:  denied  { read } for x\n"
 )
+# one damaged record does not take the others with it
+good = avc(920, "read", "user_t", "etc_t", "file", 'path="/etc/x" ino=3')
+for bad in (
+    "type=AVC msg=audit(1.0:2): avc:  denied  { read } for  pid=1 scontext=a:b:c_t:s0"
+    " tcontext=a:b:d_t:s0 tclass=",
+    "type=AVC msg=audit(1.0:2): avc:  denied  { read } for  pid=1 scontext=system_u"
+    " tcontext=a:b:d_t:s0 tclass=file",
+):
+    check(
+        "a good record before a damaged one: both shown",
+        [good, bad],
+        FakeFiles({"/etc/x": (3, "etc_t", "etc_t")}),
+        FakePolicy([]),
+        ["file: /etc/x", "a record cut off (AVC)", bad.partition("): ")[2].strip()],
+        [["policy"], ["cut-off"]],
+    )
+nul = avc(921, "read", "user_t", "etc_t", "file", "path=2F61006200 ino=3")
+status, out, err = main("-", stdin=f"{good}\n{nul}\n".encode())
+assert (status, err) == (0, "") and "denied 2x: user_t" in out, (status, out, err)
+status, out, err = main("/nonexistent/log")
+assert (status, out) == (1, "") and err.count("\n") == 1, (status, out, err)
+assert err.startswith("selinux-why: cannot read /nonexistent/log: No such file"), err
+print("ok   a NUL in a path, a file that is not there: no traceback")
+
 OTHER = b"type=SYSCALL msg=audit(1.0:1): x=1\n"
 for name, text, says in (
     ("empty", b"", "no audit records"),
