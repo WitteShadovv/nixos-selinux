@@ -1130,6 +1130,15 @@
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
             # root mapped to staff_u by name: a root service's sudo fails
             assert warns "sudo run by a service as root fails" { security.selinux.logins.root = "staff_u"; };
+            # the same for a system user named; not without sudo
+            assert warns "sudo run by a service as nobody fails" {
+              security.selinux.logins.nobody = "staff_u";
+            };
+            assert
+              !(warns "sudo run by a service as" {
+                security.selinux.logins.root = "staff_u";
+                security.sudo.enable = false;
+              });
             assert
               !(warns "sudo run by a service as" {
                 users.users.bob = {
@@ -1237,6 +1246,7 @@
                             users.groups = {
                               deploy = { };
                               ci = { };
+                              ops = { };
                             };
                             users.users = {
                               deploy = {
@@ -1250,6 +1260,12 @@
                                 group = "ci";
                                 useDefaultShell = true;
                               };
+                              # in a group a sudo rule names
+                              ops = {
+                                isSystemUser = true;
+                                group = "ops";
+                                useDefaultShell = true;
+                              };
                               alice = {
                                 isNormalUser = true;
                                 uid = 1000;
@@ -1258,6 +1274,10 @@
                             security.sudo.extraRules = [
                               {
                                 users = [ "ci" ];
+                                commands = [ "ALL" ];
+                              }
+                              {
+                                groups = [ "ops" ];
                                 commands = [ "ALL" ];
                               }
                             ];
@@ -1272,7 +1292,10 @@
                 && lib.elem "Defaults:ci ${role}" shelled
                 && lib.elem "Defaults:alice ${role}" shelled
                 && !(lib.any (lib.hasPrefix "Defaults:postgres ") shelled)
-                && lib.any (l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!postgres" l) shelled
+                && lib.elem "Defaults:ops ${role}" shelled
+                && lib.any (
+                  l: lib.hasPrefix "Defaults:ALL," l && builtins.match ".*,!postgres[, ].*" l != null
+                ) shelled
               )
               # names are escaped for sudoers, names like an alias too
               && lib.elem "Defaults:%domain\\ admins ${role}" (lines {

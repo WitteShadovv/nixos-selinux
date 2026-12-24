@@ -2939,8 +2939,10 @@ in
                   }. Leave ${n} unmapped if a service as ${n} uses sudo."
                 )
                 (
-                  lib.filter (n: n == "root" || !(config.users.users.${n}.isNormalUser or true)) (
-                    lib.attrNames staffLogins
+                  lib.optionals config.security.sudo.enable (
+                    lib.filter (n: n == "root" || !(config.users.users.${n}.isNormalUser or true)) (
+                      lib.attrNames staffLogins
+                    )
                   )
                 );
 
