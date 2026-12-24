@@ -1406,7 +1406,9 @@ with tempfile.TemporaryDirectory() as root:
         with open(p, "w") as f:
             f.write(text)
 
-    put("run/current-system/nixos-version", "26.11.20261220.1fbe61b\n")
+    # (nixos-version is system.nixos.label, which can hold any name)
+    put("run/current-system/nixos-version", "26.11-bobs-laptop\n")
+    put("etc/os-release", 'NAME=NixOS\nBUILD_ID="26.11.20261220.1fbe61b"\n')
     put("run/current-system/selinux/flavor", "fedora\n")
     put("etc/selinux/config", "SELINUX=enforcing\nSELINUXTYPE=targeted\n")
     head = why.facts(root)
@@ -1454,8 +1456,8 @@ for w in (
     "file: <path>",
     "run restorecon -v <path>",
     "invalid_context=staff_u:sysadm_r:sysadm_t:s0",
-    "hostname=<left out>",
-    "acct=<left out>",
+    "op=security_compute_sid",
+    "res=failed",
     "1 kind of denial: 1 fixable by relabel; 1 SELinux error",
     "--include-paths keeps the paths",
 ):
@@ -1470,6 +1472,65 @@ assert long[2] == "`````text" and long[-3] == "`````", long
 # a store path stays: it is the same on every machine
 store = why.redact({"verdict": ["relabel"], "path": "/nix/store/abc-x/bin/y", "name": "y"})
 assert store["path"] == "/nix/store/abc-x/bin/y" and store["name"] == "<name>", store
+
+# whatever a record or the system names that is not known to be public stays out
+with tempfile.TemporaryDirectory() as root:
+
+    def put(path, text):
+        p = os.path.join(root, path)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+    put("etc/passwd", "root:x:0:0::/root:/bin/sh\nalice:x:1000:100::/home/alice:/bin/sh\n")
+    put("proc/sys/kernel/hostname", "zeus\n")
+    put("run/current-system/sw/bin/bash", "")
+    put(
+        "run/current-system/selinux/domains/report.json",
+        json.dumps({"nginx.service": {"program": "/nix/store/a-nginx/bin/nginx"}, "x": None}),
+    )
+    tax = "/home/alice/Tax [2025]/x.pdf"
+    zeus = "/nix/store/c-nixos-system-zeus-26.11/etc/x"
+    dots = "/nix/store/../../home/alice/Tax"
+
+    def named(serial, comm, path, ino):
+        rec = avc(serial, "read", "httpd_t", "user_home_t", "file", "")
+        hexed = path.encode().hex().upper()
+        return rec.replace('comm="bash"', f'comm="{comm}" path={hexed} ino={ino}')
+
+    spied = [
+        named(1710, "nginx", tax, 9),
+        named(1711, "Tax-backup.sh", zeus, 10),
+        named(1712, "bash", dots, 11),
+        "type=USER_AVC msg=audit(1765530000.100:1713): pid=1 uid=0 msg='avc:  denied  { start }"
+        ' for auid=1000 uid=1000 gid=100 path="/home/alice/a b" cmdline="mysqldump --user alice'
+        " --password hunter2 op=hunter2 tclass=hunter2 --out /home/alice/My Documents/dump.sql"
+        + "y" * 1100
+        + "'",
+        "type=SELINUX_ERR msg=audit(1765530000.100:1714): op=hunter2/x res=hunter2 tclass=file"
+        " invalid_context=hunter2 oldcontext=user_u:user_r:user_t:s0 note=hunter2 hunter2",
+    ]
+    files = FakeFiles(
+        {tax: (9, "user_home_t", "etc_t"), zeus: (10, "user_home_t", "user_home_t")},
+        customizable=(),
+    )
+    res = why.analyse(spied, files, FakePolicy([]))
+    text = why.report(res, ["SELinux: enforcing"], root=root)
+    for bad in ("alice", "Tax", "hunter2", "Documents", "mysqldump", "zeus", "/home"):
+        assert bad not in text, f"{bad} in\n{text}"
+    for w in (
+        "(by nginx)",
+        "(by <program>)",
+        "(by bash)",
+        "run restorecon -v <path>",
+        "avc:  denied  { start }",
+        "tclass=file oldcontext=user_u:user_r:user_t:s0 <left out>",
+    ):
+        assert w in text, f"{w} not in\n{text}"
+    # a field a later version adds is left out until redact() knows it
+    assert "new" not in why.redact(dict(res[0], new="/home/alice")), res[0]
+    text = why.report(res, ["SELinux: enforcing"], include_paths=True, root=root)
+    assert "hunter2" in text and "Tax-backup.sh" in text, text
 print("ok   --report: versions, status, denials in a fence nothing closes, no private paths")
 
 # --- what it cannot read -------------------------------------------------------

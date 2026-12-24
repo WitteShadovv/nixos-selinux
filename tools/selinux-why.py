@@ -91,11 +91,14 @@ cannot check. It never suggests what this module does not support
 
 --report prints the same as a Markdown block for a denial report: the
 NixOS version, the policy flavor, the status
-header, the denials and SELinux errors, in a fence no line can close. Paths
-outside /nix/store, the names of files there, and the host, address, account
-and path fields of SELinux errors are left out unless --include-paths is
-given. The nixos-selinux revision is not on the system (it would make every
-commit a new system): the report asks for the one in flake.lock.
+header, the denials and SELinux errors, in a fence no line can close. Unless
+--include-paths is given, it has only what is known to be public: no path
+outside /nix/store or that names this host or a user, no names of files, of a
+command only a program this system has (its services' and system-wide ones),
+of an SELinux error the operation, result, class and contexts, and of a
+record cut off only the permissions. The nixos-selinux revision is not on
+the system (it would make every commit a new system): the report asks for the
+one in flake.lock.
 
 --service <unit> reads no audit log. It takes the unit's domain from its
 running process (else the build's prediction in
@@ -1441,55 +1444,98 @@ def status(root="/", boot=True):
 # --- --report: a block to paste into an issue ------------------------------------
 
 STORE_PREFIX = selinux_lib.STORE + "/"
-# the fields of an SELinux error's record that can name the host, a person or
-# a path: left out of a report
-IDENTITY = re.compile(
-    r"""(?<![\w-])(hostname|addr|acct|terminal|exe|cwd|name|path|\w*uid|\w*gid|ses)"""
-    r"""=("[^"]*"|'[^']*'|[^\s'"]+)"""
+# the fields of an SELinux error's record a report shows, by what they may
+# hold. All else in a record can be a name, a path or a command line
+ERROR_FIELDS = re.compile(
+    r"(?<![^\s'])(?:op=(?:security_[a-z_]+|set[a-z]*con|setxattr|fscreate|[a-z]*transition|pam_selinux)"
+    r"|(?:res|result|seresult)=(?:success|failed|denied|yes|no|[01])"
+    r"|[st]class=[a-z0-9_]+|permissive=[01]"
+    r"|[a-z_-]*context=\w+:\w+:\w+(?::[sc0-9.,:-]+)?)(?=[\s']|$)"
 )
-# an absolute path outside the store, in a record's text
-OUTSIDE = re.compile(r"""(?<![\w./-])/(?!nix/store/)[^\s'"]+""")
+# the fields of a result a report shows as they are: types, contexts, numbers
+# and the text of this tool
+PUBLIC = (
+    ("source", "target", "class", "perms", "count", "scontext", "tcontext", "permissive")
+    + ("verdict", "missing_types", "allowed_now", "permissive_domain", "option", "stopgap")
+    + ("ports", "booleans", "known", "type")
+)
 
 
-def private(p):
-    """p is a file name a report leaves out: not a store path"""
-    return bool(p) and not p.startswith(STORE_PREFIX)
+def own_names(root="/"):
+    """A pattern for the names of this host and of the people on it, which a
+    store path can hold (nixos-system-<host>)"""
+    names = {read_below(root, "/proc/sys/kernel/hostname"), read_below(root, "/etc/hostname")}
+    for line in (read_below(root, "/etc/passwd") or "").split("\n"):
+        f = line.split(":")
+        if len(f) > 2 and f[2].isdigit() and 1000 <= int(f[2]) < 30000:
+            names.add(f[0])
+    names = [re.escape(n) for n in names - {None, "", "nixos", "localhost"}]
+    return re.compile(rf"(?i)(?<![a-z0-9])(?:{'|'.join(names)})(?![a-z0-9])" if names else "(?!)")
 
 
-def redact_record(text):
-    def field(m):
-        value = m.group(2).strip("\"'")
-        if m.group(1) in ("exe", "path", "name") and value.startswith(STORE_PREFIX):
-            return m.group(0)
-        return f"{m.group(1)}=<left out>"
+def programs(root="/"):
+    """The command names of the programs of this system: those its services
+    start and those in its path, as the kernel cuts them"""
+    try:
+        found = set(os.listdir(os.path.join(root, "run/current-system/sw/bin")))
+    except OSError:
+        found = set()
+    try:
+        with open(os.path.join(root, REPORT.lstrip("/"))) as f:
+            units = json.load(f).values()
+        found |= {os.path.basename(str(u["program"])) for u in units if u and "program" in u}
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass  # skip-ok: no such list: the report leaves out more names
+    return {n[:15] for n in found}
 
-    return OUTSIDE.sub("<path>", IDENTITY.sub(field, text))
+
+def redact_record(r):
+    if r["verdict"] == ["cut-off"]:
+        # (the contexts can be the caller's text too)
+        m = re.search(r"avc:\s+denied\s+\{[a-z_ ]*\}", r["record"])
+        return (m.group(0) + " " if m else "") + "<left out>"
+    return " ".join(ERROR_FIELDS.findall(r["record"]) + ["<left out>"])
 
 
-def redact(r):
-    """A result without the paths outside the store, the names of files
-    there, and, of an SELinux error's record, the fields that can name the
-    host or a person."""
-    r = json.loads(json.dumps(r))  # a copy
+def redact(r, own=re.compile("(?!)"), known_programs=frozenset()):
+    """What of a result is known to be public (see PUBLIC): not the paths
+    outside the store, the names of files, or a command that is no program of
+    this system."""
     if r["verdict"] in AS_LOGGED:
-        r["record"] = redact_record(r["record"])
-        return r
-    path = r.get("path")
-    if private(path):
-        r["path"] = "<path>"
-        lab = r.get("label") or {}
-        if "fix" in lab:
-            lab["fix"] = lab["fix"].replace(quoted(path), "<path>")
-        if r.get("alias_too_wide"):
-            r["alias_too_wide"] = "<dir>"
-        for a in r.get("path_aliases") or []:
-            a["path"] = "<dir>"
-            a["nix"] = f'security.selinux.pathAliases."<dir>" = {nix_string(a["like"])};'
-    if private(r.get("name")):
-        r["name"] = "<name>"
-    if r.get("path_note") and (private(path) or private(r.get("name")) or not path):
-        r["path_note"] = "how it was looked for is left out (--include-paths shows it)"
-    return r
+        return {k: v for k, v in r.items() if k in PUBLIC} | {"record": redact_record(r)}
+
+    def public(p):
+        # (a record can name /nix/store/../../home)
+        return p.startswith(STORE_PREFIX) and os.path.normpath(p) == p and not own.search(p)
+
+    out = {k: v for k, v in r.items() if k in PUBLIC}
+    out["comms"] = sorted(
+        {
+            c if public(c) or (c in known_programs and not own.search(c)) else "<program>"
+            for c in r.get("comms", [])
+        }
+    )
+    path, name = r.get("path"), r.get("name")
+    out["path"] = path and (path if public(path) else "<path>")
+    out["name"] = name and (name if public(name) else "<name>")
+    if r.get("path_note"):
+        out["path_note"] = "how it was looked for is left out (--include-paths shows it)"
+    if r.get("label"):
+        lab = out["label"] = dict(r["label"])
+        if "fix" in lab and not public(path) and lab["fix"].startswith("restorecon"):
+            lab["fix"] = f"restorecon {'-F ' if lab.get('customizable') else ''}-v <path>"
+    if r.get("alias_too_wide"):
+        out["alias_too_wide"] = "<dir>"
+    out["path_aliases"] = [
+        {
+            "path": "<dir>",
+            "like": a["like"],
+            "type": a["type"],
+            "nix": f'security.selinux.pathAliases."<dir>" = {nix_string(a["like"])};',
+        }
+        for a in r.get("path_aliases") or []
+    ]
+    return out
 
 
 def facts(root="/"):
@@ -1499,20 +1545,25 @@ def facts(root="/"):
         (x.split("=", 1)[1].strip() for x in conf.splitlines() if x.startswith("SELINUXTYPE=")),
         "unknown",
     )
+    # (not nixos-version, system.nixos.label: it can hold any name)
+    build = re.search(
+        r'^BUILD_ID="?([\w.]+)"?$', read_below(root, "/etc/os-release") or "", re.MULTILINE
+    )
     return [
         "nixos-selinux: (the revision of the nixos-selinux input in your flake.lock)",
-        "NixOS: " + (read_below(root, "/run/current-system/nixos-version") or "unknown"),
+        "NixOS: " + (build.group(1) if build else "unknown"),
         "policy: "
         + (read_below(root, "/run/current-system/selinux/flavor") or "unknown")
         + f" (SELINUXTYPE={stype})",
     ]
 
 
-def report(results, head, include_paths=False):
+def report(results, head, include_paths=False, root="/"):
     """A Markdown block for the issue template: the header lines and the
     denials, in a fence no line of them can close."""
     if not include_paths:
-        results = [redact(r) for r in results]
+        own, known_programs = own_names(root), programs(root)
+        results = [redact(r, own, known_programs) for r in results]
     if not any(x.startswith("relabel:") for x in head):
         head = head + ["relabel: nothing pending"]
     body = [shown(x) for x in head] + [""]
@@ -1526,8 +1577,9 @@ def report(results, head, include_paths=False):
     note = (
         "Paths outside /nix/store are shown; check them before you post."
         if include_paths
-        else "Paths outside /nix/store, file names, host and account names are left out"
-        " (selinux-why --report --include-paths keeps the paths)."
+        else "Paths outside /nix/store, file names, host and account names, and commands that"
+        " are no program of this system are left out (selinux-why --report --include-paths"
+        " keeps the paths and names)."
     )
     return f"### selinux-why --report\n\n{fence}text\n{text}\n{fence}\n\n{note}\n"
 
