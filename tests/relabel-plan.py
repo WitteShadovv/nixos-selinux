@@ -517,6 +517,9 @@ binds = [("/old/a", "/srv/a")]
 skipped = []
 got = {p for p, *_ in relabel.plan(relabel.parse_mountinfo(text), binds=binds, skipped=skipped)}
 assert "/srv/a" not in got and "/srv/a" in [p for p, _ in skipped], (got, skipped)
+# not recorded as walked either: --late walks it once it is not read-only
+keys = relabel.trees(relabel.parse_mountinfo(text), [])
+assert sorted(k.split(" ", 1)[1] for k in keys) == ["/", "/old/new"], keys
 print("ok   a read-only mount is not walked")
 
 # The split of a walk into runs side by side: every directory in exactly

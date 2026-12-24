@@ -268,26 +268,33 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
     print("ok   a setfiles that cannot be started fails the pass")
 
-    # a full disk: files without labels, not a matter of one file (full: the
-    # file system has no space left, for root either)
-    full = (
-        "import os, runpy, sys, types\n"
-        "del sys.argv[0]\n"
-        "os.statvfs = lambda p: types.SimpleNamespace(\n"
-        "    f_bavail=0, f_bfree=2, f_frsize=4096, f_fsid=1, f_flag=0)\n"
-        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
-    )
+    # a full disk: one of root's own files (here: the test's user's) gets no
+    # label; the pass fails, and says so before it writes anything (here the
+    # list of failures and the report cannot be written)
+    xfile = os.path.join(tree, "x")
+    open(xfile, "w").close()
     for mode in ("enospc", "edquot"):
         state = os.path.join(tmp, f"s6-{mode}")
-        r = run(state, mode, wrap=("-c", full))
+        for name in ("relabel-failures.tmp", "relabel-report.json.tmp"):
+            os.makedirs(os.path.join(state, name))
+        r = run(state, mode)
         assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+        assert "Traceback" not in r.stderr, r.stderr
         assert "free some space" in r.stderr and "enforcing=0" in r.stderr, r.stderr
-    # ... but one file without room for its label is one (user.* attributes
-    # fill it, or its owner's quota): a user cannot keep the pass from going through
+    # ... but a user's file without room for its label is one file (user.*
+    # attributes fill it, or its owner's quota): a user cannot keep the pass
+    # from going through
+    other = (
+        "import os, runpy, sys\n"
+        "del sys.argv[0]\n"
+        "os.getuid = lambda: 54321\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
     state = os.path.join(tmp, "s6-enospc-file")
-    r = run(state, "enospc")
+    r = run(state, "enospc", wrap=("-c", other))
     assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
-    assert f"{tree}/x: No space left on device" in read(state, "relabel-failures")
+    assert f"{xfile}: No space left on device" in read(state, "relabel-failures")
+    os.unlink(xfile)
     print("ok   a full disk fails the pass, one full file does not")
 
     # nor one that could not load the file contexts, and walked nothing

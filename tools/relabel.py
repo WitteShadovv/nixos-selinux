@@ -173,7 +173,8 @@ PREFIX = r"^(?:\S*setfiles: )?"
 PER_FILE = re.compile(
     PREFIX + r"(Could not set context for |Could not read |Could not open |Could not stat "
     r"|lstat\(|open\(|Could not set digest on |Path name too long|conflicting specifications for "
-    r"|treating conflicting specifications|\s+from: |Can't stat exclude path |messages left out)"
+    r"|treating conflicting specifications|\s+from: |Can't stat exclude path |messages left out"
+    r"|Error on )"
 )
 EXCLUDE_WARNING = re.compile(PREFIX + "Can't stat exclude path ")
 # setfiles' messages that name a file and end with why (strerror: %m), each
@@ -197,6 +198,7 @@ NAMED_START = re.compile(
     r"|lstat\(|open\()"
 )
 TOO_LONG = re.compile(PREFIX + "Path name too long")
+LEFT_OUT = re.compile("messages left out: ")
 # the longest message: a path (PATH_MAX), and setfiles' own words
 LONGEST = 4096 + 1024
 # of what one setfiles says, so much of its start and of its end is kept: a
@@ -398,11 +400,10 @@ def later_mounts(mounts, binds):
         if src is None or src.fstype not in LABELLED:
             continue
         rest = source[len(src.path) :] if src.path != "/" else source
-        # (not the read-only mount it is made from: a bind mount of its own
-        # is not read-only unless it is made so)
-        fixed = src.fixed if src.fixed != READ_ONLY else False
+        # (read-only too when the mount it is made from is: a bind mount
+        # keeps that)
         later.append(
-            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=fixed)
+            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=src.fixed)
         )
     return later
 
@@ -1038,6 +1039,9 @@ def run(args):
 
     for path, why in skipped:
         print(shown(f"{path}: {why}"))
+        if why in (READ_ONLY, READ_ONLY_FS):
+            # (in relabel-failures, which logins show: walked once it is not)
+            problems.append(f"{path}: {why}")
     runs = []
     for walk in walks:
         walk = prepare(walk, problems)
@@ -1229,7 +1233,11 @@ def report(args, runs, cpus, went_through, attempt, t0):
         "largest_setfiles_rss": rss,
     }
     print(f"relabel: largest setfiles {rss >> 20} MiB")
-    write(os.path.join(args.state, "relabel-report.json"), json.dumps(data, indent=1) + "\n")
+    try:
+        write(os.path.join(args.state, "relabel-report.json"), json.dumps(data, indent=1) + "\n")
+    except OSError as e:
+        # (a full disk: what matters is said already)
+        print(f"SELinux: cannot write the report: {e}", file=sys.stderr)
 
 
 def prepare(walk, problems=None):
@@ -1377,7 +1385,12 @@ def execute(args, runs, cpus, full=True, problems=()):
         bind = (source, path) if source else None
         # lines not understood: part of a file name, which can make a line
         # that names any file; then no immutable flag is lifted in this run
-        odd = [x for x in lines if not named(x) and not EXCLUDE_WARNING.match(x)]
+        # (not the mark of messages left out: a user can make that many)
+        odd = [
+            x
+            for x in lines
+            if not named(x) and not EXCLUDE_WARNING.match(x) and not LEFT_OUT.match(x)
+        ]
 
         def seen(p, source=source, path=path):
             # where that file is outside the run's own mounts
@@ -1411,10 +1424,13 @@ def execute(args, runs, cpus, full=True, problems=()):
                 if done:
                     print(shown(f"  {p}: immutable, labelled with the flag lifted"))
                     continue
-            # no room for the label: the disk is full, and nothing more is
-            # labelled (not one file's attributes, full of user.* ones, or its
-            # owner's quota: a user cannot keep the pass from going through)
-            if why in (os.strerror(errno.ENOSPC), os.strerror(errno.EDQUOT)) and full_up(seen(d)):
+            # no room for the label of one of root's own files: the disk is
+            # full (also btrfs' metadata, with data space left), and nothing
+            # more is labelled. Not a user's file: its attributes, full of
+            # user.* ones, or its owner's quota would let a user keep the
+            # pass from going through.
+            nospace = (os.strerror(errno.ENOSPC), os.strerror(errno.EDQUOT))
+            if why in nospace and plain(p) and under(p, d) and not odd and roots_own(seen(p)):
                 went_through = False
                 full_disk = True
             # one line per file in the list
@@ -1423,14 +1439,21 @@ def execute(args, runs, cpus, full=True, problems=()):
     for path, (a, b) in spent.items():
         print(shown(f"  {path}: {b - a:.0f} s"))
 
+    if full_disk:
+        # first: the list below may not fit
+        print(f"SELinux: the disk is full, free some space. {NO_LOGIN}", file=sys.stderr)
     if failed:
         if not full and os.path.exists(failures_file):
             with open(failures_file, encoding="utf-8", errors="surrogateescape") as f:
                 failed = [x for x in f.read().split("\n") if x] + failed
-        write(failures_file, "".join(f + "\n" for f in dict.fromkeys(failed)))
+        try:
+            write(failures_file, "".join(f + "\n" for f in dict.fromkeys(failed)))
+        except OSError as e:
+            if not full_disk:
+                raise
+            print(f"SELinux: cannot list them in {failures_file}: {e}", file=sys.stderr)
         print(
-            f"SELinux: {len(failed)} files could not be labelled (listed in {failures_file})"
-            + (f": the disk is full, free some space. {NO_LOGIN}" if full_disk else ""),
+            f"SELinux: {len(failed)} files could not be labelled (listed in {failures_file})",
             file=sys.stderr,
         )
     elif full and os.path.exists(failures_file):
@@ -1479,13 +1502,13 @@ def appeared(args, mounts, binds, walks, cpus, problems, keep=None):
     return went_through
 
 
-def full_up(path):
-    """Whether the file system of path has no space left, for root either"""
+def roots_own(path):
+    """Whether path (not followed if a link) is the relabel's own user's:
+    root's, so no user's"""
     try:
-        st = os.statvfs(path)
+        return os.lstat(path).st_uid == os.getuid()
     except OSError:
         return False
-    return st.f_bfree * st.f_frsize < 1 << 20
 
 
 def immutable(real, top):
@@ -1691,7 +1714,12 @@ def tree_key(m):
 
 def trees(mounts, binds):
     """tree_key of every mount, those made later included, that stores labels"""
-    return {tree_key(m) for m in mounts + later_mounts(mounts, binds) if m.fstype in LABELLED}
+    # (not one mounted read-only: --late walks it once it is not)
+    return {
+        tree_key(m)
+        for m in mounts + later_mounts(mounts, binds)
+        if m.fstype in LABELLED and m.fixed not in (READ_ONLY, READ_ONLY_FS)
+    }
 
 
 def record_trees(args, mounts, binds):
@@ -1729,6 +1757,9 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     walks = [w for w in (prepare(w, problems) for w in planned) if w is not None]
     for path, why in skipped:
         print(shown(f"{path}: {why}"))
+        if why in (READ_ONLY, READ_ONLY_FS):
+            # (in relabel-failures, which logins show: walked once it is not)
+            problems.append(f"{path}: {why}")
     runs = []
     for walk in walks:
         path, excludes, _, source = walk
@@ -1813,16 +1844,9 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
         print("file contexts unchanged")
         return 0
 
-    runs = []
+    runs, too_many = [], False
     problems = [] if problems is None else problems
     prepared = [w for w in (prepare(w, problems) for w in walks) if w is not None]
-    if roots and initrd:
-        # and in what the system mounts only later, there (--late)
-        late_roots = os.path.join(args.state, "relabel-late-roots")
-        known = (load(late_roots, dict) or {}).get("roots", [])
-        known = [x for x in known if isinstance(x, str)] if isinstance(known, list) else []
-        changed = {"roots": sorted(set(known + roots)), "mounts": sorted(trees(mounts, binds))}
-        write(late_roots, json.dumps(changed, indent=0) + "\n")
     if roots:
         for walk, d, excludes in since_runs(prepared, roots, skipped):
             path, _, _, source = walk
@@ -1832,11 +1856,20 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
         # most of them of programs that are not here. (Not the walks below
         # them: a user can make btrfs subvolumes, each a walk of its own.)
         there = [r for r in roots if any(under(run[1], r) for run in runs)]
-        if len(there) > MAX_ROOTS:
+        too_many = len(there) > MAX_ROOTS
+        if too_many:
             broad.append(f"({len(there)} directories)")
             runs = []
         walked = " ".join(r[1] for r in runs) or "nothing here"
         print(shown(f"file contexts changed: relabelling {walked}"))
+    # (not when they are too many: left to a full pass, as here)
+    if roots and initrd and not too_many:
+        # and in what the system mounts only later, there (--late)
+        late_roots = os.path.join(args.state, "relabel-late-roots")
+        known = (load(late_roots, dict) or {}).get("roots", [])
+        known = [x for x in known if isinstance(x, str)] if isinstance(known, list) else []
+        changed = {"roots": sorted(set(known + roots)), "mounts": sorted(trees(mounts, binds))}
+        write(late_roots, json.dumps(changed, indent=0) + "\n")
     for walk in prepared:
         path, excludes, _, source = walk
         if source in new_sources:
@@ -1848,7 +1881,7 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
     if broad:
         known = []
         if os.path.exists(pending):
-            with open(pending) as f:
+            with open(pending, errors="surrogateescape") as f:
                 known = f.read().split("\n")
         write(pending, "".join(f"{x}\n" for x in dict.fromkeys(known + broad) if x))
         print(
