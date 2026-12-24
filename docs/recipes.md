@@ -222,8 +222,10 @@ For an `AuthorizedKeysFile` elsewhere, alias its directory to
 `/etc/ssh/authorized_keys.d` (untested). For a home outside `/home`, see the table in
 [Data in another place](#data-in-another-place).
 
-**Before you enforce on a remote machine:** boot it permissive once, and check
-`sudo ausearch -m avc -ts boot -c sshd` is empty.
+**Before you enforce on a remote machine:** boot it permissive once, log in over SSH, and
+run `sudo selinux-why`. It must succeed, and name no denial and no SELinux error of
+`sshd`, its `sshd_` domains or your login. (A search for the denials of the command `sshd`
+misses refused logins, systemd's denials and sshd's other programs.)
 
 **Check:** `ls -Z /persist/etc/ssh` shows `sshd_key_t` on the keys, and
 `systemctl status sshd` is running.

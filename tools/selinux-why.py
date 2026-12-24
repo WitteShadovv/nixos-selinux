@@ -1884,8 +1884,9 @@ EPILOG = """\
 examples:
   sudo selinux-why                      this boot's denials, what fixes each
   sudo selinux-why --report             the same as a block for a denial report
-  sudo ausearch -m avc -ts today | selinux-why -
-                                        denials from ausearch output
+  sudo ausearch -m avc,user_avc,selinux_err,user_selinux_err -ts today --raw | selinux-why -
+                                        denials from ausearch output (the kernel's,
+                                        systemd's and D-Bus', and refused logins)
   sudo selinux-why --service nginx      what nginx's domain may bind and write,
                                         and the booleans that give it more
 
