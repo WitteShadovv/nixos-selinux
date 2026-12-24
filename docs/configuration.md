@@ -14,7 +14,7 @@ Every option is under `security.selinux`; the full list with descriptions is in
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
 | `nixForConfinedLogins` | `false` | the Nix daemon refuses confined logins (through it they could have anything run unconfined); `true` lets them in |
-| `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6) |
+| `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`: the store, their output and build directory, the sandbox's devices, the network; not home directories, other files, other processes or labels (`notes/02-design.md` §6). A sandbox path outside the store gets a warning; `programs.ccache` and `boot.binfmt.emulatedSystems` work |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined although Fedora has a domain for its program, or would be refused (`"warn"`: list them on activation; `checks.ignoreUnits` to accept one). It cannot catch every case, and some it only reports (`report.txt`). Every service that runs unconfined is listed in `$toplevel/selinux/domains/unconfined` |
@@ -58,7 +58,9 @@ What changes for her:
   `%group` or `__default__`, loses `sudo nixos-rebuild` once enforcing. The evaluation
   warns and names them: map them to `staff_u` or `unconfined_u`. In enforcing mode,
   with `users.mutableUsers = false` and no password or SSH key for root, it fails
-  instead: nobody could change the configuration back.
+  instead when no other administrator keeps a role: nobody could change the
+  configuration back. For this, an administrator is one with a password or
+  SSH key whom a rule lets run any command, or `nixos-rebuild`, as root.
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
@@ -90,6 +92,14 @@ What the module allows a confined login beyond Fedora, and why:
   does). Fedora's policy refuses three steps of that to a confined login; the module
   allows them to `staff_t`. Not to `user_t`, as on Fedora: a `user_u` login's own
   sandboxed units do not start (`notes/00-research-log.md` §66).
+- **Mounts on her configuration, cache and state directories.** A login may mount on
+  her `~/.config`, `~/.cache` and `~/.local`, in her own mount namespace. Fedora allows
+  `~` and `~/.local/share` only. Needed by a bubblewrap sandbox that binds
+  `~/.config/dconf`, and by `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=`
+  with `ProtectHome=read-only` in user units.
+- **Her transient and generated user units.** `user_t` and `staff_t` may start, stop,
+  reload and ask the status of units in `/run/user/<uid>/systemd` (`systemd-run --user`,
+  a desktop's `app-*.scope`). Fedora allows this for unit files only.
 
 What stays closed:
 

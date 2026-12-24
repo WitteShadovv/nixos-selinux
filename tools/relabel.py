@@ -928,6 +928,11 @@ def main():
         return run(args)
     try:
         return run(args)
+    except Exception:
+        # (a full disk: a list that cannot be written)
+        labelled(args, args.label)
+        new_homes(args)
+        raise
     finally:
         mount_points(args)
 
@@ -997,6 +1002,12 @@ def run(args):
                 # (a full disk: the walk comes first, files without labels
                 # can lock everyone out)
                 print(f"SELinux: cannot count the attempt: {e}", file=sys.stderr)
+        # (an earlier pass's: this one is not done until it says so, also when
+        # what asked for it is gone at the next boot, as the kernel command
+        # line is)
+        relabelled = os.path.join(args.state, ".relabelled")
+        if os.path.exists(relabelled):
+            os.unlink(relabelled)
 
     binds = [tuple(b) for b in args.bind]
     # (as bytes: a carriage return in a mount point's name ends no line)
@@ -1004,7 +1015,13 @@ def run(args):
     if not args.plan:
         restore_immutable(args)
     if full and attempts >= ATTEMPTS:
-        return give_up(args, mounts, binds, attempts, attempts_file, gave_up)
+        # (what every other boot labels, or an enforcing system refuses logins
+        # until the next one. The homes last: one the passes never reached is
+        # walked in full, which may not finish either.)
+        labelled(args, args.label)
+        code = give_up(args, mounts, binds, attempts, attempts_file, gave_up)
+        new_homes(args)
+        return code
     # btrfs subvolumes that could not be listed: in relabel-failures
     problems = []
     subvols = subvolumes(mounts, problems)
@@ -1032,15 +1049,15 @@ def run(args):
     if args.since:
         code = since(args, walks, binds, cpus, mounts, skipped, problems)
         if args.boot:
-            # home directories activation has just created (a user added in
-            # this generation): one without a label is new and empty
-            labelled(args, [h for h in args.home if os.path.isdir(h) and not has_label(h)])
+            new_homes(args)
         return code
 
     for path, why in skipped:
         print(shown(f"{path}: {why}"))
-        if why in (READ_ONLY, READ_ONLY_FS):
-            # (in relabel-failures, which logins show: walked once it is not)
+        if path == "/" and why in (READ_ONLY, READ_ONLY_FS):
+            # (in relabel-failures, which logins show. Any other read-only
+            # mount only here: no relabel would clear the list, and --late
+            # walks it once it is not read-only, but never the root)
             problems.append(f"{path}: {why}")
     runs = []
     for walk in walks:
@@ -1082,13 +1099,16 @@ def run(args):
         label_state(args)
         print(f"relabelled in {time.time() - t0:.0f} s")
         return 0
+    labelled(args, args.label)  # (as above)
     label_state(args)
     if attempts + 1 >= ATTEMPTS:
-        return give_up(args, mounts, binds, attempts + 1, attempts_file, gave_up)
-    print(
-        "SELinux: the one-off relabel failed; it will run again on the next boot",
-        file=sys.stderr,
-    )
+        give_up(args, mounts, binds, attempts + 1, attempts_file, gave_up)
+    else:
+        print(
+            "SELinux: the one-off relabel failed; it will run again on the next boot",
+            file=sys.stderr,
+        )
+    new_homes(args)
     return 1
 
 
@@ -1186,6 +1206,12 @@ def labelled(args, paths):
         print(f"SELinux: cannot run setfiles: {e}", file=sys.stderr)
 
 
+def new_homes(args):
+    """--boot: home directories without a label: activation has just created
+    them (a user added in this generation), or no full pass reached them"""
+    labelled(args, [h for h in args.home if os.path.isdir(h) and not has_label(h)])
+
+
 def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
     """After ATTEMPTS passes that failed or never finished: stop trying (each
     holds up a boot for minutes), and say so until a full pass is asked for:
@@ -1198,8 +1224,9 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
         + (f". What it could not label: {failures}" if os.path.exists(failures) else "")
     )
     print(msg, file=sys.stderr)
-    # The triggers first: whatever fails below (often what made the passes
-    # fail) must not have every boot try again.
+    # The triggers first: they are used up. .relabelled only after the notice:
+    # where that cannot be written (a full disk), it would report the relabel
+    # as done without a word. The next boots then try again, with a new count.
     for done in (
         attempts_file,
         AUTORELABEL,
@@ -1216,6 +1243,8 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
         label_state(args)
     except Exception as e:  # noqa: BLE001 (any error: the result is the same)
         print(f"SELinux: recording that the relabel gave up failed: {e}", file=sys.stderr)
+    # (on disk before anything else is walked: new_homes)
+    os.sync()
     return 1
 
 
@@ -1760,9 +1789,6 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     walks = [w for w in (prepare(w, problems) for w in planned) if w is not None]
     for path, why in skipped:
         print(shown(f"{path}: {why}"))
-        if why in (READ_ONLY, READ_ONLY_FS):
-            # (in relabel-failures, which logins show: walked once it is not)
-            problems.append(f"{path}: {why}")
     runs = []
     for walk in walks:
         path, excludes, _, source = walk
