@@ -1451,7 +1451,23 @@
                 } == [ ]
               &&
                 lib.elem "z /var/cache/ccache - - - -"
-                  (with' { programs.ccache.enable = true; }).systemd.tmpfiles.rules;
+                  (with' {
+                    programs.ccache.enable = true;
+                    nix.settings.extra-sandbox-paths = [ "/var/cache/ccache" ];
+                  }).systemd.tmpfiles.rules
+              # an entry for another path does not count, and "target=source"
+              # splits at the first "=" (the source here is outside the store)
+              &&
+                map (lib.hasInfix sccache) (sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [
+                    "/x=${sccache}=${pkgs.bash}"
+                    sccache
+                  ];
+                  security.selinux.policy.extraFileContexts = "${sccache}-old(/.*)? gen_context(system_u:object_r:nix_store_t,s0)";
+                }) == [
+                  true
+                  true
+                ];
             pkgs.runCommand "selinux-assertions" { inherit optionMatrix examples; } ''
               echo "$optionMatrix"
               echo "$examples"
