@@ -1836,7 +1836,7 @@ def checks_core():
         # Fedora's ~/.config/systemd/user and /usr/lib/systemd/user); bin_t,
         # the user manager refused the login start, stop and status. A
         # transient unit's file is in /run/user/<uid>/systemd (user_tmp_t).
-        unit = machine.succeed("cat /run/current-system/sw/share/selinux-lab-hm-unit").strip()
+        unit = machine.succeed("selinux-lab-hm-unit").strip()
         assert label(unit) == "system_u:object_r:systemd_unit_file_t:s0", label(unit)
         script = " && ".join(
             (
