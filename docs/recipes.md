@@ -96,8 +96,9 @@ agenix or `/var/lib/secrets`: `could not open file ...: Permission denied`.
 **Why:** sops-nix and agenix keep secrets on a ramfs below `/run/secrets.d` and
 `/run/agenix.d`, whose files get a generic type (`tmpfs_t` or `initrc_state_t`, by
 who writes them). `/var/lib/secrets` is `var_lib_t`. Most confined daemons
-(PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. They may
-read `cert_t`, the type of `/etc/pki`.
+(PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. nginx
+(`httpd_t`) may read `var_lib_t`, but not the other two. All of them may read `cert_t`,
+the type of `/etc/pki`.
 
 **Fix:** label the secrets directory as `/etc/pki/tls/private` (`cert_t`). For a ramfs,
 also let tmpfiles restore the labels after the secrets are written. It runs at boot,

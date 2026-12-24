@@ -85,10 +85,15 @@ setools:
 | files in a user's home | `user_home_t` | only with the boolean `httpd_read_user_content`, off by default |
 | `~/.ssh`, `/root/.ssh` | `ssh_home_t` | the same: only with `httpd_read_user_content` |
 | `~/public_html` | `httpd_user_content_t` | only with the boolean `httpd_enable_homedirs` (or `httpd_unified`), both off by default |
+| PostgreSQL's data (`/var/lib/postgresql`) | `postgresql_db_t` | no: no rule allows it |
+| `/var/lib/<a service Fedora does not know>` | `var_lib_t` | **yes**, as far as the file modes allow |
+| certificates and keys in `/etc/pki`, and secrets you [label like them](recipes.md#secrets) | `cert_t` | **yes**, as far as the file modes allow |
 
 `httpd_t` holds the `dac_override` capability: as root it may skip the Unix
-permissions. It still cannot read these files, because no SELinux rule allows
-it.
+permissions. It still cannot read the files marked "no", because no SELinux rule allows
+it. For the two rows marked "yes", SELinux does not help: an attacker who is root in
+`httpd_t` reads them. A few services Fedora knows are open to it too, such as Samba's
+state (`samba_var_t`) and fail2ban's (`fail2ban_var_lib_t`).
 
 Not in the table: everything in `/nix/store`. Every domain may read the store; it is
 world-readable by design. A secret written into the store is not protected, so keep

@@ -59,17 +59,20 @@ keep working.
 - **A broken-into daemon is held to its domain**, as long as the kernel holds. If nginx
   is taken over, the attacker gets what Fedora's policy gives `httpd_t`: web content, its
   own logs and ports. Not users' home directories (`httpd_enable_homedirs` is off) or the
-  data of other confined services. It can still read the whole Nix store, as every user
-  can, including the generated configuration of other services. Unconfined services
-  are not protected from it by type.
+  data of most services Fedora knows, such as PostgreSQL, MariaDB and Redis. But the
+  policy lets it read generic state in `/var/lib` (`var_lib_t`, the type of most
+  services Fedora does not know) and certificates and keys labelled `cert_t`: there only
+  the file modes protect. It can also read the whole Nix store, as every user can,
+  including the generated configuration of other services.
 - **The policy is Fedora's.** Fedora has shipped and maintained it for many years; it
   has about 500 modules, most of them for one service each. The NixOS-specific module is
   about 150 rules and file-label lines. Some of them allow more than Fedora
   does; [docs/status.md](docs/status.md#rules-beyond-fedora) lists them.
 - **Containers and VM guests are labelled apart** as on Fedora: podman's and docker's
   containers in `container_t`, libvirt guests in `svirt_t`, each with categories of its
-  own: a per-container tag, so that two containers cannot read each other's files (VM
-  test `containers`). The container runtimes themselves are unconfined, as on Fedora,
+  own: a per-container tag that keeps one container from another's files. The VM test
+  `containers` checks the tags, and that host files are refused; it does not yet check
+  one container reading another's. The container runtimes themselves are unconfined, as on Fedora,
   and `--privileged` turns the separation off. nixos-container (systemd-nspawn) is not
   covered.
 - **Confined logins are a line or two.** `security.selinux.logins.alice = "staff_u";`
