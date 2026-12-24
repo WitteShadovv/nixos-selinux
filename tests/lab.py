@@ -497,11 +497,28 @@ def records(since=0):
     would then prove nothing."""
     audit_not_rotated()
     log = "/var/log/audit/audit.log"
-    # grep exits 1 when nothing matches, 2 on an error
-    out = machine.succeed(
-        f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}'"
-        " || test $? -le 1; }"
-    )
+    # The test driver's shell sometimes loses part of a long output under load:
+    # one record then ends in the middle of another (seen as
+    # "tcontext=system_u:system_r:unconfpid=..."), while the log itself is
+    # whole. The guest sends the checksum of what it read first; a read that
+    # does not match it is done again. grep exits 1 when nothing matches, 2 on
+    # an error.
+    found_file = "/tmp/lab-records"
+    for _ in range(5):
+        out = machine.succeed(
+            f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}'"
+            f" || test $? -le 1; }} > {found_file} && sha256sum < {found_file}"
+            f" && cat {found_file} && rm {found_file}"
+        )
+        digest, _, out = out.partition("\n")
+        if hashlib.sha256(out.encode()).hexdigest() == digest.split(" ")[0]:
+            break
+        print(f"audit records read at offset {since}: checksum mismatch, reading again")
+    else:
+        raise AssertionError(
+            f"the audit records after offset {since} arrived damaged 5 times"
+            " (or hold bytes that are not UTF-8)"
+        )
     found = []
     # split on newlines only: auditd appends its enriched fields after a 0x1d
     # byte, which str.splitlines() would treat as a line break
