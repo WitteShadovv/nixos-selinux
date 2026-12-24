@@ -1,7 +1,8 @@
 # How it works
 
-The mechanism in more detail, and every place where the result differs from Fedora or
-from NixOS without SELinux. The design and its evidence: `notes/02-design.md`.
+The mechanism in more detail, and the main differences from Fedora and from NixOS
+without SELinux. The rules that allow more than Fedora's are listed in
+[status.md](status.md#rules-beyond-fedora). The design and its evidence: `notes/02-design.md`.
 
 Short version: build an upstream policy unmodified (Fedora's works best). Compute the
 labels of the system closure at build time, by looking every store file up under its
@@ -64,20 +65,20 @@ It is merged by hand, after a look at the new rules.
 - When a policy update changes the file contexts, each switch and boot relabels only
   the directories the changed specs can match. A change that can match too much (`/`,
   `/home`, `/var` and the like, or more than 50 directories) is not applied by itself.
-  The switch says so, and the login shells of root and of `wheel` members warn (from
+  The switch says so, and [administrators' shells](state-and-units.md) warn (from
   `/var/lib/selinux/relabel-pending`), until `sudo touch /var/lib/selinux/autorelabel`
   and a reboot apply it. That full relabel resets labels set by hand and the labels
   podman or docker gave volumes (`:z`, `:Z`); see below.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
-- An upgrade from the previous release and a rollback to it work in both directions.
-  The VM test `upgrade-rollback` boots a small enforcing server with the previous
-  release's module (the one-off relabel runs), switches to this version, reboots, rolls
+- An upgrade from an earlier version of `main` and a rollback to it work.
+  The VM test `upgrade-rollback` boots a small enforcing server with the module of that
+  version, pinned in `flake.nix` (the one-off relabel runs), switches to this version, reboots, rolls
   back with `switch` and reboots into the old generation, then upgrades again. At each
   step it checks: enforcing, no failed unit, no full relabel after the first boot, no
   relabel failure, the relabel records readable by the tools of the running version,
   the login notice, logins in their SELinux users, `selinux-audit` clean, no denial
-  but the known ones. It covers the previous release only, not older ones, and the
+  but the known ones. It covers that one version only, not older ones, and the
   module's state, not your own configuration changes. The test emulates the boot loader
   (it boots the chosen generation's kernel, initrd and init).
 
@@ -104,8 +105,8 @@ The first boot with SELinux does the same pass.
   `selinux-relabel-mounts.service` in the same boot, after `local-fs.target` and before
   `sysinit.target`. It walks each one once after every full pass (and once on systems
   upgraded from a version without it). `/var/lib/selinux/relabelled-mounts` records what
-  has been walked. If a walk fails, it is not retried, and the shells of root and
-  `wheel` warn until a full pass goes through. A file system first mounted later is
+  has been walked. If a walk fails, it is not retried, and
+  [administrators' shells](state-and-units.md) warn until a full pass goes through. A file system first mounted later is
   walked at the next boot that has it mounted by then.
 - That means every file system mounted at boot that keeps labels, whatever is on it: a
   second disk in `fileSystems`, such as another Linux system's root (dual boot) or a
@@ -206,7 +207,8 @@ unmodified, whether the service is enabled or not (`policy.packageModules`).
 ## Containers and guests
 
 They are kept apart as on Fedora. podman's and docker's containers run in
-`container_t`, libvirt's guests in `svirt_t`, each with categories of its own. A volume
+`container_t`, libvirt's guests in `svirt_t` (`svirt_tcg_t` without KVM), each with
+categories of its own. A volume
 given with `:Z` is labelled for its container alone.
 
 With SELinux enabled, the module turns on docker's SELinux support (`selinux-enabled`)

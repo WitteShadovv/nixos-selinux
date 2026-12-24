@@ -64,8 +64,8 @@ sudo /nix/var/nix/profiles/system/bin/switch-to-configuration boot   # or switch
 ## The relabel gave up
 
 A full relabel that fails or never finishes (out of memory, power loss) is counted.
-After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`, the login
-shells of root and of `wheel` members warn, and `selinux-relabel-mounts` fails at every
+After three, it gives up: it writes `/var/lib/selinux/relabel-gave-up`,
+administrators' shells warn, and `selinux-relabel-mounts` fails at every
 boot. Then (the files below are readable by root only: `sudo cat`; all of them are in
 [docs/state-and-units.md](state-and-units.md)):
 
@@ -87,11 +87,13 @@ runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SEL
 on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
 it). Nothing is enforced or labelled until that is fixed.
 
-The evaluation refuses what it can see in the configuration: `selinux=0` or an `lsm=`
+The evaluation refuses what it can see in the configuration: `security.apparmor` enabled
+too (SELinux and AppArmor cannot both be on), `selinux=0` or an `lsm=`
 without selinux in `boot.kernelParams`, and a systemd, PAM or D-Bus package built without
 SELinux (a PAM without `pam_selinux.so` would stop every login). It warns about
 `enforcing=0` in `boot.kernelParams` while `security.selinux.mode = "enforcing"` (set the
-mode instead), and about sudo or OpenSSH built without SELinux. Each message names the
+mode instead), and about sudo or OpenSSH built without SELinux. For sudo it refuses the
+configuration if a login is mapped to `staff_u`. Each message names the
 option to fix.
 
 ## Turning it off
