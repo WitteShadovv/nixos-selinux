@@ -918,7 +918,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return argparse.Namespace(files=[], ausearch=exe)
 
     # ausearch exits 1 both when nothing matches and when it cannot read the log
-    assert why.read_input(fake_ausearch("<no matches>", 1)) == [""]
+    assert why.read_input(fake_ausearch("<no matches>", 1)) == ([], [])
     print("ok   no matches: nothing to say")
     try:
         why.read_input(
@@ -967,9 +967,9 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(forged)}; printf '\\377\\n'\n")
     with open(os.path.join(tmp, "log"), "w", newline="") as f:
         f.write(forged + "\n")
-    got = why.read_input(argparse.Namespace(files=[], ausearch=exe))
+    got, _ = why.read_input(argparse.Namespace(files=[], ausearch=exe))
     assert got[0] == forged and got[1] == "\udcff", got
-    got = why.read_input(argparse.Namespace(files=[os.path.join(tmp, "log")], ausearch=exe))
+    got, _ = why.read_input(argparse.Namespace(files=[os.path.join(tmp, "log")], ausearch=exe))
     assert got[0] == forged, got
     r = subprocess.run(
         [
@@ -978,7 +978,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "-c",
             "import argparse, importlib.util, sys; s = importlib.util.spec_from_file_location"
             "('why', sys.argv[1]); w = importlib.util.module_from_spec(s); s.loader.exec_module(w);"
-            " print(ascii(w.read_input(argparse.Namespace(files=['-'], ausearch=''))[0]))",
+            " print(ascii(w.read_input(argparse.Namespace(files=['-'], ausearch=''))[0][0]))",
             sys.argv[1],
         ],
         input=forged.encode() + b"\xff\n",
@@ -1556,6 +1556,68 @@ assert res[0]["count"] == 2 and res[0]["source"] is None, res
 text = why.report(res, ["SELinux: permissive"])
 assert "cut off" in text and "uid=1000" not in text, text
 print("ok   --report: a cut-off record without the account's IDs")
+
+# an AVC without readable contexts is a denial, and shown
+check(
+    "an AVC without its contexts: shown as logged, counted unresolved",
+    [avc(910, "read", "a_t", "b_t", "file").partition(" scontext=")[0]],
+    FakeFiles(),
+    FakePolicy([]),
+    ["a record cut off (AVC)", "contexts cannot be read", "1 kind of denial: 1 unresolved"],
+    [["cut-off"]],
+)
+
+
+# input that is not audit records, or not all of it: never "no denials"
+def main(*args, stdin=b""):
+    """(exit status, stdout, stderr) of the command, with a policy that has nothing"""
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "setools.py"), "w") as f:
+            f.write(
+                "class SELinuxPolicy:\n"
+                "    def __init__(self, path=None): pass\n"
+                "    def bools(self): return []\n"
+                "    def types(self): return []\n"
+                "    def typeattributes(self): return []\n"
+                "class TERuleQuery:\n"
+                "    def __init__(self, *a, **k): pass\n"
+                "    def results(self): return []\n"
+            )
+        r = subprocess.run(
+            [sys.executable, "-I", sys.argv[1], "--setools", tmp, *args],
+            input=stdin,
+            capture_output=True,
+        )
+    return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+
+KERNEL_LOG = (
+    b"Dec 24 10:00:00 h kernel: audit: type=1400 audit(1.5:7): avc:  denied  { read } for x\n"
+)
+OTHER = b"type=SYSCALL msg=audit(1.0:1): x=1\n"
+for name, text, says in (
+    ("empty", b"", "no audit records"),
+    ("the kernel log", KERNEL_LOG, "no audit records"),
+    ("compressed", b"\x1f\x8b\x08\x00\xff\n\x00", "no audit records"),
+    ("half of it the kernel log", OTHER + KERNEL_LOG, "1 line that is no audit record"),
+):
+    for mode in ([], ["--json"], ["--report"]):
+        status, out, err = main("-", *mode, stdin=text)
+        assert status == 1 and says in err, (name, mode, status, out, err)
+        assert "no denials" not in out, (name, mode, out)
+        assert mode == ["--json"] or "not read" in out, (name, mode, out)
+        assert ("kernel log" in err) == (KERNEL_LOG in text), (name, mode, err)
+    # a second file that is fine does not hide it, and no file name is in a report
+    with tempfile.TemporaryDirectory() as tmp:
+        good, bad = os.path.join(tmp, "good"), os.path.join(tmp, "alices.log")
+        for path, content in ((good, OTHER), (bad, text)):
+            with open(path, "wb") as f:
+                f.write(content)
+        status, out, err = main(good, bad, "--report")
+    assert status == 1 and "alices.log" in err and "alices.log" not in out, (name, out, err)
+status, out, err = main("-", stdin=b"----\ntime->Thu Dec 24 10:00:00 2026\n" + OTHER)
+assert (status, err) == (0, "") and "no denials and no SELinux errors" in out, (status, out, err)
+print("ok   input that is no audit record: said, exit status 1, never no denials")
 
 # a label that is no UTF-8 (a damaged file system can have anything there)
 getxattr = os.getxattr

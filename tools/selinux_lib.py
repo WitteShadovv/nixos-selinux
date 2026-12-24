@@ -600,6 +600,8 @@ def bind_fd(source, target, syscall):
 
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
+NO_DENIAL = re.compile(r"avc:\s+granted\s")
+HALF = re.compile(r"avc:\s+denied")
 EVENT = re.compile(r"msg=audit\(([^)]*)\)")
 TYPE = re.compile(r"^(?:node=\S+\s+)?type=(\w+)")
 HEADER = re.compile(r"^(?:node=\S+\s+)?type=\w+\s+msg=audit\([^)]*\)\s*:\s*")
@@ -660,12 +662,33 @@ def events(lines):
     return list(grouped.values())
 
 
+def no_records(lines):
+    """The lines that events() takes no record from, but for what ausearch
+    writes between events"""
+    return [
+        x
+        for x in lines
+        if x.strip()
+        and not (EVENT.search(x) and TYPE.search(x))
+        and not re.match(r"----\s*$|time->", x)
+    ]
+
+
 def denials(lines, cut=None):
     """Every AVC and USER_AVC denial: a dict of the denial's fields and the
     file hints of its event (PATH records, CWD). A USER_AVC record that may be
-    cut off (see USER_AVC_MAX) says not who was denied: it is no denial here,
-    but appended to the list `cut` as logged (without a list: a warning)."""
+    cut off (see USER_AVC_MAX), or any whose contexts cannot be read, says not
+    who was denied: it is no denial here, but appended to the list `cut` as
+    logged (without a list: a warning)."""
     found = []
+
+    def unread(line):
+        if cut is None:
+            who = f"audit({EVENT.search(line).group(1)})"
+            print(f"warning: {who}: cut off, does not say who was denied", file=sys.stderr)
+        else:
+            cut.append(line)
+
     for records in events(lines):
         paths = []
         cwd = None
@@ -684,6 +707,9 @@ def denials(lines, cut=None):
                 continue
             m = DENIED.search(line)
             if not m:
+                # (dbus and systemd log other notices as USER_AVC too)
+                if not NO_DENIAL.search(line) if rtype == "AVC" else HALF.search(line):
+                    unread(line)
                 continue
             last = LAST.match(m.group(2).rstrip("'\""))
             if rtype == "USER_AVC":
@@ -692,13 +718,7 @@ def denials(lines, cut=None):
                 # what the caller wrote can no longer be measured)
                 caller = interpreted and last and CALLER.search(last.group(1) or "")
                 if not last or caller or len(os.fsencode(said)) >= USER_AVC_MAX:
-                    if cut is None:
-                        who = f"audit({EVENT.search(line).group(1)})"
-                        print(
-                            f"warning: {who}: cut off, does not say who was denied", file=sys.stderr
-                        )
-                    else:
-                        cut.append(line)
+                    unread(line)
                     continue
                 # only the contexts, and what libaudit writes after the message
                 f = fields(last.group(2), interpreted)
@@ -706,6 +726,7 @@ def denials(lines, cut=None):
                 # the fields of the names, and the contexts over any they hold
                 f = fields(last.group(1) or "", interpreted) | fields(last.group(2), interpreted)
             else:
+                unread(line)
                 continue
             # (a number and a name, or not what the kernel writes)
             if not re.fullmatch("[0-9]+", f.get("ino", "")):

@@ -74,12 +74,15 @@ records that differ only in pid=, uid=, auid= and ses= count as one.
 A USER_AVC record that fills libselinux' 1024 bytes (systemd writes the
 caller's command line into it as it is) may have lost its contexts, or end
 with the caller's: it is printed as logged too, as "a record cut off", and
-counted as unresolved; in ausearch -i output, so is every one with a
-command line or path (-i rewrites them). Of every denial the contexts are
-the last in the record, and of a USER_AVC nothing before them is taken.
+counted as unresolved, and so is a record whose contexts cannot be read; in
+ausearch -i output, so is every one with a command line or path (-i rewrites
+them). Of every denial the contexts are the last in the record, and of a
+USER_AVC nothing before them is taken.
 
 Not root, ausearch cannot read the audit log: it says so and exits 1, rather
-than report no denials.
+than report no denials. The same for input that is not audit records, or not
+all of it (the kernel log, a compressed log, nothing from a failed ausearch):
+what it did not read it says, and exits 1.
 
 Nothing here is a heuristic: a line is printed only for what a lookup in the
 file contexts, on the file or in the policy confirmed. Only the order of the
@@ -128,7 +131,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selinux_lib  # noqa: E402
-from selinux_lib import HEADER, denials, events, fields, shown  # noqa: E402, F401 (tests)
+from selinux_lib import HEADER, TYPE, denials, events, fields, shown  # noqa: E402, F401 (tests)
 from selinux_lib import ctx_type as type_of  # noqa: E402
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
@@ -267,7 +270,7 @@ def selinux_errors(lines):
 
 
 def cut_off(records):
-    """The USER_AVC records denials() could not take (cut off: they may not
+    """The records denials() could not take (cut off: they may not
     say who was denied), as logged, those that differ only in PER_PROCESS
     fields together with a count. Not left out: no denials would read as
     leave to enforce."""
@@ -277,7 +280,12 @@ def cut_off(records):
         key = PER_PROCESS.sub("", text)
         if key not in groups:
             groups[key] = {"source": None, "target": None, "class": None, "perms": []}
-            groups[key] |= {"count": 0, "type": "USER_AVC", "record": text, "verdict": ["cut-off"]}
+            groups[key] |= {
+                "count": 0,
+                "type": TYPE.search(line).group(1),
+                "record": text,
+                "verdict": ["cut-off"],
+            }
         groups[key]["count"] += 1
     return list(groups.values())
 
@@ -1175,6 +1183,13 @@ def render(r):
             " a context or a transition. As logged, not checked here:\n"
             f"  {r['record']}"
         )
+    if r["verdict"] == ["cut-off"] and r["type"] == "AVC":
+        return (
+            f"denied {r['count']}x, a record cut off (AVC): its contexts cannot be read (the"
+            " record is damaged, or has ssid= or tsid= for a context the kernel did not know)."
+            " As logged, not checked here:\n"
+            f"  {r['record']}"
+        )
     if r["verdict"] == ["cut-off"]:
         return (
             f"denied {r['count']}x, a record cut off ({r['type']}): what the caller wrote"
@@ -1558,7 +1573,7 @@ def facts(root="/"):
     ]
 
 
-def report(results, head, include_paths=False, root="/"):
+def report(results, head, include_paths=False, root="/", notes=()):
     """A Markdown block for the issue template: the header lines and the
     denials, in a fence no line of them can close."""
     if not include_paths:
@@ -1569,8 +1584,10 @@ def report(results, head, include_paths=False, root="/"):
     body = [shown(x) for x in head] + [""]
     if results:
         body += [render(r) + "\n" for r in results] + [shown(summary(results))]
-    else:
+    elif not notes:
         body.append("no denials and no SELinux errors")
+    # (without the names of the files)
+    body += [f"part of the input was not read: {what}" for _where, what in notes]
     text = "\n".join(body)
     runs = [len(m) for m in re.findall(r"`+", text)]
     fence = "`" * max([3] + [n + 1 for n in runs])
@@ -1774,7 +1791,23 @@ def render_service(r):
     return "\n".join(lines)
 
 
+def unread(lines, given=True):
+    """What of the input is no audit record, in words; None if all is"""
+    stray = selinux_lib.no_records(lines)
+    kernel = ""
+    if any(re.search(r"avc:\s+denied", x) for x in stray):
+        kernel = " (denials as the kernel log has them: ausearch --raw gives the records)"
+    if given and len(stray) == len([x for x in lines if x.strip()]):
+        return f"no audit records in it{kernel}"
+    if stray:
+        n = len(stray)
+        what = "line that is no audit record" if n == 1 else "lines that are no audit records"
+        return f"{n} {what}{kernel}"
+    return None
+
+
 def read_input(args):
+    """(lines, [(where, what was not read)])"""
     if not args.files:
         types = "avc,user_avc,selinux_err,user_selinux_err"
         # (--input-logs: else ausearch reads our standard input where that is
@@ -1786,22 +1819,28 @@ def read_input(args):
         # ausearch exits 1 both when nothing matches and when it cannot read
         # the log: only its stderr tells them apart
         if r.returncode == 1 and err in ("", "<no matches>"):
-            return out.split("\n")
+            return [], []
         if r.returncode != 0 and "Permission denied" in err:
             sys.exit(f"selinux-why: cannot read the audit log: run it with sudo ({err})")
         if r.returncode != 0:
             sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
-        return out.split("\n")
+        lines = out.split("\n")
+        note = unread(lines, given=False)
+        return lines, [("the audit log", note)] if note else []
     # (newline="\n": a carriage return, which a command line in a record can
     # hold as it is, ends no line)
-    lines = []
+    lines, notes = [], []
     for name in args.files:
         if name == "-":
-            lines += sys.stdin.buffer.read().decode(errors="surrogateescape").split("\n")
+            text = sys.stdin.buffer.read().decode(errors="surrogateescape")
         else:
             with open(name, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
-                lines += f.read().split("\n")
-    return lines
+                text = f.read()
+        note = unread(text.split("\n"))
+        if note:
+            notes.append(("standard input" if name == "-" else name, note))
+        lines += text.split("\n")
+    return lines, notes
 
 
 def analyse(lines, files, policy, known=()):
@@ -1821,11 +1860,15 @@ def analyse(lines, files, policy, known=()):
     return results + cut_off(cut) + selinux_errors(lines)
 
 
-def run(lines, files, policy, as_json=False, out=sys.stdout, known=()):
+def run(lines, files, policy, as_json=False, out=sys.stdout, known=(), notes=()):
     results = analyse(lines, files, policy, known)
     if as_json:
         json.dump(results, out, indent=1)
         out.write("\n")
+    elif notes and not results:
+        out.write(
+            "nothing found in what was read, but part of the input was not read (see above)\n"
+        )
     elif not results:
         out.write(
             "no denials and no SELinux errors. Denials that dontaudit rules hide are not logged:"
@@ -1849,7 +1892,8 @@ examples:
 exit status:
   0  the analysis was printed (denials or not)
   1  it could not run: the audit log is not readable (run it with sudo), ausearch
-     failed, or --service found no domain for the unit
+     failed, or --service found no domain for the unit; or (part of) the input
+     is not audit records (stderr says which)
   2  a wrong option
 """
 
@@ -1914,7 +1958,9 @@ def main():
         else:
             print(render_service(r))
         return 0 if r["domain"] else 1
-    lines = read_input(args)
+    lines, notes = read_input(args)
+    for where, what in notes:
+        print(f"selinux-why: {shown(where)}: {what}: not read", file=sys.stderr)
     policy = SetoolsPolicy(args.policy)
     known = read_known(args.known)
     if args.report:
@@ -1922,12 +1968,12 @@ def main():
         head = facts() + status(boot=not args.files)
         if args.files:
             head.append("denials: from the records given, not this boot's log")
-        sys.stdout.write(report(results, head, args.include_paths))
-        return 0
+        sys.stdout.write(report(results, head, args.include_paths, notes=notes))
+        return 1 if notes else 0
     if not args.files and not args.json:
         print("\n".join(status()) + "\n")
-    run(lines, files, policy, args.json, known=known)
-    return 0
+    run(lines, files, policy, args.json, known=known, notes=notes)
+    return 1 if notes else 0
 
 
 if __name__ == "__main__":
