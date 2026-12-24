@@ -51,7 +51,12 @@ What changes for her:
   with sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test
   `enforcing` runs the first two the way they run as root.
 - What only works unconfined: `sudo -r unconfined_r -t unconfined_t <command>`.
-- `user_u` (`user_t`) is the same without `sudo`.
+- `user_u` (`user_t`) is the same without `sudo`. An administrator (in `wheel`, or named
+  by a sudo or doas rule) who gets `user_u`, `guest_u` or `xguest_u`, by name, a
+  `%group` or `__default__`, loses `sudo nixos-rebuild` once enforcing. The evaluation
+  warns and names them: map them to `staff_u` or `unconfined_u`. In enforcing mode,
+  with `users.mutableUsers = false` and no password or SSH key for root, it fails
+  instead: nobody could change the configuration back.
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`): their domain, `container_runtime_t`, is unconfined.
   `user_t` may do so only with the boolean `user_t_run_containers` (off by default;
