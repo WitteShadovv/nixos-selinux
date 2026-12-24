@@ -484,6 +484,12 @@ MUTANTS = [
     ),
     ("audit", "selinux_lib.py", "return v[1:-1]", "return v"),
     (
+        "audit",
+        "selinux_lib.py",
+        'cwd = fields(EVENT.sub("", line, count=1))',
+        'cwd = fields(EVENT.sub("", line))',
+    ),
+    (
         "binds",
         "relabel.py",
         "json.dumps(sorted(binds))",
