@@ -2212,6 +2212,8 @@ def read_input(args):
             )
         if r.returncode != 0:
             sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
+        if err:
+            print(f"ausearch: {err}", file=sys.stderr)
         lines = out.split("\n")
         note = unread(lines, given=False)
         return lines, notes + ([("the audit log", note)] if note else [])

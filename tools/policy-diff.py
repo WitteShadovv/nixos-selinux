@@ -11,14 +11,14 @@ OLD and NEW are built policy packages (packages.<system>.policy: etc/selinux/
   the policy modules added and removed, the programs that get a domain or lose
   it (their label is an entrypoint's, *_exec_t, or no longer is), and the
   domains that become permissive or unconfined, or no longer are (with
-  setools; left out without it);
+  setools; it says when they were not compared);
 - the file-context specs added, removed and changed, and so what the next
   switch or boot relabels: the directories tools/relabel.py --since walks
   (selinux_lib.changed_roots(), the function it uses, so that this says what
   machines will do), and the changes it leaves to a full pass (touch
   /var/lib/selinux/autorelabel) because they can match too much;
 - the booleans added and removed, and those whose default changed;
-- the types added and removed (with setools; left out without it).
+- the types added and removed (the same).
 
 The other lists are cut at --max items each, so that the text fits a pull
 request.
@@ -41,6 +41,8 @@ def policy_root(package):
     roots = glob.glob(os.path.join(package, "etc", "selinux", "*", "contexts", "files"))
     if len(roots) != 1:
         sys.exit(f"{package}: expected one etc/selinux/<name>/contexts/files, found {len(roots)}")
+    if not os.path.isfile(os.path.join(roots[0], "file_contexts")):
+        sys.exit(f"policy-diff: no {roots[0]}/file_contexts")
     return os.path.dirname(os.path.dirname(roots[0]))
 
 
@@ -53,8 +55,8 @@ def read_booleans(package):
                 name, sep, value = line.strip().partition("=")
                 if sep:
                     out[name] = value
-    except FileNotFoundError:
-        pass  # skip-ok: a package without booleans has none to compare
+    except OSError as e:
+        sys.exit(f"policy-diff: cannot read the booleans: {e}")
     return out
 
 
@@ -64,7 +66,7 @@ def read_types(root):
     try:
         import setools
     except ImportError:
-        return None  # skip-ok: None: the caller says the type check needs setools
+        return None  # skip-ok: None: report() says that the types are not compared
     policies = sorted(glob.glob(os.path.join(root, "policy", "policy.*")))
     if not policies:
         return None
@@ -266,7 +268,13 @@ def report(old_pkg, new_pkg, limit=50):
         out += bullets([f"{code(n)}: {ob[n]} -> {nb[n]}" for n in b_default], limit)
         out.append("")
 
-    if ot is not None and nt is not None:
+    if ot is None or nt is None:
+        out += [
+            "**Types**, and which domains are refused nothing: not compared (needs setools,"
+            " and a compiled policy in both packages).",
+            "",
+        ]
+    else:
         ot, nt = ot[0], nt[0]
         t_added, t_removed = sorted(nt - ot), sorted(ot - nt)
         out.append(f"**Types**: {len(t_added)} added, {len(t_removed)} removed.")

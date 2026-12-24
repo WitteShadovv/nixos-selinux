@@ -26,8 +26,9 @@ Warnings:
               put daemons (/usr/sbin, /usr/libexec/<package>, ...) would be an
               entrypoint upstream starts in a daemon domain. The equivalence
               that fixes it is printed (roadmap C2).
-  DENIED      a step of the chain is not allowed (execute or transition): the
-              service would fail to start under enforcement.
+  DENIED      the program of an Exec*= line may not be started by systemd
+              (execute or transition): the service would fail to start under
+              enforcement. The programs a script starts are not checked.
 
 A unit that runs as a login (--login-unit: the module gives the units of
 login users that run only their own scripts a PAM session with pam_selinux)
@@ -403,6 +404,23 @@ def instances(units_dir):
     return found
 
 
+def joined(lines):
+    """The lines of a unit file, one that ends in a backslash with the next
+    (systemd: the backslash is a space, comments in between are left out)"""
+    held = ""
+    for line in lines:
+        if held and line.lstrip().startswith(("#", ";")):
+            continue
+        text = line.rstrip("\n")
+        if text.endswith("\\") and not (not held and text.lstrip().startswith(("#", ";"))):
+            held += text[:-1] + " "
+            continue
+        yield held + text
+        held = ""
+    if held:
+        yield held
+
+
 def parse_unit(files, spec=None):
     """ExecStart= and the other Exec*= lines of a unit, drop-ins applied in
     order, and the directories of its PATH= (under the key "PATH");
@@ -410,7 +428,7 @@ def parse_unit(files, spec=None):
     execs = collections.defaultdict(list)
     for fn in files:
         with open(fn, errors="replace") as f:
-            for line in f:
+            for line in joined(f):
                 if spec:
                     line = substitute(line, spec)
                 m = re.match(r'\s*Environment\s*=\s*"?PATH=([^"\s]*)', line)

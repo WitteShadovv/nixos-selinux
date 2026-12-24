@@ -30,7 +30,6 @@ staff_t dma_device_t chr_file read,write,open,ioctl path=/dev/udmabuf : GNOME pr
 # pinentry-gnome3 looks into /proc of the program that asked for the PIN
 # (gpg-agent's client, a staff_t process) for the prompt's title; the prompt works
 gpg_pinentry_t staff_t dir search : pinentry-gnome3 looks up the asking program for the prompt's title and asks for the PIN anyway
-xdm_t systemd_unit_file_t service status path=/etc/systemd/user/graphical-session.target : GDM's greeter asks its user manager about systemd's graphical-session.target; Fedora refuses it too (systemd_unit_file_t there as well) and the greeter works
 staff_t mount_t process signull comm=systemd : the user manager checks (signal 0) whether a FUSE helper is still there
 staff_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets the mode of its placeholder device node
 user_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets the mode of its placeholder device node

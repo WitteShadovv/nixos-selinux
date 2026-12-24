@@ -3,6 +3,7 @@ python3 -I tests/policy-diff.py tools/policy-diff.py   (just test-applier)"""
 
 import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
 import types
@@ -113,8 +114,23 @@ with tempfile.TemporaryDirectory() as top:
         ],
         ["`kept`"],
     )
-    # no compiled policy in a fake package: no type summary, and no failure
-    check("no types without a policy", got, unwanted=["**Types**"])
+    # no compiled policy in a fake package, no setools: said
+    check(
+        "types not compared",
+        got,
+        ["**Types**, and which domains are refused nothing: not compared"],
+    )
+    # a file that every policy package has is missing: no "0 added", exit status 1
+    for gone in ("booleans", "etc/selinux/targeted/contexts/files/file_contexts"):
+        path = os.path.join(new, gone)
+        os.rename(path, path + ".away")
+        r = subprocess.run(
+            [sys.executable, "-I", sys.argv[1], old, new], capture_output=True, text=True
+        )
+        os.rename(path + ".away", path)
+        assert r.returncode == 1 and r.stdout == "" and gone in r.stderr, (gone, r)
+        assert "Traceback" not in r.stderr, r.stderr
+    print("ok   a package without a file every policy has: said, exits 1")
 
     # what decides whether a service is confined comes first, and is not cut
     first = policy_diff.report(old, new, limit=0).split("**File contexts**")[0]

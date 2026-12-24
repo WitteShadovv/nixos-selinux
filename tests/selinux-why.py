@@ -1113,6 +1113,11 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError("an unreadable audit log was taken for no denials")
     print("ok   an unreadable audit log: says to run it with sudo, exits non-zero")
 
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        why.read_input(fake_ausearch("Warning - log 3 is missing\x1b", 0))
+    assert err.getvalue() == "ausearch: Warning - log 3 is missing\\x1b\n", err.getvalue()
+    print("ok   what ausearch warns of is passed on")
+
     # whether SELinux can be the reason, for somebody who may not look
     assert "confine" not in why.no_sudo(tmp), why.no_sudo(tmp)
     os.makedirs(os.path.join(tmp, "self/attr"))
@@ -1296,6 +1301,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # no shipped line lets a field (comm= above all) do the work of a type
     assert all(e["source"] and e["target"] for e in shipped if e["fields"]), shipped
     assert all(e["class"] and e["perms"] for e in shipped), shipped
+    # nothing of a USER_AVC is taken before its contexts: no path or name can match
+    userland = [e for e in shipped if e["class"] in ("service", "system", "dbus")]
+    assert userland and not [e for e in userland if {"path", "name"} & set(e["fields"])], userland
     # dhcpc_hook_t: the denials seen, not every denial of the domain
     hook = [e for e in shipped if e["source"] == "dhcpc_hook_t"]
     assert hook and all(e["target"] for e in hook), hook

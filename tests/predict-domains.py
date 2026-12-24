@@ -86,6 +86,10 @@ with tempfile.TemporaryDirectory() as top:
     unit("c.service", f"[Service]\nExecStart={cd}\n")
     unit("u.service", f"[Service]\nExecStart={S}/0000-missing/bin/x\n")
     unit("ignored.service", f"[Service]\nExecStart={cd}\n")
+    # a continued line: joined, with the comments in between left out
+    unit(
+        "n.service", f"[Service]\nExecStart=\\\n# x\n  {ad} \\\n --foreground\nExecStartPre={bd}\n"
+    )
     # drop-ins: the last ExecStart= wins, an empty one resets
     unit("d.service", f"[Service]\nExecStart={other}\n")
     unit("d.service.d/10-x.conf", f"[Service]\nExecStart=\nExecStart={ad}\n")
@@ -135,6 +139,7 @@ with tempfile.TemporaryDirectory() as top:
                 "ignored.service",
                 "job@t.service",
                 "l.service",
+                "n.service",
                 "p.service",
                 "u.service",
                 "w.service",
@@ -146,6 +151,11 @@ with tempfile.TemporaryDirectory() as top:
         "domains: by the type transition of the program's type",
         dom["a.service"] == "ad_t" and dom["getty@tty1.service"] == "getty_t",
         repr(dom),
+    )
+    check(
+        "a line continued with a backslash",
+        results["n.service"]["program"] == ad and dom["n.service"] == "ad_t",
+        repr(results["n.service"]),
     )
     check("a drop-in's ExecStart= wins", results["d.service"]["program"] == ad)
     check("a program without a path: looked up in the search path", dom["p.service"] == "ad_t")
