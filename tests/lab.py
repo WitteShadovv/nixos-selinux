@@ -249,13 +249,16 @@ def label_audit(paths):
     during the walk) fails."""
     probe = "/run/label-audit-probe"
     machine.succeed(f"touch {probe} && chcon -t tmp_t {probe}")
-    # (it exits 255 for a path given that is not there, and goes on)
-    _, out = machine.execute(f"restorecon -R -n -v {paths} {probe} 2>/run/label-audit.err")
-    err = machine.succeed(f"cat /run/label-audit.err; rm -f /run/label-audit.err {probe}")
-    if err.strip():
-        print(f"restorecon -R -n -v {paths}:\n{err}")
-    gone = re.compile(r"^restorecon: (open|lstat)\(.*\) failed: No such file or directory$")
-    errors = [x for x in err.split("\n") if x.strip() and not gone.match(x)]
+    # (it exits 255 for a path given that is not there, and goes on; its
+    # errors come with the rest: setfiles_t may not write a file in /run)
+    _, out = machine.execute(f"restorecon -R -n -v {paths} {probe} 2>&1")
+    machine.succeed(f"rm -f {probe}")
+    said = re.compile(r"^(Would relabel |Warning no default label for )")
+    err = [x for x in out.split("\n") if x.strip() and not said.match(x)]
+    if err:
+        print(f"restorecon -R -n -v {paths}:\n" + "\n".join(err))
+    gone = re.compile(r"^\S*restorecon: (open|lstat)\(.*\) failed: No such file or directory$")
+    errors = [x for x in err if not gone.match(x)]
     assert not errors, "\n".join(errors[:20])
     probed = [x for x in out.split("\n") if x.startswith(f"Would relabel {probe} from ")]
     assert probed and ":tmp_t:" in probed[0], f"restorecon did not list {probe}:\n{out[-2000:]}"
