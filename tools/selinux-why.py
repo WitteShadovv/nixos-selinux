@@ -25,8 +25,10 @@ checked:
             (default_t, var_t, ...): up to 3 security.selinux.pathAliases lines
             that label its directory like a directory tree of the file
             contexts whose type is named after the domain and that the policy
-            lets the domain use this way. One per type, its shortest path; the
-            type that gives the domain the least it did not ask for first.
+            lets the domain use this way. One per type: a path with a name the
+            file's has too (mysql), else its shortest; the type that gives the
+            domain the least it did not ask for first. Logs, sockets, caches
+            and configuration are no example for a directory elsewhere.
   port      for name_bind or name_connect on a port no service has
             (unreserved_port_t, ...): a security.selinux.ports line for it,
             with a port type the policy lets the domain bind or connect to
@@ -43,12 +45,19 @@ checked:
   option    a denial an option of this module decides (a confined login
             connecting to the Nix daemon: nixForConfinedLogins): that option,
             in place of the verdict and the stopgap.
-  verdict   when neither a label, an alias, a port nor a boolean changes
-            anything: the policy denies this on purpose, or it needs a policy
-            change, which this module does not make.
+  advice    a situation with an answer of its own, not "on purpose": a
+            container and a file of the host (volumes), or one with another
+            container's categories; systemd refused a program outside the
+            store; a program of no activated system; the socket of a service
+            that runs unconfined; a secret below /run.
+  verdict   when none of these changes anything: the policy denies this on
+            purpose, or it needs a policy change, which this module does not
+            make.
   stopgap   last, unless the access is allowed now or the domain is already
             permissive: security.selinux.permissiveDomains for this domain
-            alone, in place of the whole system permissive.
+            alone, in place of the whole system permissive. Not for PID 1;
+            for an administrator's login, a container and a build what lets one
+            command, one container or builds go on instead.
 
   known     a denial that matches a line of known-denials.txt (next to
             this file; --known): reviewed as harmless, with the reason. The
@@ -171,6 +180,28 @@ OPTIONS = {
     for s in ("user_t", "staff_t")
 }
 
+# A container reaches the host's files only through volumes.
+CONTAINERS = {"container_t", "container_init_t", "container_userns_t"}
+HOMES = {"home_root_t", "user_home_dir_t", "user_home_t"}
+
+# Domains with a better way out than being permissive, which would be no
+# confinement at all for every such login, container or build
+INSTEAD = {
+    **dict.fromkeys(
+        ("staff_t", "sysadm_t"), "for one command: sudo -r unconfined_r -t unconfined_t <command>"
+    ),
+    **dict.fromkeys(
+        CONTAINERS, "to run this container without confinement: --security-opt label=disable"
+    ),
+    "nix_build_t": "a build may use the store and its build directory. For builds that need more"
+    " (a GPU, a compiler cache): security.selinux.nixBuildDomain = false;",
+}
+
+# Where sops-nix and agenix put secrets, a directory for each generation, with
+# the line that labels them all (docs/recipes.md); and where others do
+SECRETS = {"/run/secrets.d/": "/run/secrets.d", "/run/agenix.d/": "/run/agenix.d"}
+OTHER_SECRETS = ("/run/secrets/", "/run/agenix/", "/run/keys/", "/run/credentials/")
+
 # the types the file contexts give paths they have no entry of their own for
 GENERIC = {
     "default_t",
@@ -203,8 +234,12 @@ MORE = ("write", "append", "create", "unlink", "rename", "setattr", "execute")
 FILE_CONTEXTS = "/etc/selinux/{}/contexts/files/file_contexts"
 CUSTOMIZABLE = "customizable_types"  # in contexts/, next to files/
 # a file contexts entry for a directory and everything below it, its path
-# without regular expression characters (an escaped dot aside)
-TREE = re.compile(r"((?:/(?:[A-Za-z0-9_+,@-]|\\\.)+)+)\(/\.\*\)\?")
+# without regular expression characters (an escaped dot aside, and an optional
+# end of the name: /var/lib/mysql(-files)?)
+TREE = re.compile(r"((?:/(?:[A-Za-z0-9_+,@-]|\\\.)+)+)(?:\([^()/]*\)\?)?\(/\.\*\)\?")
+# what is below one of these is like nothing elsewhere: a directory for logs or
+# sockets is no example for one with data
+APART = ("/etc/", "/run/", "/var/cache/", "/var/log/")
 
 # what the kernel and programs log when the policy refuses a context or a
 # transition (an invalid context, a login mapped to a role its SELinux user
@@ -736,11 +771,20 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
         or not path
         or label.get("relabel_to")
         or label.get("changed_since")
-        or type_of(label.get("expected")) != target
+        # (below /mnt/<name> and /media/<name> the file contexts give no label)
+        or type_of(label.get("expected")) not in (target, None)
     ):
         return []
     where = path if g["tclass"] == "dir" else os.path.dirname(path)
     key = nix_string(where)
+    names = where.split("/")
+
+    def apart(p):
+        return next((a for a in APART if p.startswith(a)), None)
+
+    def rank(p):  # /var/lib/nextcloud for /tank/nextcloud/data, else the shortest
+        return os.path.basename(p) not in names, len(p), p
+
     entries = files.contexts()
     literal = set()
     trees = []
@@ -753,11 +797,11 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
     # a directory the file contexts name (/etc, /var/lib) is not one to alias
     if key is None or where in literal or where == "/":
         return []
-    # one path per type, its shortest
+    # one path per type
     best = {}
-    for like, t in sorted(set(trees), key=lambda x: (len(x[0]), x[0])):
-        if t not in GENERIC and t.startswith(stem(source) + "_") and t not in best:
-            best[t] = like
+    for like, t in sorted(set(trees), key=lambda x: rank(x[0])):
+        if t not in GENERIC and t.startswith(stem(source) + "_") and apart(like) == apart(where):
+            best.setdefault(t, like)
     found = [
         t
         for t in best
@@ -769,7 +813,8 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
         extra = [p for p in MORE if p not in g["perms"]]
         return sum(policy.allows(source, t, g["tclass"], [p], values) for p in extra)
 
-    found.sort(key=lambda t: (more(t), len(best[t]), best[t]))
+    found = [t for t in found if not rank(best[t])[0]] or found
+    found.sort(key=lambda t: (more(t), rank(best[t])))
     return [
         {
             "path": where,
@@ -1076,6 +1121,69 @@ def group(found, files):
     return list(groups.values())
 
 
+def merge_gone(groups):
+    """The groups, but more than three files that cannot be found, with all
+    else the same, as one: a service that makes temporary files under a new
+    name each would have a page for every one."""
+    alike = collections.defaultdict(list)
+    for g in groups:
+        if g["resolved"] is None and g["tclass"] in ("file", "dir", "lnk_file"):
+            where = os.path.dirname(g["path"] or "")
+            what = (type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"], *g["perms"])
+            alike[*what, where].append(g)
+    merged = set()
+    for first, *others in alike.values():
+        if len(others) < 3:
+            continue
+        names = [str(g["path"] or g["name"]) for g in (first, *others[:2])]
+        first["path_note"] = (
+            f"{len(others) + 1} files, such as {', '.join(names)}; the first: {first['path_note']}"
+        )
+        for g in others:
+            first["count"] += g["count"]
+            for k in ("comms", "permissive_values"):
+                first[k] += [x for x in g[k] if x not in first[k]]
+            merged.add(id(g))
+    return [g for g in groups if id(g) not in merged]
+
+
+def categories(context):
+    """The categories a context's (high) level has, as numbers"""
+    level = ":".join(context.split(":")[3:]).rpartition("-")[2]
+    found = set()
+    for low, high in re.findall(r"c(\d{1,4})(?:\.c(\d{1,4}))?", level):
+        found |= set(range(int(low), int(high or low) + 1))
+    return found
+
+
+def situation(g, policy, label, fixes, values):
+    """(verdict, facts for the result) of a denial with an answer of its own,
+    whatever the booleans say; (None, {}) else"""
+    s, t, c = type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"]
+    path = g["resolved"] or ""
+    if label.get("allowed_after"):
+        return None, {}
+    if s in CONTAINERS:
+        volume = c in FILE_CLASSES and t in GENERIC | HOMES
+        return ("volume", {}) if volume else (None, {})
+    if s == "init_t" and c == "file" and "execute" in g["perms"] and t != "nix_store_t":
+        if label.get("relabel_to"):
+            return None, {}
+        # (the path as one shell word, in a Nix string)
+        return "start", {"script": nix_string(f"exec {quoted(path)}") if path else None}
+    if c in FILE_CLASSES and path.startswith((*SECRETS, *OTHER_SECRETS)) and t != "cert_t":
+        top = next((v for k, v in SECRETS.items() if path.startswith(k)), None)
+        if not policy.allows(s, "cert_t", c, g["perms"], values):
+            top = None
+        return "secret", {"secrets": top}
+    if not fixes and (
+        (c == "sock_file" and t == "var_run_t")
+        or (c == "unix_stream_socket" and t in ("unconfined_service_t", "initrc_t"))
+    ):
+        return "socket", {}
+    return None, {}
+
+
 def explain(g, files, policy, values):
     s, t, c, perms = type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"], g["perms"]
     r = {
@@ -1106,6 +1214,15 @@ def explain(g, files, policy, values):
     if policy.permissive(s):
         r["permissive_domain"] = True
     if policy.allows(s, t, c, perms, values):
+        # (each container has two categories of its own, and what `:Z` gave it
+        # has the same)
+        if (
+            s in CONTAINERS
+            and t == "container_file_t"
+            and not categories(g["tcontext"]) <= categories(g["scontext"])
+        ):
+            r["verdict"].append("categories")
+            return r
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
         return r
@@ -1114,8 +1231,18 @@ def explain(g, files, policy, values):
         r["option"] = option
         r["verdict"].append("option")
     elif not (r["permissive"] or r.get("permissive_domain")):
-        r["stopgap"] = f'security.selinux.permissiveDomains = [ "{s}" ];'
+        if s in INSTEAD:
+            r["instead"] = INSTEAD[s]
+        elif s != "init_t":  # (that would be a system without most of SELinux)
+            r["stopgap"] = f'security.selinux.permissiveDomains = [ "{s}" ];'
+    fixes = boolean_fixes(policy, s, t, c, perms, values)
+    verdict, about = situation(g, policy, r.get("label", {}), fixes, values)
+    if verdict:
+        r["verdict"].append(verdict)
+        r |= about
     if c in FILE_CLASSES:
+        r["path_aliases"] = []
+    if c in FILE_CLASSES and not verdict and s not in CONTAINERS:
         r["path_aliases"] = alias_fixes(g, s, t, r.get("label", {}), files, policy, values)
         if r["path_aliases"]:
             r["verdict"].append("alias")
@@ -1123,7 +1250,6 @@ def explain(g, files, policy, values):
         r["ports"] = port_fixes(policy, g, s, t, values)
         if r["ports"]:
             r["verdict"].append("port")
-    fixes = boolean_fixes(policy, s, t, c, perms, values)
     r["booleans"] = []
     for f in fixes:
         broad = breadth(policy, s, t, c, perms, values, f)
@@ -1135,6 +1261,8 @@ def explain(g, files, policy, values):
     r["booleans"].sort(key=lambda f: (width([x for v in f.values() for x in v["broad"]]), len(f)))
     if fixes:
         r["verdict"].append("boolean")
+    if t == "nix_store_t" and "execute" in perms and not r["verdict"] and s not in CONTAINERS:
+        r["verdict"].append("store")
     if not r["verdict"]:
         # a file whose label could not be checked: only the booleans are ruled out
         if c in FILE_CLASSES and not g["resolved"]:
@@ -1224,6 +1352,12 @@ def render(r, first_port=True):
             "  => run selinux-why where it was logged, or give that system's policy (--policy)"
         )
         return "\n".join(lines)
+    if "categories" in r["verdict"]:
+        lines.append(
+            "  => this is another container's (its categories are not those of this one). A"
+            " volume that several containers use needs `:z`, not `:Z`"
+        )
+        return "\n".join(lines)
     if r.get("allowed_now"):
         lines.append(
             "  the loaded policy's allow rules grant this with the booleans as they are now:"
@@ -1232,10 +1366,54 @@ def render(r, first_port=True):
         )
         lines.append("  => nothing to change now; if it comes back, report it (denial report)")
         return "\n".join(lines)
+    if "volume" in r["verdict"]:
+        lines += [
+            "  => a container may use a directory of the host if its volume asks for that: with"
+            " `:Z` (this container alone) or `:z` (several), as in ./project:/data:Z",
+            "     That relabels all that is in it: never do it to a home or /var/lib. A directory"
+            " that services of the host use too, or that a tmpfiles rule makes (which resets"
+            " `:Z`): open it to all containers instead:",
+            '     security.selinux.pathAliases."<directory>" = "/srv/containers";',
+        ]
+    if "start" in r["verdict"]:
+        lines.append(
+            "  => systemd does not start programs from here. Put it into the configuration"
+            " (ExecStart= with its package), or have the unit's script start it, unconfined"
+            + (f":\n     script = {r['script']};" if r["script"] else "")
+        )
+    if "secret" in r["verdict"]:
+        lines.append(
+            "  => a secret: most confined services may not read one below /run. Have systemd read"
+            " it for the service (EnvironmentFile=)"
+            + (", or label the secrets as keys (docs/recipes.md):" if r["secrets"] else "")
+        )
+        if r["secrets"]:
+            top = r["secrets"]
+            lines += [
+                f'     security.selinux.fileAliases."{top}" = "/etc/pki/tls/private";',
+                f'     systemd.tmpfiles.rules = [ "Z {top} - - - -" ];',
+            ]
+    if "socket" in r["verdict"]:
+        who = (
+            "if the service behind this socket runs unconfined (sudo selinux-why --service"
+            " <unit>), no"
+            if r["class"] == "sock_file"
+            else f"{r['target']}: a service without a domain of its own. No"
+        )
+        lines.append(
+            f"  => {who} label or boolean lets {r['source']} connect to it: have it listen on a"
+            " port"
+        )
+    if "store" in r["verdict"]:
+        lines.append(
+            "  => the program belongs to no system that was activated (nix build, nix profile,"
+            " nix copy): only logins may run those. Add it to the configuration; for a service,"
+            " ExecStart= with its package is enough"
+        )
     aliases = r.get("path_aliases")
     if aliases:
         lines.append(
-            f"  => {r['target']} is the type the file contexts give paths they have no entry for."
+            "  => the file contexts have no entry of its own for this path."
             f" If {aliases[0]['path']} holds the service's data, label it like a path whose type"
             f" {r['source']} may {' '.join(r['perms'])} (pick the one that fits), then switch:"
         )
@@ -1287,6 +1465,8 @@ def render(r, first_port=True):
         lines.append(
             "  => logged, not refused: nothing breaks now; report it if the service needs this"
         )
+    if r.get("instead"):
+        lines.append(f"  => {r['instead']}")
     if r.get("stopgap"):
         lines.append(f"  => stopgap: {r['stopgap']}")
         lines.append(
@@ -1308,13 +1488,15 @@ def render_all(results):
 
 # what fixes a denial, in the order a summary counts it by
 FIXES = (
-    ("known", "known and harmless"),
-    ("relabel", "fixable by relabel"),
-    ("alias", "by alias"),
-    ("port", "by port"),
-    ("boolean", "by boolean"),
-    ("option", "by option"),
-    ("allowed-now", "allowed now"),
+    ({"known"}, "known and harmless"),
+    ({"relabel"}, "fixable by relabel"),
+    ({"alias"}, "by alias"),
+    ({"port"}, "by port"),
+    ({"boolean"}, "by boolean"),
+    ({"option"}, "by option"),
+    ({"allowed-now"}, "allowed now"),
+    ({"volume", "categories", "start", "secret", "socket", "store"}, "with advice of its own"),
+    ({"unresolved"}, "unresolved"),
 )
 
 
@@ -1327,15 +1509,14 @@ def summary(results):
             errors += 1
             continue
         tags = set(r["verdict"]) | ({"known"} if r.get("known") else set())
-        counts[next((k for k, _ in FIXES if k in tags), "unresolved")] += 1
+        counts[next((text for fix, text in FIXES if fix & tags), "unresolved")] += 1
     parts = []
     fixable = False
-    for k, text in FIXES + (("unresolved", "unresolved"),):
-        if counts[k]:
-            if text.startswith("by ") and not fixable:
-                text = "fixable " + text
+    for _, what in FIXES:
+        if counts[what]:
+            text = f"fixable {what}" if what.startswith("by ") and not fixable else what
             fixable = fixable or text.startswith("fixable")
-            parts.append(f"{counts[k]} {text}")
+            parts.append(f"{counts[what]} {text}")
     n = sum(counts.values())
     line = f"{n} kind{'s' if n != 1 else ''} of denial" + (": " + ", ".join(parts) if parts else "")
     if errors:
@@ -1765,14 +1946,19 @@ def analyse(lines, files, policy, known=()):
     values = policy.booleans()
     cut = []
     groups = group(denials(lines, cut), files)
+    # (each file for itself, before several are one: one name that is known
+    # says nothing of the others)
+    harmless = {id(g): reason for g in groups if (reason := known_reason(g, known))}
+    merged = {id(g) for g in merge_gone([g for g in groups if id(g) not in harmless])}
+    groups = [g for g in groups if id(g) in harmless or id(g) in merged]
     policy.prepare({g["tclass"] for g in groups})
     results = []
     for g in groups:
         r = explain(g, files, policy, values)
-        reason = known_reason(g, known)
-        if reason:
-            r["known"] = reason
+        if id(g) in harmless:
+            r["known"] = harmless[id(g)]
             r.pop("stopgap", None)
+            r.pop("instead", None)
         results.append(r)
     return results + cut_off(cut) + selinux_errors(lines)
 

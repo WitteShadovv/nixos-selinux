@@ -147,13 +147,14 @@ def avc(serial, perms, s, t, tclass, rest="", sctx=None):
 
 
 def check(name, lines, files, policy, want_text, want_verdicts):
+    """want_text: what the text has, or, after a "!", has not"""
     out = io.StringIO()
     results = why.run(lines, files, policy, out=out)
     text = out.getvalue()
     jout = io.StringIO()
     why.run(lines, files, policy, as_json=True, out=jout)
     verdicts = [r["verdict"] for r in json.loads(jout.getvalue())]
-    missing = [w for w in want_text if w not in text]
+    missing = [w for w in want_text if (w[1:] in text if w[0] == "!" else w not in text)]
     if missing or verdicts != want_verdicts:
         print(f"FAIL {name}:\n{text}\n  missing {missing}\n  verdicts {verdicts}")
         sys.exit(1)
@@ -464,8 +465,103 @@ check(
     ],
     FakeFiles({"/nix/store/bbbb-y/bin/y": (3, "nix_store_t", None)}),
     FakePolicy([]),
-    ["a store path the label manifest does not list"],
+    ["a store path the label manifest does not list", "belongs to no system", "Add it to"],
+    [["store"]],
+)
+
+init = ctx("init_t", "system_u", "system_r")
+check(
+    "a program of the store that is gone or not resolved: the same advice",
+    [avc(620, "execute", "", "nix_store_t", "file", 'name="y" ino=3', init)],
+    FakeFiles(),
+    FakePolicy([]),
+    ["belongs to no system", "!permissiveDomains"],
+    [["store"]],
+)
+
+# systemd refused a program outside the store: a permissive PID 1 is no
+# answer. The path is a file's name: one shell word in one Nix string
+for raw, want in (
+    ("/srv/app", 'script = "exec /srv/app";'),
+    ("/srv/a b", "script = \"exec '/srv/a b'\";"),
+    ('/srv/${x}"; y', 'script = "exec \'/srv/\\${x}\\"; y\'";'),
+    ("/srv/a\nb", "script = \"exec $'/srv/a\\\\x0ab'\";"),
+):
+    check(
+        f"systemd starting a program outside the store: {raw!r}",
+        [
+            avc(
+                630,
+                "execute",
+                "",
+                "var_t",
+                "file",
+                f"path={raw.encode().hex().upper()} ino=3",
+                init,
+            )
+        ],
+        FakeFiles({raw: (3, "var_t", "var_t")}),
+        FakePolicy([]),
+        ["systemd does not start programs from here", "!permissiveDomains", "!pathAliases", want],
+        [["start"]],
+    )
+check(
+    "any other denial of PID 1: no permissive line either",
+    [avc(631, "write", "", "shadow_t", "file", 'path="/x" ino=3', init)],
+    FakeFiles({"/x": (3, "shadow_t", "shadow_t")}),
+    FakePolicy([]),
+    ["denies it on purpose", "!permissiveDomains"],
     [["policy"]],
+)
+
+# a container reaches the host's files through volumes
+for t in ("var_lib_t", "user_home_t"):
+    check(
+        f"a container's volume without :z ({t})",
+        [avc(743, "read", "container_t", t, "file", 'path="/data/x" ino=9')],
+        FakeFiles(
+            {"/data/x": (9, t, t)},
+            contexts=[("/var/lib/container(/.*)?", None, "container_file_t")],
+        ),
+        FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
+        ["if its volume asks for that: with `:Z`", "a tmpfiles rule makes (which resets"]
+        + ['security.selinux.pathAliases."<directory>" = "/srv/containers";', '!/data/x" =']
+        + ["--security-opt label=disable", "!permissiveDomains"],
+        [["volume"]],
+    )
+# the rule is there, but the file has the categories of another container (:Z)
+for level, other, verdict in (
+    ("s0:c100,c200", "s0:c300,c400", "categories"),
+    ("s0:c100,c200", "s0:c100,c200", "allowed-now"),
+    ("s0:c100,c200", "s0", "allowed-now"),
+    ("s0-s0:c0.c1023", "s0:c300,c400", "allowed-now"),
+):
+    check(
+        f"a container at {level}, a file at {other}",
+        [
+            avc(744, "read", "container_t", "container_file_t", "file", 'path="/data/x" ino=9')
+            .replace("container_t:s0", f"container_t:{level}")
+            .replace("container_file_t:s0", f"container_file_t:{other}")
+        ],
+        FakeFiles({"/data/x": (9, "container_file_t", "container_file_t")}),
+        FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
+        ["another container's", "`:z`"] if verdict == "categories" else ["!another container"],
+        [[verdict]],
+    )
+
+check(
+    "a login, a container, a build: another way out than a permissive domain",
+    [
+        avc(746, "write", "nix_build_t", "var_t", "dir", 'name="ccache" ino=9'),
+        avc(747, "connectto", "container_t", "container_runtime_t", "unix_stream_socket"),
+        avc(748, "execute", "container_t", "nix_store_t", "file", 'name="sh" ino=9'),
+        avc(749, "open", "staff_t", "staff_t", "perf_event"),
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    ["nixBuildDomain = false;", "label=disable", "sudo -r unconfined_r -t unconfined_t <command>"]
+    + ["!permissiveDomains", "!ExecStart"],
+    [["no-boolean"], ["policy"], ["no-boolean"], ["policy"]],
 )
 
 check(
@@ -570,7 +666,7 @@ results = check(
     FakePolicy(PG_ALLOW),
     [
         'security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";',
-        'security.selinux.pathAliases."/data/pg" = "/var/log/postgresql";',
+        '!"/var/log/postgresql"',
         'stopgap: security.selinux.permissiveDomains = [ "postgresql_t" ];',
     ],
     [["alias"], ["policy"]],
@@ -593,7 +689,7 @@ results = check(
     FakeFiles(
         {"/srv/site/index.html": (43, "var_t", "var_t")},
         contexts=[
-            ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+            ("/var/lib/rt(/.*)?", None, "httpd_sys_rw_content_t"),
             ("/var/www(/.*)?", None, "httpd_sys_content_t"),
             ("/var/www/html(/.*)?", None, "httpd_sys_content_t"),
             ("/srv(/.*)?", None, "var_t"),
@@ -609,7 +705,89 @@ results = check(
     ['security.selinux.pathAliases."/srv/site" = "/var/www";'],
     [["alias"]],
 )
-assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/etc/rt"], results
+assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/var/lib/rt"], results
+
+# on another disk, as nixpkgs' services keep their data there: the path with
+# the same name, not a directory for logs or sockets with a shorter one
+DATA_FC = [
+    ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/lib/dav(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/lib/nextcloud(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/log/glpi(/.*)?", None, "httpd_log_t"),
+    ("/var/lib/mysql(-files|-keyring)?(/.*)?", None, "mysqld_db_t"),
+    ("/run/mysql(/.*)?", None, "mysqld_var_run_t"),
+    ("/run/samba(/.*)?", None, "smbd_var_run_t"),
+]
+for s, path, t, expected, like in (
+    ("httpd_t", "/tank/nextcloud/data", "default_t", "default_t", "/var/lib/nextcloud"),
+    ("mysqld_t", "/tank/mysql", "default_t", "default_t", "/var/lib/mysql"),
+    # below /mnt/x the file contexts give no label
+    ("mysqld_t", "/mnt/x/mysql", "unlabeled_t", None, "/var/lib/mysql"),
+    ("smbd_t", "/tank/media", "default_t", "default_t", None),
+):
+    files = FakeFiles({path: (44, t, expected)}, contexts=DATA_FC)
+    files.expected = lambda p, t=expected: t and ctx(t)
+    check(
+        f"data on another disk: {path}",
+        [avc(1004, "write", "", t, "dir", f'path="{path}" ino=44', ctx(s, role="system_r"))],
+        files,
+        FakePolicy([(s, x, "dir", "write", None) for _, _, x in DATA_FC]),
+        [f'pathAliases."{path}" = "{like}";' if like else "!pathAliases"]
+        + ["!/var/log", "!/run/", "!/etc/rt"],
+        [["alias"] if like else ["policy"]],
+    )
+
+check(
+    "the socket of a service that runs unconfined: a port, no alias that cannot help",
+    [
+        avc(1005, "write", "", "var_run_t", "sock_file", 'path="/run/hedgedoc/s" ino=45', http),
+        avc(1006, "connectto", "", "unconfined_service_t", "unix_stream_socket", "", http),
+    ],
+    FakeFiles(
+        {"/run/hedgedoc/s": (45, "var_run_t", "var_run_t")},
+        contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
+    ),
+    FakePolicy([("httpd_t", "httpd_var_run_t", "sock_file", "write", None)]),
+    ["have it listen on a port", "!pathAliases", "!on purpose", "2 with advice of its own"],
+    [["socket"], ["socket"]],
+)
+
+# a secret below /run: the line for all generations, where the domain may read
+# keys; never one for the directory of this generation
+for path, reads, want in (
+    ("/run/secrets.d/7/key", True, 'fileAliases."/run/secrets.d" = "/etc/pki/tls/private";'),
+    ("/run/agenix.d/7/key", True, '"Z /run/agenix.d - - - -"'),
+    ("/run/secrets.d/7/key", False, "!fileAliases"),
+    ("/run/credentials/x.service/key", True, "!fileAliases"),
+):
+    check(
+        f"a secret: {path}, {'may' if reads else 'may not'} read cert_t",
+        [avc(1410, "read", "", "tmpfs_t", "file", f'path="{path}" ino=51', http)],
+        FakeFiles(
+            {path: (51, "tmpfs_t", "tmpfs_t")},
+            contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
+        ),
+        FakePolicy(
+            [("httpd_t", "httpd_var_run_t", "file", "read", None)]
+            + ([("httpd_t", "cert_t", "file", "read", None)] if reads else [])
+        ),
+        ["EnvironmentFile", "!pathAliases", want],
+        [["secret"]],
+    )
+
+# a service that makes temporary files, each under a new name and gone since
+gone = [
+    avc(3000 + n, "write", "user_t", "var_lib_t", "file", f'name="tmp.{n}" dev="vda" ino={n}')
+    for n in range(500, 700)
+]
+check(
+    "many files that are gone are one finding",
+    gone + [avc(3900, "read", "user_t", "var_lib_t", "file", 'name="other" dev="vda" ino=9')],
+    FakeFiles(),
+    FakePolicy([]),
+    ["denied 200x: ", "200 files, such as tmp.500, tmp.501, tmp.502", "named other on dev"],
+    [["no-boolean"], ["no-boolean"]],
+)
 
 # the path is chosen by whoever made it: a Nix string that holds it as it is
 for raw, want in (
@@ -1115,6 +1293,13 @@ assert why.summary([{"verdict": ["alias"]}, {"verdict": ["port"]}, {"verdict": [
     "3 kinds of denial: 1 fixable by alias, 1 by port, 1 unresolved"
 )
 assert why.summary([{"verdict": ["selinux-error"]}]) == "0 kinds of denial; 1 SELinux error"
+# a file whose name is a known one's hides no other: the known is told apart
+# before files that are gone become one finding
+named = [{"source": "user_t", "target": "var_lib_t", "class": "file", "perms": {"write"}}]
+named[0] |= {"fields": {"name": "tmp.500"}, "reason": "reviewed"}
+res = why.run(gone, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=named)
+assert [(r["count"], r.get("known")) for r in res] == [(1, "reviewed"), (199, None)], res
+assert "stopgap" not in res[0] and "stopgap" in res[1], res
 print("ok   known and harmless denials, next steps, the summary line")
 
 # --- the status header ------------------------------------------------------------
