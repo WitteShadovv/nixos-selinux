@@ -270,7 +270,7 @@ with tempfile.TemporaryDirectory() as tmp:
             # labelled, its label read back, then a dry run that finds it right
             script = (
                 'mount -t tmpfs t "$0" && : > "$0/f" && "$1" -C -q -A -T 1 -v "$2" "$0/f"'
-                ' && getfattr -h --only-values -n security.selinux "$0/f" && echo'
+                ' && getfattr -h --absolute-names --only-values -n security.selinux "$0/f" && echo'
                 ' && "$1" -C -q -A -T 1 -n -v "$2" "$0/f"'
             )
             r = subprocess.run(
