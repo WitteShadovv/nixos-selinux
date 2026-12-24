@@ -83,13 +83,22 @@
         curl localhost                    # nginx answers
         sudo selinux-why                  # this boot's denials, and what would allow each
         sudo selinux-why --service nginx  # what nginx may do, and how to widen it
+        sudo break-in                     # nginx taken over: what SELinux refuses it
+        sudo break-in --compare           # the same, then once with SELinux off
 
       Stop the VM: sudo poweroff, or Ctrl-a then x (inside screen: Ctrl-a a,
       then x). Its disk is thrown away.
     '';
   };
 
-  environment.systemPackages = [ pkgs.curl ];
+  environment.systemPackages = [
+    pkgs.curl
+    # nginx taken over, played by a copy of bash in nginx's domain: what it
+    # may not read (break-in.sh, which the VM test enforcing runs too)
+    (pkgs.writeShellScriptBin "break-in" (builtins.readFile ./break-in.sh))
+  ];
+  # lets `break-in --compare` set SELinux permissive for a moment: only here
+  environment.etc."selinux-demo".text = "the nixos-selinux demo VM\n";
 
   # The VM: its own disk with the store on it (labels cannot be set on the
   # host's store, which a VM normally mounts over 9p). `nix run .#demo-vm`

@@ -46,7 +46,8 @@ What changes for her:
   ask for `system_u` with `sysadm_r`, which the policy refuses, so it would fail
   completely. The same holds for a service that runs as a `staff_u` user (or as root
   mapped to `staff_u`) and calls sudo: its sudo fails. A system user with a login shell
-  (a deploy account in `wheel`) gets the line like a normal user.
+  that may use sudo (a deploy account in `wheel` or named by a sudo rule) gets the line
+  like a normal user; a service account that only has a shell (`postgres`) gets none.
 - Mapping root or a system user to `staff_u` by name gives a warning: sudo run by a service as
   that user (in a root service: every `sudo -u <user>`) then fails.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step

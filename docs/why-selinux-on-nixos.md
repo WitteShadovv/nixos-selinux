@@ -121,8 +121,11 @@ capabilities. SELinux still holds if those are bypassed, for example through a k
 bug, or in a unit that runs as root.
 It also matters for the many services whose module sets no sandbox.
 
-This is what the policy says. No VM test attacks nginx yet: the VM tests check that
-nginx runs in `httpd_t`, serves pages, and causes no unexpected denial.
+The VM test `enforcing` checks this (subtest "a compromised web server cannot read
+secrets"): a root process in `httpd_t` is refused `/etc/shadow`, an sshd host key, a
+file in `/root` and files in a home and its `~/.ssh`, each made world readable for the
+try. The demo VM runs the same script as `sudo break-in`; `sudo break-in --compare`
+then repeats it with SELinux permissive for a moment, where every read succeeds.
 
 ## What it does not do
 

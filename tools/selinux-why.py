@@ -1103,6 +1103,9 @@ def render(r):
     if r.get("permissive_domain"):
         lines.append(f"  {r['source']} is a permissive domain of the policy: never refused")
     if r.get("known"):
+        # the file tells apart groups that differ only by it
+        if r["class"] in FILE_CLASSES and r["path"]:
+            lines.append(f"  file: {r['path']}")
         lines.append(f"  known and harmless: {r['known']}")
         lines.append("  => nothing to do (reviewed: known-denials.txt)")
         return "\n".join(lines)
@@ -1471,10 +1474,11 @@ def port_ranges(policy):
     return out
 
 
-def service_access(domain, policy, files, values):
+def service_access(domain, policy, files, values, unit=None):
     """What `domain` may do that people commonly need, as the booleans are
     now: {ports: [{type, protocols, ports, nix}], files: [{type, like}],
-    booleans: [{name, set, broad, nix}]}"""
+    booleans: [{name, set, broad, nix}]}. The types and paths most like the
+    domain or the unit come first."""
 
     def expand(t):
         m = policy.members(t)
@@ -1482,6 +1486,7 @@ def service_access(domain, policy, files, values):
 
     port_types = set(policy.port_types())
     bind = collections.defaultdict(set)  # port type -> protocols
+    direct = set()  # port types a rule names itself, not through an attribute
     write = set()
     widen = {}
     for target, tclass, perms, rule in policy.rules_from(domain):
@@ -1489,6 +1494,8 @@ def service_access(domain, policy, files, values):
             if "name_bind" in perms and tclass in PROTOCOLS:
                 for t in expand(target) & port_types:
                     bind[t].add(PROTOCOLS[tclass])
+                if target in port_types:
+                    direct.add(target)
             if tclass == "file" and "write" in perms:
                 write |= expand(target)
             continue
@@ -1505,10 +1512,19 @@ def service_access(domain, policy, files, values):
 
     ranges = port_ranges(policy)
     ports = []
-    # the type named most like the domain first (ssh_port_t for sshd_t), then
-    # the one with the most ports (http_port_t before http_cache_port_t)
+
+    # the type named most like the domain first (ssh_port_t for sshd_t; a
+    # shared start of 3 letters or more), then those a rule of the domain
+    # names itself before those it has through an attribute (often other
+    # services' ports), then the one with the most ports (http_port_t before
+    # http_cache_port_t)
+    def like_domain(t):
+        n = common(stem(domain), t)
+        return n if n >= 3 else 0
+
     order = sorted(
-        bind, key=lambda t: (t in GENERIC_PORTS, -common(stem(domain), t), -len(ranges[t]), t)
+        bind,
+        key=lambda t: (t in GENERIC_PORTS, -like_domain(t), t not in direct, -len(ranges[t]), t),
     )
     for t in order:
         protos = sorted(bind[t])
@@ -1522,18 +1538,25 @@ def service_access(domain, policy, files, values):
                 "nix": f'security.selinux.ports = [ {{ {entry}type = "{t}"; }} ];',
             }
         )
-    # a directory tree of the file contexts for each type, its shortest path
+    # a directory tree of the file contexts for each type: one that names the
+    # domain or the unit (/var/lib/nginx for httpd_t in nginx.service), else
+    # one for data (below /var or /srv), else any; the shortest of them
+    names = {stem(domain)} | ({unit.removesuffix(".service")} if unit else set())
+
+    def rank(path):
+        parts = path.strip("/").split("/")
+        return (not names & set(parts), parts[0] not in ("var", "srv"), len(path), path)
+
     like = {}
     for spec, kind, context in files.contexts():
         m = TREE.fullmatch(spec)
         t = type_of(context)
         if m and kind in (None, "-d") and t in write and t not in GENERIC:
             path = m.group(1).replace("\\.", ".")
-            if t not in like or (len(path), path) < (len(like[t]), like[t]):
+            if t not in like or rank(path) < rank(like[t]):
                 like[t] = path
     written = [
-        {"type": t, "like": like[t]}
-        for t in sorted(like, key=lambda t: (mine(t), len(like[t]), like[t]))
+        {"type": t, "like": like[t]} for t in sorted(like, key=lambda t: (mine(t), rank(like[t])))
     ]
     booleans = []
     # the domain's own first: not broad, named after it
@@ -1559,7 +1582,7 @@ def service(unit, policy, files, root="/"):
         return r
     if policy.permissive(domain):
         r["note"] = f"{domain} is a permissive domain: what it does is logged, never refused"
-    r.update(service_access(domain, policy, files, policy.booleans()))
+    r.update(service_access(domain, policy, files, policy.booleans(), unit))
     return r
 
 

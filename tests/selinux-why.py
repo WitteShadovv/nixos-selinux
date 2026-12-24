@@ -1004,6 +1004,9 @@ assert [r.get("known") for r in res] == [
 ], res
 assert "known and harmless: the JIT probes" in text and "=> nothing to do" in text, text
 assert "stopgap" not in res[0] and "stopgap" in res[3], res
+# a known denial names its file: groups that differ by it alone are told apart
+shown = why.render(dict(res[3], known="reviewed"))
+assert "  file: /etc/shadow\n  known and harmless: reviewed" in shown, shown
 assert "=> nothing to change now" in text, text
 assert text.rstrip().split("\n")[-1] == (
     "4 kinds of denial: 2 known and harmless, 1 allowed now, 1 unresolved"
@@ -1178,6 +1181,9 @@ web = FakePolicy(
     [
         ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
         ("httpd_t", "unreserved_port_t", "udp_socket", "name_bind", None),
+        # another service's ports, through an attribute; one named directly
+        ("httpd_t", "web_ports", "tcp_socket", "name_bind", None),
+        ("httpd_t", "gopher_port_t", "tcp_socket", "name_bind", None),
         ("httpd_t", "httpd_var_lib_t", "file", "write", None),
         ("httpd_t", "var_t", "file", "write", None),
         ("httpd_t", "httpd_log_t", "file", "write", None),
@@ -1209,15 +1215,20 @@ web = FakePolicy(
     attrs={
         "nsswitch_domain": {"httpd_t", "sshd_t", "init_t"},
         "port_type": {"http_port_t", "unreserved_port_t", "ldap_port_t"},
+        "web_ports": {"jboss_port_t", "http_port_t"},
         "unconfined_domain_type": {"unconfined_service_t", "unconfined_t"},
     },
-    ports=("http_port_t", "unreserved_port_t", "ldap_port_t"),
+    ports=("http_port_t", "unreserved_port_t", "ldap_port_t", "jboss_port_t", "gopher_port_t"),
     portcons=[
         ("http_port_t", "tcp", 80, 80),
         ("http_port_t", "tcp", 443, 443),
         ("http_port_t", "tcp", 8008, 8009),
         ("unreserved_port_t", "udp", 1024, 32767),
         ("ldap_port_t", "tcp", 389, 389),
+        ("jboss_port_t", "tcp", 8080, 8080),
+        ("jboss_port_t", "tcp", 8443, 8443),
+        ("jboss_port_t", "tcp", 9990, 9990),
+        ("gopher_port_t", "tcp", 70, 70),
     ],
 )
 web_files = FakeFiles(
@@ -1227,6 +1238,9 @@ web_files = FakeFiles(
         ("/var/log/httpd(/.*)?", None, "httpd_log_t"),
         ("/var(/.*)?", None, "var_t"),
         ("/var/www/html(/.*)?", None, "httpd_sys_rw_content_t"),
+        # shorter, but neither named after the service nor for data
+        ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+        ("/var/lib/nginx(/.*)?", None, "httpd_var_lib_t"),
     ]
 )
 with tempfile.TemporaryDirectory() as root:
@@ -1250,7 +1264,7 @@ with tempfile.TemporaryDirectory() as root:
         "httpd_var_lib_t: /var/lib/httpd",
         "httpd_log_t: /var/log/httpd",
         "httpd_sys_rw_content_t: /var/www/html",
-        'security.selinux.pathAliases."<dir>" = "/var/www/html";',
+        'security.selinux.pathAliases."<dir>" = "/var/lib/httpd";',
         "security.selinux.booleans.httpd_can_network_connect = true;"
         " (broad: to every type of port_type, 3 types)",
         "security.selinux.booleans.httpd_read_user_content = true;",
@@ -1264,7 +1278,14 @@ with tempfile.TemporaryDirectory() as root:
     assert "var_t:" not in text.replace("lib_t:", "") and "tmp_t" not in text, text
     assert "httpd_unified" not in text, text
     assert text.index("httpd_read_user_content") < text.index("nis_enabled"), text
-    assert [p["type"] for p in r["ports"]] == ["http_port_t", "unreserved_port_t"], r["ports"]
+    # the domain's own type, one named directly, one through an attribute,
+    # then the generic ones
+    assert [p["type"] for p in r["ports"]] == [
+        "http_port_t",
+        "gopher_port_t",
+        "jboss_port_t",
+        "unreserved_port_t",
+    ], r["ports"]
     assert "ldap_port_t" not in [p["type"] for p in r["ports"]], r
 
     r = why.service("stopped.service", web, web_files, root)

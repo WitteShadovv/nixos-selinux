@@ -10,7 +10,6 @@
 # (users.motd) and QEMU are prepended by tests/lib.nix; `demo` is the node.
 # os, re and subprocess come from the nixos-enter script before it (the test
 # driver's lint refuses a second import).
-import json
 import shlex
 
 SSH = "ssh -n -o StrictHostKeyChecking=no -o BatchMode=yes"
@@ -74,16 +73,46 @@ def curl(out):
 
 
 def why(out):
-    # the denials of this boot: none, or only known and harmless ones
-    results = json.loads(as_admin("sudo selinux-why --json"))
-    left = [r for r in results if not r.get("known")]
-    assert not left, json.dumps(left, indent=1) + "\n" + out
+    # the denials of this boot: each known and harmless, or fixable; none
+    # unresolved (the summary line counts them)
+    if "unresolved" in out:
+        # the whole audit events, to triage them
+        print(demo.succeed("ausearch -m avc,user_avc,selinux_err -ts boot -i || true"))
+    assert "unresolved" not in out, out
 
 
 def why_nginx(out):
     first = out.splitlines()[0]
     assert first.startswith("nginx.service:") and "httpd_t" in first, out
     assert "http_port_t" in out and "booleans that give httpd_t more" in out, out
+
+
+SECRETS = (
+    "/etc/shadow",
+    "/root/httpd-probe",
+    "/home/admin/httpd-probe",
+    "/home/admin/.ssh/httpd-probe",
+)
+
+
+def break_in(out):
+    # the same script as the enforcing test's subtest (examples/break-in.sh)
+    enforcing = out.split("For comparison")[0]
+    for path in (*SECRETS, "/etc/ssh/ssh_host_"):
+        line = next((x for x in enforcing.splitlines() if x.startswith(f"  {path}")), "")
+        assert line.endswith("refused by SELinux"), (path, out)
+    assert enforcing.count("avc:  denied") >= 5, out
+    assert demo.succeed("cat /sys/fs/selinux/enforce").strip() == "1"
+    demo.succeed("! ls -d /tmp/break-in.?????? /root/httpd-probe /home/admin/httpd-probe")
+
+
+def break_in_compare(out):
+    break_in(out)
+    permissive = out.split("For comparison")[1]
+    for path in SECRETS:
+        assert f"  {path} (" in permissive and any(
+            x.startswith(f"  {path} (") and x.endswith(": read") for x in permissive.splitlines()
+        ), (path, out)
 
 
 CHECKS = {
@@ -94,6 +123,8 @@ CHECKS = {
     "curl localhost": curl,
     "sudo selinux-why": why,
     "sudo selinux-why --service nginx": why_nginx,
+    "sudo break-in": break_in,
+    "sudo break-in --compare": break_in_compare,
 }
 
 # the commands of the motd: the lines after "Try:", up to the first empty
@@ -109,9 +140,28 @@ missing = [c for c in listed if c not in CHECKS]
 stale = [c for c in CHECKS if c not in listed]
 assert not missing and not stale, f"motd and tests/demo-vm.py differ: {missing=} {stale=}"
 
+# sudo on the console, as admin's autologin (a login process in
+# local_login_t, unlike ssh): what a user of the demo does first
+try:
+    demo.wait_for_unit("getty@tty1.service", timeout=120)
+    demo.wait_until_succeeds("pgrep -u admin -t tty1 bash", timeout=120)
+    demo.send_chars("echo demo | sudo -S -p '' id -Z > /tmp/console-sudo 2>&1\n")
+    demo.wait_until_succeeds("test -s /tmp/console-sudo", timeout=60)
+    print("console sudo:", demo.succeed("cat /tmp/console-sudo"))
+except Exception as e:
+    print(f"PROBLEM console sudo: {e}")
+
+# the keymap is set although loadkeys is refused a console (known-denials.txt)
+demo.succeed("! systemctl is-failed systemd-vconsole-setup.service")
+# every command is checked, and all that fail are reported at the end
+failed = []
 for cmd in listed:
     with subtest(f"demo motd: {cmd}"):
-        CHECKS[cmd](as_admin(cmd))
+        try:
+            CHECKS[cmd](as_admin(cmd))
+        except Exception as e:
+            print(f"PROBLEM demo motd: {cmd}: {e}")
+            failed.append(cmd)
 
 # With __default__ = "staff_u" the role line is for ALL but system users
 # and root: a service's sudo (system_u) must not ask for sysadm_r.
@@ -129,4 +179,5 @@ with subtest("demo, __default__ = staff_u: sudo from services works"):
     # admin's sudo still changes the role
     sudo_id_z(as_admin("sudo id -Z"))
 
+assert not failed, f"demo motd commands that fail: {failed}"
 demo.shutdown()

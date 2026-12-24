@@ -27,6 +27,9 @@ staff_t dma_device_t chr_file read,write name=udmabuf : GNOME programs open /dev
 staff_t mount_t process signull comm=systemd : the user manager checks (signal 0) whether a FUSE helper is still there
 staff_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets the mode of its placeholder device node
 user_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets the mode of its placeholder device node
+# seen in the demo VM (examples/demo-vm.nix), with a console autologin
+loadkeys_t loadkeys_t capability dac_override comm=loadkeys : loadkeys tries a console device root may not open by its mode (a logged-in user's terminal) and uses another; the keymap is set
+staff_sudo_t local_login_t dir search comm=sudo : sudo looks for the login process of its session in /proc and works without it
 #
 # Logged only with security.selinux.policy.disableDontaudit = true:
 * * process rlimitinh,siginh : checked at every change of domain; refused, the new program starts with fresh limits and signals

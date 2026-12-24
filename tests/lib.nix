@@ -97,6 +97,8 @@ rec {
             logins.alice or (logins.__default__ or "unconfined_u")
           }"
           QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
+          # the demo VM's break-in command (a compromised nginx)
+          BREAK_IN = "${../examples/break-in.sh}"
           DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
           # images for the VM's empty disks, in order (mkRelabelMounts)
           EXTRA_DISKS = [${
