@@ -1,4 +1,4 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="nixos-selinux" src="docs/media/logo-light.svg" width="420"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="nixos-selinux" src="docs/media/logo-light.svg" width="500"></picture></p>
 
 # nixos-selinux: SELinux for NixOS
 
@@ -19,9 +19,10 @@ no policy yourself for the services CI tests (nginx, sshd, MariaDB, podman and o
 boolean or a label.
 
 > [!WARNING]
-> **Experimental, and written mostly by an AI** (Claude Code), for one maintainer.
-> Changes are often merged by the AI once CI passes; no person has reviewed the code
-> line by line, and AI reviews keep finding bugs, some of them security bugs in the
+> **Experimental.** Written mostly by LLM coding agents, directed, reviewed and tested
+> by one maintainer, who reviews the direction and the results; no person has reviewed
+> the code line by line. Changes are often merged by the agents once CI passes, and
+> reviews by LLM agents keep finding bugs, some of them security bugs in the
 > tools that run as root ([Status and limits](#status-and-limits)). The policy itself
 > is Fedora's; the riskier part is this repository's own code. Use a VM or a machine you
 > can reinstall. You start in permissive mode, where nothing is blocked, and booting

@@ -76,7 +76,8 @@ test name="enforcing":
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).{{ name }}
 
 # Logic tests of the store labeller (no root, no SELinux: a user namespace's
-# tmpfs takes security.* xattrs), of the one-off relabel's plan, of the
+# tmpfs takes security.* xattrs), of the one-off relabel's plan, of its
+# walks on hostile names with the real setfiles (-n: nothing written), of the
 # tests' fake setfiles against the real one (dry runs only where SELinux
 # runs), and of
 # selinux-audit on fake /proc and /sys trees, of policy-diff on fake policy
@@ -91,6 +92,7 @@ test-applier:
     python3 -I tests/relabel-split-props.py tools/relabel.py
     python3 -I tests/relabel-run.py tools/relabel.py
     python3 -I tests/relabel-boot.py tools/relabel.py
+    python3 -I tests/relabel-glob.py tools/relabel.py tools/setfiles-escape.sh
     python3 -I tests/setfiles-contract.py tools/relabel.py tests/relabel-run.py
     python3 -I tests/selinux-audit.py tools/selinux-audit.py
     python3 -I tests/policy-diff.py tools/policy-diff.py

@@ -508,9 +508,11 @@ assert "semodule" not in out.getvalue() and "-P" not in out.getvalue()
 print("ok   no denials: points to disableDontaudit, not semodule -DB")
 
 # A file name is chosen by whoever made the file. The command it suggests must
-# be one shell word for any name, and nothing a terminal acts on may reach it.
+# be one shell word for any name, and nothing a terminal acts on may reach it,
+# and restorecon must take it literally (it globs: escaped).
 for raw in (
     b"/tmp/x; : $(exit 3) `true` 'q' \\b",
+    b"/home/u/{..,q}/{..,q}/etc/[ab]*?~",
     b"/tmp/a;b\n$(:)`:`\x1b]0;title\x07\x1b[2J\xff\xe2\x80\xae",
 ):
     name = raw.decode("utf-8", "surrogateescape")
@@ -526,9 +528,11 @@ for raw in (
     jout = io.StringIO()
     why.run(lines, files, FakePolicy([]), as_json=True, out=jout)
     assert json.loads(jout.getvalue())[0]["label"]["fix"] == f"restorecon -v {word}", jout
-    # bash reads the suggested word back as exactly the file's name
+    # bash reads the suggested word back as exactly the file's name, escaped
+    # for restorecon's glob
     got = subprocess.run(["bash", "-c", f"printf %s {word}"], capture_output=True).stdout
-    assert got == raw, (got, raw, word)
+    want = why.selinux_lib.setfiles_path(name).encode("utf-8", "surrogateescape")
+    assert got == want, (got, want, word)
 print("ok   a hostile file name: one quoted shell word, no control characters shown")
 
 # --- what to write in the configuration ----------------------------------------

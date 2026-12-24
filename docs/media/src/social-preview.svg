@@ -2,22 +2,16 @@
 <!-- GitHub social preview, 1280x640. render-logo.sh turns it into ../social-preview.png.
      Centred and stacked, so square and centre crops keep the mark and the name. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
-  <defs>
-    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
-      <rect width="96" height="96" fill="#fff"/>
-      <circle cx="27" cy="48" r="7" fill="#000"/>
-      <rect x="44" y="36" width="28" height="8" rx="4" fill="#000"/>
-      <rect x="44" y="52" width="20" height="8" rx="4" fill="#000"/>
-    </mask>
-  </defs>
   <rect width="1280" height="640" fill="#1A1714"/>
-  <!-- The mark from logo.svg (centre 47,48), scaled 2.4x on the canvas centre line. -->
-  <g transform="translate(527.2 70) scale(2.4)">
-    <path mask="url(#cut)" fill="#F59E0B" stroke="#F59E0B" stroke-width="8" stroke-linejoin="round"
-          d="M8 48 L32 16 H86 V80 H32 Z"/>
+  <!-- The mark from logo.svg (grid box 6..39 by 9..42), 5x, centred on x = 640, top at y = 80. -->
+  <g transform="translate(527.5 35) scale(5)">
+    <rect x="6" y="36" width="15" height="6" fill="#F2A13A"/>
+    <path d="M27 9 H30 V18 H39 V24 H30 V36 H39 V42 H24 V24 H18 V18 H24 V12 Z" fill="#F5F2EE"/>
   </g>
+  <!-- The name, set like the logo's, with the drawn hyphen. -->
+  <text x="243.76 304.6 365.44 426.28 487.12 608.8 669.64 730.48 791.32 852.16 913 973.84" y="410" font-family="IBM Plex Mono" font-weight="600" font-size="104" fill="#F5F2EE">nixosselinux</text>
+  <rect x="563.46" y="372" width="31.41" height="11.34" fill="#F2A13A"/>
   <g font-family="Inter" text-anchor="middle">
-    <text x="640" y="410" font-weight="600" font-size="112" letter-spacing="-2" fill="#F5F2EE">nixos-selinux</text>
     <text x="640" y="482" font-weight="400" font-size="36" fill="#D6CFC6">SELinux for NixOS, with Fedora’s targeted policy</text>
     <text x="640" y="536" font-weight="400" font-size="30" fill="#A39A8F">Upstream rules unchanged, plus a small NixOS-specific policy · experimental</text>
   </g>
