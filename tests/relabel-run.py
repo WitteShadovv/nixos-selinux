@@ -58,7 +58,8 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(fake, "w") as f:
         f.write(
             "#!/bin/sh\n"
-            # -C: 1 for files it could not label, 255 for a fatal error
+            # -C: 1 for files it could not label, 255 for a fatal error (the real
+            # one exits 0 after such files too, without SELinux: CODE=0)
             'case " $* " in *" -C "*) ;; *) echo "no -C" >&2; exit 255 ;; esac\n'
             # -n -v (a dry run): the label differs, unless SAME
             "for last; do :; done\n"
@@ -84,7 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
             ' "$last" >&2\n'
             "    printf 'Could not set context for %s/bad\\377:  Operation not permitted\\n'"
             ' "$last" >&2\n'
-            "    exit 1 ;;\n"
+            '    exit "${CODE:-1}" ;;\n'
             # names made to look like the end of a message, a directory it
             # cannot read, and a file reached through a symbolic link
             '  names) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -93,7 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "    printf 'Could not read directory %s/a/b: Permission denied.\\n' \"$last\" >&2\n"
             "    printf 'Could not set context for %s/link/f:  Operation not permitted\\n'"
             ' "$last" >&2\n'
-            "    exit 1 ;;\n"
+            '    exit "${CODE:-1}" ;;\n'
             # a name with lines after what looks like the end of the
             # message: one like a fatal error, one like the run's directory
             # failing, one naming a file outside the run; a directory it
@@ -317,21 +318,22 @@ with tempfile.TemporaryDirectory() as tmp:
         os.unlink(chattr_log)
         return calls
 
-    state = os.path.join(tmp, "s4")
-    r = run(state, "odd", odd=True)
-    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
-    assert has(state, ".relabelled"), os.listdir(state)
-    assert r.stdout.count("immutable, labelled with the flag lifted") == 1, r.stdout
-    assert chattr_calls() == [b"-i " + t + b"/bad\xff", b"+i " + t + b"/bad\xff"]
-    assert read(state, "relabel-failures") == f"{tree}/odd\\nname: Operation not permitted\n"
-    assert not has(state, ".relabel-immutable"), os.listdir(state)
-    # what it prints names them with \xNN, not as a terminal would take them (F1b)
-    assert f"{tree}/bad\\xff: immutable" in r.stdout, r.stdout
-    assert f"{tree}/odd\\x0aname:  Operation not permitted" in r.stderr, r.stderr
-    assert all(c.isprintable() for c in (r.stdout + r.stderr).replace("\n", "")), (
-        r.stdout,
-        r.stderr,
-    )
+    for code in ("1", "0"):  # (setfiles -C has both for files it could not label)
+        state = os.path.join(tmp, f"s4-{code}")
+        r = run(state, "odd", odd=True, code=code)
+        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+        assert has(state, ".relabelled"), os.listdir(state)
+        assert r.stdout.count("immutable, labelled with the flag lifted") == 1, r.stdout
+        assert chattr_calls() == [b"-i " + t + b"/bad\xff", b"+i " + t + b"/bad\xff"]
+        assert read(state, "relabel-failures") == f"{tree}/odd\\nname: Operation not permitted\n"
+        assert not has(state, ".relabel-immutable"), os.listdir(state)
+        # what it prints names them with \xNN, not as a terminal would take them (F1b)
+        assert f"{tree}/bad\\xff: immutable" in r.stdout, r.stdout
+        assert f"{tree}/odd\\x0aname:  Operation not permitted" in r.stderr, r.stderr
+        assert all(c.isprintable() for c in (r.stdout + r.stderr).replace("\n", "")), (
+            r.stdout,
+            r.stderr,
+        )
     print("ok   an immutable file not UTF-8 in its name is labelled, one with a newline listed")
 
     # K15: the flag is lifted only when the file's label really differs from
@@ -382,15 +384,16 @@ with tempfile.TemporaryDirectory() as tmp:
     os.makedirs(elsewhere)
     open(os.path.join(elsewhere, "f"), "w").close()
     os.symlink(elsewhere, os.path.join(tree, "link"))
-    state = os.path.join(tmp, "s9")
-    r = run(state, "names", odd=True)
-    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
-    assert chattr_calls() == []
-    assert read(state, "relabel-failures").split("\n")[:-1] == [
-        f"{tree}/x:  y\\nfoo: Operation not supported",
-        f"Could not read directory {tree}/a/b: Permission denied.",
-        f"{tree}/link/f: Operation not permitted",
-    ], read(state, "relabel-failures")
+    for code in ("1", "0"):  # (setfiles -C has both for files it could not label)
+        state = os.path.join(tmp, f"s9-{code}")
+        r = run(state, "names", odd=True, code=code)
+        assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+        assert chattr_calls() == []
+        assert read(state, "relabel-failures").split("\n")[:-1] == [
+            f"{tree}/x:  y\\nfoo: Operation not supported",
+            f"Could not read directory {tree}/a/b: Permission denied.",
+            f"{tree}/link/f: Operation not permitted",
+        ], read(state, "relabel-failures")
     # lines after one that looks like the end of a message: they fail
     # nothing (setfiles -C says by its exit status whether a run went
     # through), act on no file outside the run, and are listed
