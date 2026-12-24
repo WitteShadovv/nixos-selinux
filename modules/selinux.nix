@@ -3203,12 +3203,19 @@ in
         # which usbguard-selinux (policy.packageModules) labels for usbguard_t;
         # in var_lib_t usbguard_t may not read them and the daemon does not
         # start. The files only: the directories are systemd's to set up
-        # (StateDirectory=), which it may not do in usbguard_conf_t.
+        # (StateDirectory=), which it may not do in usbguard_conf_t. The rule
+        # folder (services.usbguard.ruleFolder, nixpkgs after 2026-12-13;
+        # /var/lib/usbguard/rules.d, made by the unit's preStart and relabelled
+        # after it) is Fedora's /etc/usbguard/rules.d.
         (lib.mkIf config.services.usbguard.enable {
           security.selinux.fileAliases = {
             "/var/lib/usbguard/rules.conf" = "/etc/usbguard/rules.conf";
             "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
-          };
+          }
+          // lib.optionalAttrs (
+            config.services.usbguard.ruleFolder or null != null
+            && !lib.hasPrefix builtins.storeDir (toString config.services.usbguard.ruleFolder)
+          ) { ${toString config.services.usbguard.ruleFolder} = "/etc/usbguard/rules.d"; };
         })
         # Only the daemon runs in nix_daemon_t (see the policy text).
         (lib.mkIf nixDomain {
