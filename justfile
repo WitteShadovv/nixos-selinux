@@ -26,6 +26,8 @@ py-lint:
     git ls-files '*.py' | xargs ruff format --check
     git ls-files '*.py' | xargs ruff check
     python3 -I tests/lint-silent.py
+    # it finds neither systemd's and D-Bus' denials nor a refused login
+    ! git grep -nE 'ausearch -m avc( |$)' -- 'tools/' 'docs/*.md'
 
 # Every tracked shell script: *.sh and anything with a sh/bash shebang.
 sh-lint:

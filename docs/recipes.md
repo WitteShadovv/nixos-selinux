@@ -5,9 +5,9 @@ file permissions look right, run `sudo selinux-why` first.
 `sudo selinux-why --service <unit>` shows what a service's domain may do (ports, file
 types, booleans) and the line that widens each, before anything is denied.
 
-Each recipe gives what you see, why, the line to add, and how to check it. All options
-are under `security.selinux`. Until a fix is in place, `permissiveDomains = [ "<domain>" ];`
-keeps one service working while the rest enforces; every denial is still logged.
+All options here are under `security.selinux`. Until you have a fix,
+`permissiveDomains = [ "<domain>" ];` keeps one service working while the rest enforces. Its
+denials are still logged.
 
 Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Data in another place](#data-in-another-place) · [Secrets](#secrets) ·
@@ -28,6 +28,15 @@ ports unless a boolean allows it.
 
 ```nix
 security.selinux.booleans.httpd_can_network_connect = true;
+```
+
+This lets nginx connect to every TCP port, databases included. You can also allow less.
+Label the application's port as a web port, here 3000. The boolean below then only allows web
+and proxy ports, a few similar ones and the ephemeral range (32768 to 60999):
+
+```nix
+security.selinux.ports = [ { port = 3000; type = "http_port_t"; } ];
+security.selinux.booleans.httpd_can_network_relay = true;
 ```
 
 A whole server with nginx in front of an application:
@@ -74,7 +83,7 @@ security.selinux.pathAliases."/data/pg" = "/var/lib/postgresql";
 | Nextcloud's data | `/var/lib/nextcloud` |
 | Redis' data | `/var/lib/redis` |
 | sshd host keys | `/etc/ssh` (see [SSH keys](#ssh-keys-in-another-place)) |
-| a home directory root (`/data/home`) | `/home` (untested) |
+| a home directory root (`/data/home`) | `/home` |
 
 The right-hand sides come from Fedora's file contexts. The VM tests cover the default
 paths, not these moves.
@@ -90,14 +99,14 @@ shows the service's type (`postgresql_db_t`).
 
 ## Secrets
 
-**What you see:** a daemon cannot open a password file or a TLS key from sops-nix,
-agenix or `/var/lib/secrets`: `could not open file ...: Permission denied`.
+**What you see:** a daemon cannot open a password file or a TLS key from sops-nix, agenix or
+`/var/lib/secrets`. It logs `could not open file ...: Permission denied`.
 
 **Why:** sops-nix and agenix keep secrets on a ramfs below `/run/secrets.d` and
-`/run/agenix.d`, whose files get a generic type (`tmpfs_t` or `initrc_state_t`, by
-who writes them). `/var/lib/secrets` is `var_lib_t`. Most confined daemons
-(PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. They may
-read `cert_t`, the type of `/etc/pki`.
+`/run/agenix.d`. Files there get a generic type, `tmpfs_t` or `initrc_state_t`.
+`/var/lib/secrets` is `var_lib_t`. Most confined daemons (PostgreSQL, MariaDB, Redis, sshd,
+postfix and others) may read none of these. nginx (`httpd_t`) may read `var_lib_t`, but not
+the other two. All of them may read `cert_t`, the type of `/etc/pki`.
 
 **Fix:** label the secrets directory as `/etc/pki/tls/private` (`cert_t`). For a ramfs,
 also let tmpfiles restore the labels after the secrets are written. It runs at boot,
@@ -112,7 +121,7 @@ systemd.tmpfiles.rules = [ "Z /run/secrets.d - - - -" ];
 security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
 ```
 
-- `fileAliases` only changes the label lookup; `pathAliases` also creates the
+- `fileAliases` only changes the label lookup. `pathAliases` also creates the
   directory (see [below](#pathaliases-creates-directories)). Secrets that are on disk
   already: `sudo restorecon -R /var/lib/secrets`.
 - New files in a `cert_t` directory are `cert_t` too, so a new generation of secrets
@@ -121,11 +130,12 @@ security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
   decide who reads which secret, as they do without SELinux. Keep secrets mode `0400`
   or `0440` and owned by the service.
 - A secret that systemd reads for the daemon (`EnvironmentFile=`) needs none of this:
-  systemd itself is not confined. systemd's `LoadCredential=` is not tested.
+  systemd itself is not confined. The tests do not cover systemd's
+  `LoadCredential=`.
 
 The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`: a
-secret on a ramfs is refused, then read once tmpfiles relabelled it; one in
-`/var/lib/secrets` is read.
+secret on a ramfs is refused at first and can be read once tmpfiles relabelled it. One in
+`/var/lib/secrets` can be read.
 
 **Check:** `ls -Z /run/secrets/` (through the link) shows `cert_t`.
 
@@ -137,7 +147,7 @@ Typical cases: `virtualisation.oci-containers.containers.<name>.volumes =
 [ "/var/lib/app:/data" ]`, compose's `./src:/app`, a media library on `/mnt`.
 
 **Why:** containers run in `container_t`, which may not use host files with their usual
-labels. The module turns on docker's SELinux support; podman has it on by itself.
+labels. The module turns on docker's SELinux support. podman has it on by itself.
 
 **Fix:** add `:z` (shared by several containers) or `:Z` (one container only) to the
 volume:
@@ -170,10 +180,10 @@ container without SELinux separation, as `spc_t`:
 compose or on the command line). SELinux then does not restrict that container, as
 without SELinux.
 
-**The build warns** about a `virtualisation.oci-containers` volume whose host side is a
-directory outside the store and `/etc`, has neither `:z` nor `:Z`, and is not below a
-`pathAliases` or `fileAliases` path, unless the container runs with `label=disable`.
-Files below `/etc` and the store need nothing: containers may read them.
+**The build warns** about a `virtualisation.oci-containers` volume whose host side is a path
+outside the store and `/etc` and that has neither `:z` nor `:Z`. It doesn't warn if the path
+is below a `pathAliases` or `fileAliases` path, or if the container runs with
+`label=disable`. Files below `/etc` and the store need nothing: containers may read them.
 
 **Check:** `ls -dZ /var/lib/app` shows `container_file_t`.
 
@@ -182,10 +192,9 @@ Files below `/etc` and the store need nothing: containers may read them.
 **What you see:** a backup unit that runs `rsync` exits with code 23, or succeeds with
 some files missing. Its log has `Permission denied (13)` for each such file.
 
-**Why:** a unit's `script =` (and its `ExecStart=`) enters the domain Fedora has for each
-program it starts. rsync runs in `rsync_t`, which may not read homes or most of the
-system. The same holds for other tools with a domain of their own, such as `mount`,
-`lvm`, `iptables` and `ssh-keygen`.
+**Why:** a program that a unit starts enters the domain Fedora has for it. rsync runs in
+`rsync_t`, which may not read homes or most of the system. The same holds for other tools
+with a domain of their own, such as `mount`, `lvm`, `iptables` and `ssh-keygen`.
 
 **Fix**, one of:
 
@@ -219,11 +228,13 @@ The same with `/var/lib/ssh` in place of `/persist/etc/ssh` is in the VM tests. 
 mount of the directory to `/etc/ssh` (impermanence's `directories`) needs nothing.
 
 For an `AuthorizedKeysFile` elsewhere, alias its directory to
-`/etc/ssh/authorized_keys.d` (untested). For a home outside `/home`, see the table in
+`/etc/ssh/authorized_keys.d` (not covered by CI). For a home outside `/home`, see the table in
 [Data in another place](#data-in-another-place).
 
-**Before you enforce on a remote machine:** boot it permissive once, and check
-`sudo ausearch -m avc -ts boot -c sshd` is empty.
+**Before you enforce on a remote machine:** boot it permissive once, log in over SSH, and
+run `sudo selinux-why`. It must succeed, and name no denial and no SELinux error of
+`sshd`, its `sshd_` domains or your login. (A search for the denials of the command `sshd`
+misses refused logins, systemd's denials and sshd's other programs.)
 
 **Check:** `ls -Z /persist/etc/ssh` shows `sshd_key_t` on the keys, and
 `systemctl status sshd` is running.
@@ -279,9 +290,8 @@ command line in the boot menu.
   does not work. Keep a way in that does not need it, such as a root password on the
   text console, before you enforce.
 
-Booting the previous generation works too. If it is one from before you turned SELinux
-on, the next boot with SELinux relabels every file again, as the first boot did: plan
-for that time.
+Booting the previous generation works too. If it is from before you turned SELinux on, the
+next boot with SELinux relabels every file again, which can take as long as the first boot.
 
 **Check:** `getenforce` says `Permissive`.
 
@@ -293,19 +303,19 @@ The table is about the rest: daemons, file labels and the boot.
 
 | Setup | Status |
 |---|---|
-| Docker, podman (rootful) | tested in CI (VM test `containers`); host volumes need `:z`/`:Z`, see [above](#container-volumes) |
+| Docker, podman (rootful) | tested in CI (VM test `containers`). Host volumes need `:z`/`:Z`, see [above](#container-volumes) |
 | Rootless podman | tested by hand once (`notes/00-research-log.md` §25) |
-| Flatpak | its system helper is tested in CI (VM test `package-modules`); apps run as your login |
-| flatnix and bubblewrap sandboxes | bubblewrap's `--disable-userns` is tested in CI; flatnix itself is untested |
-| Home Manager as a NixOS module | its activation steps are tested in CI, also for a `staff_u` login |
-| Home Manager standalone | untested; with an unconfined login it runs as you |
-| ZFS | tested on fresh cloud installs; datasets mounted late are labelled at boot |
-| impermanence | tested in CI (VM test `impermanence`) and on one bare-metal desktop |
+| Flatpak | its system helper is tested in CI (VM test `package-modules`). Apps run as your login |
+| flatnix and bubblewrap sandboxes | bubblewrap's `--disable-userns` is tested in CI, flatnix itself is not |
+| AppArmor (`security.apparmor`) | not together with SELinux: the evaluation refuses both |
+| Home Manager as a NixOS module | its activation steps are tested in CI, also for a `staff_u` login (a confined login needs `nixForConfinedLogins = true`, which undoes much of the confinement) |
+| Home Manager standalone | not covered by CI. With an unconfined login it runs as you |
+| ZFS | tested on fresh cloud installs. Datasets mounted late are labelled at boot |
+| impermanence | tested in CI (VM test `impermanence`) |
 | GNOME, KDE Plasma, Xfce | tested in CI |
-| Niri | tested on one bare-metal desktop |
-| Hyprland, Sway, other compositors | untested |
-| NVIDIA drivers | untested |
-| Steam | untested |
+| Niri, Hyprland, Sway, other compositors | not covered by CI |
+| NVIDIA drivers | not covered by CI |
+| Steam | not covered by CI |
 
 Please report what you find, also when it just works, with the output of
 `sudo selinux-why --report` and the

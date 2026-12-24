@@ -10,6 +10,10 @@ python3 -I tests/relabel-boot.py tools/relabel.py   (just test-applier)
   home directories (--home) that exist and have no label yet
 - a full pass counts an attempt; the others do not; autorelabel on the
   kernel command line starts the count again
+- a boot whose full pass fails or is given up labels what every boot labels
+  (--label, new homes) all the same
+- a read-only mount is logged, not listed in relabel-failures (no relabel
+  would clear the list); a read-only root is listed
 - bind mounts whose paths hold '=' and newlines are kept apart
 - the mount points of later bind mounts are made and labelled, not through
   a symbolic link; the bind mount is made from and onto what was opened
@@ -76,11 +80,11 @@ with tempfile.TemporaryDirectory() as tmp:
     missing_home = os.path.join(tree, "home", "gone")
     label = [os.path.join(tree, "etc"), os.path.join(tree, "bin")]
 
-    def boot(state, cmdline="", boots=None, extra=()):
+    def boot(state, cmdline="", boots=None, extra=(), setfiles=fake, mounts=mountinfo, code=0):
         if os.path.exists(walked):
             os.unlink(walked)
         cmd = [sys.executable, "-I", wrapped, relabel_py, "--boot"]
-        cmd += ["--file-contexts", fc, "--setfiles", fake]
+        cmd += ["--file-contexts", fc, "--setfiles", setfiles]
         cmd += ["--state", state, "--cmdline", cmdline, *extra]
         cmd += [f"--label={p}" for p in label]
         cmd += [f"--home={h}" for h in (new_home, old_home, missing_home)]
@@ -91,10 +95,10 @@ with tempfile.TemporaryDirectory() as tmp:
             os.close(w_fd)
             cmd += ["--boots-fd", str(r_fd)]
             kw["pass_fds"] = (r_fd,)
-        r = subprocess.run(cmd, input=mountinfo, capture_output=True, text=True, **kw)
+        r = subprocess.run(cmd, input=mounts, capture_output=True, text=True, **kw)
         if boots is not None:
             os.close(r_fd)
-        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+        assert r.returncode == code, (r.returncode, r.stdout, r.stderr)
         runs = []
         if os.path.exists(walked):
             with open(walked) as f:
@@ -202,6 +206,100 @@ with tempfile.TemporaryDirectory() as tmp:
     full, runs, out = boot(state, "autorelabel")
     assert full and f"F {tree}" in runs and not os.path.exists(attempts), (runs, out)
     print("ok   autorelabel on the kernel command line starts the count again")
+
+    # given up without a walk: what activation rewrote (/etc, /bin) and new
+    # homes are labelled on that boot too, or an enforcing machine refuses
+    # logins until the next one
+    state = os.path.join(tmp, "s4")
+    gave_up = os.path.join(state, "relabel-gave-up")
+    os.makedirs(state)
+    with open(os.path.join(state, ".relabel-attempts"), "w") as f:
+        f.write("3\n")
+    full, runs, out = boot(state, code=1)
+    assert full and every_boot(runs), (runs, out)
+    assert os.path.exists(gave_up) and os.path.exists(os.path.join(state, ".relabelled"))
+    full, runs, out = boot(state)
+    assert not full and every_boot(runs), (runs, out)
+    # and on each boot whose walk fails, the one that gives up included
+    # (a setfiles that fails on the whole tree only)
+    failing_walk = os.path.join(tmp, "setfiles-fail-walk")
+    with open(fake) as f, open(failing_walk, "w") as g:
+        g.write(f.read())
+        g.write(f'case "$line" in "F {tree}") echo "Out of memory" >&2; exit 255 ;; esac\n')
+    os.chmod(failing_walk, 0o755)
+    state = os.path.join(tmp, "s5")
+    gave_up = os.path.join(state, "relabel-gave-up")
+    for attempt in (1, 2, 3):
+        full, runs, out = boot(state, setfiles=failing_walk, code=1)
+        assert full and every_boot(runs[-2:]) and f"F {tree}" in runs, (attempt, runs, out)
+        assert os.path.exists(gave_up) == (attempt == 3), attempt
+    # a home the passes never reached may hang or kill this boot too: given
+    # up is recorded before it is walked
+    dying = os.path.join(tmp, "setfiles-die-home")
+    with open(fake) as f, open(dying, "w") as g:
+        g.write(f.read())
+        g.write(f'case "$line" in "F {new_home}") kill -9 $PPID ;; esac\n')
+    os.chmod(dying, 0o755)
+    state = os.path.join(tmp, "s7")
+    os.makedirs(state)
+    with open(os.path.join(state, ".relabel-attempts"), "w") as f:
+        f.write("3\n")
+    full, runs, out = boot(state, setfiles=dying, code=-9)
+    assert every_boot(runs), runs
+    assert os.path.exists(os.path.join(state, "relabel-gave-up"))
+    assert os.path.exists(os.path.join(state, ".relabelled"))
+    dying_list = os.path.join(tmp, "setfiles-list")
+    with open(fake) as f, open(dying_list, "w") as g:
+        g.write(f.read())
+        g.write(f'case "$line" in "F {tree}") echo "Could not set context for {tree}/a:')
+        g.write('  Operation not supported" >&2; exit 255 ;; esac\n')
+    os.chmod(dying_list, 0o755)
+    # neither the notice nor the list can be written (as on a full disk; here
+    # a directory is in the way): the labels all the same, and an earlier
+    # pass's .relabelled does not stay to say that this one went through
+    for name, count in (("relabel-gave-up.tmp", 3), ("relabel-failures.tmp", 0)):
+        state = os.path.join(tmp, "s8-" + name)
+        os.makedirs(os.path.join(state, name))
+        for f in (".relabelled", "autorelabel"):
+            open(os.path.join(state, f), "w").close()
+        with open(os.path.join(state, ".relabel-attempts"), "w") as f:
+            f.write(f"{count}\n")
+        full, runs, out = boot(state, setfiles=dying_list if count == 0 else fake, code=1)
+        assert full and every_boot(runs[-2:]), (name, runs, out)
+        assert boot(state)[0], name
+    print("ok   a full pass that fails or is given up: /etc, /bin and new homes labelled")
+
+    # a mount that is read-only: said in the log, no notice for it (in the
+    # initrd and later); the root file system: listed
+    state = os.path.join(tmp, "s6")
+    failures = os.path.join(state, "relabel-failures")
+    ro = os.path.join(tree, "ro")
+    os.makedirs(ro)
+    mounts = mountinfo + f"3 2 8:2 / /sysroot{ro} ro,relatime shared:2 - ext4 /dev/y ro\n"
+    full, runs, out = boot(state, mounts=mounts)
+    assert full and f"{ro}: on a file system mounted read-only" in out, out
+    assert not os.path.exists(failures), open(failures).read()
+    r = subprocess.run(
+        [sys.executable, "-I", wrapped, relabel_py, "--late", "--sysroot", "/"]
+        + ["--file-contexts", fc, "--setfiles", fake, "--state", state],
+        input=mounts.replace("/sysroot", ""),
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0 and f"{ro}: on a file system" in r.stdout, (r.stdout, r.stderr)
+    assert not os.path.exists(failures), open(failures).read()
+    os.unlink(os.path.join(state, ".relabelled"))
+    boot(state, mounts="2 1 8:1 / /sysroot rw - ext4 /dev/x ro\n")
+    with open(failures) as f:
+        assert f.read().startswith("/: on a file system mounted read-only")
+    print("ok   a read-only mount is logged and raises no notice; a read-only root does")
+
+    # one asked for there that fails is tried again at the next boot, which
+    # has no autorelabel on its command line
+    assert boot(state, "autorelabel", setfiles=failing, code=1)[0]
+    full, runs, out = boot(state)
+    assert full and f"F {tree}" in runs and not boot(state)[0], (runs, out)
+    print("ok   a pass asked for on the kernel command line that fails is tried again")
 
     # bind mounts made later, with '=' and a newline in their paths: kept
     # apart, in the plan and in the record of them (and one in the form

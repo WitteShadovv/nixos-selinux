@@ -69,7 +69,7 @@ TEST_LEGEND = {
     "image-store": "an image built by `image.repart`, the store an erofs partition",
     "image-store-verity": "the same, the store a dm-verity `/usr`",
     "desktop": "GNOME on Wayland with GDM",
-    "desktop-staff": "the same with a confined (`staff_u`) login",
+    "desktop-staff": "GNOME with a confined (`staff_u`) login",
     "desktop-plasma": "KDE Plasma 6 with SDDM",
     "desktop-xfce": "Xfce on X11 with LightDM",
     "package-modules": "services confined by Fedora's per-package policy modules",
@@ -92,7 +92,7 @@ FIXES = {
         "data-in-another-place",
     ),
     "mysqld_t": (
-        "io_uring is refused; InnoDB runs without native AIO ([known gaps](status.md#known-gaps))",
+        "io_uring is refused. InnoDB runs without native AIO ([known gaps](status.md#known-gaps))",
         "data directory elsewhere",
         '`pathAliases."<dir>" = "/var/lib/mysql";`',
         "data-in-another-place",
@@ -120,7 +120,7 @@ FIXES = {
 LOGIN = "starts logins in `unconfined_t`, as on Fedora: taking it over is close to unconfined"
 DOMAIN_NOTES = {
     "nix_daemon_t": "unconfined on purpose: a domain of this project's own, so that"
-    " confined logins can be let in to the daemon alone; builds run confined, in `nix_build_t`",
+    " confined logins can be let in to the daemon alone. Builds run confined, in `nix_build_t`",
     "sshd_t": LOGIN,
     "xdm_t": LOGIN,
 }
@@ -134,6 +134,11 @@ UNIT_NOTES = {
 }
 
 
+def sentences(notes):
+    """The notes as sentences, each with a capital."""
+    return ". ".join(n[0].upper() + n[1:] for n in notes if n)
+
+
 def note_for(domain):
     notes = [DOMAIN_NOTES.get(domain, "")]
     fix = FIXES.get(domain)
@@ -142,7 +147,7 @@ def note_for(domain):
         if issue:
             notes.append(f"Known issue: {issue}")
         notes.append(f"{situation}: {line} ([recipe](recipes.md#{anchor}))")
-    return "; ".join(filter(None, notes))
+    return sentences(notes)
 
 
 def git(*args):
@@ -294,9 +299,9 @@ def main():
         f"Made from commit `{commit}` ({date}) by `docs/gen-tested-services.py`.\n"
         "Which services run in which SELinux domain, whether that domain confines them,\n"
         "and how we know.\n\n"
-        f"In short: {len(vm)} services are checked in VM tests, {n_vm_conf} of them in a\n"
+        f"{len(vm)} services are checked in VM tests, {n_vm_conf} of them in a\n"
         f"confining domain. The build predicts the domain of about {round(len(report), -1)}\n"
-        f"units of about 75 service modules; about {round(n_conf, -1)} of them land in a\n"
+        f"units of about 75 service modules. About {round(n_conf, -1)} of them land in a\n"
         "confining domain.\n\n"
         "## Your own system\n\n"
         "Every system built with the module carries this prediction for its own units:\n"
@@ -320,14 +325,15 @@ def main():
         "  with their defaults, which start more units than that. A prediction says where\n"
         "  the service starts, not that it works there: the policy may still refuse\n"
         "  something it needs.\n"
-        "- **Untested**: anything not listed. Fedora may still have a domain for it.\n\n"
+        "- **Not listed**: neither tested nor predicted here. Fedora may still have a\n"
+        "  domain for it.\n\n"
         "**Confined**, in the tables:\n\n"
         "- **yes**: the policy refuses the service everything it does not list. Confined\n"
         "  does not mean low privilege: some confined system domains may relabel files or\n"
         "  write to disks, by design.\n"
         "- **no**: the domain is unconfined, and the policy allows it almost everything.\n"
         f"  The policy marks about {round(len(attr), -1)} domains so (attribute\n"
-        "  `unconfined_domain_type`; `seinfo -a unconfined_domain_type -x` lists them),\n"
+        "  `unconfined_domain_type`, listed by `seinfo -a unconfined_domain_type -x`),\n"
         f"  {len(ours)} of them this project's ({', '.join(f'`{d}`' for d in sorted(ours))}).\n"
         "  Some are services of their own, such as cron (`crond_t`), udev (`udev_t`), udisks\n"
         "  (`devicekit_disk_t`) and container runtimes (`container_runtime_t`). Units that\n"
@@ -341,7 +347,7 @@ def main():
         w(f"- `{name}`: {TEST_LEGEND[name]}\n")
     w(
         "- `containers` (no table row): podman and docker containers run in `container_t`\n"
-        "  and libvirt guests in `svirt_t`, each with categories of its own\n\n"
+        "  and a libvirt guest without KVM in `svirt_tcg_t`, each with categories of its own\n\n"
     )
 
     w("## Checked in a VM test\n\n")
@@ -350,7 +356,7 @@ def main():
         domain, names = vm[unit]
         note = note_for(domain)
         if unit in optional:
-            note = "; ".join(filter(None, ["checked in the desktops that run it", note]))
+            note = sentences(["checked in the desktops that run it", note])
         tests_ = ", ".join(f"`{n}`" for n in names)
         w(f"| `{unit}` | `{domain}` | {confined(domain)} | {tests_} | {note} |\n")
 
@@ -365,7 +371,7 @@ def main():
                 notes.append(f"VM test: runs in `{vm[unit][0]}`")
             if r.get("problems"):
                 notes.append("build warns: " + ", ".join(r["problems"]))
-            note = "; ".join(filter(None, notes))
+            note = sentences(notes)
             w(f"| `{unit}` | `{r['domain']}` | {confined(r['domain'])} | {note} |\n")
 
     conf = [u for u, r in report.items() if confined(r["domain"]) == "yes"]

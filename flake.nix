@@ -102,7 +102,7 @@
       # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
       # and rolls back to. Moved to main's new head after each release.
       prevModule =
-        (builtins.getFlake "github:WitteShadovv/nixos-selinux/8d16bd6313d3f1e496569e9e1941640eaa42559e?narHash=sha256-O1%2BtV4FcI2Wd9gvhkx9Kw0Z%2FOc0spNgDWsccPevFjd4%3D")
+        (builtins.getFlake "github:WitteShadovv/nixos-selinux/14251e7300fb5b5f343481c9803fcfe6926b74b1?narHash=sha256-cKQRsqjzJvxjc39v1TAf%2BUA9eYikUNVzwWdKVU7OCvI%3D")
         .nixosModules.default;
 
       # A minimal system with SELinux, to build the policy and to check that the
@@ -196,7 +196,7 @@
           run this there.
 
           1. In flake.nix, set nixpkgs to the NixOS you run now (nixos-26.11,
-             nixos-unstable); another one upgrades or downgrades the whole
+             nixos-unstable). Another one upgrades or downgrades the whole
              system. This command shows it:
 
              ```
@@ -227,7 +227,7 @@
              ```
 
              The cache has only what CI built for the nixpkgs revisions it
-             tested; for another revision your machine builds systemd and a
+             tested. For another revision your machine builds systemd and a
              few others itself (systemd alone: 10-30 minutes).
           4. Reboot. The first boot labels every file once (seconds to minutes,
              longer with a big /home or a hard disk): do not power off during
@@ -236,7 +236,7 @@
              generation in the boot menu.
 
           From now on the system follows this flake: sudo nix flake update in
-          this directory updates it; nix-channel no longer does.
+          this directory updates it. nix-channel no longer does.
         '';
       };
 
@@ -1407,7 +1407,8 @@
             # user_u, guest_u or xguest_u keeps no admin role through sudo:
             # once enforcing, `sudo nixos-rebuild` fails for them. Named; fatal
             # in enforcing mode when root has no way in (immutable users, no
-            # password, no SSH key).
+            # password, no SSH key) and no other administrator keeps a role (one
+            # who can log in and run any command, or nixos-rebuild, as root).
             assert
               let
                 erin = extra: {
@@ -1429,6 +1430,34 @@
                 };
                 lockout = name: warns "makes ${name} (an administrator) ";
                 fatal = trips "and root has no way in";
+                user = name: uid: groups: seuser: {
+                  users.users.${name} = {
+                    isNormalUser = true;
+                    inherit uid;
+                    extraGroups = groups;
+                    hashedPassword = "$y$j9T$abc$def";
+                  };
+                  security.selinux.logins = lib.optionalAttrs (seuser != null) { ${name} = seuser; };
+                };
+                oneCommand = name: command: {
+                  security.sudo.extraRules = [
+                    {
+                      users = [ name ];
+                      commands = [ command ];
+                    }
+                  ];
+                };
+                restart = "/run/current-system/sw/bin/systemctl restart app.service";
+                # alice, __default__ = user_u, and deploy, who may run one command
+                deploy = aliceAs: {
+                  imports = [
+                    noWayBack
+                    (user "alice" 1006 [ "wheel" ] aliceAs)
+                    (user "deploy" 1007 [ ] null)
+                    (oneCommand "deploy" restart)
+                    { security.selinux.logins.__default__ = "user_u"; }
+                  ];
+                };
                 noWayBack = {
                   users.mutableUsers = false;
                   security.selinux.mode = "enforcing";
@@ -1480,7 +1509,60 @@
               && !(fatal (erin {
                 imports = [ noWayBack ];
                 security.selinux.logins.erin = "staff_u";
-              }));
+              }))
+              # another administrator keeps a role: warnings only
+              && !(fatal (deploy "staff_u"))
+              && lockout "deploy" (deploy "staff_u")
+              && !(lockout "alice" (deploy "staff_u"))
+              && !(fatal (deploy "unconfined_u"))
+              && !(fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+              }))
+              # none does: every one is user_u, or may run one command only
+              && fatal (deploy null)
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ ] "staff_u")
+                  (oneCommand "alice" restart)
+                ];
+              })
+              # nor one who has no password or key
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+                users.users.alice.hashedPassword = lib.mkForce null;
+              })
+              # nixos-rebuild is enough to change the configuration back
+              && !(fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ ] "staff_u")
+                  (oneCommand "alice" "/run/current-system/sw/bin/nixos-rebuild")
+                ];
+              }))
+              # staff_u gets no role from doas
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+                security.sudo.enable = false;
+                security.doas.enable = true;
+              })
+              # one command only, and nobody else: nothing is lost to anyone
+              && !(fatal {
+                imports = [
+                  noWayBack
+                  (user "deploy" 1007 [ ] "user_u")
+                  (oneCommand "deploy" restart)
+                ];
+              });
             # fatal while a login is a confined administrator (staff_u): their
             # sudo would stay staff_t and could not run nixos-rebuild
             assert
@@ -1766,6 +1848,61 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # nixBuildDomain and sandbox paths: one outside the store is named
+            # (builds may not be able to use it), but not /run/binfmt and the
+            # store paths of boot.binfmt.emulatedSystems, the compiler cache of
+            # programs.ccache (labelled for builds), nor one the configuration
+            # labels itself.
+            assert
+              let
+                with' = extra: ((minimal system).extendModules { modules = [ extra ]; }).config;
+                sandboxWarnings =
+                  extra: lib.filter (lib.hasInfix "a sandbox path in nix.settings") (with' extra).warnings;
+                sccache = "/var/cache/sccache";
+              in
+              map (lib.hasInfix sccache) (sandboxWarnings {
+                nix.settings.extra-sandbox-paths = [ "${sccache}?" ];
+              }) == [ true ]
+              &&
+                sandboxWarnings {
+                  programs.ccache.enable = true;
+                  nix.settings.extra-sandbox-paths = [
+                    "/var/cache/ccache"
+                    "/bin/sh=${pkgs.bash}/bin/sh"
+                  ];
+                  boot.binfmt.emulatedSystems = [
+                    (if system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux")
+                  ];
+                } == [ ]
+              &&
+                sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [ sccache ];
+                  security.selinux.policy.extraFileContexts = "${sccache}(/.*)? gen_context(system_u:object_r:nix_store_t,s0)";
+                } == [ ]
+              &&
+                sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [ sccache ];
+                  security.selinux.nixBuildDomain = false;
+                } == [ ]
+              &&
+                lib.elem "z /var/cache/ccache - - - -"
+                  (with' {
+                    programs.ccache.enable = true;
+                    nix.settings.extra-sandbox-paths = [ "/var/cache/ccache" ];
+                  }).systemd.tmpfiles.rules
+              # an entry for another path does not count, and "target=source"
+              # splits at the first "=" (the source here is outside the store)
+              &&
+                map (lib.hasInfix sccache) (sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [
+                    "/x=${sccache}=${pkgs.bash}"
+                    sccache
+                  ];
+                  security.selinux.policy.extraFileContexts = "${sccache}-old(/.*)? gen_context(system_u:object_r:nix_store_t,s0)";
+                }) == [
+                  true
+                  true
+                ];
             # Port entries libsemanage would refuse only when it links the
             # policy, without naming the option: beyond 65535, a range written
             # backwards, and entries that overlap within a protocol (with the

@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory() as top:
     check(
         "spec counts",
         got,
-        ["**File contexts**: 2 specs added, 1 removed, 1 changed; 0 aliases added, 0 removed."],
+        ["**File contexts**: 2 specs added, 1 removed, 1 changed. 0 aliases added, 0 removed."],
     )
     # relabel.changed_roots: the changed spec's directory and its alias, the
     # added and removed programs; /var/lib is too broad, /etc/foo unchanged
