@@ -1165,7 +1165,7 @@ today; the table below is the original 15 groups, which they still cover. Timing
 the first runs without KVM: results `13-*`, `14-*`. Other VM tests: `desktop`,
 `desktop-staff`, `desktop-plasma`, `desktop-xfce`, `containers`, `package-modules`,
 `impermanence`, `relabel-mounts`, `etc-overlay`, `etc-overlay-immutable`, `nixos-init`,
-`first-switch`, `nixos-enter`, `image-store`, `image-store-verity`; plus flake checks
+`first-switch`, `nixos-enter`, `upgrade-rollback`, `image-store`, `image-store-verity`; plus flake checks
 without a VM (`domain-check`, `collisions`, `bare-commands`: no bare command where
 the PATH is short, the neverallow check and others).
 
@@ -1492,10 +1492,11 @@ something (log §15, §17, §20).
     nix-selinux does), procps, util-linux, shadow, dbus-broker.
 
 An unconditional, tiny unit should also exist in *every* NixOS system that has ever had
-SELinux enabled: when booted without SELinux, touch `/.autorelabel` (Fedora's
-`selinux-autorelabel-mark.service`). Otherwise files created while booted into a
-non-SELinux generation stay unlabelled when the user boots back. This module has one
-(`selinux-autorelabel-mark`).
+SELinux enabled: when booted without SELinux, mark that a full relabel is due (Fedora's
+`selinux-autorelabel-mark.service` touches `/.autorelabel`). Otherwise files created
+while booted into a non-SELinux generation stay unlabelled when the user boots back.
+This module has one (`selinux-autorelabel-mark`): it removes the record that the relabel
+is done, which also works where `/` is read-only or a tmpfs.
 
 ## 10. Ideas recorded but not pursued
 

@@ -70,6 +70,16 @@ It is merged by hand, after a look at the new rules.
   podman or docker gave volumes (`:z`, `:Z`); see below.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
+- An upgrade from the previous release and a rollback to it work in both directions.
+  The VM test `upgrade-rollback` boots a small enforcing server with the previous
+  release's module (the one-off relabel runs), switches to this version, reboots, rolls
+  back with `switch` and reboots into the old generation, then upgrades again. At each
+  step it checks: enforcing, no failed unit, no full relabel after the first boot, no
+  relabel failure, the relabel records readable by the tools of the running version,
+  the login notice, logins in their SELinux users, `selinux-audit` clean, no denial
+  but the known ones. It covers the previous release only, not older ones, and the
+  module's state, not your own configuration changes. The test emulates the boot loader
+  (it boots the chosen generation's kernel, initrd and init).
 
 ## The full relabel
 
@@ -157,9 +167,11 @@ Store files get their type from their name. So any package that ships a program 
 packages of different names got the same one. It is a report; nothing fails on it.
 The build and every switch print the `COLLISION` lines, except a short list that
 ordinary systems have (`expectedCollisions` in `modules/selinux.nix`: PAM's and tcb's
-`unix_chkpwd`, the `login` of shadow and util-linux, file systems' `mount` helpers,
-the SELinux tools, `su` and Kerberos' `ksu`). That list matches the package name, which
-a package chooses itself, so it only keeps the warning short.
+`unix_chkpwd`, the `login` of shadow and util-linux, the SELinux tools, `su` and
+Kerberos' `ksu`). That list matches the package name, which a package chooses itself,
+so it only keeps the warning short. `mount_exec_t` is expected from any package:
+Fedora gives it to every program whose name starts with `mount` or `umount`, so file
+systems' helpers (NFS, ZFS, FUSE) have it there too.
 `unexpected-collisions.tsv` next to it holds the lines that are printed.
 
 A file whose name has a control character (a line break, a tab), a Unicode line

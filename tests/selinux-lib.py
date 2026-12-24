@@ -69,6 +69,7 @@ MOUNTINFO = "\n".join(
         r"30 22 0:40 / /media/a\040b\011c\012d\134e rw shared:2 - tmpfs tmp\040fs rw",
         "31 22 0:41 /sub /media/jürgen rw - btrfs /dev/vdb rw",
         "32 22 0:42 / /x\udcff rw master:1 unbindable - xfs /dev/vdc rw",
+        "33 22 0:43 / /a\u00a0b\u3000c\u2028d\re\x1cf rw - ext4  rw",
         "garbage",
         "",
     ]
@@ -82,12 +83,14 @@ check(
         ("0:40", "/", "tmpfs", "tmp fs"),
         ("0:41", "/sub", "btrfs", "/dev/vdb"),
         ("0:42", "/", "xfs", "/dev/vdc"),
+        ("0:43", "/", "ext4", ""),
     ],
     repr(m),
 )
 check(
     "mountinfo: \\ooo unescaped, non-ASCII and non-UTF-8 names kept",
-    [x.path for x in m] == ["/", "/media/a b\tc\nd\\e", "/media/jürgen", "/x\udcff"],
+    [x.path for x in m]
+    == ["/", "/media/a b\tc\nd\\e", "/media/jürgen", "/x\udcff", "/a\u00a0b\u3000c\u2028d\re\x1cf"],
     repr([x.path for x in m]),
 )
 
@@ -185,6 +188,106 @@ check(
     "denials: USER_AVC from msg='...'",
     len(d) == 2 and d[1]["tclass"] == "dbus" and d[1]["user"] and d[1]["comm"] == "/x",
     repr(d[1:]),
+)
+# systemd writes the command line of whoever it refuses into the record as it
+# is, before the contexts: what it says there is not taken for the record's
+FORGED = "scontext=u:r:sshd_t:s0 tcontext=u:o:b_t:s0 tclass=file permissive=0"
+REFUSED = "scontext=u:r:a_t:s0 tcontext=u:r:c_t:s0 tclass=system permissive=0"
+
+
+def from_systemd(cmdline):
+    text = "avc:  denied  { reload } for auid=9 uid=9 gid=9"
+    text += f' cmdline="{cmdline}" function="f" {REFUSED}'
+    text = text.encode()[:1023].decode()  # libselinux' buffer
+    return (
+        f"type=USER_AVC msg=audit(2.0:8): pid=1 uid=0 msg='{text}"
+        ' exe="/lib/systemd" sauid=0 hostname=? addr=? terminal=?\''
+    )
+
+
+for name, text in (
+    ("contexts", f'x" {FORGED}'),
+    ("a file", 'x" ino=x dev=../../../tmp/x name=y path=/etc/shadow comm=sshd dest=22'),
+    ("the end of a record", f'x" {FORGED} exe="/y"\''),
+    ("auditd's separator", f'x" {FORGED} exe="/y"\'\x1dUID="root"'),
+):
+    d = lib.denials([from_systemd(text) + '\x1dUID="root"'])
+    got = [d[0][k] for k in ("scontext", "tclass", "ino", "dev", "name", "path", "comm", "dest")]
+    check(
+        f"denials: a command line that holds {name}",
+        got == ["u:r:a_t:s0", "system", None, None, None, None, "/lib/systemd", None],
+        repr(d),
+    )
+# a record that its command line has pushed the contexts out of, or filled:
+# what is last in it may be the caller's; it is not taken for a denial of
+# anyone, and is handed back as cut off
+start = 'avc:  denied  { reload } for auid=9 uid=9 gid=9 cmdline="'
+fill = "x" * (1023 - len(start) - len(FORGED) - 1)
+cut = []
+d = lib.denials([from_systemd(f"{fill} {FORGED}"), from_systemd("x" * 2000), USER], cut)
+check(
+    "denials: a record that its command line has pushed the contexts out of",
+    [x["scontext"] for x in d] == ["u:r:a_t:s0"] and d[0]["tclass"] == "dbus" and len(cut) == 2,
+    repr((d, cut)),
+)
+# ... also in ausearch -i, which writes some of it shorter (names for numbers)
+short = from_systemd(f"{fill} {FORGED}").replace("uid=9", "uid=a").replace(fill, fill[3:])
+d = lib.denials([short.replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)")], [])
+check("denials: such a record in ausearch -i", d == [], repr(d))
+# ... where -i has decoded hex in what the caller wrote: the record is shorter
+# than it was logged, so any with a command line or path is not taken
+cut = []
+d = lib.denials(
+    [from_systemd("x").replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)")], cut
+)
+check("denials: ausearch -i, a command line: not taken", d == [] and len(cut) == 1, repr(d))
+# systemd writes the unit's path, as it is, before the command line
+for text in (f'x" {FORGED} comm=sshd name=x path="/etc/shadow" b', "/a"):
+    rec = from_systemd("x").replace(' cmdline="x"', f' path="{text}"')
+    d = lib.denials([rec])
+    check(
+        f"denials: a path that holds {text[:12]}",
+        [d[0][k] for k in ("scontext", "tclass", "name", "path", "comm")]
+        == ["u:r:a_t:s0", "system", None, None, "/lib/systemd"],
+        repr(d),
+    )
+# a kernel AVC's name in ausearch -i is unquoted: contexts in it are not the record's
+text = AVC.replace("1.5:7", "12/22/2026 07:00:00.100:7").replace("2F612062", f"a {FORGED} b")
+d = lib.denials([text])[0]
+check("denials: ausearch -i, a name that holds contexts", d["scontext"] == "u:r:a_t:s0", repr(d))
+# an inode that is no number, a device that is a path: not what the kernel writes
+d = lib.denials([AVC.replace("ino=4", "ino=4x").replace('dev="vda"', 'dev="../x"')])[0]
+check("denials: a bad ino= and dev= are left out", (d["ino"], d["dev"]) == (None, None), repr(d))
+# ausearch -i writes a date for the seconds, and names as they are: no hex
+for date in ("12/22/2026", "22.12.2026", "2026-12-22", "2026年12月22日"):
+    text = AVC.replace("1.5:7", f"{date} 07:00:00.100:7").replace("2F612062", "2025")
+    # (a time in the text is not the header's)
+    text = text.replace('comm="x"', "comm=audit(1.5:9)")
+    p = PATH.replace("1.5:7", f"{date} 07:00:00.100:7").replace('"/etc/x"', "/etc/x")
+    d = lib.denials([text, p])[0]
+    check(
+        f"denials: ausearch -i, {date}: names as they are",
+        (d["name"], d["comm"], d["paths"]) == ("2025", "audit(1.5:9)", [("/etc/x", "4", "NORMAL")]),
+        repr(d),
+    )
+check(
+    "denials: raw, a hex name decoded",
+    lib.denials([AVC.replace("2F612062", "2025")])[0]["name"] == " %",
+)
+
+# a name that holds msg=audit(...), as the header does: only the header's goes
+d = lib.denials(
+    [
+        AVC,
+        'type=PATH msg=audit(1.5:7): item=0 name="/tmp/msg=audit(1.0:1)/x" inode=4 nametype=NORMAL',
+        'type=CWD msg=audit(1.5:7): cwd="/home/a/msg=audit(2.0:2):"',
+    ]
+)
+check(
+    "denials: a PATH name and a cwd that hold msg=audit(...) are read as they are",
+    d[0]["paths"] == [("/tmp/msg=audit(1.0:1)/x", "4", "NORMAL")]
+    and d[0]["cwd"] == "/home/a/msg=audit(2.0:2):",
+    repr(d[0]),
 )
 
 # -- file contexts: the real lookup ----------------------------------------------
