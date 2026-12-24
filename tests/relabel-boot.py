@@ -298,6 +298,9 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         assert r.returncode == 0, (r.stdout, r.stderr)
         print("ok   a bind mount made from what was opened; through root's links only")
+    elif os.environ.get("CI") == "true":
+        # (CI allows them: just test-applier's first test needs them too)
+        sys.exit("FAIL a bind mount: no user namespaces here, and CI has them")
     else:
-        print("skip a bind mount (no user namespaces here)")
+        print("SKIPPED a bind mount (no user namespaces here)")
 print("OK")

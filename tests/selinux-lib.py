@@ -191,7 +191,10 @@ check(
 
 LIBSELINUX = os.environ.get("LIBSELINUX")
 if not LIBSELINUX:
-    print("skip the file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")
+    # CI runs this in the dev shell, which sets it: there a skip is a failure
+    if os.environ.get("CI") == "true":
+        check("the file contexts lookup: LIBSELINUX is set (the dev shell)", False)
+    print("SKIPPED the file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")
     sys.exit(0)
 with tempfile.TemporaryDirectory() as top:
     fc = os.path.join(top, "file_contexts")

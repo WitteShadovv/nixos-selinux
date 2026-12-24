@@ -1398,5 +1398,8 @@ if LIBSELINUX:
         assert got == [ctx("var_t"), ctx("user_home_t"), ctx("tmp_t"), None], got
         assert files.customizable("httpd_user_content_t") and not files.customizable("var_t")
     print("ok   the file contexts' label: restorecon's lookup, .local and customizable_types")
+elif os.environ.get("CI") == "true":
+    # CI runs this in the dev shell, which sets it: there a skip is a failure
+    sys.exit("FAIL the real file contexts lookup: LIBSELINUX is not set (the dev shell sets it)")
 else:
-    print("skip the real file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")
+    print("SKIPPED the real file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")
