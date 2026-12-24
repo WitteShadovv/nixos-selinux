@@ -408,11 +408,72 @@
                 )
               );
             in
-            pkgs.runCommand "selinux-bare-commands" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-              ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
-              python3 -I ${./tests/bare-commands.py} ${spec} builtins ${pkgs.shfmt}/bin/shfmt
-              touch $out
-            '';
+            pkgs.runCommand "selinux-bare-commands"
+              {
+                nativeBuildInputs = [ pkgs.python3 ];
+                passthru = { inherit spec; };
+              }
+              ''
+                ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
+                python3 -I ${./tests/bare-commands.py} ${spec} builtins ${pkgs.shfmt}/bin/shfmt
+                touch $out
+              '';
+          # shellcheck on the module's shell code with Nix's values filled in,
+          # as it runs (a bug such as `$mode''${bit}`, which is another variable
+          # once Nix fills in the bit, shows only there): every script
+          # bareCommands reads, and what it does not: the login hook
+          # (environment.extraInit) and the wrappers a system has in
+          # selinux/. Warnings and errors fail it.
+          generatedShell =
+            let
+              c = (minimal system).config;
+            in
+            pkgs.runCommand "selinux-generated-shell"
+              {
+                nativeBuildInputs = [
+                  pkgs.python3
+                  pkgs.shellcheck
+                ];
+              }
+              ''
+                mkdir dump
+                ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
+                python3 -I ${./tests/bare-commands.py} ${bareCommands.spec} builtins ${pkgs.shfmt}/bin/shfmt dump > /dev/null
+                cp ${pkgs.writeText "login-hook" c.environment.extraInit} dump/login-hook.sh
+                echo "login-hook.sh: environment.extraInit" >> dump/index
+                # and the shell scripts the hook runs (the login notice)
+                for p in $(grep -o '/nix/store/[a-z0-9]\{32\}-[^ ;"]*' dump/login-hook.sh | sort -u); do
+                  if head -n1 "$p" | grep -q '^#!.*/\(ba\)\?sh$'; then
+                    n=login-$(basename "$p").sh
+                    cp "$p" "dump/$n"
+                    echo "$n: $p" >> dump/index
+                  fi
+                done
+                cat dump/index
+                # SC2194, SC2050: a `case` or test over words Nix filled in (file
+                # system types, the mode bit); SC1007: `a= b=` on purpose, empty values
+                lint() { shellcheck -s bash -S warning -e SC2194,SC2050,SC1007 "$@"; }
+                # the check sees a variable that is never set: the bug above
+                printf 'if [ "$_selinux_mode1" = 1 ]; then :; fi\n' > planted.sh
+                if lint planted.sh > /dev/null; then
+                  echo "shellcheck missed a variable that is never set" >&2
+                  exit 1
+                fi
+                status=0
+                while IFS=: read -r f where; do
+                  # NixOS's activation script sets systemConfig for its snippets
+                  case "$where" in
+                    " activation snippet "*) sed -i '1i systemConfig=/run/current-system' "dump/$f" ;;
+                  esac
+                  lint "dump/$f" || status=1
+                done < dump/index
+                for f in ${c.system.build.toplevel}/selinux/{apply-labels,relabel}; do
+                  echo "$f"
+                  lint "$f" || status=1
+                done
+                if [ $status != 0 ]; then exit 1; fi
+                touch $out
+              '';
           # Evaluation only: the minimal system with each option away from its
           # default, one at a time, and with the Reference Policy. A nixpkgs
           # change that makes an assertion (the fall-open checks above all)
@@ -513,6 +574,7 @@
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
           bare-commands = bareCommands;
+          generated-shell = generatedShell;
           # upstream-proposals/nixpkgs: each draft applies to the pinned nixpkgs
           # and evaluates (apply and evaluate only, no package build)
           upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
@@ -556,8 +618,10 @@
                 }).config.system.build.toplevel;
             in
             pkgs.runCommand "selinux-domain-check" { nativeBuildInputs = [ pkgs.setools ]; } ''
-              # (CI builds this check: it stands for bare-commands as well)
+              # (CI builds this check: it stands for bare-commands and
+              # generated-shell as well)
               test -e ${bareCommands}
+              test -e ${generatedShell}
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
               keep() { bash ${./tools/keep-types.sh} "$p" kept --generic-attr base_ro_file_type "$@"; }
               anchors="--anchor init_exec_t --anchor sshd_exec_t --anchor shell_exec_t --anchor systemd_unit_file_t"
@@ -1070,7 +1134,8 @@
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
-          # extraRules, nnpTransitions = "all", allowSuidMount = false); and
+          # extraRules, nnpTransitions = "all", allowSuidMount = false,
+          # store.trust = "everything", nixForConfinedLogins = true); and
           # (x86_64) on the GNOME desktop. A policy build, no VM. And the check
           # itself: a rule in an extra module that lets logins write shadow_t
           # fails it.
@@ -1082,8 +1147,14 @@
                     {
                       security = {
                         auditd.enable = true;
-                        selinux.policy.nnpTransitions = "all";
-                        selinux.store.allowSuidMount = false;
+                        selinux = {
+                          policy.nnpTransitions = "all";
+                          store = {
+                            allowSuidMount = false;
+                            trust = "everything";
+                          };
+                          nixForConfinedLogins = true;
+                        };
                       };
                       networking = {
                         networkmanager.enable = true;
