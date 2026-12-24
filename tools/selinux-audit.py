@@ -39,6 +39,13 @@ word. This reads, for every process in a service's control group below
       set it. Informational: the exit status stays (the next switch sets it
       back).
 
+The running mode (/sys/fs/selinux/enforce) when it is not enforcing, and the
+domains security.selinux.permissiveDomains keeps permissive (not Fedora's
+own), are named after the findings (stdout; stderr with --json): there
+denials are logged, not refused, which "all fine" alone does not say.
+Permissive as configured is no failure; permissive while the configuration
+says enforcing (setenforce 0, enforcing=0 at boot) exits 1.
+
 A check it could not make (no prediction, a process's domain or a boolean it
 may not read, no list of configured booleans) it names on stderr, and exits 1:
 it never says all is fine about what it did not see. With no finding and
@@ -65,6 +72,19 @@ REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup/system.slice"
 BOOLEANS = "/run/current-system/selinux/policy/booleans"
 RUNNING = "/sys/fs/selinux/booleans"
+ENFORCE = "/sys/fs/selinux/enforce"
+MODE = "/run/current-system/selinux/mode"
+PERMISSIVE_DOMAINS = "/run/current-system/selinux/permissive-domains"
+LOGGED = "denials are logged, not refused"
+
+
+def read_optional(path):
+    """A file's text, or None when it does not exist (an older generation)."""
+    try:
+        with open(path) as f:
+            return f.read()
+    except FileNotFoundError:
+        return None  # skip-ok: an older generation; the caller says what that means
 
 
 def read_report(path, notes):
@@ -230,6 +250,50 @@ def booleans(root, notes):
     return found
 
 
+def mode(root, notes):
+    """(lines about the running mode and the configured permissive domains,
+    whether the mode is a failure: permissive while configured enforcing)"""
+    lines, failed = [], False
+    try:
+        with open(os.path.join(root, ENFORCE.lstrip("/"))) as f:
+            enforcing = f.read().strip()
+    except OSError as e:
+        notes.append(f"cannot read the running mode ({ENFORCE}: {e.strerror})")
+        enforcing = None
+    configured = None
+    try:
+        configured = (read_optional(os.path.join(root, MODE.lstrip("/"))) or "").strip() or None
+    except OSError:
+        pass  # skip-ok: then only the running mode is named
+    if enforcing == "0":
+        if configured == "enforcing":
+            failed = True
+            lines.append(
+                "selinux-audit: SELinux runs permissive, the configuration says enforcing"
+                f" (setenforce 0, or enforcing=0 at boot): {LOGGED}; setenforce 1 enforces again"
+            )
+        elif configured == "permissive":
+            lines.append(
+                "selinux-audit: SELinux runs permissive, as configured"
+                f" (security.selinux.mode): {LOGGED}"
+            )
+        else:
+            lines.append(f"selinux-audit: SELinux runs permissive: {LOGGED}")
+    try:
+        domains = (read_optional(os.path.join(root, PERMISSIVE_DOMAINS.lstrip("/"))) or "").split()
+    except OSError as e:
+        notes.append(
+            f"cannot read the configured permissive domains ({PERMISSIVE_DOMAINS}: {e.strerror})"
+        )
+        domains = []
+    if domains:
+        lines.append(
+            "selinux-audit: permissive in enforcing mode too (security.selinux.permissiveDomains):"
+            f" {', '.join(domains)}: {LOGGED} for them"
+        )
+    return lines, failed
+
+
 def line(f):
     if f["kind"] == "MISMATCH":
         return (
@@ -261,8 +325,10 @@ examples:
   sudo selinux-audit --json   the same as a JSON list
 
 exit status:
-  0  no MISMATCH and no KERNEL line, and every check made
-  1  a MISMATCH or KERNEL line, or a check could not be made (stderr says which)
+  0  no MISMATCH and no KERNEL line, and every check made (permissive as
+     configured included: a line says so)
+  1  a MISMATCH or KERNEL line, permissive while the configuration says
+     enforcing, or a check could not be made (stderr says which)
   2  a wrong option
 """
 
@@ -290,6 +356,7 @@ def main():
     notes = []
     findings, unreadable = audit(args.root, report, notes)
     findings += booleans(args.root, notes)
+    mode_lines, mode_failed = mode(args.root, notes)
     if args.json:
         json.dump(findings, sys.stdout, indent=1)
         sys.stdout.write("\n")
@@ -310,9 +377,11 @@ def main():
         )
     for n in notes:
         print(shown(f"selinux-audit: {n}"), file=sys.stderr)
-    if not (findings or unreadable or notes or args.json):
+    if not (findings or unreadable or notes or mode_failed or args.json):
         print("selinux-audit: all fine: every service runs where predicted, no program in kernel_t")
-    failed = any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)
+    for m in mode_lines:
+        print(shown(m), file=sys.stderr if args.json else sys.stdout)
+    failed = mode_failed or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)
     return 1 if unreadable or notes or failed else 0
 
 
