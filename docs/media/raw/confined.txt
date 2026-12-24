@@ -1,0 +1,12 @@
+#=cmd getenforce
+Enforcing
+#=cmd id -Z
+system_u:system_r:initrc_t:s0
+#=cmd ps -C nginx,sshd,chronyd,busybox -o label,user,comm
+LABEL                           USER     COMMAND
+system_u:system_r:initrc_t:s0   root     busybox
+system_u:system_r:chronyd_t:s0  chrony   chronyd
+system_u:system_r:httpd_t:s0    nginx    nginx
+system_u:system_r:httpd_t:s0    nginx    nginx
+system_u:system_r:httpd_t:s0    nginx    nginx
+system_u:system_r:sshd_t:s0-s0:c0.c1023 root sshd

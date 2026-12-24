@@ -1,0 +1,18 @@
+boot confined: 023e5209-aeb6-4bb6-885c-caac10703232
+permissive domains listed: 31
+permissive among them: 0
+initrc_t unconfined: 1
+modes: -rw-r----- root /etc/shadow -rw------- root /etc/ssh/ssh_host_ed25519_key
+boot contained: 023e5209-aeb6-4bb6-885c-caac10703232
+stand-in denials: 4
+stand-in denials on the two files: 4
+stand-in shadow read: 1
+stand-in host key read: 1
+relay ports: ephemeral_port_type:tcp_socket ftp_port_t:tcp_socket gopher_port_t:tcp_socket http_cache_port_t:tcp_socket http_port_t:tcp_socket memcache_port_t:tcp_socket squid_port_t:tcp_socket
+connect ports: port_type:tcp_socket
+boot denial: 023e5209-aeb6-4bb6-885c-caac10703232
+nginx denied port: 1
+nginx error: 1
+booleans changed: < httpd_can_network_relay=0 > httpd_can_network_relay=1
+boot fix: 023e5209-aeb6-4bb6-885c-caac10703232
+after switching back: httpd_can_network_relay --> off

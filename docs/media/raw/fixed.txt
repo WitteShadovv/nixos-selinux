@@ -1,3 +1,0 @@
-#=cmd setsebool httpd_can_network_relay 1
-#=cmd curl -s http://localhost/app/
-hello from the app

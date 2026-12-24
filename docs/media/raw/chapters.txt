@@ -1,0 +1,5 @@
+  7.0 s  Each service in its own domain
+ 28.9 s  A hacked web server can't read the system's secrets
+ 59.5 s  When the policy blocks what you want
+ 85.6 s  Fix it the Nix way
+109.0 s  End

@@ -28,17 +28,13 @@ boolean or a label.
 > can reinstall. You start in permissive mode, where nothing is blocked, and booting
 > the previous generation undoes it.
 
-![Terminal in a test VM: SELinux enforcing, daemons in their Fedora domains, a denial
-of nginx explained by selinux-why, and the request working once the boolean it names is
-set](docs/media/demo.svg)
+<a href="docs/media/demo.mp4"><img src="docs/media/demo.gif" width="100%" alt="A short tour in a terminal of a test VM, in four scenes. 1: SELinux is enforcing; nginx runs in the domain httpd_t, sshd in sshd_t; the shell and a small app without a policy run unconfined, in initrc_t. 2: a stand-in for an attacker in nginx, root in httpd_t, is refused /etc/shadow and an SSH host key, which the same command reads in the unconfined shell; the audit log's record shows the refused read of /etc/shadow, permissive=0. 3: the app answers on port 8080, but a request through nginx fails with 502; selinux-why explains the denial and names a narrower and a broad boolean, each with the line for the configuration. 4: with that line added and switched to, the boolean is on and the request works."></a>
 
-<sub>Real output from a test VM, recorded and drawn by
-[`docs/media/capture.sh`](docs/media/capture.sh). The app behind nginx is a small web
-server Fedora has no policy for: it runs unconfined (`initrc_t`). The denial step shows
-only nginx's denials; that boot's others (dhcpcd's hook, never refused) are in
-[denials-all](docs/media/denials-all.svg). selinux-why names two booleans; the demo sets the narrower one, for proxies (`httpd_can_network_connect` would let nginx connect to any port). `setsebool` lasts until the next boot; in your
-configuration it is `security.selinux.booleans.httpd_can_network_relay = true;`. Each
-step as a still picture, and the raw text: [docs/media/](docs/media/README.md).</sub>
+<sub>Real output from a test VM; the commands run in its root shell. The attacker in scene 2
+is a stand-in: a shell started in nginx's domain. Scene 4 switches to a configuration
+built ahead with the one line, as `nixos-rebuild switch` would. [Video
+(MP4)](docs/media/demo.mp4); the storyboard, what is staged and what is checked, and the
+raw text: [docs/media/](docs/media/README.md).</sub>
 
 **Words used here.** A *domain* is what a process may do (`httpd_t` for nginx). A *label*
 is the type every file carries, in an extended attribute, which the policy checks.

@@ -1,0 +1,13 @@
+#=cmd /run/booted-system/specialisation/proxy/bin/switch-to-configuration test
+Checking switch inhibitors... done
+activating the configuration...
+setting up /etc...
+file contexts unchanged
+selinux-apply-labels: store_paths=608 bulk_paths=12 bulk_files=3162 specials=8133 special_set=4 special_missing=0 stale_reset=3 hardlink_conflicts=0 empty_skipped=0 deferred=0 raised_paths=12 lowered_paths=0 repaired_paths=0 deep_paths=567 trusted=579 links_checked=935 links_made=13 links_adopted=922 seconds=6.32
+restarting sysinit-reactivation.target
+reloading the following units: dbus-broker.service
+the following new units were started: sysinit-reactivation.target, systemd-tmpfiles-resetup.service
+#=cmd getsebool httpd_can_network_relay
+httpd_can_network_relay --> on
+#=cmd curl -s http://localhost/app/
+hello from the app

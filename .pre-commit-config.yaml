@@ -9,14 +9,16 @@ repos:
     hooks:
       # Results are verbatim captures of logs and terminals: never rewritten.
       - id: trailing-whitespace
-        exclude: ^experiments/results/
+        exclude: ^(experiments/results|docs/media/raw)/
       - id: end-of-file-fixer
-        exclude: ^experiments/results/
+        exclude: ^(experiments/results|docs/media/raw)/
       - id: check-yaml
       - id: check-json
       - id: check-toml
       - id: check-added-large-files
         args: ["--maxkb=1000"]
+        # the README's demo video (docs/media/README.md)
+        exclude: ^docs/media/demo\.(mp4|gif)$
       - id: check-case-conflict
       - id: check-merge-conflict
       - id: check-symlinks
