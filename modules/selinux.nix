@@ -402,6 +402,10 @@ let
     /nix/var(/.*)?			gen_context(system_u:object_r:var_lib_t,s0)
     /nix/var/nix/profiles(/.*)?	gen_context(system_u:object_r:${storeType},s0)
     /nix/var/nix/gcroots(/.*)?	gen_context(system_u:object_r:${storeType},s0)
+    # The store labeller's records (tools/apply-labels.py). Root acts on what
+    # they name, so they get Fedora's type for /var/lib/selinux, which only
+    # root's admin and policy tools write. Many daemons may write var_lib_t.
+    /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
     /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
       if nixDomain then "nix_var_run_t" else "var_run_t"
     },s0)
@@ -427,6 +431,15 @@ let
     # line that goes with it) the directory gets dnsmasq_var_run_t: upstream has
     # a named type transition for a directory called network created in /run.
     /run/nixos/network(/.*)?	gen_context(system_u:object_r:net_conf_t,s0)
+
+    # nftables' state (networking.nftables: RuntimeDirectory=nftables). The
+    # unit's scripts write the deletions file there and nft (iptables_t) reads
+    # it when the unit stops. Without an entry the directory is var_run_t and
+    # the file initrc_var_run_t, which iptables_t may not read.
+    /run/nftables(/.*)?		gen_context(system_u:object_r:iptables_var_run_t,s0)
+    # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
+    # links of /etc but not of its own run directory.
+    /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
 
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
@@ -3566,6 +3579,14 @@ in
             # avahi's unit has systemd create this (ConfigurationDirectory=), which
             # init_t may not do inside avahi_conf_t; tmpfiles may
             ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
+            # plymouthd records how long the boot took in /var/lib/plymouth,
+            # which Fedora's package ships (plymouthd_var_lib_t). The plymouthd
+            # that would create it comes from the initrd and runs unconfined
+            # (kernel_t), so it would get /var/lib's type; Z fixes one made so.
+            ++ lib.optionals config.boot.plymouth.enable [
+              "d /var/lib/plymouth 0755 root root -"
+              "Z /var/lib/plymouth - - - -"
+            ]
             # see the file context entry for this directory
             ++ [ "d /run/nixos/network 0755 root root -" ]
             # The Nix daemon creates its build-log directory with the first build,

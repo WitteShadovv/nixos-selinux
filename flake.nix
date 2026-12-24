@@ -98,6 +98,13 @@
         }
       );
 
+      # The module of the previous release, with that release's own policy
+      # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
+      # and rolls back to. Moved to main's new head after each release.
+      prevModule =
+        (builtins.getFlake "github:WitteShadovv/nixos-selinux/8d16bd6313d3f1e496569e9e1941640eaa42559e?narHash=sha256-O1%2BtV4FcI2Wd9gvhkx9Kw0Z%2FOc0spNgDWsccPevFjd4%3D")
+        .nixosModules.default;
+
       # A minimal system with SELinux, to build the policy and to check that the
       # module evaluates on its own.
       minimal =
@@ -179,26 +186,46 @@
       templates.default = {
         path = ./templates/default;
         description = "Add SELinux (permissive first) to an existing NixOS configuration";
+        # nix flake init renders this as Markdown (lowdown): commands go in
+        # fenced blocks, which it prints verbatim, so that they paste whole
+        # (one line each: it puts a margin in front of every line of a block).
         welcomeText = ''
           Added flake.nix and selinux.nix. They belong next to your
           configuration.nix (and the hardware-configuration.nix it imports): in
           /etc/nixos, or a copy of both. Elsewhere: delete the two files and
           run this there.
 
-          1. In flake.nix, set nixpkgs to the NixOS you run now:
-             `sudo nix-channel --list` shows it (nixos-26.11, nixos-unstable).
-             Another one upgrades or downgrades the whole system.
-             Rename myhost to your hostname (`hostname`; `nixos` if you never
-             set networking.hostName).
-          2. If this directory is a git repository: git add flake.nix selinux.nix
-             (a flake sees only the files git knows). Imports of channels in
-             configuration.nix (<nixpkgs>, <home-manager/nixos>, ...) do not
-             work in a flake: `grep -n '<' configuration.nix` finds them.
+          1. In flake.nix, set nixpkgs to the NixOS you run now (nixos-26.11,
+             nixos-unstable); another one upgrades or downgrades the whole
+             system. This command shows it:
+
+             ```
+             sudo nix-channel --list
+             ```
+
+             Also rename myhost to your hostname: the command hostname prints
+             it (nixos if you never set networking.hostName).
+          2. If this directory is a git repository, add the two files (a flake
+             sees only the files git knows):
+
+             ```
+             git add flake.nix selinux.nix
+             ```
+
+             Imports of channels in configuration.nix (such as nixpkgs or
+             home-manager/nixos in angle brackets) do not work in a flake. This
+             finds them:
+
+             ```
+             grep -n '<' configuration.nix
+             ```
           3. Build for the next boot (boot, not switch: files are labelled at
-             boot), with the binary cache for this one run:
-               sudo nixos-rebuild boot --flake . \
-                 --option extra-substituters https://nixos-selinux.cachix.org \
-                 --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+             boot), with the binary cache for this one run (one line):
+
+             ```
+             sudo nixos-rebuild boot --flake . --option extra-substituters https://nixos-selinux.cachix.org --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+             ```
+
              The cache has only what CI built for the nixpkgs revisions it
              tested; for another revision your machine builds systemd and a
              few others itself (systemd alone: 10-30 minutes).
@@ -208,8 +235,8 @@
              nothing. If the machine does not come up, pick the previous
              generation in the boot menu.
 
-          From now on the system follows this flake: `sudo nix flake update`
-          here updates it, nix-channel no longer does.
+          From now on the system follows this flake: sudo nix flake update in
+          this directory updates it; nix-channel no longer does.
         '';
       };
 
@@ -258,7 +285,14 @@
         pkgs:
         let
           system = pkgs.stdenv.hostPlatform.system;
-          tests = import ./tests/lib.nix { inherit pkgs nixpkgs module; };
+          tests = import ./tests/lib.nix {
+            inherit
+              pkgs
+              nixpkgs
+              module
+              prevModule
+              ;
+          };
           # A script that links a system's policy again with neverallow
           # checking on (its build does not check them: expand-check = 0, as on
           # Fedora). It fails when the rules that break one are not exactly
@@ -408,11 +442,72 @@
                 )
               );
             in
-            pkgs.runCommand "selinux-bare-commands" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-              ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
-              python3 -I ${./tests/bare-commands.py} ${spec} builtins ${pkgs.shfmt}/bin/shfmt
-              touch $out
-            '';
+            pkgs.runCommand "selinux-bare-commands"
+              {
+                nativeBuildInputs = [ pkgs.python3 ];
+                passthru = { inherit spec; };
+              }
+              ''
+                ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
+                python3 -I ${./tests/bare-commands.py} ${spec} builtins ${pkgs.shfmt}/bin/shfmt
+                touch $out
+              '';
+          # shellcheck on the module's shell code with Nix's values filled in,
+          # as it runs (a bug such as `$mode''${bit}`, which is another variable
+          # once Nix fills in the bit, shows only there): every script
+          # bareCommands reads, and what it does not: the login hook
+          # (environment.extraInit) and the wrappers a system has in
+          # selinux/. Warnings and errors fail it.
+          generatedShell =
+            let
+              c = (minimal system).config;
+            in
+            pkgs.runCommand "selinux-generated-shell"
+              {
+                nativeBuildInputs = [
+                  pkgs.python3
+                  pkgs.shellcheck
+                ];
+              }
+              ''
+                mkdir dump
+                ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
+                python3 -I ${./tests/bare-commands.py} ${bareCommands.spec} builtins ${pkgs.shfmt}/bin/shfmt dump > /dev/null
+                cp ${pkgs.writeText "login-hook" c.environment.extraInit} dump/login-hook.sh
+                echo "login-hook.sh: environment.extraInit" >> dump/index
+                # and the shell scripts the hook runs (the login notice)
+                for p in $(grep -o '/nix/store/[a-z0-9]\{32\}-[^ ;"]*' dump/login-hook.sh | sort -u); do
+                  if head -n1 "$p" | grep -q '^#!.*/\(ba\)\?sh$'; then
+                    n=login-$(basename "$p").sh
+                    cp "$p" "dump/$n"
+                    echo "$n: $p" >> dump/index
+                  fi
+                done
+                cat dump/index
+                # SC2194, SC2050: a `case` or test over words Nix filled in (file
+                # system types, the mode bit); SC1007: `a= b=` on purpose, empty values
+                lint() { shellcheck -s bash -S warning -e SC2194,SC2050,SC1007 "$@"; }
+                # the check sees a variable that is never set: the bug above
+                printf 'if [ "$_selinux_mode1" = 1 ]; then :; fi\n' > planted.sh
+                if lint planted.sh > /dev/null; then
+                  echo "shellcheck missed a variable that is never set" >&2
+                  exit 1
+                fi
+                status=0
+                while IFS=: read -r f where; do
+                  # NixOS's activation script sets systemConfig for its snippets
+                  case "$where" in
+                    " activation snippet "*) sed -i '1i systemConfig=/run/current-system' "dump/$f" ;;
+                  esac
+                  lint "dump/$f" || status=1
+                done < dump/index
+                for f in ${c.system.build.toplevel}/selinux/{apply-labels,relabel}; do
+                  echo "$f"
+                  lint "$f" || status=1
+                done
+                if [ $status != 0 ]; then exit 1; fi
+                touch $out
+              '';
           # Evaluation only: the minimal system with each option away from its
           # default, one at a time, and with the Reference Policy. A nixpkgs
           # change that makes an assertion (the fall-open checks above all)
@@ -489,6 +584,9 @@
                   nixpkgs.lib.nixosSystem = args: args.modules;
                   nixos-selinux.nixosModules.default = "module";
                 }).nixosConfigurations.myhost;
+              # nix flake init renders the welcome text as Markdown, which
+              # joins a command continued with a backslash into the prose
+              welcomeLines = lib.splitString "\n" inputs.self.templates.default.welcomeText;
             in
             assert
               templateModules == [
@@ -496,6 +594,8 @@
                 "module"
                 ./templates/default/selinux.nix
               ];
+            assert lib.assertMsg (lib.all (l: !lib.hasSuffix "\\" l) welcomeLines)
+              "templates.default.welcomeText: a line ends in a backslash; put the command on one line in a fenced block";
             lib.concatLines (
               map (name: "${name} ${example ./examples/${name}.nix}") [
                 "desktop-permissive"
@@ -513,6 +613,7 @@
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
           bare-commands = bareCommands;
+          generated-shell = generatedShell;
           # upstream-proposals/nixpkgs: each draft applies to the pinned nixpkgs
           # and evaluates (apply and evaluate only, no package build)
           upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
@@ -556,8 +657,10 @@
                 }).config.system.build.toplevel;
             in
             pkgs.runCommand "selinux-domain-check" { nativeBuildInputs = [ pkgs.setools ]; } ''
-              # (CI builds this check: it stands for bare-commands as well)
+              # (CI builds this check: it stands for bare-commands and
+              # generated-shell as well)
               test -e ${bareCommands}
+              test -e ${generatedShell}
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
               keep() { bash ${./tools/keep-types.sh} "$p" kept --generic-attr base_ro_file_type "$@"; }
               anchors="--anchor init_exec_t --anchor sshd_exec_t --anchor shell_exec_t --anchor systemd_unit_file_t"
@@ -1070,7 +1173,8 @@
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
-          # extraRules, nnpTransitions = "all", allowSuidMount = false); and
+          # extraRules, nnpTransitions = "all", allowSuidMount = false,
+          # store.trust = "everything", nixForConfinedLogins = true); and
           # (x86_64) on the GNOME desktop. A policy build, no VM. And the check
           # itself: a rule in an extra module that lets logins write shadow_t
           # fails it.
@@ -1082,8 +1186,14 @@
                     {
                       security = {
                         auditd.enable = true;
-                        selinux.policy.nnpTransitions = "all";
-                        selinux.store.allowSuidMount = false;
+                        selinux = {
+                          policy.nnpTransitions = "all";
+                          store = {
+                            allowSuidMount = false;
+                            trust = "everything";
+                          };
+                          nixForConfinedLogins = true;
+                        };
                       };
                       networking = {
                         networkmanager.enable = true;
@@ -1612,8 +1722,16 @@
           nixos-init = tests.mkNixosInit "nixos-init";
           # a live switch from a system without SELinux to one with it
           first-switch = tests.firstSwitch;
-          # nixos-enter into another installation leaves the host's SELinux alone
-          nixos-enter = tests.nixosEnter;
+          # nixos-enter into another installation leaves the host's SELinux
+          # alone. CI's list of VM jobs is kept by hand: this job also runs
+          # upgrade-rollback, until that has a job of its own.
+          nixos-enter = pkgs.linkFarm "selinux-nixos-enter-and-upgrade" {
+            nixos-enter = tests.nixosEnter;
+            upgrade-rollback = tests.mkUpgrade "upgrade-rollback";
+          };
+          # an upgrade from the previous release (prevModule), a reboot, the
+          # rollback to it and a reboot, and the upgrade again
+          upgrade-rollback = tests.mkUpgrade "upgrade-rollback";
           # an image built by image.repart, the store an erofs partition
           # labelled while it is built; and the same as a dm-verity /usr
           image-store = tests.mkImage "image-store";

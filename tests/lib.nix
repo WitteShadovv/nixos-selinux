@@ -6,16 +6,19 @@
   pkgs,
   nixpkgs,
   module,
+  # the module of the previous release (mkUpgrade)
+  prevModule ? null,
 }:
 rec {
   # An ext4 root file system holding the whole system closure, built without
   # a VM. This is the "ordinary install" layout: /nix/store on the root fs,
   # nothing labelled yet (labels are applied by the system itself on first
   # boot, which is the thing under test).
+  # (one system, or a list: mkUpgrade has two)
   mkRootImage =
     toplevel:
     pkgs.callPackage "${nixpkgs}/nixos/lib/make-ext4-fs.nix" {
-      storePaths = [ toplevel ];
+      storePaths = pkgs.lib.toList toplevel;
       volumeLabel = "nixos";
       # the source of a bind mount (persistentLayout); with mkImpermanence the
       # image is the persistent volume, and these the sources of its bind
@@ -82,60 +85,73 @@ rec {
             else
               mkRootImage nodes.machine.system.build.toplevel;
         in
-        ''
-          ROOT_IMAGE = "${image}"
-          PART = "${part}"
-          NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else store.defaultType}"
-          STORE_TYPE = "${store.defaultType}"
-          # security.selinux.nixForConfinedLogins
-          CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
-          # the SELinux user alice logs in as (security.selinux.logins)
-          ALICE_SEUSER = "${
-            let
-              inherit (nodes.machine.security.selinux) logins;
-            in
-            logins.alice or (logins.__default__ or "unconfined_u")
-          }"
-          QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
-          DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
-          # images for the VM's empty disks, in order (mkRelabelMounts)
-          EXTRA_DISKS = [${
-            pkgs.lib.optionalString (nodes.machine.fileSystems ? "/data") (
-              pkgs.lib.concatMapStringsSep ", " (i: ''"${relabelMountsImages}/${i}.img"'') [
-                "srv"
-                "data"
-                "home"
-              ]
-            )
-          }]
-          ALICE_KEY = "${(import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs).snakeOilEd25519PrivateKey}"
-          DESKTOP = "${
-            if nodes.machine.services.desktopManager.gnome.enable then
-              "gnome"
-            else if nodes.machine.services.desktopManager.plasma6.enable then
-              "plasma"
-            else if nodes.machine.virtualisation.podman.enable then
-              "containers"
-            else if nodes.machine.services.fail2ban.enable then
-              "package-modules"
-            else if nodes.machine.services.xserver.desktopManager.xfce.enable then
-              "xfce"
-            else if store.readOnlyImage then
-              "image"
-            else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
-              "impermanence"
-            else if nodes.machine.fileSystems ? "/data" then
-              "relabel-mounts"
-            else if nodes.machine.system.nixos-init.enable then
-              "nixos-init"
-            else if nodes.machine.system.etc.overlay.enable then
-              (if nodes.machine.system.etc.overlay.mutable then "etc-overlay" else "etc-overlay-immutable")
-            else
-              ""
-          }"
-          ${builtins.readFile ./lab.py}
-        '';
+        labScript part nodes image "";
     };
+
+  # The test script of mkLabPart: the settings of nodes.machine lab.py reads,
+  # then EXTRA (more of them, Python), then lab.py.
+  labScript =
+    part: nodes: image: extra:
+    let
+      inherit (nodes.machine.security.selinux) store;
+    in
+    ''
+      ROOT_IMAGE = "${image}"
+      # the two systems of mkUpgrade (EXTRA)
+      OLD_SYSTEM = ""
+      NEW_SYSTEM = ""
+      PART = "${part}"
+      NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else store.defaultType}"
+      STORE_TYPE = "${store.defaultType}"
+      # security.selinux.nixForConfinedLogins
+      CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
+      # the SELinux user alice logs in as (security.selinux.logins)
+      ALICE_SEUSER = "${
+        let
+          inherit (nodes.machine.security.selinux) logins;
+        in
+        logins.alice or (logins.__default__ or "unconfined_u")
+      }"
+      QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
+      DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
+      # images for the VM's empty disks, in order (mkRelabelMounts)
+      EXTRA_DISKS = [${
+        pkgs.lib.optionalString (nodes.machine.fileSystems ? "/data") (
+          pkgs.lib.concatMapStringsSep ", " (i: ''"${relabelMountsImages}/${i}.img"'') [
+            "srv"
+            "data"
+            "home"
+          ]
+        )
+      }]
+      ALICE_KEY = "${(import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs).snakeOilEd25519PrivateKey}"
+      DESKTOP = "${
+        if nodes.machine.services.desktopManager.gnome.enable then
+          "gnome"
+        else if nodes.machine.services.desktopManager.plasma6.enable then
+          "plasma"
+        else if nodes.machine.virtualisation.podman.enable then
+          "containers"
+        else if nodes.machine.services.fail2ban.enable then
+          "package-modules"
+        else if nodes.machine.services.xserver.desktopManager.xfce.enable then
+          "xfce"
+        else if store.readOnlyImage then
+          "image"
+        else if nodes.machine.fileSystems."/".fsType == "tmpfs" then
+          "impermanence"
+        else if nodes.machine.fileSystems ? "/data" then
+          "relabel-mounts"
+        else if nodes.machine.system.nixos-init.enable then
+          "nixos-init"
+        else if nodes.machine.system.etc.overlay.enable then
+          (if nodes.machine.system.etc.overlay.mutable then "etc-overlay" else "etc-overlay-immutable")
+        else
+          ""
+      }"
+      ${extra}
+      ${builtins.readFile ./lab.py}
+    '';
 
   # nixos-enter (and nixos-install, which goes through it) from a host that runs
   # SELinux, into another installation at /mnt: it runs the target's activation
@@ -320,6 +336,53 @@ rec {
       assert "WARNING" not in out, out
     '';
   };
+
+  # An upgrade from the previous release and the rollback to it
+  # (tests/lab.py: upgrade_checks). The same small enforcing system twice:
+  # machine with the module of the previous release (prevModule), new with
+  # this one. Both are on the disk; machine boots first. Rebooting into new
+  # passes its kernel, initrd and init to QEMU, as a boot loader entry would;
+  # new itself never starts.
+  mkUpgrade =
+    name:
+    let
+      system =
+        selinux:
+        { lib, ... }:
+        {
+          imports = [
+            selinux
+            ./test-system.nix
+            ./lab-vm.nix
+          ];
+          # one machine runs: no test network, whose addresses differ by node
+          virtualisation.vlans = lib.mkForce [ ];
+          # the test switches between the two (off by default in NixOS tests)
+          system.switch.enable = true;
+        };
+    in
+    pkgs.testers.runNixOSTest {
+      name = "selinux-${name}";
+      globalTimeout = 7200;
+      nodes.machine = system prevModule;
+      nodes.new = system module;
+      testScript =
+        { nodes, ... }:
+        let
+          old = nodes.machine.system.build.toplevel;
+          new = nodes.new.system.build.toplevel;
+        in
+        labScript "" nodes
+          (mkRootImage [
+            old
+            new
+          ])
+          ''
+            DESKTOP = "upgrade"
+            OLD_SYSTEM = "${old}"
+            NEW_SYSTEM = "${new}"
+          '';
+    };
 
   # A tmpfs root with impermanence's layout, as on a real machine: the image
   # is the persistent volume, at /persist; the store and /var/log are bind
@@ -614,6 +677,14 @@ rec {
           ];
           permissiveDomains = [ "tftpd_t" ];
         };
+        # Two NixOS services that a shutdown runs Fedora's domains on files of
+        # NixOS' own (modules/selinux.nix: nixos.fc): nftables' stop runs nft
+        # (iptables_t) on what its unit wrote in /run/nftables, and plymouthd
+        # (plymouthd_t), started for the shutdown, follows the links NixOS
+        # makes in /run/plymouth. The boots part checks the denials of its
+        # shutdowns.
+        networking.nftables.enable = true;
+        boot.plymouth.enable = true;
         # A hook the Nix daemon runs itself after each build: like the build
         # hook it is not a build (nixBuildDomain), it records its domain.
         nix.settings.post-build-hook = pkgs.writeShellScript "post-build-hook" ''
