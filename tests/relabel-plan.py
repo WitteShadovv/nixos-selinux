@@ -483,6 +483,15 @@ assert sorted(got) == ["/", "/old"], got
 assert "/data" in got["/"] and "/usb" in got["/"], got
 assert [p for p, _ in skipped] == ["/data", "/usb"] and "context=" in skipped[0][1], skipped
 print("ok   a file system mounted with context= is not walked")
+# ... also after a mount point whose name holds what splitlines() splits at
+# (a file system label can): the lines counted are those parse_mountinfo keeps
+odd = "2 1 8:5 / /sysroot/media/a\u2028b\u00a0c rw shared:6 - ext4 /dev/v rw\n"
+text = text.replace("3 1 8:2", odd + "3 1 8:2")
+skipped = []
+got = {p: ex for p, ex, *_ in relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)}
+assert sorted(got) == ["/", "/media/a\u2028b\u00a0c", "/old"], got
+assert [p for p, _ in skipped] == ["/data", "/usb"], skipped
+print("ok   context= mounts found after a mount point with U+2028 in its name")
 
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.
