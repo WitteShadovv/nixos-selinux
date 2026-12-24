@@ -30,7 +30,10 @@ prints for each only what it checked:
             (unreserved_port_t, ...): a security.selinux.ports line for it,
             with a port type the policy lets the domain bind or connect to
             with the booleans as they are now; the type whose name shares
-            most with the domain's first, up to 2 more named.
+            most with the domain's first, up to 2 more named. To connect,
+            only types named after the domain, and none for an ephemeral
+            port: any program can listen there, and every domain that may
+            connect to the type could then reach it.
   booleans  which booleans, set the other way, would make the loaded policy's
             allow rules grant exactly this access (every permission of the
             denial), and their values now. A boolean is marked broad when a
@@ -674,9 +677,17 @@ def common(a, b):
     return len(os.path.commonprefix([a, b]))
 
 
+def namesake(source, port_type):
+    """Whether a port type is named after the domain: http_cache_port_t and
+    httpd_t, ssh_port_t and sshd_t"""
+    word = port_type.split("_")[0]
+    return len(word) > 2 and stem(source).startswith(word)
+
+
 def port_fixes(policy, g, source, target, values, limit=3):
     """[{port, protocol, type, nix}]: a ports entry for the record's port with
-    each port type the domain may bind (connect to) as the booleans are now."""
+    each port type the domain may bind (connect to) as the booleans are now;
+    those named after the domain only, if there are any or it connects."""
     perm = next((p for p in ("name_bind", "name_connect") if p in g["perms"]), None)
     proto = PROTOCOLS.get(g["tclass"])
     port = g["src"] if perm == "name_bind" else g["dest"]
@@ -684,13 +695,16 @@ def port_fixes(policy, g, source, target, values, limit=3):
         return []
     if not re.fullmatch(r"[0-9]{1,5}", port):
         return []
-    if int(port) > 65535:
+    if int(port) > 65535 or (perm == "name_connect" and target == "ephemeral_port_t"):
         return []
     found = [
         t
         for t in policy.port_types()
         if t != target and policy.allows(source, t, g["tclass"], [perm], values)
     ]
+    named = [t for t in found if namesake(source, t)]
+    if named or perm == "name_connect":
+        found = named
     found.sort(key=lambda t: (-common(stem(source), t), len(t), t))
     out = []
     for t in found[:limit]:
@@ -1213,6 +1227,11 @@ def render(r):
             f" {r['source']} may {' '.join(r['perms'])} (pick the one that fits), then switch:"
         )
         lines += [f"     {a['nix']}  ({a['type']})" for a in aliases]
+    if "name_connect" in r["perms"]:
+        lines.append(
+            f"  => if {r['source']} is not meant to connect there, this can be an attack (a"
+            " service taken over calls out): find out what it is before you allow it"
+        )
     ports = r.get("ports")
     if ports:
         p = ports[0]

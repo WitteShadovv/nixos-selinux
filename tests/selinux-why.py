@@ -655,9 +655,9 @@ results = check(
         "(or http_cache_port_t)",
         "=> setsebool nis_enabled on would allow this",
         "broad: the rule is for nsswitch_domain (4 domains), not only httpd_t",
-        'security.selinux.ports = [ { port = 5353; protocol = "udp"; type = "dns_port_t"; } ];',
+        "=> if httpd_t is not meant to connect there, this can be an attack",
     ],
-    [["port", "boolean"], ["port"]],
+    [["port", "boolean"], ["policy"]],
 )
 text = why.render(results[0])
 assert text.index("security.selinux.ports") < text.index("setsebool nis_enabled"), text
@@ -668,8 +668,32 @@ assert results[0]["ports"][0] == {
     "type": "http_port_t",
     "nix": 'security.selinux.ports = [ { port = 8888; type = "http_port_t"; } ];',
 }, results[0]
+assert "attack" not in text and "dns_port_t" not in why.render(results[1]), results
 nis = results[0]["booleans"][0]["nis_enabled"]
 assert nis["broad"] == [{"source": "nsswitch_domain", "domains": 4}], nis
+
+# a taken-over service calls out: no line lets it through under the name of
+# another service's port, and none at all to a port programs get at random
+CALLS = [
+    ("httpd_t", p, "tcp_socket", "name_connect", None)
+    for p in ("dns_port_t", "ocsp_port_t", "http_port_t")
+]
+for target, port, allow, nix in (
+    ("ephemeral_port_t", 45123, CALLS, None),
+    ("unreserved_port_t", 4444, CALLS[:2], None),
+    ("unreserved_port_t", 8081, CALLS, '{ port = 8081; type = "http_port_t"; }'),
+):
+    results = check(
+        f"an outgoing connection to {target} {port}: an attack, or a port named after the domain",
+        [avc(1110, "name_connect", "", target, "tcp_socket", f"dest={port}", http)],
+        FakeFiles(),
+        FakePolicy(allow, ports=[*PORTS, "ocsp_port_t", "ephemeral_port_t"]),
+        ["=> if httpd_t is not meant to connect there, this can be an attack"],
+        [["port"] if nix else ["policy"]],
+    )
+    text = why.render(results[0])
+    assert "dns_port_t" not in text and "ocsp_port_t" not in text, text
+    assert (nix in text) if nix else ("selinux.ports" not in text), text
 
 results = check(
     "a boolean whose rule is for an attribute: broad, with how many domains it covers",
