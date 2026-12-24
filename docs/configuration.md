@@ -34,8 +34,10 @@ users.users.alice.uid = 1000;   # a mapped login needs a fixed uid
 What changes for her:
 
 - Her logins, her desktop session, its applications and the units that run as her run
-  in `staff_t`. `staff_t` may not change the system or read other users' or services'
-  files.
+  in `staff_t`. `staff_t` may not change the system or read services' files. It does
+  not keep users apart: every home directory is `user_home_t`, so only the file
+  permissions (mode bits) keep her out of another login's home, and the other way
+  round, whether that login is `staff_u`, `user_u` or unconfined.
 - `sudo` takes her to `sysadm_t`, `staff_u`'s administrator role. The module gives sudo
   `Defaults:alice role=sysadm_r, type=sysadm_t`. A `%group` or `__default__` mapped to
   `staff_u` gets such a line for the group or for `ALL`, without the users and groups
