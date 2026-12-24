@@ -218,8 +218,6 @@ check(
             (12, "unconfined_service_t", "/x"),
             (13, "unconfined_t", "/y"),
             (14, "unconfined_t", "/z"),
-            # an update replaced it while it ran
-            (15, "init_t", SYSTEMD + "/lib/systemd/systemd-executor (deleted)"),
         ]
     },
     {"nginx.service": "httpd_t"},
@@ -228,6 +226,14 @@ check(
         f"UNCONFINED nginx.service: init_t ({FAKE})",
         "UNCONFINED nginx.service: unconfined_t (/y)",
     ],
+    0,
+)
+DELETED = SYSTEMD + "/lib/systemd/systemd-executor (deleted)"
+check(
+    "systemd's own program, replaced while it ran: still systemd's",
+    {"nginx.service": [(10, "httpd_t", NGINX), (15, "init_t", DELETED)]},
+    {"nginx.service": "httpd_t"},
+    ["selinux-audit: all fine: every service runs where predicted, no program in kernel_t"],
     0,
 )
 # services in slices of their own, and a login's user manager, which is no service
