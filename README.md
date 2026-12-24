@@ -1,4 +1,4 @@
-<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="nixos-selinux" src="docs/media/logo-light.svg" width="420"></picture></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/logo-dark.svg"><img alt="nixos-selinux" src="docs/media/logo-light.svg" width="500"></picture></p>
 
 # nixos-selinux: SELinux for NixOS
 
