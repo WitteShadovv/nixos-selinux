@@ -8,7 +8,10 @@ bin/<name>) is checked as well, with its own PATH if it sets one, else with the
 PATH of the code that names it. Once a bare sed in the activation script (whose
 PATH has no sed) failed every switch.
 
-usage: bare-commands.py SPEC.json BUILTINS SHFMT"""
+With DUMP, each script it checks is also written there (DUMP/NNN.sh, and a line
+"NNN.sh: where" in DUMP/index), for checks.generated-shell to lint.
+
+usage: bare-commands.py SPEC.json BUILTINS SHFMT [DUMP]"""
 
 import json
 import os
@@ -16,7 +19,9 @@ import re
 import subprocess
 import sys
 
-spec, builtins_file, shfmt = sys.argv[1:]
+spec, builtins_file, shfmt, *dump = sys.argv[1:]
+dump = dump[0] if dump else None
+dumped = {}
 BUILTINS = set(open(builtins_file).read().split())
 STORE = re.compile(r"/nix/store/[a-z0-9]{32}-[^/\s\"'`;|&<>()$]+(?:/bin/[^/\s\"'`;|&<>()$]+)?")
 problems = []
@@ -96,6 +101,12 @@ def found(cmd, dirs):
 
 def check(text, where, path_dirs, dirs, functions=(), seen=None):
     seen = set() if seen is None else seen
+    if dump and text not in dumped:
+        dumped[text] = f"{len(dumped):03d}.sh"
+        with open(os.path.join(dump, dumped[text]), "w") as f:
+            f.write(text)
+        with open(os.path.join(dump, "index"), "a") as f:
+            f.write(f"{dumped[text]}: {where}\n")
     tree = parse(text, where)
     if tree is None:
         return
