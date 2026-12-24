@@ -310,6 +310,15 @@ let
     # a named type transition for a directory called network created in /run.
     /run/nixos/network(/.*)?	gen_context(system_u:object_r:net_conf_t,s0)
 
+    # nftables' state (networking.nftables: RuntimeDirectory=nftables). The
+    # unit's scripts write the deletions file there and nft (iptables_t) reads
+    # it when the unit stops. Without an entry the directory is var_run_t and
+    # the file initrc_var_run_t, which iptables_t may not read.
+    /run/nftables(/.*)?		gen_context(system_u:object_r:iptables_var_run_t,s0)
+    # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
+    # links of /etc but not of its own run directory.
+    /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
+
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
     /run/wrappers(/.*)?		gen_context(system_u:object_r:bin_t,s0)
@@ -1049,8 +1058,12 @@ let
       echo "selinux-relabel-paths: SELinux is disabled, not relabelling $*"
       exit 0
     fi
+    ${setfilesEscape}
     paths=()
-    for p in "$@"; do paths+=("$(resolve "$p")"); done
+    for p in "$@"; do
+      setfiles_escape "$(resolve "$p")"
+      paths+=("$escaped")
+    done
     exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"
   '';
 
@@ -1064,7 +1077,8 @@ let
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
     shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
-    wrong() { [ -n "$($restorecon -n -v "$1" 2>/dev/null)" ]; }
+    ${setfilesEscape}
+    wrong() { setfiles_escape "$1"; [ -n "$($restorecon -n -v "$escaped" 2>/dev/null)" ]; }
     fix() { ${relabelPaths} "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
     for p in "$@"; do
       [ -e "$p" ] || [ -L "$p" ] || continue
@@ -1656,6 +1670,31 @@ let
   );
 
   setfiles = "${pkgs.policycoreutils}/bin/setfiles";
+  # setfiles and restorecon glob every path they are given (tools/selinux_lib.py
+  # setfiles_path): the shell function setfiles_escape, and the same in Nix
+  setfilesEscape = builtins.readFile ../tools/setfiles-escape.sh;
+  setfilesPath =
+    lib.replaceStrings
+      [
+        "\\"
+        "*"
+        "?"
+        "["
+        "]"
+        "{"
+        "}"
+        "~"
+      ]
+      [
+        "\\\\"
+        "\\*"
+        "\\?"
+        "\\["
+        "\\]"
+        "\\{"
+        "\\}"
+        "\\~"
+      ];
   fileContexts = "/etc/selinux/${cfg.type}/contexts/files/file_contexts";
 
   # The one-off relabel of everything outside the store, with this
@@ -1892,13 +1931,15 @@ let
   # those mount points, to be walked each on its own: those that are writable
   # and of a file system that keeps labels (labelledFsTypes, and tmpfs). One
   # whose name /proc/mounts had to escape (a space) is left out.
+  # (escaped for setfiles, which globs them)
   etcMounts = ''
+    ${setfilesEscape}
     while read -r _ _target _fstype _opts _; do
       case "$_target" in /etc/*) ;; *) continue ;; esac
       case "$_target" in *\\*) continue ;; esac
       case ",$_opts," in *,ro,*) continue ;; esac
       case " ${lib.concatStringsSep " " labelledFsTypes} tmpfs " in
-        *" $_fstype "*) echo "$_target" ;;
+        *" $_fstype "*) setfiles_escape "$_target" && printf '%s\n' "$escaped" ;;
       esac
     done < /proc/mounts
   '';
@@ -3285,6 +3326,14 @@ in
             # avahi's unit has systemd create this (ConfigurationDirectory=), which
             # init_t may not do inside avahi_conf_t; tmpfiles may
             ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
+            # plymouthd records how long the boot took in /var/lib/plymouth,
+            # which Fedora's package ships (plymouthd_var_lib_t). The plymouthd
+            # that would create it comes from the initrd and runs unconfined
+            # (kernel_t), so it would get /var/lib's type; Z fixes one made so.
+            ++ lib.optionals config.boot.plymouth.enable [
+              "d /var/lib/plymouth 0755 root root -"
+              "Z /var/lib/plymouth - - - -"
+            ]
             # see the file context entry for this directory
             ++ [ "d /run/nixos/network 0755 root root -" ]
             # The Nix daemon creates its build-log directory with the first build,
@@ -3878,7 +3927,7 @@ in
                     }
                     # a home directory activation has just created (not its contents;
                     # one that does not exist is no failure)
-                    ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs homeDirs} 2>/dev/null || true
+                    ${pkgs.policycoreutils}/bin/restorecon -F ${lib.escapeShellArgs (map setfilesPath homeDirs)} 2>/dev/null || true
                     ${lib.optionalString labelStore ''
                       ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || {
                         echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
