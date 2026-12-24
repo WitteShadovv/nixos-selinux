@@ -677,6 +677,14 @@ rec {
           ];
           permissiveDomains = [ "tftpd_t" ];
         };
+        # Two NixOS services that a shutdown runs Fedora's domains on files of
+        # NixOS' own (modules/selinux.nix: nixos.fc): nftables' stop runs nft
+        # (iptables_t) on what its unit wrote in /run/nftables, and plymouthd
+        # (plymouthd_t), started for the shutdown, follows the links NixOS
+        # makes in /run/plymouth. The boots part checks the denials of its
+        # shutdowns.
+        networking.nftables.enable = true;
+        boot.plymouth.enable = true;
         # A hook the Nix daemon runs itself after each build: like the build
         # hook it is not a build (nixBuildDomain), it records its domain.
         nix.settings.post-build-hook = pkgs.writeShellScript "post-build-hook" ''
