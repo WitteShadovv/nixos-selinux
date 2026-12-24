@@ -10,8 +10,9 @@ run in, from its ExecStart= alone, and the system keeps the result in
 Nothing checks at runtime that a service really got there. A program that
 lost its label (a store path relabelled by hand, a copy that replaced it) is
 started in a domain without policy for it, and runs unconfined without a
-word. This reads, for every process in a service's control group below
-/sys/fs/cgroup/system.slice (nested slices included), its domain from
+word. This reads, for every process in a service's control group (below
+/sys/fs/cgroup in slices, nested ones included; a login's user manager is left
+out: it is no service, and runs as the login does), its domain from
 /proc/<pid>/attr/current and its program from /proc/<pid>/exe, and prints:
 
   MISMATCH <unit>: predicted <X>, runs as <Y> (<exe>)
@@ -19,11 +20,12 @@ word. This reads, for every process in a service's control group below
       it. Exit status 1.
   INITRC <unit>: <exe> in initrc_t
       a daemon started by a script that never left the script's domain.
-  UNCONFINED <unit>[: <domain>]
-      the unit runs in unconfined_service_t (informational: upstream's domain
-      for a service it has no policy for), or, with no process where the build
-      predicted a confined domain, in another domain that confines nothing
-      (init_t, unconfined_t, kernel_t).
+  UNCONFINED <unit>[: <domain> (<exe>)]
+      a process of the unit runs in unconfined_service_t (informational:
+      upstream's domain for a service it has no policy for), or in another
+      domain that confines nothing (init_t, unconfined_t, kernel_t), beside
+      processes where the build predicted them too. systemd's own process in
+      init_t, before it starts the program, is none.
   KERNEL <pid>: <exe> in kernel_t
       a program (anywhere, not only in a service) in the kernel's domain: it
       was started before the policy was loaded and never left it, and nothing
@@ -65,16 +67,19 @@ directory (tests/selinux-audit.py).
 import argparse
 import json
 import os
+import re
 import sys
 
 # the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
 # which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from selinux_lib import UNCONFINED, domain_of, shown, units  # noqa: E402
+from selinux_lib import STORE, UNCONFINED, domain_of, shown, units  # noqa: E402
 
 REPORT = "/run/current-system/selinux/domains/report.json"
-CGROUP = "/sys/fs/cgroup/system.slice"
+CGROUP = "/sys/fs/cgroup"
+# systemd's own programs, which a service's process runs before its own
+SYSTEMD = re.compile(re.escape(STORE) + r"/[^/]+/lib/systemd/systemd(?:-executor)?")
 BOOLEANS = "/run/current-system/selinux/policy/booleans"
 RUNNING = "/sys/fs/selinux/booleans"
 ENFORCE = "/sys/fs/selinux/enforce"
@@ -142,13 +147,18 @@ def audit(root, report_path, notes):
     proc = os.path.join(root, "proc")
     predicted = read_report(report_path, notes)
     findings, unreadable, unpredicted, unread = [], set(), [], []
-    found = units(os.path.join(root, CGROUP.lstrip("/")), unread)
+    top = os.path.join(root, CGROUP.lstrip("/"))
+    found = units(top, unread)
+    if not os.path.isdir(os.path.join(top, "system.slice")):
+        unread.append(os.path.join(top, "system.slice"))
     if unread:
         notes.append(
             f"cannot read {len(unread)} control groups ({', '.join(unread[:5])}"
             f"{', ...' if len(unread) > 5 else ''}): their services were not checked"
         )
     for unit, pids in sorted(found.items()):
+        if re.fullmatch(r"user@\d+\.service", unit):
+            continue
         live = []  # (pid, domain, exe) of the processes still there
         for pid in pids:
             dom = domain(proc, pid, unreadable)
@@ -187,12 +197,17 @@ def audit(root, report_path, notes):
                         "pid": pid,
                     }
                 )
-        # (where it runs as predicted, one in init_t is systemd's, before it
-        # starts the program)
-        free = [dom for _, dom, _ in live if dom in UNCONFINED - {"initrc_t"}]
-        if "unconfined_service_t" in free or (free and not confined):
-            dom = "unconfined_service_t" if "unconfined_service_t" in free else free[0]
-            findings.append({"kind": "UNCONFINED", "unit": unit, "predicted": want, "domain": dom})
+        free = [
+            (dom != "unconfined_service_t", dom, exe)
+            for _, dom, exe in live
+            if dom in UNCONFINED - {"initrc_t"}
+            and not (confined and dom == "init_t" and SYSTEMD.fullmatch(exe))
+        ]
+        if free:
+            _, dom, exe = min(free)
+            findings.append(
+                {"kind": "UNCONFINED", "unit": unit, "predicted": want, "domain": dom, "exe": exe}
+            )
     kernel, noexe = kernel_programs(proc, unreadable)
     if unreadable:
         some = sorted(unreadable)
@@ -326,7 +341,7 @@ def line(f):
             f" configured {on[f['configured']]}"
         )
     return f"UNCONFINED {f['unit']}" + (
-        f": {f['domain']}" if f["domain"] != "unconfined_service_t" else ""
+        f": {f['domain']} ({f['exe']})" if f["domain"] != "unconfined_service_t" else ""
     )
 
 

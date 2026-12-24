@@ -2,6 +2,7 @@
 python3 -I tests/selinux-audit.py tools/selinux-audit.py   (just test-applier)"""
 
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -12,6 +13,9 @@ import sys
 import tempfile
 
 TOOL = sys.argv[1]
+spec = importlib.util.spec_from_file_location("audit", TOOL)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
 
 
 def ctx(t):
@@ -98,6 +102,7 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
 FINE = "selinux-audit: all fine: every service runs where predicted, no program in kernel_t"
 NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
+SYSTEMD = "/nix/store/dddd-systemd-260"
 
 check(
     "everything where predicted: one line that all is fine",
@@ -169,18 +174,59 @@ check(
         "b.service": [(91, "unconfined_t", "/b")],
         "c.service": [(92, "init_t", "/c")],
         # where predicted, with a helper systemd has not started yet
-        "d.service": [(93, "sshd_t", SSHD), (94, "init_t", "/d")],
+        "d.service": [
+            (93, "sshd_t", SSHD),
+            (94, "init_t", SYSTEMD + "/lib/systemd/systemd-executor"),
+        ],
         "e.service": [(95, "tor_t", "/e")],
     },
     {"a.service": "unresolved", "c.service": "init_t", "d.service": "sshd_t"},
     [
-        "UNCONFINED a.service: init_t",
-        "UNCONFINED b.service: unconfined_t",
-        "UNCONFINED c.service: init_t",
+        "UNCONFINED a.service: init_t (/a)",
+        "UNCONFINED b.service: unconfined_t (/b)",
+        "UNCONFINED c.service: init_t (/c)",
         "selinux-audit: 3 services without a prediction, not compared:"
         " a.service, b.service, e.service",
     ],
     0,
+)
+# a helper where the daemon should be, or a payload beside it: not fine
+for who, procs, dom, exe in (
+    ("the daemon", [(10, "init_t", NGINX), (11, "httpd_t", "/h")], "init_t", NGINX),
+    (
+        "a payload",
+        [(10, "httpd_t", NGINX), (11, "init_t", "/tmp/systemd")],
+        "init_t",
+        "/tmp/systemd",
+    ),
+    ("a shell", [(10, "httpd_t", NGINX), (11, "unconfined_t", "/x")], "unconfined_t", "/x"),
+):
+    check(
+        f"{who} unconfined beside a process where predicted",
+        {"nginx.service": procs},
+        {"nginx.service": "httpd_t"},
+        [f"UNCONFINED nginx.service: {dom} ({exe})"],
+        0,
+    )
+# services in slices of their own, and a login's user manager, which is no service
+check(
+    "Slice=: a service outside system.slice; not a user manager",
+    {
+        "../web.slice/nginx.service": [(10, "unconfined_service_t", NGINX)],
+        "../machine.slice/container@a.service": [(11, "sshd_t", "/n")],
+        "../root.service": [(12, "sshd_t", "/n")],
+        "../user.slice/user-1000.slice/user@1000.service": [(13, "unconfined_t", "/s")],
+        "../user.slice/user-1000.slice/session-1.scope": [(14, "unconfined_t", "/s")],
+        "../user.slice/own.service": [(15, "init_t", "/own")],
+    },
+    {"nginx.service": "httpd_t", "container@a.service": "sshd_t", "root.service": "cupsd_t"},
+    [
+        f"MISMATCH nginx.service: predicted httpd_t, runs as unconfined_service_t ({NGINX})",
+        "UNCONFINED own.service: init_t (/own)",
+        "MISMATCH root.service: predicted cupsd_t, runs as sshd_t (/n)",
+        "selinux-audit: 1 service without a prediction, not compared: own.service",
+    ],
+    1,
 )
 check(
     "all fine, but for a service without a prediction: not every service",
@@ -302,7 +348,20 @@ with tempfile.TemporaryDirectory() as root:
     os.makedirs(os.path.join(root, SLICE, "x.service/gone"))
     status, out, err = run(root, err=True)
     assert (status, out, err) == (0, FINE + "\n", ""), (status, out, err)
-print("ok   a cgroup that went away: nothing to say")
+    # (a threaded cgroup: read() gives EOPNOTSUPP)
+    unread, real = [], open
+
+    def threaded(path, *a, **k):
+        if str(path).endswith("x.service/cgroup.procs"):
+            raise OSError(errno.EOPNOTSUPP, "Operation not supported", path)
+        return real(path, *a, **k)
+
+    mod.units.__globals__["open"] = threaded
+    try:
+        assert mod.units(os.path.join(root, SLICE), unread) == {} and unread == [], unread
+    finally:
+        del mod.units.__globals__["open"]
+print("ok   a cgroup that went away, or is threaded: nothing to say")
 
 # no /sys/fs/selinux: SELinux is off, nothing can be checked
 with tempfile.TemporaryDirectory() as root:
@@ -325,9 +384,6 @@ check(
 
 # Not root: /proc/<pid>/exe of another user's process cannot be read, kernel
 # threads' included, so the KERNEL check cannot tell a program from a thread.
-spec = importlib.util.spec_from_file_location("audit", TOOL)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
 
 
 def main_as(euid, root, unreadable_exe):

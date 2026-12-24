@@ -333,6 +333,20 @@ for name, bad in (
         len(d) == 1 and cut == [bad.partition("\x1d")[0]],
         repr((d, cut)),
     )
+# a denial under another spelling of its type is one too; a command that a
+# record of another kind holds is not
+for bad in (
+    AVC.replace("type=AVC", "type=1400"),
+    AVC.replace("type=AVC", "type=UNKNOWN[1400]"),
+    AVC.replace("type=AVC", "type=avc"),
+    USER.replace("type=USER_AVC", "type=1107"),
+):
+    cut = []
+    d = lib.denials([bad, USER], cut)
+    check(f"denials: {bad[:18]}: handed back", len(d) == 1 and len(cut) == 1, repr((d, cut)))
+cut = []
+said = "type=USER_CMD msg=audit(1.5:9): pid=1 msg='cmd=\"avc:  denied  { x } for\"'"
+check("denials: words in another record", (lib.denials([said], cut), cut) == ([], []), repr(cut))
 cut = []
 granted = [AVC.replace("denied", "granted"), USER.replace("denied", "granted")]
 notice = USER.replace("denied  { send_msg } for", "received setenforce notice (enforcing=1)")

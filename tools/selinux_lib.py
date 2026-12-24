@@ -428,7 +428,7 @@ def units(cgroot, unread=None):
         # walk no further below a service: its sub-cgroups are its own
         dirnames.clear()
         if pids:
-            found[name] = sorted(pids)
+            found[name] = sorted(found.get(name, []) + pids)
     return found
 
 
@@ -613,6 +613,11 @@ def bind_fd(source, target, syscall):
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
 NO_DENIAL = re.compile(r"avc:\s+granted\s")
+# a denial in a record of a type written another way (type=1400, UNKNOWN[1107])
+OTHER_AVC = re.compile(
+    r"(?i)^(?:node=\S+\s+)?type=(?:(?:unknown\[)?\d+\]?|avc|user_avc)\s+msg=audit\([^)]*\)\s*:"
+    r"\s*(?:avc:|.*?msg='avc:)\s+denied"
+)
 HALF = re.compile(r"avc:\s+denied")
 EVENT = re.compile(r"msg=audit\(([^)]*)\)")
 TYPE = re.compile(r"^(?:node=\S+\s+)?type=(\w+)")
@@ -747,6 +752,8 @@ def denials(lines, cut=None):
                     cwd = text[4:].rstrip(" ")  # (its only field)
         for rtype, line in records:
             if rtype not in ("AVC", "USER_AVC"):
+                if OTHER_AVC.match(line):
+                    unread(line)
                 continue
             m = DENIED.search(line)
             if not m:
