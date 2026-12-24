@@ -314,6 +314,37 @@ for title, args, want, paths in (
         and (d["scontext"], d["tcontext"], d["tclass"]) == ("u:r:a_t:s0", "u:o:b_t:s0", "file"),
         repr(d),
     )
+# an AVC whose contexts cannot be read (damaged, or ssid= for one the kernel
+# did not know) is a denial all the same: handed back, not left out
+for name, bad in (
+    ("no contexts", AVC.partition(" scontext=")[0]),
+    ("no tcontext", AVC.replace("tcontext=", "tcon")),
+    ("ssid=", AVC.replace("scontext=u:r:a_t:s0", "ssid=77")),
+    ("cut in the permissions", AVC.partition(" write }")[0]),
+    ("no class", AVC.partition("tclass=")[0] + "tclass="),
+    ("no type in a context", AVC.replace("scontext=u:r:a_t:s0", "scontext=u")),
+    ("an empty type", AVC.replace("tcontext=u:o:b_t:s0", "tcontext=u:o::s0")),
+    ("cut before them", AVC.partition(" denied")[0]),
+):
+    cut = []
+    d = lib.denials([bad, USER], cut)
+    check(
+        f"denials: an AVC with {name}: handed back",
+        len(d) == 1 and cut == [bad.partition("\x1d")[0]],
+        repr((d, cut)),
+    )
+cut = []
+granted = [AVC.replace("denied", "granted"), USER.replace("denied", "granted")]
+notice = USER.replace("denied  { send_msg } for", "received setenforce notice (enforcing=1)")
+d = lib.denials([*granted, notice], cut)
+check("denials: a granted access and a notice are none", (d, cut) == ([], []), repr((d, cut)))
+
+# lines that are no records: what the kernel log and a compressed log hold
+KERNEL = (
+    "Dec 24 10:00:00 h kernel: audit: type=1400 audit(1.5:7): avc:  denied  { read } for  pid=1"
+)
+d = lib.no_records([AVC, "", "----", "time->Thu Dec 24 10:00:00 2026", KERNEL, "\x1f\x8b\x08"])
+check("no_records: the kernel log's form, and no text", d == [KERNEL, "\x1f\x8b\x08"], repr(d))
 # an inode that is no number, a device that is a path: not what the kernel writes
 d = lib.denials([AVC.replace("ino=4", "ino=4x").replace('dev="vda"', 'dev="../x"')])[0]
 check("denials: a bad ino= and dev= are left out", (d["ino"], d["dev"]) == (None, None), repr(d))

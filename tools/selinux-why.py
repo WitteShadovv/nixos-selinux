@@ -29,11 +29,16 @@ checked:
             file's has too (mysql), else its shortest; the type that gives the
             domain the least it did not ask for first. Logs, sockets, caches
             and configuration are no example for a directory elsewhere.
+            None for a mount point, a top-level directory or a copy of a
+            system directory (/persist/etc): keys and homes can be below it.
   port      for name_bind or name_connect on a port no service has
             (unreserved_port_t, ...): a security.selinux.ports line for it,
             with a port type the policy lets the domain bind or connect to
             with the booleans as they are now; the type whose name shares
-            most with the domain's first, up to 2 more named.
+            most with the domain's first, up to 2 more named. To connect,
+            only types named after the domain, and none for an ephemeral
+            port: any program can listen there, and every domain that may
+            connect to the type could then reach it.
   booleans  which booleans, set the other way, would make the loaded policy's
             allow rules grant exactly this access (every permission of the
             denial), and their values now. A boolean is marked broad when a
@@ -81,13 +86,16 @@ the time of the last.
 A USER_AVC record that fills libselinux' 1024 bytes (systemd writes the
 caller's command line into it as it is) may have lost its contexts, or end
 with the caller's: it is printed as logged too, as "a record cut off", and
-counted as unresolved; in ausearch -i output, so is every one with a
-command line or path (-i rewrites them). Of every denial the contexts are
-the last in the record, and of a USER_AVC nothing before them is taken.
+counted as unresolved, and so is a record whose contexts cannot be read; in
+ausearch -i output, so is every one with a command line or path (-i rewrites
+them). Of every denial the contexts are the last in the record, and of a
+USER_AVC nothing before them is taken.
 
 Not root, ausearch cannot read the audit log: it says so and exits 1, rather
 than report no denials, and says what somebody without sudo can do. Without
-auditd there is no audit log: it says where the denials are.
+auditd there is no audit log: it says where the denials are, and exits 1. The
+same for input that is not audit records, or not all of it (the kernel log, a
+compressed log, nothing from a failed ausearch): what it did not read it says.
 
 Nothing here is a heuristic: a line is printed only for what a lookup in the
 file contexts, on the file or in the policy confirmed. Only the order of the
@@ -99,11 +107,14 @@ cannot check. It never suggests what this module does not support
 
 --report prints the same as a Markdown block for a denial report: the
 NixOS version, the policy flavor, the status
-header, the denials and SELinux errors, in a fence no line can close. Paths
-outside /nix/store, the names of files there, and the host, address, account
-and path fields of SELinux errors are left out unless --include-paths is
-given. The nixos-selinux revision is not on the system (it would make every
-commit a new system): the report asks for the one in flake.lock.
+header, the denials and SELinux errors, in a fence no line can close. Unless
+--include-paths is given, it has only what is known to be public: no path
+outside /nix/store or that names this host or a user, no names of files, of a
+command only a program this system has (its services' and system-wide ones),
+of an SELinux error the operation, result, class and contexts, and of a
+record cut off only the permissions. The nixos-selinux revision is not on
+the system (it would make every commit a new system): the report asks for the
+one in flake.lock.
 
 --service <unit> reads no audit log. It takes the unit's domain from its
 running process (else the build's prediction in
@@ -138,6 +149,7 @@ from selinux_lib import (  # noqa: E402, F401 (tests)
     EVENT,
     HEADER,
     RAW,
+    TYPE,
     denials,
     events,
     fields,
@@ -213,6 +225,9 @@ GENERIC = {
     "mnt_t",
     "unlabeled_t",
 }
+# directories many services and users share: a copy of one on another file system
+# (/persist/etc) is no directory of one service's data either
+SHARED = ("/etc", "/home", "/root", "/run", "/var", "/var/lib", "/var/log", "/var/cache")
 # the types the policy gives ports no service has: only these are relabelled
 GENERIC_PORTS = {
     "port_t",
@@ -317,7 +332,7 @@ def selinux_errors(lines):
 
 
 def cut_off(records):
-    """The USER_AVC records denials() could not take (cut off: they may not
+    """The records denials() could not take (cut off: they may not
     say who was denied), as logged, those that differ only in PER_PROCESS
     fields together with a count. Not left out: no denials would read as
     leave to enforce."""
@@ -327,7 +342,12 @@ def cut_off(records):
         key = PER_PROCESS.sub("", text)
         if key not in groups:
             groups[key] = {"source": None, "target": None, "class": None, "perms": []}
-            groups[key] |= {"count": 0, "type": "USER_AVC", "record": text, "verdict": ["cut-off"]}
+            groups[key] |= {
+                "count": 0,
+                "type": TYPE.search(line).group(1),
+                "record": text,
+                "verdict": ["cut-off"],
+            }
         groups[key]["count"] += 1
     return list(groups.values())
 
@@ -735,9 +755,17 @@ def common(a, b):
     return len(os.path.commonprefix([a, b]))
 
 
+def namesake(source, port_type):
+    """Whether a port type is named after the domain: http_cache_port_t and
+    httpd_t, ssh_port_t and sshd_t"""
+    word = port_type.split("_")[0]
+    return len(word) > 2 and stem(source).startswith(word)
+
+
 def port_fixes(policy, g, source, target, values, limit=3):
     """[{port, protocol, type, nix}]: a ports entry for the record's port with
-    each port type the domain may bind (connect to) as the booleans are now."""
+    each port type the domain may bind (connect to) as the booleans are now;
+    those named after the domain only, if there are any or it connects."""
     perm = next((p for p in ("name_bind", "name_connect") if p in g["perms"]), None)
     proto = PROTOCOLS.get(g["tclass"])
     port = g["src"] if perm == "name_bind" else g["dest"]
@@ -745,13 +773,16 @@ def port_fixes(policy, g, source, target, values, limit=3):
         return []
     if not re.fullmatch(r"[0-9]{1,5}", port):
         return []
-    if int(port) > 65535:
+    if int(port) > 65535 or (perm == "name_connect" and target == "ephemeral_port_t"):
         return []
     found = [
         t
         for t in policy.port_types()
         if t != target and policy.allows(source, t, g["tclass"], [perm], values)
     ]
+    named = [t for t in found if namesake(source, t)]
+    if named or perm == "name_connect":
+        found = named
     found.sort(key=lambda t: (-common(stem(source), t), len(t), t))
     out = []
     for t in found[:limit]:
@@ -826,6 +857,13 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
     ]
 
 
+def shared(path, files):
+    """Whether a directory can hold more than one service's data: a top-level
+    directory, a mount point, a copy of a SHARED one, or a home"""
+    home = os.path.dirname(path).endswith("/home")
+    return path.count("/") < 2 or files.is_mount(path) or path.endswith(SHARED) or home
+
+
 # --- the files ----------------------------------------------------------------
 
 
@@ -843,13 +881,14 @@ class Files:
         self._customizable = None
         self._contexts = None
         self._manifest = None
+        self._points = None
         self._found = {}
         self._searched = 0  # directory entries read by search(), of SEARCH_LIMIT
 
     def inode(self, path):
         try:
             return os.lstat(path).st_ino
-        except OSError:
+        except (OSError, ValueError):  # (ValueError: a NUL in the path)
             return None  # skip-ok: no such file: the callers say so
 
     def current(self, path):
@@ -932,6 +971,18 @@ class Files:
             for b in bad:
                 print(f"warning: {b}; ignored", file=sys.stderr)
         return self._manifest.get(path)
+
+    def is_mount(self, path):
+        """Whether path is a mount point, a bind mount's too"""
+        if self._points is None:
+            try:
+                with open(
+                    self.mountinfo, encoding="utf-8", errors="surrogateescape", newline="\n"
+                ) as f:
+                    self._points = {m.path for m in selinux_lib.parse_mountinfo(f.read())}
+            except OSError:
+                return True  # not known: no alias for it
+        return path in self._points
 
     def mounts(self, dev):
         """The mount points of the file systems a record's dev= names: the
@@ -1244,6 +1295,9 @@ def explain(g, files, policy, values):
         r["path_aliases"] = []
     if c in FILE_CLASSES and not verdict and s not in CONTAINERS:
         r["path_aliases"] = alias_fixes(g, s, t, r.get("label", {}), files, policy, values)
+        if r["path_aliases"] and shared(r["path_aliases"][0]["path"], files):
+            r["alias_too_wide"] = r["path_aliases"][0]["path"]
+            r["path_aliases"] = []
         if r["path_aliases"]:
             r["verdict"].append("alias")
     if c in PROTOCOLS:
@@ -1284,6 +1338,13 @@ def render(r, first_port=True):
         return (
             f"SELinux error {r['count']}x ({r['type']}): {last}not a denial; the policy refused"
             " a context or a transition. As logged, not checked here:\n"
+            f"  {r['record']}"
+        )
+    if r["verdict"] == ["cut-off"] and r["type"] == "AVC":
+        return (
+            f"denied {r['count']}x, a record cut off (AVC): its contexts cannot be read (the"
+            " record is damaged, or has ssid= or tsid= for a context the kernel did not know)."
+            " As logged, not checked here:\n"
             f"  {r['record']}"
         )
     if r["verdict"] == ["cut-off"]:
@@ -1418,6 +1479,22 @@ def render(r, first_port=True):
             f" {r['source']} may {' '.join(r['perms'])} (pick the one that fits), then switch:"
         )
         lines += [f"     {a['nix']}  ({a['type']})" for a in aliases]
+        lines.append(
+            f"     everything below {aliases[0]['path']} gets this label:"
+            " nothing else may be in there"
+        )
+    if r.get("alias_too_wide"):
+        lines.append(
+            f"  => {r['target']} is the type the file contexts give paths they have no entry for."
+            f" An alias would relabel all that is below it, so no alias for {r['alias_too_wide']}"
+            f" itself: put the data of {r['source']} in a directory of its own, and alias that"
+            " (security.selinux.pathAliases)"
+        )
+    if "name_connect" in r["perms"]:
+        lines.append(
+            f"  => if {r['source']} is not meant to connect there, this can be an attack (a"
+            " service taken over calls out): find out what it is before you allow it"
+        )
     ports = r.get("ports")
     if ports:
         p = ports[0]
@@ -1457,7 +1534,7 @@ def render(r, first_port=True):
         lines.append("  booleans: none would allow this")
     if r.get("option"):
         lines.append(f"  => {r['option']}")
-    if "policy" in r["verdict"]:
+    if "policy" in r["verdict"] and not r.get("alias_too_wide"):
         lines.append(f"  => {VERDICT_POLICY}")
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this; the file's label was not checked")
@@ -1604,53 +1681,100 @@ def status(root="/", boot=True, every=False):
 # --- --report: a block to paste into an issue ------------------------------------
 
 STORE_PREFIX = selinux_lib.STORE + "/"
-# the fields of an SELinux error's record that can name the host, a person or
-# a path: left out of a report
-IDENTITY = re.compile(
-    r"""(?<![\w-])(hostname|addr|acct|terminal|exe|cwd|name|path|\w*uid|\w*gid|ses)"""
-    r"""=("[^"]*"|'[^']*'|[^\s'"]+)"""
+# the fields of an SELinux error's record a report shows, by what they may
+# hold. All else in a record can be a name, a path or a command line
+ERROR_FIELDS = re.compile(
+    r"(?<![^\s'])(?:op=(?:security_[a-z_]+|set[a-z]*con|setxattr|fscreate|[a-z]*transition|pam_selinux)"
+    r"|(?:res|result|seresult)=(?:success|failed|denied|yes|no|[01])"
+    r"|[st]class=[a-z0-9_]+|permissive=[01]"
+    r"|[a-z_-]*context=\w+:\w+:\w+(?::[sc0-9.,:-]+)?)(?=[\s']|$)"
 )
-# an absolute path outside the store, in a record's text
-OUTSIDE = re.compile(r"""(?<![\w./-])/(?!nix/store/)[^\s'"]+""")
+# the fields of a result a report shows as they are: types, contexts, numbers
+# and the text of this tool
+PUBLIC = (
+    ("source", "target", "class", "perms", "count", "last", "scontext", "tcontext", "permissive")
+    + ("verdict", "missing_types", "allowed_now", "permissive_domain", "option", "stopgap")
+    + ("ports", "booleans", "known", "type", "instead", "secrets")
+)
 
 
-def private(p):
-    """p is a file name a report leaves out: not a store path"""
-    return bool(p) and not p.startswith(STORE_PREFIX)
+def own_names(root="/"):
+    """A pattern for the names of this host and of the people on it, which a
+    store path can hold (nixos-system-<host>)"""
+    names = {read_below(root, "/proc/sys/kernel/hostname"), read_below(root, "/etc/hostname")}
+    for line in (read_below(root, "/etc/passwd") or "").split("\n"):
+        f = line.split(":")
+        if len(f) > 2 and f[2].isdigit() and 1000 <= int(f[2]) < 30000:
+            names.add(f[0])
+    names = [re.escape(n) for n in names - {None, "", "nixos", "localhost"}]
+    return re.compile(rf"(?i)(?<![a-z0-9])(?:{'|'.join(names)})(?![a-z0-9])" if names else "(?!)")
 
 
-def redact_record(text):
-    def field(m):
-        value = m.group(2).strip("\"'")
-        if m.group(1) in ("exe", "path", "name") and value.startswith(STORE_PREFIX):
-            return m.group(0)
-        return f"{m.group(1)}=<left out>"
+def programs(root="/"):
+    """The command names of the programs of this system: those its services
+    start and those in its path, as the kernel cuts them"""
+    try:
+        found = set(os.listdir(os.path.join(root, "run/current-system/sw/bin")))
+    except OSError:
+        found = set()
+    try:
+        with open(os.path.join(root, REPORT.lstrip("/"))) as f:
+            units = json.load(f).values()
+        found |= {os.path.basename(str(u["program"])) for u in units if u and "program" in u}
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass  # skip-ok: no such list: the report leaves out more names
+    return {n[:15] for n in found}
 
-    return OUTSIDE.sub("<path>", IDENTITY.sub(field, text))
+
+def redact_record(r):
+    if r["verdict"] == ["cut-off"]:
+        # (the contexts can be the caller's text too)
+        m = re.search(r"avc:\s+denied\s+\{[a-z_ ]*\}", r["record"])
+        return (m.group(0) + " " if m else "") + "<left out>"
+    return " ".join(ERROR_FIELDS.findall(r["record"]) + ["<left out>"])
 
 
-def redact(r):
-    """A result without the paths outside the store, the names of files
-    there, and, of an SELinux error's record, the fields that can name the
-    host or a person."""
-    r = json.loads(json.dumps(r))  # a copy
+def redact(r, own=re.compile("(?!)"), known_programs=frozenset()):
+    """What of a result is known to be public (see PUBLIC): not the paths
+    outside the store, the names of files, or a command that is no program of
+    this system."""
     if r["verdict"] in AS_LOGGED:
-        r["record"] = redact_record(r["record"])
-        return r
-    path = r.get("path")
-    if private(path):
-        r["path"] = "<path>"
-        lab = r.get("label") or {}
-        if "fix" in lab:
-            lab["fix"] = lab["fix"].replace(quoted(path), "<path>")
-        for a in r.get("path_aliases") or []:
-            a["path"] = "<dir>"
-            a["nix"] = f'security.selinux.pathAliases."<dir>" = {nix_string(a["like"])};'
-    if private(r.get("name")):
-        r["name"] = "<name>"
-    if r.get("path_note") and (private(path) or private(r.get("name")) or not path):
-        r["path_note"] = "how it was looked for is left out (--include-paths shows it)"
-    return r
+        return {k: v for k, v in r.items() if k in PUBLIC} | {"record": redact_record(r)}
+
+    def public(p):
+        # (a record can name /nix/store/../../home)
+        return p.startswith(STORE_PREFIX) and os.path.normpath(p) == p and not own.search(p)
+
+    out = {k: v for k, v in r.items() if k in PUBLIC}
+    out["comms"] = sorted(
+        {
+            c if public(c) or (c in known_programs and not own.search(c)) else "<program>"
+            for c in r.get("comms", [])
+        }
+    )
+    path, name = r.get("path"), r.get("name")
+    out["path"] = path and (path if public(path) else "<path>")
+    out["name"] = name and (name if public(name) else "<name>")
+    if r.get("path_note"):
+        out["path_note"] = "how it was looked for is left out (--include-paths shows it)"
+    if r.get("label"):
+        lab = out["label"] = dict(r["label"])
+        if "fix" in lab and not public(path) and lab["fix"].startswith("restorecon"):
+            lab["fix"] = f"restorecon {'-F ' if lab.get('customizable') else ''}-v <path>"
+    if "script" in r:  # (it has the path)
+        out["script"] = None
+    if r.get("alias_too_wide"):
+        out["alias_too_wide"] = "<dir>"
+    out["path_aliases"] = [
+        {
+            "path": "<dir>",
+            "like": a["like"],
+            "type": a["type"],
+            "nix": f'security.selinux.pathAliases."<dir>" = {nix_string(a["like"])};',
+        }
+        for a in r.get("path_aliases") or []
+    ]
+    return out
 
 
 def facts(root="/"):
@@ -1660,35 +1784,43 @@ def facts(root="/"):
         (x.split("=", 1)[1].strip() for x in conf.splitlines() if x.startswith("SELINUXTYPE=")),
         "unknown",
     )
+    # (not nixos-version, system.nixos.label: it can hold any name)
+    build = re.search(
+        r'^BUILD_ID="?([\w.]+)"?$', read_below(root, "/etc/os-release") or "", re.MULTILINE
+    )
     return [
         "nixos-selinux: (the revision of the nixos-selinux input in your flake.lock)",
-        "NixOS: " + (read_below(root, "/run/current-system/nixos-version") or "unknown"),
+        "NixOS: " + (build.group(1) if build else "unknown"),
         "policy: "
         + (read_below(root, "/run/current-system/selinux/flavor") or "unknown")
         + f" (SELINUXTYPE={stype})",
     ]
 
 
-def report(results, head, include_paths=False):
+def report(results, head, include_paths=False, root="/", notes=()):
     """A Markdown block for the issue template: the header lines and the
     denials, in a fence no line of them can close."""
     if not include_paths:
-        results = [redact(r) for r in results]
+        own, known_programs = own_names(root), programs(root)
+        results = [redact(r, own, known_programs) for r in results]
     if not any(x.startswith("relabel:") for x in head):
         head = head + ["relabel: nothing pending"]
     body = [shown(x) for x in head] + [""]
     if results:
         body += [text + "\n" for text in render_all(results)] + [shown(summary(results))]
-    else:
+    elif not notes:
         body.append("no denials and no SELinux errors")
+    # (without the names of the files)
+    body += [f"part of the input was not read: {what}" for _where, what in notes]
     text = "\n".join(body)
     runs = [len(m) for m in re.findall(r"`+", text)]
     fence = "`" * max([3] + [n + 1 for n in runs])
     note = (
         "Paths outside /nix/store are shown; check them before you post."
         if include_paths
-        else "Paths outside /nix/store, file names, host and account names are left out"
-        " (selinux-why --report --include-paths keeps the paths)."
+        else "Paths outside /nix/store, file names, host and account names, and commands that"
+        " are no program of this system are left out (selinux-why --report --include-paths"
+        " keeps the paths and names)."
     )
     return f"### selinux-why --report\n\n{fence}text\n{text}\n{fence}\n\n{note}\n"
 
@@ -1901,14 +2033,31 @@ def no_sudo(proc="/proc"):
     return text
 
 
+def unread(lines, given=True):
+    """What of the input is no audit record, in words; None if all is"""
+    stray = selinux_lib.no_records(lines)
+    kernel = ""
+    if any(re.search(r"avc:\s+denied", x) for x in stray):
+        kernel = " (denials as the kernel log has them: ausearch --raw gives the records)"
+    if given and len(stray) == len([x for x in lines if x.strip()]):
+        return f"no audit records in it{kernel}"
+    if stray:
+        n = len(stray)
+        what = "line that is no audit record" if n == 1 else "lines that are no audit records"
+        return f"{n} {what}{kernel}"
+    return None
+
+
 def read_input(args):
+    """(lines, [(where, what was not read)])"""
     if not args.files:
+        notes = []
         if not os.path.exists(AUDITD_PID):
-            print(
-                "warning: auditd does not run, so this boot's denials are not in the audit log,"
-                " only in the kernel's: sudo journalctl -k -b -g 'avc: .*denied'",
-                file=sys.stderr,
+            text = (
+                "auditd does not run, so this boot's denials are only in the kernel's log"
+                " (sudo journalctl -k -b -g 'avc: .*denied')"
             )
+            notes.append(("the audit log", text))
         types = "avc,user_avc,selinux_err,user_selinux_err"
         # (--input-logs: else ausearch reads our standard input where that is
         # no terminal, under cron or in a pipe, and finds no denials there)
@@ -1921,24 +2070,33 @@ def read_input(args):
         # ausearch exits 1 both when nothing matches and when it cannot read
         # the log: only its stderr tells them apart
         if r.returncode == 1 and err in ("", "<no matches>"):
-            return out.split("\n")
+            return [], notes
         if r.returncode != 0 and "Permission denied" in err:
             sys.exit(
                 f"selinux-why: cannot read the audit log: run it with sudo ({err})\n{no_sudo()}"
             )
         if r.returncode != 0:
             sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
-        return out.split("\n")
+        lines = out.split("\n")
+        note = unread(lines, given=False)
+        return lines, notes + ([("the audit log", note)] if note else [])
     # (newline="\n": a carriage return, which a command line in a record can
     # hold as it is, ends no line)
-    lines = []
+    lines, notes = [], []
     for name in args.files:
         if name == "-":
-            lines += sys.stdin.buffer.read().decode(errors="surrogateescape").split("\n")
+            text = sys.stdin.buffer.read().decode(errors="surrogateescape")
         else:
-            with open(name, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
-                lines += f.read().split("\n")
-    return lines
+            try:
+                with open(name, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+                    text = f.read()
+            except OSError as e:
+                sys.exit(f"selinux-why: cannot read {shown(name)}: {e.strerror}")
+        note = unread(text.split("\n"))
+        if note:
+            notes.append(("standard input" if name == "-" else name, note))
+        lines += text.split("\n")
+    return lines, notes
 
 
 def analyse(lines, files, policy, known=()):
@@ -1963,12 +2121,17 @@ def analyse(lines, files, policy, known=()):
     return results + cut_off(cut) + selinux_errors(lines)
 
 
-def run(lines, files, policy, as_json=False, out=sys.stdout, known=(), one_boot=False):
-    """one_boot: the lines are this boot's, from the audit log"""
+def run(lines, files, policy, as_json=False, out=sys.stdout, known=(), one_boot=False, notes=()):
+    """one_boot: the lines are this boot's, from the audit log; notes: what of
+    the input was not read"""
     results = analyse(lines, files, policy, known)
     if as_json:
         json.dump(results, out, indent=1)
         out.write("\n")
+    elif notes and not results:
+        out.write(
+            "nothing found in what was read, but part of the input was not read (see above)\n"
+        )
     elif not results:
         out.write(
             f"no denials and no SELinux errors{' in this boot' if one_boot else ''}."
@@ -1987,15 +2150,17 @@ examples:
   sudo selinux-why                      this boot's denials, what fixes each
   sudo selinux-why --all                the denials of every boot in the audit log
   sudo selinux-why --report             the same as a block for a denial report
-  sudo ausearch -m avc -ts today | selinux-why -
-                                        denials from ausearch output
+  sudo ausearch -m avc,user_avc,selinux_err,user_selinux_err -ts today --raw | selinux-why -
+                                        denials from ausearch output (the kernel's,
+                                        systemd's and D-Bus', and refused logins)
   sudo selinux-why --service nginx      what nginx's domain may bind and write,
                                         and the booleans that give it more
 
 exit status:
   0  the analysis was printed (denials or not)
   1  it could not run: the audit log is not readable (run it with sudo), ausearch
-     failed, or --service found no domain for the unit
+     failed, or --service found no domain for the unit; or (part of) the input
+     is not audit records (stderr says which)
   2  a wrong option
 """
 
@@ -2063,7 +2228,9 @@ def main():
         else:
             print(render_service(r))
         return 0 if r["domain"] else 1
-    lines = read_input(args)
+    lines, notes = read_input(args)
+    for where, what in notes:
+        print(f"selinux-why: {shown(where)}: {what}: not read", file=sys.stderr)
     policy = SetoolsPolicy(args.policy)
     known = read_known(args.known)
     if args.report:
@@ -2071,13 +2238,13 @@ def main():
         head = facts() + status(boot=not args.files, every=args.all)
         if args.files:
             head.append("denials: from the records given, not this boot's log")
-        sys.stdout.write(report(results, head, args.include_paths))
-        return 0
+        sys.stdout.write(report(results, head, args.include_paths, notes=notes))
+        return 1 if notes else 0
     if not args.files and not args.json:
         print("\n".join(status(every=args.all)) + "\n")
     one_boot = not args.files and not args.all
-    run(lines, files, policy, args.json, known=known, one_boot=one_boot)
-    return 0
+    run(lines, files, policy, args.json, known=known, one_boot=one_boot, notes=notes)
+    return 1 if notes else 0
 
 
 if __name__ == "__main__":

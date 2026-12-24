@@ -30,6 +30,7 @@ like a line break and the fields of another entry. Therefore:
 
 import collections
 import ctypes
+import errno
 import fcntl
 import os
 import re
@@ -395,24 +396,35 @@ def parse_mountinfo(text):
 # --- services and their processes ---------------------------------------------
 
 
-def units(cgroot):
+def units(cgroot, unread=None):
     """{unit: [pid, ...]} for every service below cgroot, nested slices
     included. A unit's processes are those of its cgroup and of every cgroup
-    below it (a unit may delegate sub-cgroups)."""
+    below it (a unit may delegate sub-cgroups). The cgroups it cannot read
+    (cgroot itself also if there is none) go into the list unread; one that
+    went away meanwhile does not."""
     found = {}
-    for dirpath, dirnames, _ in os.walk(cgroot):
-        dirnames.sort()
+
+    def failed(e):
+        # (a threaded cgroup lists its processes in the one above it)
+        gone = e.errno in (errno.ENOENT, errno.ENODEV, errno.EOPNOTSUPP)
+        if unread is not None and (not gone or e.filename == cgroot):
+            unread.append(e.filename)
+
+    for dirpath, dirnames, _ in os.walk(cgroot, onerror=failed):
+        # a unit is in slices only: below a scope or a service, a container or
+        # a service of its own names cgroups as it likes
+        dirnames[:] = sorted(d for d in dirnames if d.endswith((".slice", ".service")))
         name = os.path.basename(dirpath)
         if not name.endswith(".service"):
             continue
         pids = []
-        for sub, subdirs, _ in os.walk(dirpath):
+        for sub, subdirs, _ in os.walk(dirpath, onerror=failed):
             subdirs.sort()
             try:
                 with open(os.path.join(sub, "cgroup.procs")) as f:
                     pids += [int(p) for p in f.read().split()]
-            except OSError:
-                pass  # skip-ok: the cgroup went away meanwhile
+            except OSError as e:
+                failed(e)
         # walk no further below a service: its sub-cgroups are its own
         dirnames.clear()
         if pids:
@@ -600,6 +612,8 @@ def bind_fd(source, target, syscall):
 
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
+NO_DENIAL = re.compile(r"avc:\s+granted\s")
+HALF = re.compile(r"avc:\s+denied")
 EVENT = re.compile(r"msg=audit\(([^)]*)\)")
 TYPE = re.compile(r"^(?:node=\S+\s+)?type=(\w+)")
 HEADER = re.compile(r"^(?:node=\S+\s+)?type=\w+\s+msg=audit\([^)]*\)\s*:\s*")
@@ -686,12 +700,33 @@ def events(lines):
     return list(grouped.values())
 
 
+def no_records(lines):
+    """The lines that events() takes no record from, but for what ausearch
+    writes between events"""
+    return [
+        x
+        for x in lines
+        if x.strip()
+        and not (EVENT.search(x) and TYPE.search(x))
+        and not re.match(r"----\s*$|time->", x)
+    ]
+
+
 def denials(lines, cut=None):
     """Every AVC and USER_AVC denial: a dict of the denial's fields and the
     file hints of its event (PATH records, CWD). A USER_AVC record that may be
-    cut off (see USER_AVC_MAX) says not who was denied: it is no denial here,
-    but appended to the list `cut` as logged (without a list: a warning)."""
+    cut off (see USER_AVC_MAX), or any whose contexts cannot be read, says not
+    who was denied: it is no denial here, but appended to the list `cut` as
+    logged (without a list: a warning)."""
     found = []
+
+    def unread(line):
+        if cut is None:
+            who = f"audit({EVENT.search(line).group(1)})"
+            print(f"warning: {who}: cut off, does not say who was denied", file=sys.stderr)
+        else:
+            cut.append(line)
+
     for records in events(lines):
         paths = []
         cwd = None
@@ -715,6 +750,9 @@ def denials(lines, cut=None):
                 continue
             m = DENIED.search(line)
             if not m:
+                # (dbus and systemd log other notices as USER_AVC too)
+                if not NO_DENIAL.search(line) if rtype == "AVC" else HALF.search(line):
+                    unread(line)
                 continue
             last = LAST.match(m.group(2).rstrip("'\""))
             if rtype == "USER_AVC":
@@ -723,13 +761,7 @@ def denials(lines, cut=None):
                 # what the caller wrote can no longer be measured)
                 caller = interpreted and last and CALLER.search(last.group(1) or "")
                 if not last or caller or len(os.fsencode(said)) >= USER_AVC_MAX:
-                    if cut is None:
-                        who = f"audit({EVENT.search(line).group(1)})"
-                        print(
-                            f"warning: {who}: cut off, does not say who was denied", file=sys.stderr
-                        )
-                    else:
-                        cut.append(line)
+                    unread(line)
                     continue
                 # only the contexts, and what libaudit writes after the message
                 f = fields(last.group(2), interpreted)
@@ -744,6 +776,10 @@ def denials(lines, cut=None):
                     f.pop("ino", None)
                 f |= fields(last.group(2), interpreted)
             else:
+                unread(line)
+                continue
+            if not (f.get("tclass") and ctx_type(f["scontext"]) and ctx_type(f["tcontext"])):
+                unread(line)
                 continue
             # (a number and a name, or not what the kernel writes)
             if not re.fullmatch("[0-9]+", f.get("ino", "")):
