@@ -495,6 +495,8 @@ def label_facts(d, path, files, policy, values):
     if path == "/nix/store" or not path.startswith("/nix/store/"):
         want = files.expected(path)
         out["expected"] = want
+        if want is None and files.no_contexts:
+            out["unread"] = "file contexts"
         mount = files.unlabelled(path)
         if mount and type_of(want) != type_of(cur):
             out["mount"] = mount
@@ -511,6 +513,8 @@ def label_facts(d, path, files, policy, values):
     else:
         want = files.manifest(path)
         out["manifest"] = want
+        if files.no_manifest:
+            out["unread"] = "label manifest"
         if want and type_of(want) != type_of(cur):
             out["relabel_to"] = want
             out["fix"] = "selinux-relabel-store"
@@ -901,6 +905,8 @@ class Files:
     Replaced by a fake in tests/selinux-why.py."""
 
     mountinfo = "/proc/self/mountinfo"
+    # set when a lookup found neither: its answers are none then
+    no_contexts = no_manifest = False
 
     def __init__(self, libselinux="libselinux.so.1", manifest=MANIFEST, file_contexts=None):
         self.libselinux = libselinux
@@ -952,6 +958,7 @@ class Files:
                 self._lookup = selinux_lib.FileContexts(self.libselinux, self.fc_path())
             except OSError as e:
                 print(f"warning: cannot look up the file contexts: {e}", file=sys.stderr)
+                self.no_contexts = True
                 self._lookup = False
         return self._lookup.lookup(path, mode) if self._lookup else None
 
@@ -995,10 +1002,11 @@ class Files:
             self._manifest = {}
             try:
                 self._manifest, bad = selinux_lib.read_manifest(self.manifest_path)
-            except OSError:
-                bad = []
+            except OSError as e:
+                bad = [f"cannot read the label manifest: {e}"]
+                self.no_manifest = True
             for b in bad:
-                print(f"warning: {b}; ignored", file=sys.stderr)
+                print(f"warning: {shown(b)}; ignored", file=sys.stderr)
         return self._manifest.get(path)
 
     def mount_table(self):
@@ -1389,11 +1397,12 @@ def explain(g, files, policy, values):
     r["booleans"].sort(key=lambda f: (width([x for v in f.values() for x in v["broad"]]), len(f)))
     if fixes:
         r["verdict"].append("boolean")
+    unread = r.get("label", {}).get("unread")
     if t == "nix_store_t" and "execute" in perms and not r["verdict"] and s not in CONTAINERS:
-        r["verdict"].append("store")
+        r["verdict"] += [] if unread else ["store"]
     if not r["verdict"]:
         # a file whose label could not be checked: only the booleans are ruled out
-        if c in FILE_CLASSES and not g["resolved"]:
+        if c in FILE_CLASSES and (not g["resolved"] or unread):
             r["verdict"].append("no-boolean")
         else:
             r["verdict"].append("policy")
@@ -1469,6 +1478,8 @@ def render(r, first_port=True):
                     if lab["allowed_after"]
                     else f"     the policy denies this access to {type_of(lab['relabel_to'])} too"
                 )
+        elif lab.get("unread"):
+            lines.append(f"  label: {cur}; the {lab['unread']} could not be read: not compared")
         elif lab.get("mount"):
             lines.append(
                 f"  label: {cur}; its file system ({lab['mount']}) keeps no labels of its own, or"

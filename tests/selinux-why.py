@@ -1969,6 +1969,32 @@ for title, tclass, fields_, tree, want, verdict in (
         [[verdict]],
     )
 
+# a lookup that failed is no answer: neither file contexts nor manifest here
+files = why.Files("libnothing.so", "/nonexistent/manifest", "/nonexistent/file_contexts")
+files.mountinfo = "/nonexistent/mountinfo"
+files.inode = lambda path: 8
+files.current = lambda path: ctx("var_t")
+store_exe = "/nix/store/bbbb-y/bin/y"
+with contextlib.redirect_stderr(io.StringIO()) as err:
+    results = check(
+        "no file contexts and no label manifest to look in: said, no verdict on the label",
+        [
+            avc(950, "read", "", "var_t", "file", 'path="/etc" ino=8', http),
+            avc(951, "write", "", "var_t", "file", f'path="{store_exe}" ino=8', http),
+        ],
+        files,
+        FakePolicy([]),
+        [
+            "the file contexts could not be read: not compared",
+            "the label manifest could not be read: not compared",
+            "the file's label was not checked",
+        ],
+        [["no-boolean"], ["no-boolean"]],
+    )
+assert "/nonexistent/manifest" in err.getvalue(), err.getvalue()
+text = "\n".join(why.render(r) for r in results)
+assert "on purpose" not in text and "no label;" not in text and "does not list" not in text, text
+
 # restorecon cannot set a label where the mount gives it (vfat, NFS, context=)
 for path, t, dev, want, verdict in (
     ("/boot/loader/x", "dosfs_t", "disk2", "its file system (vfat) keeps no labels", ["policy"]),
