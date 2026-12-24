@@ -71,11 +71,26 @@ with tempfile.TemporaryDirectory() as tmp:
     for dirpath, dirs, files in os.walk(top):
         every.update(os.path.join(dirpath, n) for n in dirs + files)
 
-    # setfiles that changes nothing and says what it would relabel
+    # setfiles that changes nothing and says what it would relabel, on its
+    # stdout and in a file of its own (relabel.py's walks drop setfiles'
+    # stdout: said())
+    would = os.path.join(tmp, "would")
+    os.mkdir(would)
     dry = os.path.join(tmp, "setfiles")
     with open(dry, "w") as f:
-        f.write(f'#!/bin/sh\nexec {real} -n -v "$@"\n')
+        f.write(
+            f'#!/bin/sh\no=$(mktemp -p {would})\n{real} -n -v "$@" > "$o"\ns=$?\n'
+            f'cat "$o"\nexit $s\n'
+        )
     os.chmod(dry, 0o755)
+
+    def walked():
+        out = []
+        for n in os.listdir(would):
+            with open(os.path.join(would, n), errors="surrogateescape") as f:
+                out.append(f.read())
+            os.unlink(os.path.join(would, n))
+        return "\n".join(out)
 
     WOULD = re.compile(r"^Would relabel (.*) from (.*) to (\S+)$")
 
@@ -132,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 0, (r.stdout, r.stderr)
     runs = re.search(r"in (\d+) runs", r.stdout)
     assert runs and int(runs.group(1)) > 20, r.stdout
-    check(relabelled(r.stdout), every)
+    check(relabelled(walked()), every)
     print(f"ok   a full pass in {runs.group(1)} runs labels every hostile name once, literally")
 
     # labelled(): single paths in one setfiles (--label, --home, mount points)

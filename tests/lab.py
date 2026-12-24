@@ -6,8 +6,9 @@
 # logs in as) and DESKTOP (run the desktop checks
 # instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
 # and "etc-overlay-immutable" those of NixOS' /etc overlay, with "nixos-init"
-# those of nixos-init, with "image" those of an image-based system) are
-# prepended by tests/lib.nix.
+# those of nixos-init, with "image" those of an image-based system, with
+# "upgrade" those of an upgrade from the previous release, OLD_SYSTEM, to
+# NEW_SYSTEM and back) are prepended by tests/lib.nix.
 #
 # Two ways to use it:
 #  * as an automated check (default): boot and assert the claims made in the
@@ -335,7 +336,7 @@ print(sum(want.get(u) not in unchecked for u in audit.units(audit.CGROUP)))
 
 def selinux_audit():
     """selinux-audit finds every service where the build predicted (exit
-    status 0, no MISMATCH), and it compared some."""
+    status 0, no MISMATCH), and it compared some; its output."""
     status, out = machine.execute("selinux-audit")
     print(out)
     assert status == 0 and "MISMATCH" not in out, out
@@ -345,6 +346,7 @@ def selinux_audit():
     n = int(machine.succeed(f"{vm_python()}/bin/python3 -I -c '{AUDITED}' {tool}"))
     print(f"selinux-audit compared {n} services")
     assert n > 0, "selinux-audit compared no service: its check passes anything"
+    return out
 
 
 # Walks every file system that stores labels (not the store, which the module
@@ -548,11 +550,28 @@ def records(since=0):
     would then prove nothing."""
     audit_not_rotated()
     log = "/var/log/audit/audit.log"
-    # grep exits 1 when nothing matches, 2 on an error
-    out = machine.succeed(
-        f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}'"
-        " || test $? -le 1; }"
-    )
+    # The test driver's shell sometimes loses part of a long output under load:
+    # one record then ends in the middle of another (seen as
+    # "tcontext=system_u:system_r:unconfpid=..."), while the log itself is
+    # whole. The guest sends the checksum of what it read first; a read that
+    # does not match it is done again. grep exits 1 when nothing matches, 2 on
+    # an error.
+    found_file = "/tmp/lab-records"
+    for _ in range(5):
+        out = machine.succeed(
+            f"test -s {log} && {{ tail -c +{since + 1} {log} | grep -ab -E '{RECORDS}'"
+            f" || test $? -le 1; }} > {found_file} && sha256sum < {found_file}"
+            f" && cat {found_file} && rm {found_file}"
+        )
+        digest, _, out = out.partition("\n")
+        if hashlib.sha256(out.encode()).hexdigest() == digest.split(" ")[0]:
+            break
+        print(f"audit records read at offset {since}: checksum mismatch, reading again")
+    else:
+        raise AssertionError(
+            f"the audit records after offset {since} arrived damaged 5 times"
+            " (or hold bytes that are not UTF-8)"
+        )
     found = []
     # split on newlines only: auditd appends its enriched fields after a 0x1d
     # byte, which str.splitlines() would treat as a line break
@@ -1950,6 +1969,73 @@ def checks_core():
             assert "No space left on device" in out, (user, out)
         assert not unexpected, explain(unexpected)
 
+    with subtest("a confined login manages its own user units (Home Manager's, transient)"):
+        # tools/compute-labels.py: a unit alone at the top of its store path,
+        # as Home Manager builds them, is a unit file (systemd_unit_file_t, as
+        # Fedora's ~/.config/systemd/user and /usr/lib/systemd/user); bin_t,
+        # the user manager refused the login start, stop and status. A
+        # transient unit's file is in /run/user/<uid>/systemd (user_tmp_t).
+        unit = machine.succeed("selinux-lab-hm-unit").strip()
+        assert label(unit) == "system_u:object_r:systemd_unit_file_t:s0", label(unit)
+        script = " && ".join(
+            (
+                "mkdir -p ~/.config/systemd/user",
+                f"ln -sf {unit} ~/.config/systemd/user/",
+                "systemctl --user daemon-reload",
+                "systemctl --user start selinux-lab-hm.service",
+                "systemctl --user status selinux-lab-hm.service >/dev/null",
+                "systemctl --user stop selinux-lab-hm.service",
+                "systemd-run --user --quiet --unit=selinux-lab-transient"
+                " /run/current-system/sw/bin/sleep infinity",
+                "systemctl --user status selinux-lab-transient.service >/dev/null",
+                "systemctl --user stop selinux-lab-transient.service",
+                "echo units-ok",
+            )
+        )
+        since = audit_offset()
+        seen = {}
+        for user in ("bob", "carol"):
+            seen[user] = machine.execute(f'{SSH} {user}@localhost "{script} 2>&1"')
+        print(seen)
+        unexpected = denials(**KNOWN, since=since)
+        for user, (status, out) in seen.items():
+            assert status == 0 and "units-ok" in out, (user, out, explain(unexpected))
+        assert not unexpected, explain(unexpected)
+
+    with subtest("a login may mount on its ~/.config, ~/.cache and ~/.local/state"):
+        # A bubblewrap sandbox binding ~/.config/x (a Flatpak-like app's
+        # dconf), and a user unit's CacheDirectory=, StateDirectory= and
+        # LogsDirectory= under ProtectHome=read-only, which systemd binds
+        # writable. Fedora allows mounts on ~ and ~/.local/share only.
+        dirs = (".config/selinux-lab", ".cache/selinux-lab", ".local/state/selinux-lab")
+        for user in ("bob", "carol"):
+            machine.succeed(
+                f"{SSH} {user}@localhost 'mkdir -p {' '.join(dirs)} .local/state/log/selinux-lab'"
+            )
+            home = f"/home/{user}"
+            machine.succeed(f"restorecon -R {home}/.config {home}/.cache {home}/.local")
+        types = {d: label(f"/home/carol/{d}").split(":")[2] for d in dirs}
+        print("types:", types)
+        assert list(types.values()) == ["config_home_t", "cache_home_t", "gconf_home_t"], types
+        binds = " ".join(f"--bind ~/{d} ~/{d}" for d in dirs)
+        bwrap = f"bwrap --unshare-user --dev-bind / / {binds} true"
+        unit = (
+            "systemd-run --user --wait --collect --quiet -p ProtectHome=read-only"
+            " -p CacheDirectory=selinux-lab -p StateDirectory=selinux-lab"
+            " -p LogsDirectory=selinux-lab /run/current-system/sw/bin/true"
+        )
+        since = audit_offset()
+        seen = {}
+        for user in ("bob", "carol"):
+            seen[f"{user} bwrap"] = machine.execute(f'{SSH} {user}@localhost "{bwrap} 2>&1"')
+        # staff_t only: user_t may not build a unit's mount sandbox (above)
+        seen["carol unit"] = machine.execute(f"{SSH} carol@localhost '{unit} 2>&1'")
+        print(seen)
+        unexpected = denials(**KNOWN, since=since)
+        for what, (status, out) in seen.items():
+            assert status == 0, (what, out, explain(unexpected))
+        assert not unexpected, explain(unexpected)
+
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let
         # user_t message (sesearch -A -s user_t -t systemd_importd_t -c dbus)
@@ -2390,6 +2476,22 @@ def checks_switches():
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
 
+    with subtest("a system without /usr/bin (environment.usrbinenv = null) switches"):
+        # Twice there, so that the second finds /usr/bin gone, and back, where
+        # it is made again before the module labels it. (From the booted
+        # system: a specialisation has none of its own.)
+        stc = "/run/booted-system/specialisation/nousrbin/bin/switch-to-configuration test"
+        launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        for _ in range(2):
+            out = machine.succeed(f"{rebuild} {launcher}{stc} 2>&1")
+            assert "relabelling /etc failed" not in out, out
+        machine.succeed("test ! -e /usr/bin")
+        out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
+        assert "relabelling /etc failed" not in out, out
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.succeed("test -e /usr/bin/env")
+        assert label("/usr/bin") == "system_u:object_r:bin_t:s0", label("/usr/bin")
+
     with subtest("a switch whose policy does not load changes nothing and fails"):
         # load_policy refuses (a policy too new for the running kernel, say):
         # the switch to the permissive generation must not flip the mode, and
@@ -2521,7 +2623,9 @@ def checks_switches():
         machine.succeed("man -w ls")
 
     with subtest("services run in the domains the build predicted (selinux-audit)"):
-        selinux_audit()
+        out = selinux_audit()
+        # the domain this test keeps permissive is named with the summary
+        assert re.search(r"permissiveDomains\): tftpd_t: denials are logged", out), out
         # a template's instance is predicted under the name systemd gives it
         # (getty.target wants autovt@tty1, an alias): the audit compares it
         machine.succeed("test -d /sys/fs/cgroup/system.slice/system-getty.slice/getty@tty1.service")
@@ -2830,6 +2934,14 @@ def checks_boots():
         # before any policy is loaded; they must have been labelled again.
         # (Not /home, /root, /var: the test itself has been creating files there.)
         label_audit("/bin /usr /etc /nix/var /boot")
+        # What NixOS' nftables and plymouth units make in /run (tests/lib.nix)
+        # has the types Fedora's domains read at shutdown: nft (iptables_t) the
+        # deletions file, plymouthd (plymouthd_t) the links to /etc
+        ctx = label("/run/nftables/deletions.nft")
+        assert ":iptables_var_run_t:" in ctx, ctx
+        for link in ("themes", "plugins", "plymouthd.defaults"):
+            ctx = label(f"/run/plymouth/{link}")
+            assert ":etc_t:" in ctx, f"/run/plymouth/{link}: {ctx}"
         # the audit log survives reboots: this covers both shutdowns as well
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
@@ -3151,6 +3263,15 @@ def impermanence_checks():
     OLD_HOOK_ANSWER = expect(
         "chronyd_t", "NetworkManager_dispatcher_custom_t", "unix_dgram_socket", "sendto"
     )
+    # the hook's shell, started with the switch's label (so in its domain), as
+    # the step below gives the script the older label: the kernel checks a
+    # read again when the file's label changed, and refuses it
+    HOOK_RELABELLED_UNDER_IT = expect(
+        "NetworkManager_dispatcher_chronyc_t",
+        "NetworkManager_dispatcher_script_t",
+        "file",
+        "read",
+    )
 
     def chrony_hook_runs():
         """A network change runs chrony's hook; chronyc runs in chronyc_t (the
@@ -3195,6 +3316,16 @@ def impermanence_checks():
         machine.succeed(f"{REBUILD} /run/current-system/bin/switch-to-configuration test")
         chrony_hook_runs()
 
+    # From here on until auditd starts again on the next boot, chronyd may
+    # refuse the hook's chronyc (OLD_HOOK_ANSWER): NetworkManager may still be
+    # running its dispatcher scripts for the network change above when the
+    # next step gives chrony's the older label, and runs them again going
+    # down. A hook running at that moment (NetworkManager's connectivity
+    # check comes a moment after the network) may also be refused its next
+    # read of the script (HOOK_RELABELLED_UNDER_IT). Taken before that step,
+    # so a denial between it and the reboot is in the window too.
+    old_hook_from = audit_offset()
+
     with subtest("a persisted dispatcher script with an older version's label"):
         # what a switch without the fix above left there: the desktop where
         # this was found then took new generations only through `nh os boot`
@@ -3202,6 +3333,9 @@ def impermanence_checks():
         hook = machine.succeed(
             "grep -l chronyc /etc/NetworkManager/dispatcher.d/03userscript*"
         ).strip()
+        # the switch's label until now: a wrong one from before is caught
+        # here, not taken for the older label this step gives it
+        assert label(hook) == hook_type, label(hook)
         machine.succeed(f"chcon -t NetworkManager_dispatcher_script_t {hook}")
         assert ":NetworkManager_dispatcher_script_t:" in label(hook), label(hook)
 
@@ -3211,9 +3345,9 @@ def impermanence_checks():
         # Going down, NetworkManager may run its dispatcher scripts once more,
         # chrony's with the older label the step above gave it on purpose
         # (NetworkManager_dispatcher_custom_t): chronyd may not answer it. Only
-        # when the dispatcher gets there before chronyd stops. Expected up to
-        # where auditd starts again: the boot relabels the script before
-        # NetworkManager starts, so not after that.
+        # when the dispatcher gets there before chronyd stops. Expected from
+        # old_hook_from up to where auditd starts again: the boot relabels the
+        # script before NetworkManager starts, so not after that.
         start = audit_offset()
         machine.shutdown()
         boot()
@@ -3224,7 +3358,7 @@ def impermanence_checks():
         ).split()
         restart = next((int(s) for s in starts if int(s) >= start), None)
         assert restart is not None, "no DAEMON_START: auditd's log did not survive the boot?"
-        ACKNOWLEDGED.append((start, restart, (OLD_HOOK_ANSWER,)))
+        ACKNOWLEDGED.append((old_hook_from, restart, (OLD_HOOK_ANSWER, HOOK_RELABELLED_UNDER_IT)))
         assert machine.succeed("getenforce").strip() == "Enforcing"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in log, log
@@ -3822,7 +3956,9 @@ def desktop_checks():
         # and reads ~/.nix-profile, which takes two rules of the module's own
         # (modules/selinux.nix: a login's session buses; log §38)
         assert "dconf load: ok" in out and "jaq: ok" in out, out
-        found = denials(exclude=[], since=since)
+        # the known ones (KNOWN) aside: GNOME's programs open /dev/udmabuf
+        # whenever they like, also during this step
+        found = denials(**KNOWN, since=since)
         assert not found, explain(found)
 
     # NetworkManager's dispatcher scripts look a user up while nsncd restarts
@@ -4299,6 +4435,16 @@ def package_module_checks():
 
     with subtest("usbguard: its daemon answers"):
         machine.succeed(f"{root} usbguard list-devices")
+        out = machine.succeed("matchpathcon -n /var/lib/usbguard/rules.conf")
+        assert ":usbguard_rules_t:" in out, out
+        # (nixpkgs has the daemon read rules.d as well since the end of 2026)
+        # labelled as Fedora's /etc/usbguard/rules.d; which type that is depends
+        # on the version of usbguard's module (older ones do not name it)
+        ours, fedora = (
+            machine.succeed(f"matchpathcon -n {p}").strip()
+            for p in ("/var/lib/usbguard/rules.d", "/etc/usbguard/rules.d")
+        )
+        assert ours == fedora, (ours, fedora)
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
@@ -4313,6 +4459,135 @@ def package_module_checks():
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+
+PROFILE = "/nix/var/nix/profiles/system"
+# the one-off relabel of all file systems, as its log line starts (boot after boot)
+FULL_RELABEL = "relabelling all file systems"
+
+
+def boot_system(system):
+    """Shut down and boot `system` (DESKTOP "upgrade": OLD_SYSTEM, the
+    machine's own, or NEW_SYSTEM) as its boot loader entry would: its kernel,
+    initrd, kernel parameters and init (the last init= counts)."""
+    machine.shutdown()
+    if system != OLD_SYSTEM:
+        with open(f"{system}/kernel-params") as f:
+            params = f.read().strip()
+        os.environ["QEMU_OPTS"] = f"-kernel {system}/kernel -initrd {system}/initrd"
+        os.environ["QEMU_KERNEL_PARAMS"] = f"{params} init={system}/init"
+    try:
+        boot()
+    finally:
+        os.environ.pop("QEMU_OPTS", None)
+        os.environ.pop("QEMU_KERNEL_PARAMS", None)
+    wait_running()
+
+
+def switch(system):
+    """`nixos-rebuild switch` to `system`, whose generation the profile already
+    points at: a transient unit run by PID 1, as nixos-rebuild starts it."""
+    assert machine.succeed(f"readlink -f {PROFILE}").strip() == system
+    machine.succeed(f"{REBUILD} {system}/bin/switch-to-configuration switch")
+    wait_running()
+
+
+def upgrade_state(what, system, since, relabels):
+    """What every step of the upgrade test checks: `system` runs enforcing,
+    the relabel of all file systems ran this boot or not (`relabels`: only
+    the first boot; not every boot), the relabel's
+    records readable and none of a failure, the login notice saying what they
+    say, logins in their SELinux users, the services in the domains the build
+    predicted, and no denial but the known ones since byte `since`."""
+    pending = machine.execute("test -e /var/lib/selinux/relabel-pending")[0] == 0
+    with subtest(f"{what}: enforcing, no failed units"):
+        assert machine.succeed("readlink -f /run/current-system").strip() == system
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+    with subtest(f"{what}: the relabel's records"):
+        log = machine.succeed("journalctl -b -o cat")
+        ran = [x for x in log.splitlines() if FULL_RELABEL in x]
+        assert bool(ran) == relabels, [x for x in log.splitlines() if "relabel" in x]
+        print(machine.succeed("ls -la /var/lib/selinux"))
+        machine.succeed("test -e /var/lib/selinux/.relabelled")
+        for name in ("autorelabel", "relabel-gave-up", "relabel-failures"):
+            machine.succeed(f"test ! -e /var/lib/selinux/{name}")
+        # every record one the running system's tools can read: root's, not
+        # a link, and selinux-why reads them
+        files = machine.succeed(
+            "find /var/lib/selinux -maxdepth 1 \\( -type f -o -type l \\) -printf '%y %u %m %p\\n'"
+        )
+        print(files)
+        odd = [x for x in files.splitlines() if not x.startswith("f root ")]
+        assert not odd, odd
+        # its status header (and this boot's denials)
+        out = machine.succeed("selinux-why")
+        print(out)
+        assert ("relabel: pending" in out) == pending, out
+
+    with subtest(f"{what}: the login notice"):
+        out = machine.succeed("script -qec 'su - alice -c true' /dev/null")
+        assert "WARNING" not in out, out
+        assert ("relabel-pending" in out) == pending, out
+
+    with subtest(f"{what}: logins and services in their domains"):
+        # over ssh, with the key core_setup() left
+        for user, context in (
+            ("alice", "unconfined_u:unconfined_r:unconfined_t:"),
+            ("bob", "user_u:user_r:user_t:"),
+            ("carol", "staff_u:staff_r:staff_t:"),
+        ):
+            out = machine.succeed(
+                f"{SSH} {user}@localhost \"tr -d '\\0' < /proc/self/attr/current\""
+            )
+            assert out.startswith(context), f"{user}: {out}"
+        managers_gone()
+        wait_unit_context("sshd", "sshd_t")
+        status, out = machine.execute("selinux-audit")
+        print(out)
+        assert status == 0, out
+
+    with subtest(f"{what}: no denials but the known ones"):
+        unexpected = denials(**KNOWN, since=since)
+        assert not unexpected, explain(unexpected)
+
+
+def upgrade_checks():
+    """From the previous release (OLD_SYSTEM) to this one (NEW_SYSTEM) and
+    back, the way a user goes: nixos-rebuild switch, reboot, nixos-rebuild
+    switch --rollback, reboot, and the upgrade once more. Each system reads
+    the records of the relabel the other one wrote: none of them relabels all
+    file systems again, or fails at boot."""
+    since = 0
+    core_setup()
+    machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
+    # the first boot, with the previous release, relabels everything once
+    upgrade_state("previous release, first boot", OLD_SYSTEM, since, True)
+
+    since = audit_offset()
+    machine.succeed(f"nix-env -p {PROFILE} --set {NEW_SYSTEM}")
+    switch(NEW_SYSTEM)
+    upgrade_state("upgraded (switch)", NEW_SYSTEM, since, True)
+
+    since = audit_offset()
+    boot_system(NEW_SYSTEM)
+    upgrade_state("upgraded, rebooted", NEW_SYSTEM, since, False)
+
+    since = audit_offset()
+    machine.succeed(f"nix-env -p {PROFILE} --rollback")
+    switch(OLD_SYSTEM)
+    upgrade_state("rolled back (switch)", OLD_SYSTEM, since, False)
+
+    since = audit_offset()
+    boot_system(OLD_SYSTEM)
+    upgrade_state("rolled back, rebooted", OLD_SYSTEM, since, False)
+
+    since = audit_offset()
+    machine.succeed(f"nix-env -p {PROFILE} --switch-generation 2")
+    switch(NEW_SYSTEM)
+    boot_system(NEW_SYSTEM)
+    upgrade_state("upgraded again, rebooted", NEW_SYSTEM, since, False)
 
 
 # A denial provoked at the end of every suite (end_of_suite): it must reach the
@@ -4408,6 +4683,7 @@ SUITES = {
     "image": image_checks,
     "containers": container_checks,
     "package-modules": package_module_checks,
+    "upgrade": upgrade_checks,
 }
 if LAB:
     serve(LAB)

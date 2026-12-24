@@ -2,10 +2,10 @@
 
 ## Reporting a vulnerability
 
-Please report privately, not in a public issue. GitHub's private vulnerability
-reporting is not switched on for this repository yet. Until it is, open an issue that
-asks for a private contact, and leave out the details. Once it is, use "Report a
-vulnerability" on the repository's Security tab.
+Report it privately through GitHub: on the repository page, open **Security**, then
+**Report a vulnerability**. Please do not open a public issue or pull request for it.
+The fix is developed in the private advisory, which is published once the fix is on
+`main`.
 
 Fixes go to the head of `main`. There are no older releases to patch.
 
@@ -42,11 +42,12 @@ worse.
   not only this project's, and cannot limit a key to some paths: you trust the cache for
   everything it serves, including the SELinux rebuilds of systemd, PAM, OpenSSH, coreutils,
   sudo and D-Bus, which run as root. Cachix holds the signing key; only this repository's CI has
-  the token that uploads. Uploads are meant to come only from CI runs on `main` and
-  `development`. Until the repository restricts the token to those branches, a CI run
-  for any branch of this repository (not a fork) can upload as well. Code on
-  `development` is often merged by an LLM coding agent on green CI, without a person
-  reading every line (see the README), and CI on `development` uploads to the cache. The cache only has
+  the token that uploads, and the workflows hand it only to CI runs on `main` and
+  `development` that are not pull requests. Anyone who can push a branch here can still
+  change a workflow, so the token is only as safe as write access to this repository.
+  Code on `development` is often merged by an LLM coding agent on green CI, without a
+  person reading every line (see the README), and CI on `development` uploads to the
+  cache. The cache only has
   what CI built for the nixpkgs revisions it tested. It is optional: without it your
   machine builds these packages itself (systemd 10-30 minutes, the aarch64 kernel about
   an hour) and trusts only cache.nixos.org. To use it only for the first install, pass

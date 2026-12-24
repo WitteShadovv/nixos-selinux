@@ -103,3 +103,4 @@ test-applier:
     python3 -I tests/selinux-lib.py tools/selinux_lib.py
     python3 -I tests/compute-labels.py tools/compute-labels.py
     python3 -I tests/predict-domains.py tools/predict-domains.py
+    python3 -I tests/parser-props.py tools

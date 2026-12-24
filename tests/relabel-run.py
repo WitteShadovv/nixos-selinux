@@ -15,10 +15,16 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   another file, nor one outside the run; every file it names goes to
   relabel-failures; a run whose own directory cannot be opened or read has
   not gone through (unless it is gone); relabel.py runs setfiles -C
+- a full disk fails the pass (one file without room for its label does
+  not); an attempt that cannot be counted is walked all the same
+- records cut off by a power failure are taken as not there
 - a garbage attempt counter counts as none
 - --since: a setfiles that fails makes it exit 1 and record nothing
+- --since: only directories that exist count as too many to walk
 - a setfiles that cannot be started (an argument list too long) fails the
-  pass; relabel.py does not crash
+  pass; relabel.py does not crash; nor does one that could not load the
+  file contexts (status 1, no file named)
+- an immutable file refused with its flag lifted too (append-only) is listed
 - a pass that crashes is counted first, and given up after ATTEMPTS (exit
   status 1, the trigger used up)
 - a btrfs subvolume that cannot be placed is listed in relabel-failures, the
@@ -61,6 +67,14 @@ with tempfile.TemporaryDirectory() as tmp:
             "  printf 'Would relabel %s from a_t to b_t\\n' \"$last\"; exit 0 ;; esac\n"
             'case "$FAKE" in\n'
             "  fail) echo 'Error obtaining file context handle' >&2; exit 255 ;;\n"
+            # file contexts it cannot load: the status that single files give, too
+            "  contexts) echo 'fc: line 1 has invalid context x' >&2\n"
+            "    echo 'fc: Invalid argument' >&2; exit 1 ;;\n"
+            # an immutable file that is append-only as well: refused again with
+            # its flag lifted, with the status setfiles -C 3.11 has for one file
+            "  append) for last; do :; done\n"
+            '    echo "Could not set context for $TREE/log:  Operation not permitted" >&2\n'
+            '    [ "$last" != "$TREE" ]; exit ;;\n'
             # only ever the relabel itself (never what runs the test)
             "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
             # immutable files refuse their label in the walk of the whole tree
@@ -112,7 +126,14 @@ with tempfile.TemporaryDirectory() as tmp:
             '    [ "$FAKE" = eloop ] && why="Too many levels of symbolic links"\n'
             '    [ "$FAKE" = gone ] && why="No such file or directory"\n'
             '    printf \'open(%s) failed: %s\\n\' "$last" "$why" >&2; exit 255 ;;\n'
+            # no room for a label: the disk is full, or one file's attributes are
+            '  enospc) echo "Could not set context for $TREE/x:  No space left on device" >&2\n'
+            "    exit 1 ;;\n"
+            '  edquot) echo "Could not set context for $TREE/x:  Disk quota exceeded" >&2\n'
+            "    exit 1 ;;\n"
             "esac\n"
+            # (setfiles names on stdout the files the contexts give no label)
+            'echo "$TREE/u has no default label"\n'
             "exit 0\n"
         )
     os.chmod(fake, 0o755)
@@ -139,8 +160,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "sys.exit(relabel.main())\n"
         )
 
-    def run(state, mode, odd=False, since=False, code="", same=False):
-        cmd = [sys.executable, "-I", *([flagged] if odd else []), relabel_py]
+    def run(state, mode, odd=False, since=False, code="", same=False, wrap=()):
+        cmd = [sys.executable, "-I", *wrap, *([flagged] if odd else []), relabel_py]
         cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
             cmd.append("--since")
@@ -187,6 +208,8 @@ with tempfile.TemporaryDirectory() as tmp:
     rep = json.loads(read(state, "relabel-report.json"))
     assert rep["went_through"] and rep["attempt"] == 2 and rep["runs"] >= 1, rep
     assert rep["walks"] == {tree: rep["runs"]}, rep
+    # what setfiles writes to stdout (names as a user made them) is not shown
+    assert "no default label" not in r.stdout + r.stderr, r.stdout
     print("ok   a pass that dies counts; one that goes through records and reports")
 
     # fails three times: gives up, says so, counts as done
@@ -244,6 +267,41 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 1 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
     assert "cannot run setfiles" in r.stderr and not has(state, ".relabelled"), r.stderr
     print("ok   a setfiles that cannot be started fails the pass")
+
+    # a full disk: one of root's own files (here: the test's user's) gets no
+    # label; the pass fails, and says so before it writes anything (here the
+    # list of failures and the report cannot be written)
+    xfile = os.path.join(tree, "x")
+    open(xfile, "w").close()
+    for mode in ("enospc", "edquot"):
+        state = os.path.join(tmp, f"s6-{mode}")
+        for name in ("relabel-failures.tmp", "relabel-report.json.tmp"):
+            os.makedirs(os.path.join(state, name))
+        r = run(state, mode)
+        assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+        assert "Traceback" not in r.stderr, r.stderr
+        assert "free some space" in r.stderr and "enforcing=0" in r.stderr, r.stderr
+    # ... but a user's file without room for its label is one file (user.*
+    # attributes fill it, or its owner's quota): a user cannot keep the pass
+    # from going through
+    other = (
+        "import os, runpy, sys\n"
+        "del sys.argv[0]\n"
+        "os.getuid = lambda: 54321\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    state = os.path.join(tmp, "s6-enospc-file")
+    r = run(state, "enospc", wrap=("-c", other))
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert f"{xfile}: No space left on device" in read(state, "relabel-failures")
+    os.unlink(xfile)
+    print("ok   a full disk fails the pass, one full file does not")
+
+    # nor one that could not load the file contexts, and walked nothing
+    state = os.path.join(tmp, "s6-contexts")
+    r = run(state, "contexts")
+    assert r.returncode == 1 and not has(state, ".relabelled"), (r.returncode, r.stderr)
+    print("ok   file contexts that setfiles cannot load fail the pass")
 
     # immutable files with odd names: one not UTF-8 gets the flag lifted, is
     # labelled, and gets it again; one with a newline is left to the list
@@ -306,6 +364,17 @@ with tempfile.TemporaryDirectory() as tmp:
     os.unlink(f1)
     print("ok   a flag a run that died left lifted is set again, on the same file only")
 
+    # an immutable file refused with its flag lifted too (append-only): listed
+    log = os.path.join(tree, "log")
+    open(log, "w").close()
+    state = os.path.join(tmp, "s4-append")
+    r = run(state, "append", odd=True)
+    assert r.returncode == 0 and "flag lifted" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+    assert read(state, "relabel-failures") == f"{log}: Operation not permitted\n"
+    assert set(chattr_calls()) == {b"-i " + os.fsencode(log), b"+i " + os.fsencode(log)}
+    os.unlink(log)
+    print("ok   an immutable file that is refused with the flag lifted too is listed")
+
     # setfiles' messages, made with file names: a name with a newline and what
     # looks like a reason, a directory it cannot read, and an immutable file
     # reached through a symbolic link a user swapped in (not touched)
@@ -362,6 +431,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(state, "ok", since=True).returncode == 0
     print("ok   a run whose directory cannot be opened has not gone through")
 
+    # the attempt cannot be counted (a full disk; here: a directory where
+    # the file should go): the walk comes first all the same
+    state = os.path.join(tmp, "s11-full")
+    os.makedirs(os.path.join(state, ".relabel-attempts.tmp"))
+    r = run(state, "ok")
+    assert r.returncode == 0 and has(state, ".relabelled"), (r.returncode, r.stderr)
+    assert "Traceback" not in r.stderr and "cannot count" in r.stderr, r.stderr
+    print("ok   an attempt that cannot be counted is walked all the same")
+
     # a garbage attempt counter counts as none (and is written anew)
     state = os.path.join(tmp, "s11")
     os.makedirs(state)
@@ -391,6 +469,32 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = since("ok")
     assert code == 0 and "file contexts unchanged" in out, (code, out)
     print("ok   --since: a failed setfiles exits 1 and is tried again")
+
+    # a new Fedora release changes some hundred specs, most of them of
+    # programs that are not here: only what exists counts as too much to walk
+    def specs(names):
+        with open(fc, "a") as f:
+            # (escaped: a dot in the temporary directory's name stops the root there)
+            f.writelines(
+                f"{re.escape(tree)}/{n}(/.*)?\tsystem_u:object_r:tmp_t:s0\n" for n in names
+            )
+
+    os.makedirs(os.path.join(tree, "there"))
+    specs(["there"] + [f"missing{i}" for i in range(60)])
+    code, out = since("ok")
+    assert code == 0 and not has(state, "relabel-pending"), (code, out)
+    assert f"relabelling {tree}/there\n" in out, out
+    # as many that do exist: left to a full pass, and said so
+    many = [f"many{i}" for i in range(60)]
+    for n in many:
+        os.makedirs(os.path.join(tree, n))
+    specs(many)
+    code, out = since("ok")
+    assert code == 0 and "(60 directories)" in read(state, "relabel-pending"), (code, out)
+    os.unlink(os.path.join(state, "relabel-pending"))
+    for n in ["there", *many]:
+        os.rmdir(os.path.join(tree, n))
+    print("ok   --since: only directories that exist count as too many")
 
     # relabel.py with a bug planted: the planning crashes ("crash"), or the
     # btrfs file system's subvolume references loop (ioctls stubbed)
@@ -620,6 +724,47 @@ with tempfile.TemporaryDirectory() as tmp:
     os.unlink(os.path.join(state, ".relabelled"))
     assert go() == [f"-F {tree}"]
     assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
+
+    # records cut off (a power failure): taken as not there, and said so;
+    # the trees walked: none, so all of them again
+    for name in ("relabelled-mounts", "relabel-late-roots"):
+        with open(os.path.join(state, name), "w") as f:
+            f.write('["/x", ')
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        + ["--state", state, "--late", "--sysroot", "/"],
+        input=system,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert r.stderr.count("damaged") == 2, r.stderr
+    with open(walked) as f:
+        assert f"-F {home}\n" in f.read()
+    assert json.loads(read(state, "relabelled-mounts")), read(state, "relabelled-mounts")
+    # one of the right JSON, but not the right shape
+    with open(os.path.join(state, "relabelled-mounts"), "w") as f:
+        f.write('{"a": 1}\n')
+    got = late()
+    assert got == [f"-F {home}", f"-F {tree}"], got
+    # --since in the initrd: the roots left to --late, and the bind mounts
+    with open(os.path.join(state, "relabel-late-roots"), "w") as f:
+        f.write('{"roots": ')
+    with open(os.path.join(state, "applied", "binds"), "w") as f:
+        f.write('[["/a", ')
+    with open(fc, "a") as f:
+        f.write(f"{re.escape(home)}/y(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+    r = subprocess.run(
+        [sys.executable, "-I", relabel_py, "--file-contexts", fc, "--setfiles", logger]
+        + ["--state", state, "--since"],
+        input=initrd,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
+    assert r.stderr.count("damaged") == 2, r.stderr
+    assert json.loads(read(state, "relabel-late-roots"))["roots"] == [f"{home}/y"]
+    print("ok   records cut off are taken as not there")
     print("ok   --late: what the initrd did not mount, once; a change of the contexts in it")
 
     # --late leaves a file system mounted with context= alone (it cannot be

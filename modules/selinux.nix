@@ -74,6 +74,19 @@ let
     lib.foldl' (
       a: b: if a == null || lib.stringLength b.${at} > lib.stringLength a.${at} then b else a
     ) null (lib.filter (m: covers m.${at} path) mounts);
+  # A path as file_contexts.subs needs it: libselinux matches one that ends
+  # in "/" nothing below it.
+  noSlash = p: if p == "/" then p else lib.removeSuffix "/" p;
+  # pathAliases and fileAliases, so written
+  aliases = lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to)) (
+    cfg.pathAliases // cfg.fileAliases
+  );
+  # what file_contexts.subs can hold (pathAliases, fileAliases)
+  absolutePath = types.strMatching "/[^[:space:]]*" // {
+    description = "absolute path without spaces";
+  };
+  # the ends of a port entry (a range "2200-2299", or one port)
+  portEnds = declared: map lib.toIntBase10 (lib.splitString "-" (toString declared));
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
 
@@ -127,7 +140,7 @@ let
   # name is the one a tmpfs root keeps (/.autorelabel is lost at shutdown).
   # checks.login-notice (flake.nix) runs it on a fake tree (the 3 paths below).
   noticeHook = ''
-    if [ -t 2 ] && [ -z "$__SELINUX_NOTICE_DONE" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
+    if [ -t 2 ] && [ -z "''${__SELINUX_NOTICE_DONE:-}" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
   '';
   loginNotice = pkgs.writeScript "selinux-login-notice" ''
     #!${pkgs.runtimeShell}
@@ -342,6 +355,54 @@ let
     + lib.optionalString (isStaff (cfg.logins.__default__ or "unconfined_u")) (
       line "ALL${except (declaredOther ++ otherGroups)}"
     );
+  # Administrators (wheel, or named by a rule of sudo, sudo-rs or doas) whose
+  # login is an SELinux user without an administrator role: sudo leaves them
+  # user_t (guest_t, xguest_t), so once enforcing `sudo nixos-rebuild` fails
+  # for them. Named in a warning; an assertion in enforcing mode when root has
+  # no way in either (users.mutableUsers = false, no password, no SSH key).
+  noAdminRole = [
+    "user_u"
+    "guest_u"
+    "xguest_u"
+  ];
+  lockedOutAdmins = lib.optionals (adminRules != [ ] || config.security.sudo.enable) (
+    lib.attrNames (
+      lib.filterAttrs (
+        n: u:
+        n != "root"
+        && (u.enable or true)
+        && (cfg.logins ? ${n} || u.isNormalUser || loginShell u)
+        && (
+          lib.elem n (adminNames "users")
+          || lib.any (g: lib.elem g ([ "wheel" ] ++ adminNames "groups")) (groupsOf n u)
+        )
+        && lib.elem (seuserOf n u) noAdminRole
+      ) config.users.users
+    )
+  );
+  rootWayIn =
+    let
+      root = config.users.users.root;
+      # a hash that starts with ! or * locks the account
+      hash = h: h != null && h != "" && !(lib.hasPrefix "!" h || lib.hasPrefix "*" h);
+    in
+    !(lib.elem (sudoSeuserOf "root" root) noAdminRole)
+    && (
+      config.users.mutableUsers
+      || root.password != null
+      || root.initialPassword != null
+      || (root.hashedPasswordFile or null) != null
+      || hash root.hashedPassword
+      || hash root.initialHashedPassword
+      || root.openssh.authorizedKeys.keys != [ ]
+      || root.openssh.authorizedKeys.keyFiles != [ ]
+    );
+  lockoutMessage =
+    n:
+    "security.selinux.logins makes ${n} (an administrator) ${
+      seuserOf n config.users.users.${n}
+    }, which sudo gives no administrator role: in enforcing mode ${n} loses `sudo nixos-rebuild`. Map ${n} to staff_u (a confined administrator) or unconfined_u: security.selinux.logins.${n} = \"staff_u\";";
+
   # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
   admits =
     entries: name: user:
@@ -402,6 +463,10 @@ let
     /nix/var(/.*)?			gen_context(system_u:object_r:var_lib_t,s0)
     /nix/var/nix/profiles(/.*)?	gen_context(system_u:object_r:${storeType},s0)
     /nix/var/nix/gcroots(/.*)?	gen_context(system_u:object_r:${storeType},s0)
+    # The store labeller's records (tools/apply-labels.py). Root acts on what
+    # they name, so they get Fedora's type for /var/lib/selinux, which only
+    # root's admin and policy tools write. Many daemons may write var_lib_t.
+    /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
     /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
       if nixDomain then "nix_var_run_t" else "var_run_t"
     },s0)
@@ -427,6 +492,15 @@ let
     # line that goes with it) the directory gets dnsmasq_var_run_t: upstream has
     # a named type transition for a directory called network created in /run.
     /run/nixos/network(/.*)?	gen_context(system_u:object_r:net_conf_t,s0)
+
+    # nftables' state (networking.nftables: RuntimeDirectory=nftables). The
+    # unit's scripts write the deletions file there and nft (iptables_t) reads
+    # it when the unit stops. Without an entry the directory is var_run_t and
+    # the file initrc_var_run_t, which iptables_t may not read.
+    /run/nftables(/.*)?		gen_context(system_u:object_r:iptables_var_run_t,s0)
+    # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
+    # links of /etc but not of its own run directory.
+    /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
 
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
@@ -619,6 +693,36 @@ let
       ')
       allow staff_t init_var_run_t:dir mounton;
       allow staff_t tmp_t:dir { relabelto rmdir };
+
+      ########################################
+      # Mounts on a login's own configuration, cache and state directories
+      # (~/.config, ~/.cache, ~/.local: config_home_t, cache_home_t,
+      # gconf_home_t). Fedora lets a login mount on its home (user_home_t,
+      # a mountpoint) and on ~/.local/share (data_home_t), not on these: a
+      # bubblewrap sandbox binding ~/.config/dconf, and a user unit's
+      # CacheDirectory=, StateDirectory= or LogsDirectory= under
+      # ProtectHome=read-only (systemd makes them writable by a bind mount)
+      # are refused and do not start. The mounts are in the login's own
+      # mount namespace, on directories it may write anyway.
+      gen_require(`
+      	type config_home_t, cache_home_t, gconf_home_t;
+      	attribute login_userdomain;
+      ')
+      allow login_userdomain { config_home_t cache_home_t gconf_home_t }:dir mounton;
+
+      ########################################
+      # A confined login's transient and generated user units
+      # (systemd-run --user, a desktop's app-*.scope; /run/user/<uid>/systemd,
+      # user_tmp_t). Its user manager checks the login's start, stop and
+      # status against the unit file's label; Fedora gives logins these on
+      # unit files (systemd_unit_file_type) but not on user_tmp_t, so
+      # `systemctl --user status` of such a unit is refused. The files are
+      # the login's own: its user manager writes them in its runtime
+      # directory. Not enable or disable, which these units have no use for.
+      gen_require(`
+      	type user_tmp_t;
+      ')
+      allow { user_t staff_t } user_tmp_t:service { start stop status reload };
 
       ########################################
       # Watching what does not change. Fedora lets a login watch /usr and
@@ -1024,7 +1128,9 @@ let
       members = membersOf g;
     }) loginGroupNames;
     extraSubs = lib.concatStrings (
-      lib.mapAttrsToList (from: to: "${from} ${to}\n") (bindAliases // cfg.pathAliases // cfg.fileAliases)
+      lib.mapAttrsToList (from: to: "${from} ${to}\n") (
+        lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to)) bindAliases // aliases
+      )
     );
     # NixOS declaring "/etc/<x> lives in <state path>" (environment.etc with a
     # source outside the store, e.g. cups' /etc/cups -> /var/lib/cups): the state
@@ -1414,7 +1520,7 @@ let
         # program's name (a second passwd): named here and at activation,
         # except the ones every ordinary system has (expectedCollisions).
         awk -F '\t' 'NR == FNR { ok[$1 "\t" $2] = 1; next }
-          $3 == "COLLISION" && !(($1 "\t" $2) in ok)' \
+          $3 == "COLLISION" && !(($1 "\t" $2) in ok) && !(($1 "\t*") in ok)' \
           ${expectedCollisionsFile} $out/collisions.tsv > $out/unexpected-collisions.tsv
         if [ -s $out/unexpected-collisions.tsv ]; then
           echo "warning: SELinux: programs of different packages get the same high-privilege type by their name (collisions.tsv):" >&2
@@ -1434,11 +1540,14 @@ let
   # packages of different names ship on ordinary systems, by type: the build and
   # the switch do not warn about these (collisions.tsv still lists them). They
   # are known programs that do what the type is for: PAM's and tcb's password
-  # checkers, the login of shadow and util-linux, the mount helpers of file
-  # systems (util-linux, FUSE, exFAT, NILFS, udisks), the SELinux management
-  # tools of libsemanage, policycoreutils and selinux-python, and su from
-  # shadow and Kerberos (ksu). The match is by package name, which a package
-  # chooses itself: this keeps the warning readable, it checks nothing.
+  # checkers, the login of shadow and util-linux, the SELinux management tools
+  # of libsemanage, policycoreutils and selinux-python, and su from shadow and
+  # Kerberos (ksu). "*" is any package: Fedora gives mount_exec_t to every
+  # program whose name starts with mount or umount (mount.fc: /usr/bin/mount.*,
+  # an unescaped dot), whichever package ships it, so the helpers of NFS, ZFS,
+  # FUSE, ... (and nfs-utils' mountstats) have it there too. The match is by
+  # package name, which a package chooses itself: this keeps the warning
+  # readable, it checks nothing.
   expectedCollisions = {
     chkpwd_exec_t = [
       "linux-pam"
@@ -1448,14 +1557,7 @@ let
       "shadow"
       "util-linux"
     ];
-    mount_exec_t = [
-      "exfat"
-      "fuse"
-      "nilfs-utils"
-      "udisks"
-      "util-linux"
-      "util-linux-minimal"
-    ];
+    mount_exec_t = [ "*" ];
     semanage_exec_t = [
       "libsemanage"
       "policycoreutils"
@@ -1798,9 +1900,10 @@ let
   # The policy's documentation of its modules and booleans (doc/policy.xml,
   # which Fedora installs as /usr/share/selinux/devel/policy.xml): where
   # sepolicy and semanage read the description of a boolean.
-  policyDoc = pkgs.runCommand "selinux-policy-doc" { } ''
-    mkdir -p $out/share/selinux/devel
-    ln -s ${policy.modules}/usr/share/selinux/devel/policy.xml $out/share/selinux/devel/
+  # Copied (a few MB): a link would keep all modules (about 90 MB) in the
+  # system's closure.
+  policyDoc = pkgs.runCommand "selinux-policy-doc" { disallowedReferences = [ policy.modules ]; } ''
+    install -Dm0644 -t $out/share/selinux/devel ${policy.modules}/usr/share/selinux/devel/policy.xml
   '';
 
   # selinux-pre-switch: the closure of the system whose switch-to-configuration
@@ -2341,7 +2444,14 @@ in
         types.submodule {
           options = {
             port = mkOption {
-              type = types.either types.port (types.strMatching "[0-9]+-[0-9]+");
+              type = types.either types.port (
+                types.addCheck (types.strMatching "[0-9]{1,5}-[0-9]{1,5}") (
+                  s: lib.head (portEnds s) <= lib.last (portEnds s) && lib.last (portEnds s) <= 65535
+                )
+                // {
+                  description = "range of ports, \"<lowest>-<highest>\"";
+                }
+              );
               example = "8000-8010";
               description = "A port, or a range of them (`\"8000-8010\"`).";
             };
@@ -2394,7 +2504,7 @@ in
     };
 
     fileAliases = mkOption {
-      type = types.attrsOf types.str;
+      type = types.attrsOf absolutePath;
       default = { };
       example = {
         "/etc/NetworkManager/dispatcher.d/03userscript0001" =
@@ -2409,7 +2519,7 @@ in
     };
 
     pathAliases = mkOption {
-      type = types.attrsOf types.str;
+      type = types.attrsOf absolutePath;
       default = { };
       example = {
         "/var/lib/postfix/queue" = "/var/spool/postfix";
@@ -2849,11 +2959,18 @@ in
       systemd.services.selinux-record-boot = lib.mkIf cfg.enable {
         description = "Record this boot as one with SELinux";
         wantedBy = [ "sysinit.target" ];
-        after = [ "local-fs.target" ];
-        before = [ "sysinit.target" ];
+        # Before the journal on disk has this boot, and not only after
+        # local-fs.target: a boot that ended while it waited for another disk
+        # (its passphrase) would look like one without SELinux.
+        after = [ "systemd-remount-fs.service" ];
+        before = [
+          "systemd-journal-flush.service"
+          "sysinit.target"
+        ];
         unitConfig = {
           DefaultDependencies = false;
           ConditionSecurity = "selinux";
+          RequiresMountsFor = "/var/lib/selinux";
         };
         serviceConfig.Type = "oneshot";
         # The last hundred are plenty: the check looks at one boot, the one
@@ -2863,7 +2980,9 @@ in
           mkdir -p /var/lib/selinux
           f=/var/lib/selinux/boots
           { [ -e $f ] && tail -n 99 $f; tr -d - < /proc/sys/kernel/random/boot_id; } > $f.new
+          sync $f.new
           mv $f.new $f
+          sync /var/lib/selinux
         '';
       };
       systemd.services.selinux-autorelabel-mark = {
@@ -2874,18 +2993,13 @@ in
         unitConfig = {
           DefaultDependencies = false;
           ConditionSecurity = "!selinux";
-          ConditionPathExists = [
-            "/var/lib/selinux/.relabelled"
-            "!/.autorelabel"
-          ];
+          ConditionPathExists = "/var/lib/selinux/.relabelled";
         };
         serviceConfig.Type = "oneshot";
-        # /.autorelabel as Fedora has it; and the record that the relabel is done
-        # goes, for a root that does not keep /.autorelabel (a tmpfs).
-        script = ''
-          touch /.autorelabel
-          rm -f /var/lib/selinux/.relabelled
-        '';
+        # The record that the relabel is done goes, and the next boot with
+        # SELinux relabels everything. Not Fedora's /.autorelabel: a touch
+        # fails where / is read-only, and a tmpfs root loses it.
+        script = "rm -f /var/lib/selinux/.relabelled";
       };
     }
     (lib.mkIf cfg.enable (
@@ -2917,6 +3031,34 @@ in
               assertion = nixBuildDomain -> !(nixConfBool "allow-new-privileges" false);
               message = "security.selinux.nixBuildDomain needs nix.settings.allow-new-privileges = false, in nix.settings and nix.extraOptions: builders started without no_new_privs could enter the unconfined domain of the build hook. (Trusted users can still set it for their own builds: nixBuildDomain does not confine them.)";
             }
+            {
+              # (as written to file_contexts.subs: "//" would be /)
+              assertion = lib.all (p: p != "/" && builtins.match "/[^[:space:]]+" p != null) (
+                lib.attrNames aliases
+              );
+              message = "security.selinux.pathAliases, fileAliases: the paths must be absolute, not /, and contain no spaces (file_contexts.subs cannot hold them).";
+            }
+            (
+              let
+                overlap =
+                  a: b:
+                  a.protocol == b.protocol
+                  && lib.head (portEnds a.port) <= lib.last (portEnds b.port)
+                  && lib.head (portEnds b.port) <= lib.last (portEnds a.port);
+                ports = lib.unique cfg.ports;
+                # (each overlaps itself)
+                twice = lib.filter (p: lib.count (overlap p) ports > 1) ports;
+              in
+              {
+                # libsemanage refuses any overlap within a protocol, the same
+                # type too, but only when it links the policy, and without
+                # naming the option.
+                assertion = twice == [ ];
+                message = "security.selinux.ports: a port has one type per protocol, but these entries overlap: ${
+                  lib.concatMapStringsSep ", " (p: "${p.protocol} ${toString p.port} (${p.type})") twice
+                }.";
+              }
+            )
           ]
           ++ map (c: {
             assertion = c.ok;
@@ -2940,6 +3082,12 @@ in
             assertion = builtins.match "[:#+].*" g == null;
             message = "security.selinux.logins.\"%${g}\": a group name that starts with :, # or + means something else to sudoers (a non-Unix group, a gid, a netgroup).";
           }) loginGroupNames
+          ++ lib.optionals (cfg.mode == "enforcing" && !rootWayIn) (
+            map (n: {
+              assertion = false;
+              message = "${lockoutMessage n} With users.mutableUsers = false and no password or SSH key for root (users.users.root), and root has no way in either: nobody could change the configuration back.";
+            }) lockedOutAdmins
+          )
           ++ [
             {
               assertion = !(cfg.logins ? ALL);
@@ -2951,7 +3099,8 @@ in
             map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen)
             ++
               lib.optional (loginGroupShadows != { })
-                "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users; the first by name wins (the order of seusers). Map such a login by name (with a uid) to choose.";
+                "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users; the first by name wins (the order of seusers). Map such a login by name (with a uid) to choose."
+            ++ lib.optionals (cfg.mode != "enforcing" || rootWayIn) (map lockoutMessage lockedOutAdmins);
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
@@ -3266,7 +3415,7 @@ in
           };
         })
         # usbguard keeps its rules and IPC access files in /var/lib/usbguard
-        # (services.usbguard.ruleFile, StateDirectory=), Fedora in /etc/usbguard,
+        # (services.usbguard.ruleFile, ruleFolder, StateDirectory=), Fedora in /etc/usbguard,
         # which usbguard-selinux (policy.packageModules) labels for usbguard_t;
         # in var_lib_t usbguard_t may not read them and the daemon does not
         # start. The files only: the directories are systemd's to set up
@@ -3274,6 +3423,7 @@ in
         (lib.mkIf config.services.usbguard.enable {
           security.selinux.fileAliases = {
             "/var/lib/usbguard/rules.conf" = "/etc/usbguard/rules.conf";
+            "/var/lib/usbguard/rules.d" = "/etc/usbguard/rules.d";
             "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
           };
         })
@@ -3526,10 +3676,11 @@ in
             # openresolv's first update of a boot copies the resolv.conf it did
             # not write to resolv.conf.bak; created by this unit, the copy gets
             # etc_runtime_t instead of the net_conf_t its name has (Fedora has no
-            # openresolv). Seen on a real machine (results 28).
+            # openresolv). Seen on a real machine (results 28). (-i: until then
+            # there is no copy, and restorecon would fail on it.)
             (lib.mkIf config.networking.resolvconf.enable {
               resolvconf.serviceConfig.ExecStartPost = [
-                "-+${pkgs.policycoreutils}/bin/restorecon /etc/resolv.conf /etc/resolv.conf.bak"
+                "-+${pkgs.policycoreutils}/bin/restorecon -i /etc/resolv.conf /etc/resolv.conf.bak"
               ];
             })
             (lib.mkIf labelStore {
@@ -3566,6 +3717,14 @@ in
             # avahi's unit has systemd create this (ConfigurationDirectory=), which
             # init_t may not do inside avahi_conf_t; tmpfiles may
             ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
+            # plymouthd records how long the boot took in /var/lib/plymouth,
+            # which Fedora's package ships (plymouthd_var_lib_t). The plymouthd
+            # that would create it comes from the initrd and runs unconfined
+            # (kernel_t), so it would get /var/lib's type; Z fixes one made so.
+            ++ lib.optionals config.boot.plymouth.enable [
+              "d /var/lib/plymouth 0755 root root -"
+              "Z /var/lib/plymouth - - - -"
+            ]
             # see the file context entry for this directory
             ++ [ "d /run/nixos/network 0755 root root -" ]
             # The Nix daemon creates its build-log directory with the first build,
@@ -3683,6 +3842,9 @@ in
             wantedBy = [ "sysinit.target" ];
             after = [ "local-fs.target" ];
             before = [
+              # which gives /home itself its label (Q /home): a /home made
+              # anew, whose root has no label, would then look labelled
+              "systemd-tmpfiles-setup.service"
               "sysinit.target"
               "shutdown.target"
             ];
@@ -3700,6 +3862,9 @@ in
               # a large /home takes minutes
               TimeoutStartSec = "infinity";
               StandardOutput = "journal+console";
+              # as in the initrd: a setfiles the kernel kills for its memory
+              # fails its own walk (tools/relabel.py), not the unit
+              OOMPolicy = "continue";
             };
             restartIfChanged = false;
             # (the policy is built from the units: not this generation's path)
@@ -3812,6 +3977,8 @@ in
             echo ${cfg.mode} > $out/selinux/mode
             # what `selinux-why --report` names
             echo ${cfg.policy.flavor} > $out/selinux/flavor
+            # what selinux-audit names as permissive in enforcing mode too
+            cp ${pkgs.writeText "permissive-domains" (lib.concatLines (lib.unique cfg.permissiveDomains))} $out/selinux/permissive-domains
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains
@@ -3953,6 +4120,9 @@ in
                 Type = "oneshot";
                 RemainAfterExit = true;
                 StandardOutput = "journal+console";
+                # A setfiles the kernel kills when memory runs out fails its own walk
+                # (tools/relabel.py), not the rest.
+                OOMPolicy = "continue";
               };
               script = ''
                 export PATH=/bin
@@ -3965,9 +4135,45 @@ in
                     echo "SELinux: the store image carries no labels: build it with security.selinux.store.imageFileContexts (image.repart does for an erofs store)" >&2
                   fi
                 ''}
+                # First, as nothing below may keep it from being there (a full disk, a
+                # relabel killed for its memory): systemd relabels /run right after it
+                # has loaded the policy, but it does not cross mount points, and
+                # activation mounts tmpfs instances below /run (setuid wrappers, keys).
+                # Name them, so systemd does those as well.
+                mkdir -p /run/systemd/relabel-extra.d
+                {
+                  while read -r _ target fstype opts _; do
+                    # A read-only mount cannot be relabelled, and systemd would log
+                    # every entry it fails to fix: the /etc overlay's image (labelled
+                    # as /etc when it is built; at /run/nixos-etc-metadata, and seen
+                    # again through /sysroot/run, /run bind mounted), the credentials
+                    # systemd gives a service (/run/credentials/<unit>).
+                    case ",$opts," in
+                      *,ro,*) continue ;;
+                    esac
+                    case "$target" in
+                      # A tmpfs root: the labels the relabel writes below do not survive the
+                      # policy load (on tmpfs the kernel gives every inode that existed
+                      # before it tmpfs_t; verified on a real machine). systemd relabels
+                      # it right after loading the policy, before any service runs, and
+                      # does not descend into /nix or other mounts.
+                      /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
+                      /sysroot/run/?*) echo "''${target#/sysroot}" ;;
+                      /run/systemd/*) ;;
+                      /run/?*) echo "$target" ;;
+                    esac
+                  done < /proc/mounts
+                  ${lib.optionalString config.system.nixos-init.enable ''
+                    # what nixos-init makes after this unit: /bin/sh and /usr/bin/env,
+                    # anew on every boot, and the directories, should they be missing
+                    echo /bin
+                    echo /usr
+                  ''}
+                } | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
+
                 # /var/lib/selinux, where it is now (stateDir above: the source of an impermanence bind mount)
                 state=/sysroot${stateDir}
-                mkdir -p "$state"
+                mkdir -p "$state" || true # skip-ok: a full disk; the relabel runs all the same
                 # Where no file system keeps labels across a reboot (an image with a
                 # tmpfs root), everything is new on every boot: nothing to warn of.
                 ${lib.optionalString keptLabels ''
@@ -4009,40 +4215,6 @@ in
                   --boots-fd 3 < /proc/self/mountinfo \
                   3< <(${config.boot.initrd.systemd.package}/bin/journalctl \
                     -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true # skip-ok: relabel prints and keeps its failures (selinux-why status)
-
-                # systemd relabels /run right after it has loaded the policy, but it does
-                # not cross mount points, and activation mounts tmpfs instances below /run
-                # (setuid wrappers, keys). Name them, so systemd does those as well.
-                mkdir -p /run/systemd/relabel-extra.d
-                {
-                  while read -r _ target fstype opts _; do
-                    # A read-only mount cannot be relabelled, and systemd would log
-                    # every entry it fails to fix: the /etc overlay's image (labelled
-                    # as /etc when it is built; at /run/nixos-etc-metadata, and seen
-                    # again through /sysroot/run, /run bind mounted), the credentials
-                    # systemd gives a service (/run/credentials/<unit>).
-                    case ",$opts," in
-                      *,ro,*) continue ;;
-                    esac
-                    case "$target" in
-                      # A tmpfs root: the labels setfiles wrote above do not survive the
-                      # policy load (on tmpfs the kernel gives every inode that existed
-                      # before it tmpfs_t; verified on a real machine). systemd relabels
-                      # it right after loading the policy, before any service runs, and
-                      # does not descend into /nix or other mounts.
-                      /sysroot) [ "$fstype" = tmpfs ] && echo / ;;
-                      /sysroot/run/?*) echo "''${target#/sysroot}" ;;
-                      /run/systemd/*) ;;
-                      /run/?*) echo "$target" ;;
-                    esac
-                  done < /proc/mounts
-                  ${lib.optionalString config.system.nixos-init.enable ''
-                    # what nixos-init makes after this unit: /bin/sh and /usr/bin/env,
-                    # anew on every boot, and the directories, should they be missing
-                    echo /bin
-                    echo /usr
-                  ''}
-                } | sort -u > /run/systemd/relabel-extra.d/nixos.relabel
               '';
             };
           };
@@ -4054,6 +4226,8 @@ in
               "users"
               "groups"
               "specialfs"
+              # which makes /usr/bin, or removes it (environment.usrbinenv)
+              "usrbinenv"
             ];
             text =
               # The report through the system's own link to it (systemBuilderCommands):
@@ -4103,6 +4277,9 @@ in
                   # named (etcMounts)
                   mapfile -t _selinux_etc_mounts < <(
                     ${etcMounts}
+                    # gone with environment.usrbinenv = null, and setfiles fails
+                    # for a path that does not exist
+                    [ ! -d /usr/bin ] || echo /usr/bin
                   )
                   # The same for the mode, set only when a switch had to change it
                   # and did not, so that a mode set at run time also survives a
@@ -4126,9 +4303,13 @@ in
                     # switch whose booleans were not applied, all are set.
                     _selinux_prev=/run/current-system/selinux/policy/booleans
                     [ -e "$_selinux_prev" ] && [ ! -e "$_selinux_unapplied" ] || _selinux_prev=/dev/null
-                    # (grep's 1: no boolean changed; 2, a list it cannot read, fails)
-                    _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || [ $? = 1 ])
-                    if [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
+                    # (grep's 1: no boolean changed; 2, a list it cannot read, fails
+                    # and keeps the marker: no boolean is known to be applied)
+                    if ! _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || [ $? = 1 ]); then
+                      echo "SELinux: comparing the booleans failed (the next switch sets them all)" >&2
+                      : > "$_selinux_unapplied"
+                      _selinux_failed=1
+                    elif [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
                       rm -f "$_selinux_unapplied"
                     else
                       echo "SELinux: setting the booleans failed (the next switch sets them all)" >&2
@@ -4139,7 +4320,7 @@ in
                     # entries have their labels already: this labels the upper
                     # directory's files, through the overlay (which keeps their labels
                     # in memory), and copies nothing up.
-                    ${setfiles} -F -q ${fileContexts} /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || {
+                    ${setfiles} -F -q ${fileContexts} /etc /bin "''${_selinux_etc_mounts[@]}" || {
                       echo "SELinux: relabelling /etc failed" >&2
                       _selinux_failed=1
                     }
@@ -4192,7 +4373,7 @@ in
                     # the new ones do after a policy update brought types.
                     _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
                     [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
-                    ${setfiles} -F -q "$_selinux_fc" /etc "''${_selinux_etc_mounts[@]}" /bin /usr/bin || true # skip-ok: the switch fails just below either way
+                    ${setfiles} -F -q "$_selinux_fc" /etc /bin "''${_selinux_etc_mounts[@]}" || true # skip-ok: the switch fails just below either way
                     _selinux_failed=1
                   fi
                   # (a plain failing command: activation's ERR trap marks the snippet
