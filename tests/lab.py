@@ -1830,6 +1830,73 @@ def checks_core():
             assert "No space left on device" in out, (user, out)
         assert not unexpected, explain(unexpected)
 
+    with subtest("a confined login manages its own user units (Home Manager's, transient)"):
+        # tools/compute-labels.py: a unit alone at the top of its store path,
+        # as Home Manager builds them, is a unit file (systemd_unit_file_t, as
+        # Fedora's ~/.config/systemd/user and /usr/lib/systemd/user); bin_t,
+        # the user manager refused the login start, stop and status. A
+        # transient unit's file is in /run/user/<uid>/systemd (user_tmp_t).
+        unit = machine.succeed("selinux-lab-hm-unit").strip()
+        assert label(unit) == "system_u:object_r:systemd_unit_file_t:s0", label(unit)
+        script = " && ".join(
+            (
+                "mkdir -p ~/.config/systemd/user",
+                f"ln -sf {unit} ~/.config/systemd/user/",
+                "systemctl --user daemon-reload",
+                "systemctl --user start selinux-lab-hm.service",
+                "systemctl --user status selinux-lab-hm.service >/dev/null",
+                "systemctl --user stop selinux-lab-hm.service",
+                "systemd-run --user --quiet --unit=selinux-lab-transient"
+                " /run/current-system/sw/bin/sleep infinity",
+                "systemctl --user status selinux-lab-transient.service >/dev/null",
+                "systemctl --user stop selinux-lab-transient.service",
+                "echo units-ok",
+            )
+        )
+        since = audit_offset()
+        seen = {}
+        for user in ("bob", "carol"):
+            seen[user] = machine.execute(f'{SSH} {user}@localhost "{script} 2>&1"')
+        print(seen)
+        unexpected = denials(**KNOWN, since=since)
+        for user, (status, out) in seen.items():
+            assert status == 0 and "units-ok" in out, (user, out, explain(unexpected))
+        assert not unexpected, explain(unexpected)
+
+    with subtest("a login may mount on its ~/.config, ~/.cache and ~/.local/state"):
+        # A bubblewrap sandbox binding ~/.config/x (a Flatpak-like app's
+        # dconf), and a user unit's CacheDirectory=, StateDirectory= and
+        # LogsDirectory= under ProtectHome=read-only, which systemd binds
+        # writable. Fedora allows mounts on ~ and ~/.local/share only.
+        dirs = (".config/selinux-lab", ".cache/selinux-lab", ".local/state/selinux-lab")
+        for user in ("bob", "carol"):
+            machine.succeed(
+                f"{SSH} {user}@localhost 'mkdir -p {' '.join(dirs)} .local/state/log/selinux-lab'"
+            )
+            home = f"/home/{user}"
+            machine.succeed(f"restorecon -R {home}/.config {home}/.cache {home}/.local")
+        types = {d: label(f"/home/carol/{d}").split(":")[2] for d in dirs}
+        print("types:", types)
+        assert list(types.values()) == ["config_home_t", "cache_home_t", "gconf_home_t"], types
+        binds = " ".join(f"--bind ~/{d} ~/{d}" for d in dirs)
+        bwrap = f"bwrap --unshare-user --dev-bind / / {binds} true"
+        unit = (
+            "systemd-run --user --wait --collect --quiet -p ProtectHome=read-only"
+            " -p CacheDirectory=selinux-lab -p StateDirectory=selinux-lab"
+            " -p LogsDirectory=selinux-lab /run/current-system/sw/bin/true"
+        )
+        since = audit_offset()
+        seen = {}
+        for user in ("bob", "carol"):
+            seen[f"{user} bwrap"] = machine.execute(f'{SSH} {user}@localhost "{bwrap} 2>&1"')
+        # staff_t only: user_t may not build a unit's mount sandbox (above)
+        seen["carol unit"] = machine.execute(f"{SSH} carol@localhost '{unit} 2>&1'")
+        print(seen)
+        unexpected = denials(**KNOWN, since=since)
+        for what, (status, out) in seen.items():
+            assert status == 0, (what, out, explain(unexpected))
+        assert not unexpected, explain(unexpected)
+
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let
         # user_t message (sesearch -A -s user_t -t systemd_importd_t -c dbus)

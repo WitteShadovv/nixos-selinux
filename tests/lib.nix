@@ -706,6 +706,20 @@ rec {
             # a login's sandbox that locks user namespaces (--disable-userns:
             # flatpak, flatnix)
             pkgs.bubblewrap
+            # A user unit as Home Manager builds one: a store path holding only
+            # the unit, which the system refers to (here a program that prints
+            # its name); a login links it into ~/.config/systemd/user
+            # (tests/lab.py).
+            (pkgs.writeShellScriptBin "selinux-lab-hm-unit" "echo ${
+              pkgs.writeTextFile {
+                name = "selinux-lab-hm.service";
+                destination = "/selinux-lab-hm.service";
+                text = ''
+                  [Service]
+                  ExecStart=${pkgs.coreutils}/bin/sleep infinity
+                '';
+              }
+            }/selinux-lab-hm.service")
             # What `sudo nixos-rebuild switch` does as root (nixos-rebuild-ng):
             # build (here a derivation of its own, new each time), set the
             # system profile, and run the switch in a unit of its own. Run by

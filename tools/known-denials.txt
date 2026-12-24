@@ -18,13 +18,14 @@ dhcpc_hook_t net_conf_t dir create,rmdir : dhcpcd's hook (dhcpc_hook_t, permissi
 rabbitmq_t rabbitmq_t process execmem comm=beam.smp : Erlang's JIT probes for writable and executable memory once, then maps its code another way; Fedora logs it too
 mysqld_t io_uring_t anon_inode create comm=mariadbd : nixpkgs' MariaDB asks for an io_uring at start and runs without native AIO
 mysqld_t io_uring_t anon_inode create comm=mysqld : nixpkgs' MariaDB asks for an io_uring at start and runs without native AIO
-staff_t dma_device_t chr_file read,write name=udmabuf : GNOME programs open /dev/udmabuf and work without it; Fedora logs it too
+staff_t dma_device_t chr_file read,write,open,ioctl name=udmabuf : GNOME programs open /dev/udmabuf and work without it; Fedora logs it too
 # Where staff_t is permissive the same open goes on: its open and the ioctl
 # that makes the buffer are logged with path= instead of name=
 staff_t dma_device_t chr_file read,write,open,ioctl path=/dev/udmabuf : GNOME programs open /dev/udmabuf and work without it; Fedora logs it too
 # pinentry-gnome3 looks into /proc of the program that asked for the PIN
 # (gpg-agent's client, a staff_t process) for the prompt's title; the prompt works
 gpg_pinentry_t staff_t dir search : pinentry-gnome3 looks up the asking program for the prompt's title and asks for the PIN anyway
+xdm_t systemd_unit_file_t service status path=/etc/systemd/user/graphical-session.target : GDM's greeter asks its user manager about systemd's graphical-session.target; Fedora refuses it too (systemd_unit_file_t there as well) and the greeter works
 staff_t mount_t process signull comm=systemd : the user manager checks (signal 0) whether a FUSE helper is still there
 staff_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets the mode of its placeholder device node
 user_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets the mode of its placeholder device node
