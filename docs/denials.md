@@ -40,6 +40,9 @@ Denials reviewed as harmless (`tools/known-denials.txt`) are marked "known and h
 Each denial ends with a next step, and a last line counts them by fix. Reading this boot's
 log, a header first shows the mode, a pending or failed relabel, and booleans set at run
 time, with the Nix line that keeps each. `selinux-audit` prints one line when all is fine.
+When SELinux runs permissive, or `permissiveDomains` names domains, a line after it says
+so: there denials are logged, not refused. Permissive while the configuration says
+enforcing (`setenforce 0`) makes it exit 1.
 
 It also prints the SELinux errors that are not denials (`SELINUX_ERR`,
 `USER_SELINUX_ERR`), as they were logged. The policy refused a context or a transition:
@@ -47,6 +50,13 @@ an invalid context, a `logins` entry with a role its SELinux user may not have, 
 `SELinuxContext=`, or a refused bounded transition. A login or a service then fails with
 no denial in the log. Without `sudo` it cannot read the audit log: it says so and exits
 with an error.
+
+A denial that systemd or D-Bus logs has room for about 1 KB. A long command line can
+fill it and push out the contexts, or put the caller's own text in their place. Such a
+record is printed as logged, as "a record cut off", and counted as unresolved. In
+`ausearch -i` output, such a record with a command line or path is always shown that
+way, since `-i` rewrites what the caller wrote. Give it `ausearch --raw` output to read
+the records as they were logged.
 
 It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
 stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it

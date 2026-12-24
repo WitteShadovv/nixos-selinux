@@ -2446,6 +2446,8 @@ def checks_switches():
         print(out)
         assert status == 0, out
         assert "MISMATCH" not in out, out
+        # the domain this test keeps permissive is named with the summary
+        assert re.search(r"permissiveDomains\): tftpd_t: denials are logged", out), out
         # a template's instance is predicted under the name systemd gives it
         # (getty.target wants autovt@tty1, an alias): the audit compares it
         machine.succeed("test -d /sys/fs/cgroup/system.slice/system-getty.slice/getty@tty1.service")
@@ -2754,6 +2756,14 @@ def checks_boots():
         # before any policy is loaded; they must have been labelled again.
         # (Not /home, /root, /var: the test itself has been creating files there.)
         label_audit("/bin /usr /etc /nix/var /boot")
+        # What NixOS' nftables and plymouth units make in /run (tests/lib.nix)
+        # has the types Fedora's domains read at shutdown: nft (iptables_t) the
+        # deletions file, plymouthd (plymouthd_t) the links to /etc
+        ctx = label("/run/nftables/deletions.nft")
+        assert ":iptables_var_run_t:" in ctx, ctx
+        for link in ("themes", "plugins", "plymouthd.defaults"):
+            ctx = label(f"/run/plymouth/{link}")
+            assert ":etc_t:" in ctx, f"/run/plymouth/{link}: {ctx}"
         # the audit log survives reboots: this covers both shutdowns as well
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)
@@ -3757,7 +3767,9 @@ def desktop_checks():
         # and reads ~/.nix-profile, which takes two rules of the module's own
         # (modules/selinux.nix: a login's session buses; log §38)
         assert "dconf load: ok" in out and "jaq: ok" in out, out
-        found = denials(exclude=[], since=since)
+        # the known ones (KNOWN) aside: GNOME's programs open /dev/udmabuf
+        # whenever they like, also during this step
+        found = denials(**KNOWN, since=since)
         assert not found, explain(found)
 
     # NetworkManager's dispatcher scripts look a user up while nsncd restarts

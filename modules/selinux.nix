@@ -350,6 +350,54 @@ let
     + lib.optionalString (isStaff (cfg.logins.__default__ or "unconfined_u")) (
       line "ALL${except (declaredOther ++ otherGroups)}"
     );
+  # Administrators (wheel, or named by a rule of sudo, sudo-rs or doas) whose
+  # login is an SELinux user without an administrator role: sudo leaves them
+  # user_t (guest_t, xguest_t), so once enforcing `sudo nixos-rebuild` fails
+  # for them. Named in a warning; an assertion in enforcing mode when root has
+  # no way in either (users.mutableUsers = false, no password, no SSH key).
+  noAdminRole = [
+    "user_u"
+    "guest_u"
+    "xguest_u"
+  ];
+  lockedOutAdmins = lib.optionals (adminRules != [ ] || config.security.sudo.enable) (
+    lib.attrNames (
+      lib.filterAttrs (
+        n: u:
+        n != "root"
+        && (u.enable or true)
+        && (cfg.logins ? ${n} || u.isNormalUser || loginShell u)
+        && (
+          lib.elem n (adminNames "users")
+          || lib.any (g: lib.elem g ([ "wheel" ] ++ adminNames "groups")) (groupsOf n u)
+        )
+        && lib.elem (seuserOf n u) noAdminRole
+      ) config.users.users
+    )
+  );
+  rootWayIn =
+    let
+      root = config.users.users.root;
+      # a hash that starts with ! or * locks the account
+      hash = h: h != null && h != "" && !(lib.hasPrefix "!" h || lib.hasPrefix "*" h);
+    in
+    !(lib.elem (sudoSeuserOf "root" root) noAdminRole)
+    && (
+      config.users.mutableUsers
+      || root.password != null
+      || root.initialPassword != null
+      || (root.hashedPasswordFile or null) != null
+      || hash root.hashedPassword
+      || hash root.initialHashedPassword
+      || root.openssh.authorizedKeys.keys != [ ]
+      || root.openssh.authorizedKeys.keyFiles != [ ]
+    );
+  lockoutMessage =
+    n:
+    "security.selinux.logins makes ${n} (an administrator) ${
+      seuserOf n config.users.users.${n}
+    }, which sudo gives no administrator role: in enforcing mode ${n} loses `sudo nixos-rebuild`. Map ${n} to staff_u (a confined administrator) or unconfined_u: security.selinux.logins.${n} = \"staff_u\";";
+
   # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
   admits =
     entries: name: user:
@@ -410,6 +458,10 @@ let
     /nix/var(/.*)?			gen_context(system_u:object_r:var_lib_t,s0)
     /nix/var/nix/profiles(/.*)?	gen_context(system_u:object_r:${storeType},s0)
     /nix/var/nix/gcroots(/.*)?	gen_context(system_u:object_r:${storeType},s0)
+    # The store labeller's records (tools/apply-labels.py). Root acts on what
+    # they name, so they get Fedora's type for /var/lib/selinux, which only
+    # root's admin and policy tools write. Many daemons may write var_lib_t.
+    /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
     /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
       if nixDomain then "nix_var_run_t" else "var_run_t"
     },s0)
@@ -435,6 +487,15 @@ let
     # line that goes with it) the directory gets dnsmasq_var_run_t: upstream has
     # a named type transition for a directory called network created in /run.
     /run/nixos/network(/.*)?	gen_context(system_u:object_r:net_conf_t,s0)
+
+    # nftables' state (networking.nftables: RuntimeDirectory=nftables). The
+    # unit's scripts write the deletions file there and nft (iptables_t) reads
+    # it when the unit stops. Without an entry the directory is var_run_t and
+    # the file initrc_var_run_t, which iptables_t may not read.
+    /run/nftables(/.*)?		gen_context(system_u:object_r:iptables_var_run_t,s0)
+    # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
+    # links of /etc but not of its own run directory.
+    /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
 
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
@@ -1422,7 +1483,7 @@ let
         # program's name (a second passwd): named here and at activation,
         # except the ones every ordinary system has (expectedCollisions).
         awk -F '\t' 'NR == FNR { ok[$1 "\t" $2] = 1; next }
-          $3 == "COLLISION" && !(($1 "\t" $2) in ok)' \
+          $3 == "COLLISION" && !(($1 "\t" $2) in ok) && !(($1 "\t*") in ok)' \
           ${expectedCollisionsFile} $out/collisions.tsv > $out/unexpected-collisions.tsv
         if [ -s $out/unexpected-collisions.tsv ]; then
           echo "warning: SELinux: programs of different packages get the same high-privilege type by their name (collisions.tsv):" >&2
@@ -1442,11 +1503,14 @@ let
   # packages of different names ship on ordinary systems, by type: the build and
   # the switch do not warn about these (collisions.tsv still lists them). They
   # are known programs that do what the type is for: PAM's and tcb's password
-  # checkers, the login of shadow and util-linux, the mount helpers of file
-  # systems (util-linux, FUSE, exFAT, NILFS, udisks), the SELinux management
-  # tools of libsemanage, policycoreutils and selinux-python, and su from
-  # shadow and Kerberos (ksu). The match is by package name, which a package
-  # chooses itself: this keeps the warning readable, it checks nothing.
+  # checkers, the login of shadow and util-linux, the SELinux management tools
+  # of libsemanage, policycoreutils and selinux-python, and su from shadow and
+  # Kerberos (ksu). "*" is any package: Fedora gives mount_exec_t to every
+  # program whose name starts with mount or umount (mount.fc: /usr/bin/mount.*,
+  # an unescaped dot), whichever package ships it, so the helpers of NFS, ZFS,
+  # FUSE, ... (and nfs-utils' mountstats) have it there too. The match is by
+  # package name, which a package chooses itself: this keeps the warning
+  # readable, it checks nothing.
   expectedCollisions = {
     chkpwd_exec_t = [
       "linux-pam"
@@ -1456,14 +1520,7 @@ let
       "shadow"
       "util-linux"
     ];
-    mount_exec_t = [
-      "exfat"
-      "fuse"
-      "nilfs-utils"
-      "udisks"
-      "util-linux"
-      "util-linux-minimal"
-    ];
+    mount_exec_t = [ "*" ];
     semanage_exec_t = [
       "libsemanage"
       "policycoreutils"
@@ -2948,6 +3005,12 @@ in
             assertion = builtins.match "[:#+].*" g == null;
             message = "security.selinux.logins.\"%${g}\": a group name that starts with :, # or + means something else to sudoers (a non-Unix group, a gid, a netgroup).";
           }) loginGroupNames
+          ++ lib.optionals (cfg.mode == "enforcing" && !rootWayIn) (
+            map (n: {
+              assertion = false;
+              message = "${lockoutMessage n} With users.mutableUsers = false and no password or SSH key for root (users.users.root), and root has no way in either: nobody could change the configuration back.";
+            }) lockedOutAdmins
+          )
           ++ [
             {
               assertion = !(cfg.logins ? ALL);
@@ -2976,7 +3039,8 @@ in
                       lib.attrNames staffLogins
                     )
                   )
-                );
+                )
+            ++ lib.optionals (cfg.mode != "enforcing" || rootWayIn) (map lockoutMessage lockedOutAdmins);
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
@@ -3591,6 +3655,14 @@ in
             # avahi's unit has systemd create this (ConfigurationDirectory=), which
             # init_t may not do inside avahi_conf_t; tmpfiles may
             ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
+            # plymouthd records how long the boot took in /var/lib/plymouth,
+            # which Fedora's package ships (plymouthd_var_lib_t). The plymouthd
+            # that would create it comes from the initrd and runs unconfined
+            # (kernel_t), so it would get /var/lib's type; Z fixes one made so.
+            ++ lib.optionals config.boot.plymouth.enable [
+              "d /var/lib/plymouth 0755 root root -"
+              "Z /var/lib/plymouth - - - -"
+            ]
             # see the file context entry for this directory
             ++ [ "d /run/nixos/network 0755 root root -" ]
             # The Nix daemon creates its build-log directory with the first build,
@@ -3837,6 +3909,8 @@ in
             echo ${cfg.mode} > $out/selinux/mode
             # what `selinux-why --report` names
             echo ${cfg.policy.flavor} > $out/selinux/flavor
+            # what selinux-audit names as permissive in enforcing mode too
+            cp ${pkgs.writeText "permissive-domains" (lib.concatLines (lib.unique cfg.permissiveDomains))} $out/selinux/permissive-domains
           ''
           + lib.optionalString (cfg.checks.domains != "off") ''
             ln -s ${domainReport} $out/selinux/domains
@@ -4151,9 +4225,13 @@ in
                     # switch whose booleans were not applied, all are set.
                     _selinux_prev=/run/current-system/selinux/policy/booleans
                     [ -e "$_selinux_prev" ] && [ ! -e "$_selinux_unapplied" ] || _selinux_prev=/dev/null
-                    # (grep's 1: no boolean changed; 2, a list it cannot read, fails)
-                    _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || [ $? = 1 ])
-                    if [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
+                    # (grep's 1: no boolean changed; 2, a list it cannot read, fails
+                    # and keeps the marker: no boolean is known to be applied)
+                    if ! _selinux_booleans=$(${pkgs.gnugrep}/bin/grep -v -x -F -f "$_selinux_prev" $systemConfig/selinux/policy/booleans || [ $? = 1 ]); then
+                      echo "SELinux: comparing the booleans failed (the next switch sets them all)" >&2
+                      : > "$_selinux_unapplied"
+                      _selinux_failed=1
+                    elif [ -z "$_selinux_booleans" ] || ${pkgs.policycoreutils}/bin/setsebool $_selinux_booleans; then
                       rm -f "$_selinux_unapplied"
                     else
                       echo "SELinux: setting the booleans failed (the next switch sets them all)" >&2

@@ -867,11 +867,12 @@ with tempfile.TemporaryDirectory() as tmp:
             b"22 1 0:21 / / rw - ext4 /dev/vda rw\n"
             b"30 22 0:31 / /media/j\xc3\xbcrgen\\040stick rw - tmpfs tmpfs rw\n"
             b"31 22 0:32 / /mnt/a\\134b\xff rw - tmpfs tmpfs rw\n"
+            b"32 22 0:33 / /mnt/c\xc2\xa0d\re rw - tmpfs tmpfs rw\n"
         )
     files = why.Files()
     files.mountinfo = mountinfo
     got = files.mounts("tmpfs")
-    want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff")]
+    want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff"), "/mnt/c\u00a0d\re"]
     assert got == want, (got, want)
     print("ok   mount points: \\ooo unescaped, non-ASCII and non-UTF-8 names kept")
 
@@ -880,6 +881,38 @@ with tempfile.TemporaryDirectory() as tmp:
     types = argv[argv.index("-m") + 1].lower().split(",")
     assert {"avc", "user_avc", "selinux_err", "user_selinux_err"} <= set(types), argv
     print("ok   ausearch is asked for SELinux errors too")
+    # or it reads our standard input where that is not a terminal (cron, CI,
+    # `... | selinux-why`), finds nothing there, and the answer is "no denials"
+    assert "--input-logs" in argv, argv
+    print("ok   ausearch reads the audit log, not our standard input")
+
+    # a carriage return in a record (a command line systemd wrote as it is) is
+    # no line end: it would start a record of the caller's choosing
+    forged = "x\rtype=AVC msg=audit(1.0:1): avc:  denied  { read } for scontext=a"
+    exe = os.path.join(tmp, "ausearch")
+    with open(exe, "w") as f:
+        f.write(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(forged)}; printf '\\377\\n'\n")
+    with open(os.path.join(tmp, "log"), "w", newline="") as f:
+        f.write(forged + "\n")
+    got = why.read_input(argparse.Namespace(files=[], ausearch=exe))
+    assert got[0] == forged and got[1] == "\udcff", got
+    got = why.read_input(argparse.Namespace(files=[os.path.join(tmp, "log")], ausearch=exe))
+    assert got[0] == forged, got
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import argparse, importlib.util, sys; s = importlib.util.spec_from_file_location"
+            "('why', sys.argv[1]); w = importlib.util.module_from_spec(s); s.loader.exec_module(w);"
+            " print(ascii(w.read_input(argparse.Namespace(files=['-'], ausearch=''))[0]))",
+            sys.argv[1],
+        ],
+        input=forged.encode() + b"\xff\n",
+        capture_output=True,
+    )
+    assert r.stdout.decode().strip() == ascii(forged + "\udcff"), r
+    print("ok   a carriage return or a byte that is no UTF-8 in a record ends no line")
 
 # --- SELinux errors that are not denials ----------------------------------------
 
@@ -1386,6 +1419,62 @@ assert long[2] == "`````text" and long[-3] == "`````", long
 store = why.redact({"verdict": ["relabel"], "path": "/nix/store/abc-x/bin/y", "name": "y"})
 assert store["path"] == "/nix/store/abc-x/bin/y" and store["name"] == "<name>", store
 print("ok   --report: versions, status, denials in a fence nothing closes, no private paths")
+
+# --- what it cannot read -------------------------------------------------------
+
+# a USER_AVC that a long command line has filled: its contexts may be cut off,
+# and the last in it the caller's; not taken for anyone's denial, but not
+# left out either ("no denials" would read as leave to enforce)
+cmdline = "/nix/store/x-sd-switch --old-units " + "y" * 1100
+long = (
+    "type=USER_AVC msg=audit(1765530000.100:900): pid=1 uid=0 msg='avc:  denied  { start } for"
+    f' auid=1000 uid=1000 gid=100 cmdline="{cmdline}" function="f" scontext=a'
+    "' exe=\"/lib/systemd\" sauid=0 hostname=? addr=? terminal=?'"
+)
+res = check(
+    "a record cut off: shown as logged, counted unresolved",
+    [long, long.replace(":900)", ":901)")],
+    FakeFiles(),
+    FakePolicy([]),
+    ["cut off", "sd-switch", "1 kind of denial: 1 unresolved"],
+    [["cut-off"]],
+)
+assert res[0]["count"] == 2 and res[0]["source"] is None, res
+text = why.report(res, ["SELinux: permissive"])
+assert "cut off" in text and "uid=1000" not in text, text
+print("ok   --report: a cut-off record without the account's IDs")
+
+# a label that is no UTF-8 (a damaged file system can have anything there)
+getxattr = os.getxattr
+os.getxattr = lambda *a, **k: b"u:object_r:\xff_t:s0\0"
+try:
+    assert why.Files().current("/x") == "u:object_r:\ufffd_t:s0"
+finally:
+    os.getxattr = getxattr
+print("ok   a label that is no UTF-8: replaced, no traceback")
+
+# no policy to read (none is loaded before the first boot with SELinux, or a
+# wrong --policy): a sentence and exit status 1, not a traceback
+with tempfile.TemporaryDirectory() as tmp:
+    for error in (
+        "FileNotFoundError(2, 'No such file', '/p')",
+        "SyntaxError('Invalid policy: /p')",
+        "RuntimeError('Unable to locate an SELinux policy to load: /p')",
+    ):
+        with open(os.path.join(tmp, "setools.py"), "w") as f:
+            f.write(f"def SELinuxPolicy(path=None):\n    raise {error}\n")
+        for given in (["--policy", "/p"], []):
+            for mode in ([os.devnull], ["--service", "x"]):
+                r = subprocess.run(
+                    [sys.executable, "-I", sys.argv[1], "--setools", tmp, *given, *mode],
+                    capture_output=True,
+                    text=True,
+                )
+                assert r.returncode == 1 and "Traceback" not in r.stderr, r.stderr
+                assert "selinux-why: cannot read the policy" in r.stderr, r.stderr
+                assert "/p" in r.stderr, r.stderr
+                assert ("SELinux is not running" in r.stderr) == (not given), r.stderr
+print("ok   no policy to read: a sentence, exit status 1")
 
 # --- --help: names without .py, examples, exit status ----------------------------
 

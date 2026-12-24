@@ -186,26 +186,46 @@
       templates.default = {
         path = ./templates/default;
         description = "Add SELinux (permissive first) to an existing NixOS configuration";
+        # nix flake init renders this as Markdown (lowdown): commands go in
+        # fenced blocks, which it prints verbatim, so that they paste whole
+        # (one line each: it puts a margin in front of every line of a block).
         welcomeText = ''
           Added flake.nix and selinux.nix. They belong next to your
           configuration.nix (and the hardware-configuration.nix it imports): in
           /etc/nixos, or a copy of both. Elsewhere: delete the two files and
           run this there.
 
-          1. In flake.nix, set nixpkgs to the NixOS you run now:
-             `sudo nix-channel --list` shows it (nixos-26.11, nixos-unstable).
-             Another one upgrades or downgrades the whole system.
-             Rename myhost to your hostname (`hostname`; `nixos` if you never
-             set networking.hostName).
-          2. If this directory is a git repository: git add flake.nix selinux.nix
-             (a flake sees only the files git knows). Imports of channels in
-             configuration.nix (<nixpkgs>, <home-manager/nixos>, ...) do not
-             work in a flake: `grep -n '<' configuration.nix` finds them.
+          1. In flake.nix, set nixpkgs to the NixOS you run now (nixos-26.11,
+             nixos-unstable); another one upgrades or downgrades the whole
+             system. This command shows it:
+
+             ```
+             sudo nix-channel --list
+             ```
+
+             Also rename myhost to your hostname: the command hostname prints
+             it (nixos if you never set networking.hostName).
+          2. If this directory is a git repository, add the two files (a flake
+             sees only the files git knows):
+
+             ```
+             git add flake.nix selinux.nix
+             ```
+
+             Imports of channels in configuration.nix (such as nixpkgs or
+             home-manager/nixos in angle brackets) do not work in a flake. This
+             finds them:
+
+             ```
+             grep -n '<' configuration.nix
+             ```
           3. Build for the next boot (boot, not switch: files are labelled at
-             boot), with the binary cache for this one run:
-               sudo nixos-rebuild boot --flake . \
-                 --option extra-substituters https://nixos-selinux.cachix.org \
-                 --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+             boot), with the binary cache for this one run (one line):
+
+             ```
+             sudo nixos-rebuild boot --flake . --option extra-substituters https://nixos-selinux.cachix.org --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+             ```
+
              The cache has only what CI built for the nixpkgs revisions it
              tested; for another revision your machine builds systemd and a
              few others itself (systemd alone: 10-30 minutes).
@@ -215,8 +235,8 @@
              nothing. If the machine does not come up, pick the previous
              generation in the boot menu.
 
-          From now on the system follows this flake: `sudo nix flake update`
-          here updates it, nix-channel no longer does.
+          From now on the system follows this flake: sudo nix flake update in
+          this directory updates it; nix-channel no longer does.
         '';
       };
 
@@ -411,6 +431,59 @@
                 ++ units "unit" options.systemd.services (
                   name: config.systemd.services.${name}.environment.PATH
                 ) { };
+              # A larger system: the options and services whose snippets and
+              # units only exist when enabled (two-tier store, relabelBeforeStart,
+              # a staff_u login, services with rules of their own), and one with
+              # an immutable /etc overlay and userborn.
+              larger = (minimal system).extendModules {
+                modules = [
+                  {
+                    security.selinux = {
+                      mode = "enforcing";
+                      store.allowSuidMount = false;
+                      logins.alice = "staff_u";
+                      relabelBeforeStart.probe = [ "/var/lib/probe" ];
+                    };
+                    users.users.alice = {
+                      isNormalUser = true;
+                      uid = 1000;
+                      extraGroups = [ "wheel" ];
+                    };
+                    systemd.services.probe.script = "true";
+                    services = {
+                      nginx.enable = true;
+                      printing.enable = true;
+                      usbguard.enable = true;
+                      nscd.enableNsncd = true;
+                      haproxy = {
+                        enable = true;
+                        config = "";
+                      };
+                      colord.enable = true;
+                      openssh.enable = true;
+                      postgresql.enable = true;
+                      resolved.enable = false;
+                    };
+                    networking.networkmanager.enable = true;
+                    networking.resolvconf.enable = true;
+                    security.auditd.enable = true;
+                    virtualisation.docker.enable = true;
+                    virtualisation.libvirtd.enable = true;
+                  }
+                ];
+              };
+              etcOverlay = (minimal system).extendModules {
+                modules = [
+                  {
+                    system.etc.overlay = {
+                      enable = true;
+                      mutable = false;
+                    };
+                    services.userborn.enable = true;
+                    boot.initrd.systemd.enable = true;
+                  }
+                ];
+              };
               spec = pkgs.writeText "bare-commands.json" (
                 builtins.toJSON (
                   contexts (minimal system)
@@ -419,6 +492,8 @@
                       modules = [ { security.selinux.checks.domains = "warn"; } ];
                     }
                   )
+                  ++ contexts larger
+                  ++ contexts etcOverlay
                 )
               );
             in
@@ -564,6 +639,9 @@
                   nixpkgs.lib.nixosSystem = args: args.modules;
                   nixos-selinux.nixosModules.default = "module";
                 }).nixosConfigurations.myhost;
+              # nix flake init renders the welcome text as Markdown, which
+              # joins a command continued with a backslash into the prose
+              welcomeLines = lib.splitString "\n" inputs.self.templates.default.welcomeText;
             in
             assert
               templateModules == [
@@ -571,6 +649,8 @@
                 "module"
                 ./templates/default/selinux.nix
               ];
+            assert lib.assertMsg (lib.all (l: !lib.hasSuffix "\\" l) welcomeLines)
+              "templates.default.welcomeText: a line ends in a backslash; put the command on one line in a fenced block";
             lib.concatLines (
               map (name: "${name} ${example ./examples/${name}.nix}") [
                 "desktop-permissive"
@@ -820,18 +900,29 @@
             '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t
           # by its name; the labels' collisions.tsv must name it next to shadow.
+          # A file system's mount helper (mount_exec_t from any package, as on
+          # Fedora) is listed but expected.
           collisions =
             let
               fake = pkgs.writeShellScriptBin "passwd" "echo not the real passwd";
+              helper = pkgs.writeShellScriptBin "mount.fakefs" "echo a mount helper";
               labels =
                 ((minimal system).extendModules {
-                  modules = [ { environment.systemPackages = [ fake ]; } ];
+                  modules = [
+                    {
+                      environment.systemPackages = [
+                        fake
+                        helper
+                      ];
+                    }
+                  ];
                 }).config.security.selinux.labels;
             in
             pkgs.runCommand "selinux-collisions" { } ''
               cat ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tpasswd\tCOLLISION\t${fake}/bin/passwd$' ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tshadow\tCOLLISION\t/nix/store/[^\t]*/bin/passwd$' ${labels}/collisions.tsv
+              grep -P '^mount_exec_t\tmount.fakefs\tCOLLISION\t${helper}/bin/mount.fakefs$' ${labels}/collisions.tsv
               # the build and the switch name only collisions that are not
               # expected: here the second passwd and the real one, nothing else
               cat ${labels}/unexpected-collisions.tsv
@@ -1328,6 +1419,84 @@
                   __default__ = "staff_u";
                 };
               });
+            # An administrator (wheel, or named by a sudo rule) whose login is
+            # user_u, guest_u or xguest_u keeps no admin role through sudo:
+            # once enforcing, `sudo nixos-rebuild` fails for them. Named; fatal
+            # in enforcing mode when root has no way in (immutable users, no
+            # password, no SSH key).
+            assert
+              let
+                erin = extra: {
+                  imports = [
+                    {
+                      users.users.erin = {
+                        isNormalUser = true;
+                        uid = 1004;
+                        extraGroups = [ "wheel" ];
+                      };
+                      users.users.frank = {
+                        isNormalUser = true;
+                        uid = 1005;
+                      };
+                      security.selinux.logins.__default__ = "user_u";
+                    }
+                    extra
+                  ];
+                };
+                lockout = name: warns "makes ${name} (an administrator) ";
+                fatal = trips "and root has no way in";
+                noWayBack = {
+                  users.mutableUsers = false;
+                  security.selinux.mode = "enforcing";
+                };
+              in
+              lockout "erin" (erin { })
+              && !(lockout "frank" (erin { }))
+              && !(lockout "erin" (erin {
+                security.selinux.logins.erin = "staff_u";
+              }))
+              && !(lockout "erin" (erin {
+                security.selinux.logins.erin = "unconfined_u";
+              }))
+              && !(lockout "erin" (erin {
+                security.selinux.logins."%wheel" = "staff_u";
+              }))
+              && lockout "erin" (erin {
+                security.selinux.logins."%wheel" = "guest_u";
+              })
+              && lockout "frank" (erin {
+                security.sudo.extraRules = [
+                  {
+                    users = [ "frank" ];
+                    commands = [ "ALL" ];
+                  }
+                ];
+              })
+              && !(lockout "erin" (erin {
+                security.sudo.enable = false;
+              }))
+              && !(fatal (erin { }))
+              && fatal (erin noWayBack)
+              && !(fatal (erin {
+                imports = [ noWayBack ];
+                users.users.root.hashedPassword = "$y$j9T$abc$def";
+              }))
+              && fatal (erin {
+                imports = [ noWayBack ];
+                users.users.root.hashedPassword = "!";
+              })
+              && !(fatal (erin {
+                imports = [ noWayBack ];
+                users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAA root" ];
+              }))
+              && !(fatal (erin {
+                imports = [ noWayBack ];
+                security.selinux.mode = lib.mkForce "permissive";
+              }))
+              && !(fatal (erin {
+                imports = [ noWayBack ];
+                security.selinux.logins.erin = "staff_u";
+              }));
             # fatal while a login is a confined administrator (staff_u): their
             # sudo would stay staff_t and could not run nixos-rebuild
             assert
