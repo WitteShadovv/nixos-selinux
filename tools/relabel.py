@@ -368,11 +368,8 @@ def context_mounts(text):
     (in the mount's options or the file system's; not defcontext=,
     fscontext= or rootcontext=, under which files can be relabelled), or
     read-only (the mount, or its file system)."""
-    out, i = {}, 0
-    for line in text.splitlines():
-        f = line.split()
-        if "-" not in f[6:]:
-            continue
+    out = {}
+    for i, f in enumerate(selinux_lib.mountinfo_fields(text)):
         sep = f.index("-", 6)
         mount = f[5].split(",")
         fs = f[sep + 3].split(",") if len(f) > sep + 3 else []
@@ -382,7 +379,6 @@ def context_mounts(text):
             out[i] = READ_ONLY_FS
         elif "ro" in mount:
             out[i] = READ_ONLY
-        i += 1
     return out
 
 
@@ -1003,7 +999,8 @@ def run(args):
                 print(f"SELinux: cannot count the attempt: {e}", file=sys.stderr)
 
     binds = [tuple(b) for b in args.bind]
-    mounts = parse_mountinfo(sys.stdin.read(), args.sysroot)
+    # (as bytes: a carriage return in a mount point's name ends no line)
+    mounts = parse_mountinfo(sys.stdin.buffer.read().decode(errors="surrogateescape"), args.sysroot)
     if not args.plan:
         restore_immutable(args)
     if full and attempts >= ATTEMPTS:
