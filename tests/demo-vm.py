@@ -171,9 +171,13 @@ with subtest("demo, __default__ = staff_u: sudo from services works"):
     )
     sudoers = demo.succeed("cat /etc/sudoers")
     assert re.search(r"^Defaults:ALL,.*!svc\b", sudoers, re.M), sudoers
-    run = "systemd-run --wait --pipe --collect --quiet"
-    # (systemd may still be reloading after the switch: "Connection reset")
-    ctx = demo.wait_until_succeeds(f"{run} -p User=svc /run/current-system/sw/bin/id -Z", 60)
+    # StandardOutput=file:, not --pipe: PID 1 takes no pipes of the test
+    # driver's shell (init_t may not write to them: "Connection reset by peer")
+    run = "systemd-run --wait --collect --quiet"
+    demo.succeed(
+        f"{run} -p User=svc -p StandardOutput=file:/run/svc-id /run/current-system/sw/bin/id -Z"
+    )
+    ctx = demo.succeed("cat /run/svc-id")
     assert ctx.startswith("system_u:"), ctx
     demo.succeed(f"{run} -p User=svc /run/wrappers/bin/sudo -n true")
     demo.succeed(f"{run} /run/wrappers/bin/sudo -n -u nobody true")
