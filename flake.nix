@@ -390,9 +390,12 @@
                 ++
                   units "initrd unit" options.boot.initrd.systemd.services
                     (name: initrd.services.${name}.environment.PATH or "/bin:/sbin")
+                    # nixpkgs after 2026-12-13 merges /usr in the initrd: /bin
+                    # and /sbin are links to usr/bin, and only /usr/bin is in
+                    # contents
                     {
-                      "/bin" = initrd.contents."/bin".source;
-                      "/sbin" = initrd.contents."/sbin".source;
+                      "/bin" = (initrd.contents."/bin" or initrd.contents."/usr/bin").source;
+                      "/sbin" = (initrd.contents."/sbin" or initrd.contents."/usr/bin").source;
                     }
                 ++ units "unit" options.systemd.services (
                   name: config.systemd.services.${name}.environment.PATH
