@@ -1,6 +1,11 @@
 # Build and test against nixos-unstable (the lock file) and nixos-26.11, and push
 # what was built (systemd, PAM, OpenSSH with SELinux, the policy) to the Cachix
 # cache named by the repository variable CACHIX_NAME (secret CACHIX_AUTH_TOKEN).
+# Only a run of reviewed code pushes there: a push to main or development, the
+# scheduled runs, or a manual run on main or development. Pull requests and
+# manual runs on any other branch (the weekly policy update's among them) only
+# read it, and push to the optional CI-only cache CACHIX_CI_NAME (secret
+# CACHIX_CI_AUTH_TOKEN) when both are set. README, "Use the binary cache".
 #
 # What runs when: every pull request (into development or main) and every push
 # to main or development runs lint, the builds for x86_64 and aarch64 and the
@@ -25,6 +30,11 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # "true" only for reviewed code: main or development, not a pull request.
+  # Every other run only reads the public cache (the cachix steps below).
+  CACHE_PUSH: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development') }}
 
 # A newer push to a pull request replaces its run still in progress. Runs on
 # main and development (push, schedule, manual) are never cancelled, so the
@@ -71,11 +81,18 @@ jobs:
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
+      # Which cache: reviewed code (CACHE_PUSH) pushes to the public cache.
+      # Any other run reads it, and pushes to the CI-only cache only if
+      # CACHIX_CI_NAME and its token CACHIX_CI_AUTH_TOKEN are both set (then it
+      # reads both); without them it pushes nowhere. A leaked CI-only token can
+      # poison only that cache, which users never add.
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         if: vars.CACHIX_NAME != ''
-        with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        with: &cachix
+          name: ${{ env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN != '' && vars.CACHIX_CI_NAME || vars.CACHIX_NAME }}
+          extraPullNames: ${{ env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN != '' && vars.CACHIX_NAME || '' }}
+          authToken: ${{ env.CACHE_PUSH == 'true' && secrets.CACHIX_AUTH_TOKEN || env.CACHE_PUSH != 'true' && vars.CACHIX_CI_NAME != '' && secrets.CACHIX_CI_AUTH_TOKEN || '' }}
+          skipPush: ${{ env.CACHE_PUSH != 'true' && (vars.CACHIX_CI_NAME == '' || secrets.CACHIX_CI_AUTH_TOKEN == '') }}
       - name: Build a system with SELinux (policy, labels, systemd/PAM/OpenSSH with SELinux)
         run: |
           NIXPKGS=""
@@ -116,7 +133,8 @@ jobs:
   # under TCG it takes hours, not minutes, so in its three parts side by side
   # (enforcing-core, -switches, -boots: tests/lab.py, checks), each from a boot
   # of its own, about an hour each instead of 2.5 h. Whatever Cachix lacks (build-aarch64
-  # pushes only with CACHIX_NAME set; the kernel alone takes about an hour) is
+  # pushes only with CACHIX_NAME set, and on a pull request only to the CI-only
+  # cache; the kernel alone takes about an hour) is
   # built first, within the same 6 h. Not a merge gate until seen passing:
   # ci-result does not list it (notes/00-research-log.md §55).
   vm-tests-aarch64:
@@ -145,9 +163,7 @@ jobs:
             system-features = nixos-test benchmark big-parallel kvm
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         if: vars.CACHIX_NAME != ''
-        with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        with: *cachix # which cache: build-x86_64
       - name: Boot enforcing under TCG and run the checks of tests/lab.py
         run: |
           NIXPKGS=""
@@ -203,9 +219,7 @@ jobs:
             system-features = nixos-test benchmark big-parallel kvm
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         if: env.HAVE_KVM == '1' && vars.CACHIX_NAME != ''
-        with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        with: *cachix # which cache: build-x86_64
       - name: Allow user namespaces in builds
         # The image tests' image.repart runs systemd-repart under
         # `unshare --map-root-user` in the build sandbox; Ubuntu 24.04 keeps user
