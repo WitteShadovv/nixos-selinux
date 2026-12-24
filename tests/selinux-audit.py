@@ -2,15 +2,20 @@
 python3 -I tests/selinux-audit.py tools/selinux-audit.py   (just test-applier)"""
 
 import contextlib
+import errno
 import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
 TOOL = sys.argv[1]
+spec = importlib.util.spec_from_file_location("audit", TOOL)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
 
 
 def ctx(t):
@@ -21,6 +26,7 @@ def fake(root, procs, prediction, others=()):
     """procs: {cgroup path below system.slice: [(pid, domain, exe), ...]};
     others: [(pid, domain, exe), ...] outside system.slice"""
     os.makedirs(os.path.join(root, "proc"))
+    os.makedirs(os.path.join(root, "sys/fs/cgroup/system.slice"))
     for cg, members in procs.items():
         d = os.path.join(root, "sys/fs/cgroup/system.slice", cg)
         os.makedirs(d, exist_ok=True)
@@ -35,6 +41,8 @@ def fake(root, procs, prediction, others=()):
             os.symlink(exe, os.path.join(p, "exe"))
         with open(os.path.join(p, "comm"), "w", errors="surrogateescape") as f:
             f.write(os.path.basename(exe or "zombie") + "\n")
+    # a service that does not run: no real report is empty
+    prediction = {"idle.service": "sshd_t", **prediction}
     rep = os.path.join(root, "run/current-system/selinux/domains")
     os.makedirs(rep)
     with open(os.path.join(rep, "report.json"), "w") as f:
@@ -55,6 +63,17 @@ def fake(root, procs, prediction, others=()):
         f.write("1")
     with open(os.path.join(root, "run/current-system/selinux/mode"), "w") as f:
         f.write("enforcing\n")
+
+
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def replace_by_dir(path):
+    """A path that is there and that root cannot read either (EISDIR)"""
+    os.remove(path)
+    os.mkdir(path)
 
 
 def run(root, *extra, err=False):
@@ -83,6 +102,7 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
 FINE = "selinux-audit: all fine: every service runs where predicted, no program in kernel_t"
 NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
+SYSTEMD = "/nix/store/dddd-systemd-260"
 
 check(
     "everything where predicted: one line that all is fine",
@@ -126,6 +146,7 @@ check(
     [
         "UNCONFINED bar.service",
         "INITRC foo.service: /nix/store/cccc-foo/bin/food in initrc_t",
+        "selinux-audit: 1 service without a prediction, not compared: getty@tty1.service",
     ],
     0,
 )
@@ -141,8 +162,121 @@ check(
     [
         "MISMATCH web.service: predicted httpd_t, runs as unconfined_service_t (/w)",
         "UNCONFINED x.service",
+        "selinux-audit: 1 service without a prediction, not compared: x.service",
     ],
     1,
+)
+
+check(
+    "unconfined under another name than unconfined_service_t: said too",
+    {
+        "a.service": [(90, "init_t", "/a")],
+        "b.service": [(91, "unconfined_t", "/b")],
+        "c.service": [(92, "init_t", "/c")],
+        # where predicted, with a helper systemd has not started yet
+        "d.service": [
+            (93, "sshd_t", SSHD),
+            (94, "init_t", SYSTEMD + "/lib/systemd/systemd-executor"),
+        ],
+        "e.service": [(95, "tor_t", "/e")],
+    },
+    {"a.service": "unresolved", "c.service": "init_t", "d.service": "sshd_t"},
+    [
+        "UNCONFINED a.service: init_t (/a)",
+        "UNCONFINED b.service: unconfined_t (/b)",
+        "UNCONFINED c.service: init_t (/c)",
+        "selinux-audit: 3 services without a prediction, not compared:"
+        " a.service, b.service, e.service",
+    ],
+    0,
+)
+# a helper where the daemon should be, or a payload beside it: not fine
+for who, procs, dom, exe in (
+    ("the daemon", [(10, "init_t", NGINX), (11, "httpd_t", "/h")], "init_t", NGINX),
+    (
+        "a payload",
+        [(10, "httpd_t", NGINX), (11, "init_t", "/tmp/systemd")],
+        "init_t",
+        "/tmp/systemd",
+    ),
+    ("a shell", [(10, "httpd_t", NGINX), (11, "unconfined_t", "/x")], "unconfined_t", "/x"),
+):
+    check(
+        f"{who} unconfined beside a process where predicted",
+        {"nginx.service": procs},
+        {"nginx.service": "httpd_t"},
+        [f"UNCONFINED nginx.service: {dom} ({exe})"],
+        0,
+    )
+# services in slices of their own, and a login's user manager, which is no service
+check(
+    "Slice=: a service outside system.slice; not a user manager",
+    {
+        "../web.slice/nginx.service": [(10, "unconfined_service_t", NGINX)],
+        "../machine.slice/container@a.service": [(11, "sshd_t", "/n")],
+        "../root.service": [(12, "sshd_t", "/n")],
+        "../user.slice/user-1000.slice/user@1000.service": [(13, "unconfined_t", "/s")],
+        "../user.slice/user-1000.slice/session-1.scope": [(14, "unconfined_t", "/s")],
+        "../user.slice/own.service": [(15, "init_t", "/own")],
+    },
+    {"nginx.service": "httpd_t", "container@a.service": "sshd_t", "root.service": "cupsd_t"},
+    [
+        f"MISMATCH nginx.service: predicted httpd_t, runs as unconfined_service_t ({NGINX})",
+        "UNCONFINED own.service: init_t (/own)",
+        "MISMATCH root.service: predicted cupsd_t, runs as sshd_t (/n)",
+        "selinux-audit: 1 service without a prediction, not compared: own.service",
+    ],
+    1,
+)
+check(
+    "all fine, but for a service without a prediction: not every service",
+    {"sshd.service": [(20, "sshd_t", SSHD)], "e.service": [(95, "tor_t", "/e")]},
+    {"sshd.service": "sshd_t"},
+    [
+        "selinux-audit: all fine: every service with a prediction runs where predicted,"
+        " no program in kernel_t",
+        "selinux-audit: 1 service without a prediction, not compared: e.service",
+    ],
+    0,
+)
+
+# a container's or a delegated unit's own systemd names cgroups as it likes:
+# only what is below slices alone is the host's, wherever the other is sorted
+CUPS = {"cups.service": [(10, "unconfined_service_t", "/n/cupsd")]}
+for fake_host in (
+    "docker-abc.scope/system.slice/cups.service",
+    "a.scope/cups.service",
+    "docker.service/abc/system.slice/cups.service",
+    "zz.service/system.slice/cups.service",
+):
+    inside = [(500, "cupsd_t", "/c/cupsd")]
+    outer = fake_host.partition("/")[0]
+    predicted = {"cups.service": "cupsd_t", "docker.service": "cupsd_t", "zz.service": "cupsd_t"}
+    check(
+        f"a cgroup in {outer} does not stand in for the host's service",
+        {**CUPS, fake_host: inside},
+        predicted,
+        ["MISMATCH cups.service: predicted cupsd_t, runs as unconfined_service_t (/n/cupsd)"],
+        1,
+    )
+    if outer.endswith(".scope"):
+        check(
+            f"... nor blames it ({outer})",
+            {"cups.service": inside, fake_host: CUPS["cups.service"]},
+            predicted,
+            [FINE],
+            0,
+        )
+check(
+    "real services, in nested slices and with cgroups of their own",
+    {
+        "system-a.slice/system-a-b.slice/w.service": [(70, "httpd_t", "/w")],
+        "user@7.service/init.scope": [(71, "sshd_t", "/u")],
+        "user@7.service/app.slice/own.service": [(72, "user_t", "/own")],
+    },
+    {"w.service": "httpd_t", "user@7.service": "sshd_t"},
+    [FINE],
+    0,
 )
 
 check(
@@ -167,6 +301,7 @@ with tempfile.TemporaryDirectory() as root:
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
     status, out, err = run(root, err=True)
     assert (status, out) == (1, "UNCONFINED a.service\n"), (status, out)
+    assert "without a prediction" not in out, out
     assert "no prediction" in err and "MISMATCH check was not made" in err, err
     print(
         "ok   no report: units audited without a prediction; the MISMATCH check not made, exits 1"
@@ -177,13 +312,56 @@ with tempfile.TemporaryDirectory() as root:
 # which root gets too)
 with tempfile.TemporaryDirectory() as root:
     fake(root, {"nginx.service": [(10, "httpd_t", NGINX)]}, {"nginx.service": "httpd_t"})
-    cur = os.path.join(root, "proc/10/attr/current")
-    os.remove(cur)
-    os.mkdir(cur)
+    replace_by_dir(os.path.join(root, "proc/10/attr/current"))
     status, out, err = run(root, err=True)
     assert (status, out) == (1, ""), (status, out, err)
     assert "cannot read the domain of 1 processes (10)" in err, err
     print("ok   a process whose domain cannot be read: counted, not all fine, exits 1")
+
+# services it cannot look at are no services that are fine: no system.slice, a
+# cgroup that is there but not readable, a prediction that is empty or damaged
+SLICE = "sys/fs/cgroup/system.slice"
+PREDICTION = "run/current-system/selinux/domains/report.json"
+for name, damage, says in (
+    ("no system.slice", lambda r: shutil.rmtree(os.path.join(r, SLICE)), "system.slice"),
+    (
+        "an unreadable cgroup.procs",
+        lambda r: replace_by_dir(os.path.join(r, SLICE, "x.service/cgroup.procs")),
+        "x.service",
+    ),
+    ("an empty prediction", lambda r: write(os.path.join(r, PREDICTION), "{}"), "no service"),
+    ("a damaged prediction", lambda r: write(os.path.join(r, PREDICTION), "{"), "cannot read"),
+    ("a prediction of another form", lambda r: write(os.path.join(r, PREDICTION), "[]"), "cannot"),
+):
+    with tempfile.TemporaryDirectory() as root:
+        fake(root, {"x.service": [(10, "init_t", NGINX)]}, {"x.service": "httpd_t"})
+        damage(root)
+        for mode in ([], ["--json"]):
+            status, out, err = run(root, *mode, err=True)
+            assert status == 1 and "all fine" not in out, (name, status, out, err)
+            assert says in err and "Traceback" not in err, (name, err)
+    print(f"ok   {name}: said, not all fine, exits 1")
+# a cgroup that went away meanwhile, or a threaded one (its processes are listed
+# above it), is none
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {"x.service": [(10, "httpd_t", NGINX)]}, {"x.service": "httpd_t"})
+    os.makedirs(os.path.join(root, SLICE, "x.service/gone"))
+    status, out, err = run(root, err=True)
+    assert (status, out, err) == (0, FINE + "\n", ""), (status, out, err)
+    # (a threaded cgroup: read() gives EOPNOTSUPP)
+    unread, real = [], open
+
+    def threaded(path, *a, **k):
+        if str(path).endswith("x.service/cgroup.procs"):
+            raise OSError(errno.EOPNOTSUPP, "Operation not supported", path)
+        return real(path, *a, **k)
+
+    mod.units.__globals__["open"] = threaded
+    try:
+        assert mod.units(os.path.join(root, SLICE), unread) == {} and unread == [], unread
+    finally:
+        del mod.units.__globals__["open"]
+print("ok   a cgroup that went away, or is threaded: nothing to say")
 
 # no /sys/fs/selinux: SELinux is off, nothing can be checked
 with tempfile.TemporaryDirectory() as root:
@@ -206,9 +384,6 @@ check(
 
 # Not root: /proc/<pid>/exe of another user's process cannot be read, kernel
 # threads' included, so the KERNEL check cannot tell a program from a thread.
-spec = importlib.util.spec_from_file_location("audit", TOOL)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
 
 
 def main_as(euid, root, unreadable_exe):

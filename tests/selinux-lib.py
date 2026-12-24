@@ -255,6 +255,110 @@ for text in (f'x" {FORGED} comm=sshd name=x path="/etc/shadow" b', "/a"):
 text = AVC.replace("1.5:7", "12/22/2026 07:00:00.100:7").replace("2F612062", f"a {FORGED} b")
 d = lib.denials([text])[0]
 check("denials: ausearch -i, a name that holds contexts", d["scontext"] == "u:r:a_t:s0", repr(d))
+# ... nor are the fields a name holds there: with spaces it is read whole, and
+# when it is not to be told where it ends, no file is named (the denial stays)
+DATE = "12/22/2026 07:00:00.100:7"
+
+
+def interpreted(comm="x", name="name=/a", rest=' dev="vda" ino=4', path="/etc/x", perms="read"):
+    return lib.denials(
+        [
+            f"type=AVC msg=audit({DATE}) : avc:  denied  {{ {perms} }} for  pid=1 comm={comm}"
+            f" {name}{rest} scontext=u:r:a_t:s0 tcontext=u:o:b_t:s0 tclass=file permissive=0 ",
+            f"type=PATH msg=audit({DATE}) : item=0 name={path} inode=4 dev=fd:00 mode=file,644"
+            " ouid=root ogid=root rdev=00:00 obj=u:o:b_t:s0 nametype=NORMAL cap_fp=none"
+            " cap_fi=none cap_fe=0 cap_fver=0 cap_frootid=0 ",
+            f"type=CWD msg=audit({DATE}) : cwd=/home/a b cwd=/etc ",
+        ]
+    )[0]
+
+
+KEYS = ("comm", "name", "path", "ino", "dev")
+PLAIN = [("/etc/x", "4", "NORMAL")]
+NOTHING = (None, None, None, None, None)
+for title, args, want, paths in (
+    (
+        "spaces",
+        {"comm": "my x", "name": "name=a b", "path": "/t/a  b"},
+        ("my x", "a b", None, "4", "vda"),
+        [("/t/a  b", "4", "NORMAL")],
+    ),
+    (
+        "quotes",
+        {"name": "name='a'", "path": "/t/'a'"},
+        ("x", "'a'", None, "4", "vda"),
+        [("/t/'a'", "4", "NORMAL")],
+    ),
+    (
+        "an inode",
+        {"name": "path=/t/a dev=vda ino=666", "path": "/t/a inode=666 nametype=PARENT"},
+        NOTHING,
+        [],
+    ),
+    ("a name", {"comm": "x name=/y", "path": "/t/a name=/etc/shadow"}, NOTHING, []),
+    ("a path", {"comm": "x path=/a", "rest": "", "perms": "create"}, NOTHING, PLAIN),
+    ("a port", {"comm": "x dest=22"}, NOTHING, PLAIN),
+    (
+        "an inode, of a file to be made",
+        {"name": "name=a dev=vda ino=666", "rest": "", "perms": "create"},
+        ("x", "a", None, None, "vda"),
+        PLAIN,
+    ),
+):
+    d = interpreted(**args)
+    check(
+        f"denials: ausearch -i, a name that holds {title}",
+        tuple(d[k] for k in KEYS) == want
+        and d["paths"] == paths
+        and d["cwd"] == "/home/a b cwd=/etc"
+        and (d["scontext"], d["tcontext"], d["tclass"]) == ("u:r:a_t:s0", "u:o:b_t:s0", "file"),
+        repr(d),
+    )
+# an AVC whose contexts cannot be read (damaged, or ssid= for one the kernel
+# did not know) is a denial all the same: handed back, not left out
+for name, bad in (
+    ("no contexts", AVC.partition(" scontext=")[0]),
+    ("no tcontext", AVC.replace("tcontext=", "tcon")),
+    ("ssid=", AVC.replace("scontext=u:r:a_t:s0", "ssid=77")),
+    ("cut in the permissions", AVC.partition(" write }")[0]),
+    ("no class", AVC.partition("tclass=")[0] + "tclass="),
+    ("no type in a context", AVC.replace("scontext=u:r:a_t:s0", "scontext=u")),
+    ("an empty type", AVC.replace("tcontext=u:o:b_t:s0", "tcontext=u:o::s0")),
+    ("cut before them", AVC.partition(" denied")[0]),
+):
+    cut = []
+    d = lib.denials([bad, USER], cut)
+    check(
+        f"denials: an AVC with {name}: handed back",
+        len(d) == 1 and cut == [bad.partition("\x1d")[0]],
+        repr((d, cut)),
+    )
+# a denial under another spelling of its type is one too; a command that a
+# record of another kind holds is not
+for bad in (
+    AVC.replace("type=AVC", "type=1400"),
+    AVC.replace("type=AVC", "type=UNKNOWN[1400]"),
+    AVC.replace("type=AVC", "type=avc"),
+    USER.replace("type=USER_AVC", "type=1107"),
+):
+    cut = []
+    d = lib.denials([bad, USER], cut)
+    check(f"denials: {bad[:18]}: handed back", len(d) == 1 and len(cut) == 1, repr((d, cut)))
+cut = []
+said = "type=USER_CMD msg=audit(1.5:9): pid=1 msg='cmd=\"avc:  denied  { x } for\"'"
+check("denials: words in another record", (lib.denials([said], cut), cut) == ([], []), repr(cut))
+cut = []
+granted = [AVC.replace("denied", "granted"), USER.replace("denied", "granted")]
+notice = USER.replace("denied  { send_msg } for", "received setenforce notice (enforcing=1)")
+d = lib.denials([*granted, notice], cut)
+check("denials: a granted access and a notice are none", (d, cut) == ([], []), repr((d, cut)))
+
+# lines that are no records: what the kernel log and a compressed log hold
+KERNEL = (
+    "Dec 24 10:00:00 h kernel: audit: type=1400 audit(1.5:7): avc:  denied  { read } for  pid=1"
+)
+d = lib.no_records([AVC, "", "----", "time->Thu Dec 24 10:00:00 2026", KERNEL, "\x1f\x8b\x08"])
+check("no_records: the kernel log's form, and no text", d == [KERNEL, "\x1f\x8b\x08"], repr(d))
 # an inode that is no number, a device that is a path: not what the kernel writes
 d = lib.denials([AVC.replace("ino=4", "ino=4x").replace('dev="vda"', 'dev="../x"')])[0]
 check("denials: a bad ino= and dev= are left out", (d["ino"], d["dev"]) == (None, None), repr(d))
