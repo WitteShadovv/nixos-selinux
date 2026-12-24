@@ -402,6 +402,10 @@ let
     /nix/var(/.*)?			gen_context(system_u:object_r:var_lib_t,s0)
     /nix/var/nix/profiles(/.*)?	gen_context(system_u:object_r:${storeType},s0)
     /nix/var/nix/gcroots(/.*)?	gen_context(system_u:object_r:${storeType},s0)
+    # The store labeller's records (tools/apply-labels.py). Root acts on what
+    # they name, so they get Fedora's type for /var/lib/selinux, which only
+    # root's admin and policy tools write. Many daemons may write var_lib_t.
+    /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
     /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
       if nixDomain then "nix_var_run_t" else "var_run_t"
     },s0)
