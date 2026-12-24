@@ -176,6 +176,9 @@ FILE_CLASSES = {
 # one run (Files.search): a denial about a file that is gone costs a walk of
 # its whole file system, and a log can hold many
 SEARCH_LIMIT = 2_000_000
+# the most denials with the same types, class and permissions the text shows
+# (a user can have as many names refused as they like); --json has them all
+SHOW_ALIKE = 20
 
 VERDICT_POLICY = (
     "no label or boolean allows this; the policy denies it on purpose"
@@ -794,7 +797,15 @@ def namesake(source, port_type):
     return len(word) > 2 and stem(source).startswith(word)
 
 
-def port_fixes(policy, g, source, target, values, limit=3):
+def once(memo, key, f):
+    """f(), or what it gave for this key before: a log can hold thousands of
+    denials that differ in a name only"""
+    if key not in memo:
+        memo[key] = f()
+    return memo[key]
+
+
+def port_fixes(policy, g, source, target, values, memo, limit=3):
     """[{port, protocol, type, nix}]: a ports entry for the record's port with
     each port type the domain may bind (connect to) as the booleans are now;
     those named after the domain only, if there are any or it connects."""
@@ -807,15 +818,19 @@ def port_fixes(policy, g, source, target, values, limit=3):
         return []
     if int(port) > 65535 or (perm == "name_connect" and target == "ephemeral_port_t"):
         return []
-    found = [
-        t
-        for t in policy.port_types()
-        if t != target and policy.allows(source, t, g["tclass"], [perm], values)
-    ]
-    named = [t for t in found if namesake(source, t)]
-    if named or perm == "name_connect":
-        found = named
-    found.sort(key=lambda t: (-common(stem(source), t), len(t), t))
+
+    def types():
+        found = [
+            t
+            for t in policy.port_types()
+            if t != target and policy.allows(source, t, g["tclass"], [perm], values)
+        ]
+        named = [t for t in found if namesake(source, t)]
+        if named or perm == "name_connect":
+            found = named
+        return sorted(found, key=lambda t: (-common(stem(source), t), len(t), t))
+
+    found = once(memo, ("ports", source, target, g["tclass"], perm), types)
     out = []
     for t in found[:limit]:
         entry = f"port = {int(port)}; " + (f'protocol = "{proto}"; ' if proto != "tcp" else "")
@@ -824,7 +839,7 @@ def port_fixes(policy, g, source, target, values, limit=3):
     return out
 
 
-def alias_fixes(g, source, target, label, files, policy, values, limit=3):
+def alias_fixes(g, source, target, label, files, policy, values, memo, limit=3):
     """[{path, like, type, nix}]: a path alias for the directory of a file
     the file contexts give a generic type, to a directory tree of the file
     contexts whose type (named after the domain) the domain may use so."""
@@ -849,36 +864,42 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
     def rank(p):  # /var/lib/nextcloud for /tank/nextcloud/data, else the shortest
         return os.path.basename(p) not in names, len(p), p
 
-    entries = files.contexts()
-    literal = set()
-    trees = []
-    for spec, kind, context in entries:
-        m = TREE.fullmatch(spec)
-        name = m.group(1).replace("\\.", ".") if m else spec.replace("\\.", ".")
-        literal.add(name)
-        if m and kind in (None, "-d") and type_of(context):
-            trees.append((name, type_of(context)))
+    def entries():
+        literal = set()
+        trees = set()
+        for spec, kind, context in files.contexts():
+            m = TREE.fullmatch(spec)
+            name = m.group(1).replace("\\.", ".") if m else spec.replace("\\.", ".")
+            literal.add(name)
+            t = type_of(context)
+            if m and kind in (None, "-d") and t and t not in GENERIC:
+                trees.add((name, t))
+        return literal, trees
+
+    literal, trees = once(memo, "entries", entries)
     # a directory the file contexts name (/etc, /var/lib) is not one to alias
     if key is None or where in literal or where == "/":
         return []
     # one path per type
     best = {}
-    for like, t in sorted(set(trees), key=lambda x: rank(x[0])):
-        if t not in GENERIC and t.startswith(stem(source) + "_") and apart(like) == apart(where):
-            best.setdefault(t, like)
-    found = [
-        t
-        for t in best
-        if policy.has_type(t) and policy.allows(source, t, g["tclass"], g["perms"], values)
-    ]
+    own = [x for x in trees if x[1].startswith(stem(source) + "_") and apart(x[0]) == apart(where)]
+    for like, t in sorted(own, key=lambda x: rank(x[0])):
+        best.setdefault(t, like)
+
+    def allowed(t):
+        return policy.has_type(t) and policy.allows(source, t, g["tclass"], g["perms"], values)
 
     # the type that gives the domain the least it did not ask for first
-    def more(t):
-        extra = [p for p in MORE if p not in g["perms"]]
-        return sum(policy.allows(source, t, g["tclass"], [p], values) for p in extra)
+    def extra(t):
+        perms = [p for p in MORE if p not in g["perms"]]
+        return sum(policy.allows(source, t, g["tclass"], [p], values) for p in perms)
 
+    def ask(f, t):
+        return once(memo, (f.__name__, source, t, g["tclass"], *g["perms"]), lambda: f(t))
+
+    found = [t for t in best if ask(allowed, t)]
     found = [t for t in found if not rank(best[t])[0]] or found
-    found.sort(key=lambda t: (more(t), rank(best[t])))
+    found.sort(key=lambda t: (ask(extra, t), rank(best[t])))
     return [
         {
             "path": where,
@@ -1317,7 +1338,19 @@ def situation(g, policy, label, fixes, values):
     return None, {}
 
 
-def explain(g, files, policy, values):
+def booleans(policy, g, values):
+    """[{boolean: {set, now, broad}}]: boolean_fixes() for a group of denials,
+    the narrowest first: a boolean for this domain and this type before one
+    for every port type or every daemon"""
+    asks = (type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"], g["perms"], values)
+    out = []
+    for f in boolean_fixes(policy, *asks):
+        broad = breadth(policy, *asks, f)
+        out.append({b: {"set": v, "now": values[b], "broad": broad[b]} for b, v in f.items()})
+    return sorted(out, key=lambda f: (width([x for v in f.values() for x in v["broad"]]), len(f)))
+
+
+def explain(g, files, policy, values, memo):
     s, t, c, perms = type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"], g["perms"]
     r = {
         "source": s,
@@ -1346,7 +1379,7 @@ def explain(g, files, policy, values):
         return r
     if policy.permissive(s):
         r["permissive_domain"] = True
-    if policy.allows(s, t, c, perms, values):
+    if once(memo, ("now", s, t, c, *perms), lambda: policy.allows(s, t, c, perms, values)):
         # (each container has two categories of its own, and what `:Z` gave it
         # has the same)
         if (
@@ -1368,7 +1401,7 @@ def explain(g, files, policy, values):
             r["instead"] = INSTEAD[s]
         elif s != "init_t":  # (that would be a system without most of SELinux)
             r["stopgap"] = f'security.selinux.permissiveDomains = [ "{s}" ];'
-    fixes = boolean_fixes(policy, s, t, c, perms, values)
+    fixes = once(memo, ("booleans", s, t, c, *perms), lambda: booleans(policy, g, values))
     verdict, about = situation(g, policy, r.get("label", {}), fixes, values)
     if verdict:
         r["verdict"].append(verdict)
@@ -1376,25 +1409,17 @@ def explain(g, files, policy, values):
     if c in FILE_CLASSES:
         r["path_aliases"] = []
     if c in FILE_CLASSES and not verdict and s not in CONTAINERS:
-        r["path_aliases"] = alias_fixes(g, s, t, r.get("label", {}), files, policy, values)
+        r["path_aliases"] = alias_fixes(g, s, t, r.get("label", {}), files, policy, values, memo)
         if r["path_aliases"] and shared(r["path_aliases"][0]["path"], files):
             r["alias_too_wide"] = r["path_aliases"][0]["path"]
             r["path_aliases"] = []
         if r["path_aliases"]:
             r["verdict"].append("alias")
     if c in PROTOCOLS:
-        r["ports"] = port_fixes(policy, g, s, t, values)
+        r["ports"] = port_fixes(policy, g, s, t, values, memo)
         if r["ports"]:
             r["verdict"].append("port")
-    r["booleans"] = []
-    for f in fixes:
-        broad = breadth(policy, s, t, c, perms, values, f)
-        r["booleans"].append(
-            {b: {"set": v, "now": values[b], "broad": broad[b]} for b, v in f.items()}
-        )
-    # the narrowest first: a boolean for this domain and this type before one
-    # for every port type or every daemon
-    r["booleans"].sort(key=lambda f: (width([x for v in f.values() for x in v["broad"]]), len(f)))
+    r["booleans"] = fixes
     if fixes:
         r["verdict"].append("boolean")
     unread = r.get("label", {}).get("unread")
@@ -1648,9 +1673,25 @@ def render_all(results):
     """The results as text: the known and harmless denials first, so that the
     end, which a terminal shows, is what somebody has to look at."""
     out, first_port = [], True
+    alike = collections.defaultdict(list)
     for r in sorted(results, key=lambda r: not r.get("known")):
+        if r["verdict"] not in AS_LOGGED:
+            # (one with another answer is always shown)
+            same = ("verdict", "known", "source", "target", "class", "perms")
+            key = repr([r.get(k) for k in same])
+            alike[key].append(r)
+            if len(alike[key]) > SHOW_ALIKE:
+                continue
         out.append(render(r, first_port))
         first_port = first_port and (bool(r.get("known")) or not r.get("ports"))
+    for rs in alike.values():
+        if rest := rs[SHOW_ALIKE:]:
+            r = safe(rest[0])
+            out.append(
+                f"and {len(rest)} more: {r['source']} -> {r['target']} {r['class']}"
+                f" {{ {' '.join(r['perms'])} }}, {summary(rest).partition(': ')[2]};"
+                " --json has them all"
+            )
     return out
 
 
@@ -2204,9 +2245,9 @@ def analyse(lines, files, policy, known=()):
     merged = {id(g) for g in merge_gone([g for g in groups if id(g) not in harmless])}
     groups = [g for g in groups if id(g) in harmless or id(g) in merged]
     policy.prepare({g["tclass"] for g in groups})
-    results = []
+    results, memo = [], {}
     for g in groups:
-        r = explain(g, files, policy, values)
+        r = explain(g, files, policy, values, memo)
         if id(g) in harmless:
             r["known"] = harmless[id(g)]
             r.pop("stopgap", None)

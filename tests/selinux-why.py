@@ -1995,6 +1995,51 @@ assert "/nonexistent/manifest" in err.getvalue(), err.getvalue()
 text = "\n".join(why.render(r) for r in results)
 assert "on purpose" not in text and "no label;" not in text and "does not list" not in text, text
 
+
+# a user chooses how many names there are: the policy is asked once for each
+# pair of types, and the text shows the first files only, and counts the others
+class Counted(FakePolicy):
+    asked = 0
+
+    def rules(self, *a):
+        self.asked += 1
+        return super().rules(*a)
+
+
+asked = []
+for n in (30, 300):
+    files = FakeFiles(
+        {f"/data/app/{i}": (i, "default_t", "default_t") for i in range(1000, 1000 + n)},
+        contexts=PG_FC,
+    )
+    policy = Counted(PG_ALLOW + PORT_ALLOW, {"nis_enabled": False}, attrs=NSS, ports=PORTS)
+    lines = [
+        avc(i, "write", "", "default_t", "file", f'path="/data/app/{i}" ino={i}', pg)
+        for i in range(1000, 1000 + n)
+    ] + [
+        avc(i, "name_bind", "", "unreserved_port_t", "tcp_socket", f"src={i}", http)
+        for i in range(5000, 5000 + n)
+    ]
+    other = avc(9999, "read", "", "shadow_t", "file", 'name="s" ino=1', http)
+    out = io.StringIO()
+    res = why.run([*lines, other], files, policy, out=out)
+    asked.append(policy.asked)
+    text, rest = out.getvalue(), n - why.SHOW_ALIKE
+    assert len(res) == 2 * n + 1 and text.count("\n\n") < 50, (n, len(res))
+    assert text.count("denied 1x: postgresql_t") == why.SHOW_ALIKE, text
+    for w in (
+        f"and {rest} more: postgresql_t -> default_t file {{ write }}, {rest} fixable by alias",
+        f"and {rest} more: httpd_t -> unreserved_port_t tcp_socket",
+        "httpd_t -> shadow_t file { read }",
+        f"{2 * n + 1} kinds of denial",
+        "--json has them all",
+    ):
+        assert w in text, f"{w} not in\n{text[-3000:]}"
+    text = why.report(res, ["SELinux: enforcing"], root="/nonexistent")
+    assert text.count("denied 1x: postgresql_t") == why.SHOW_ALIKE, text
+assert asked[0] == asked[1], asked
+print("ok   many names: the policy is asked once, the text shows the first and counts the rest")
+
 # restorecon cannot set a label where the mount gives it (vfat, NFS, context=)
 for path, t, dev, want, verdict in (
     ("/boot/loader/x", "dosfs_t", "disk2", "its file system (vfat) keeps no labels", ["policy"]),
