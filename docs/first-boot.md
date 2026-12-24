@@ -54,8 +54,8 @@ Let the pass finish. If it is cut off (power loss, a forced reset, out of memory
 
 - the next boot starts the full pass again from the beginning;
 - each try is counted. After three tries that did not finish, it stops trying and
-  writes `/var/lib/selinux/relabel-gave-up`. The machine still boots, root's and
-  `wheel` members' shells warn, and `selinux-relabel-mounts` fails at every boot. See
+  writes `/var/lib/selinux/relabel-gave-up`. The machine still boots,
+  [administrators' shells](state-and-units.md) warn, and `selinux-relabel-mounts` fails at every boot. See
   [The relabel gave up](recovery.md#the-relabel-gave-up).
 
 With the recommended first setting (`mode = "permissive"`), files that are not labelled

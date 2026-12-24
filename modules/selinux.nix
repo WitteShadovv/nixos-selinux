@@ -2808,8 +2808,8 @@ in
         theirs or `__default__`; anything but `unconfined_u`) may use the Nix
         daemon.
 
-        The daemon and its builds are not confined, so such a user who may
-        use it can have anything run outside their confinement: with `true`
+        The daemon is not confined, and its builds may do more than a confined
+        login may, so such a user can get around their confinement: with `true`
         nothing is taken away when SELinux is enabled, but those users are
         confined only as long as they do not use Nix.
 

@@ -10,8 +10,9 @@ run in, from its ExecStart= alone, and the system keeps the result in
 Nothing checks at runtime that a service really got there. A program that
 lost its label (a store path relabelled by hand, a copy that replaced it) is
 started in a domain without policy for it, and runs unconfined without a
-word. This reads, for every process in a service's control group below
-/sys/fs/cgroup/system.slice (nested slices included), its domain from
+word. This reads, for every process in a service's control group (below
+/sys/fs/cgroup in slices, nested ones included; a login's user manager is left
+out: it is no service, and runs as the login does), its domain from
 /proc/<pid>/attr/current and its program from /proc/<pid>/exe, and prints:
 
   MISMATCH <unit>: predicted <X>, runs as <Y> (<exe>)
@@ -19,9 +20,13 @@ word. This reads, for every process in a service's control group below
       it. Exit status 1.
   INITRC <unit>: <exe> in initrc_t
       a daemon started by a script that never left the script's domain.
-  UNCONFINED <unit>
-      the unit runs in unconfined_service_t (informational: upstream's domain
-      for a service it has no policy for).
+  UNCONFINED <unit>[: <domain> (<exe>)]
+      a process of the unit runs in unconfined_service_t (informational:
+      upstream's domain for a service it has no policy for), or in another
+      domain that confines nothing (init_t, unconfined_t, kernel_t), beside
+      processes where the build predicted them too; one line for each such
+      domain, with the first program in it. systemd's own process in
+      init_t, before it starts the program, is none.
   KERNEL <pid>: <exe> in kernel_t
       a program (anywhere, not only in a service) in the kernel's domain: it
       was started before the policy was loaded and never left it, and nothing
@@ -46,13 +51,16 @@ denials are logged, not refused, which "all fine" alone does not say.
 Permissive as configured is no failure; permissive while the configuration
 says enforcing (setenforce 0, enforcing=0 at boot) exits 1.
 
-A check it could not make (no prediction, a process's domain or a boolean it
-may not read, no list of configured booleans) it names on stderr, and exits 1:
+A check it could not make (no prediction, or an empty one, no system.slice, a
+control group, a process's domain or a boolean it may not read, no list of
+configured booleans) it names on stderr, and exits 1:
 it never says all is fine about what it did not see. With no finding and
 every check made it prints one line that all is fine.
 
 Units the report does not know (template instances, transient units) get no
-MISMATCH, only the other two lines. --json prints the same as a list of
+MISMATCH, only the other two lines, and one line counts them, with those the
+build could not predict: they were not compared (stderr with --json; exit
+status 0). --json prints the same as a list of
 objects. --root takes /proc, /sys and the report from below another
 directory (tests/selinux-audit.py).
 """
@@ -60,16 +68,22 @@ directory (tests/selinux-audit.py).
 import argparse
 import json
 import os
+import re
 import sys
 
 # the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
 # which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from selinux_lib import UNCONFINED, domain_of, shown, units  # noqa: E402
+from selinux_lib import STORE, UNCONFINED, domain_of, shown, units  # noqa: E402
 
 REPORT = "/run/current-system/selinux/domains/report.json"
-CGROUP = "/sys/fs/cgroup/system.slice"
+CGROUP = "/sys/fs/cgroup"
+# systemd's own programs, which a service's process runs before its own
+SYSTEMD = re.compile(
+    re.escape(STORE) + r"/[0-9a-z]{32}-systemd(?:-minimal)?-[0-9][^/]*/lib/systemd/systemd"
+    r"(?:-executor)?(?: \(deleted\))?"
+)
 BOOLEANS = "/run/current-system/selinux/policy/booleans"
 RUNNING = "/sys/fs/selinux/booleans"
 ENFORCE = "/sys/fs/selinux/enforce"
@@ -91,14 +105,19 @@ def read_report(path, notes):
     """{unit: predicted domain}; empty, with a note, when there is no report."""
     try:
         with open(path) as f:
-            report = json.load(f)
+            report = {u: r.get("domain") for u, r in json.load(f).items() if isinstance(r, dict)}
     except FileNotFoundError:
         notes.append(
             f'no prediction at {path} (security.selinux.checks.domains = "off"?):'
             " the MISMATCH check was not made"
         )
         return {}
-    return {unit: r.get("domain") for unit, r in report.items() if isinstance(r, dict)}
+    except (OSError, ValueError, AttributeError) as e:
+        notes.append(f"cannot read the prediction ({path}: {e}): the MISMATCH check was not made")
+        return {}
+    if not report:
+        notes.append(f"the prediction ({path}) has no service: the MISMATCH check was not made")
+    return report
 
 
 def domain(proc, pid, unreadable):
@@ -127,11 +146,23 @@ def exe_of(proc, pid):
 
 def audit(root, report_path, notes):
     """(findings, the number of kernel_t processes whose program cannot be
-    read); a check it cannot make goes into notes"""
+    read, the running units without a prediction, if there is any for others);
+    a check it cannot make goes into notes"""
     proc = os.path.join(root, "proc")
     predicted = read_report(report_path, notes)
-    findings, unreadable = [], set()
-    for unit, pids in sorted(units(os.path.join(root, CGROUP.lstrip("/"))).items()):
+    findings, unreadable, unpredicted, unread = [], set(), [], []
+    top = os.path.join(root, CGROUP.lstrip("/"))
+    found = units(top, unread)
+    if not os.path.isdir(os.path.join(top, "system.slice")):
+        unread.append(os.path.join(top, "system.slice"))
+    if unread:
+        notes.append(
+            f"cannot read {len(unread)} control groups ({', '.join(unread[:5])}"
+            f"{', ...' if len(unread) > 5 else ''}): their services were not checked"
+        )
+    for unit, pids in sorted(found.items()):
+        if re.fullmatch(r"user@\d+\.service", unit):
+            continue
         live = []  # (pid, domain, exe) of the processes still there
         for pid in pids:
             dom = domain(proc, pid, unreadable)
@@ -140,6 +171,8 @@ def audit(root, report_path, notes):
         if not live:
             continue  # gone, or unreadable and counted in notes
         want = predicted.get(unit)
+        if predicted and want in (None, "unresolved"):
+            unpredicted.append(unit)
         confined = bool(want) and want not in UNCONFINED and want != "unresolved"
         if confined and not any(dom == want for _, dom, _ in live):
             # the first process is the one systemd started (or its oldest
@@ -168,13 +201,19 @@ def audit(root, report_path, notes):
                         "pid": pid,
                     }
                 )
-        if any(dom == "unconfined_service_t" for _, dom, _ in live):
+        free = {}  # domain: the first program in it
+        for _, dom, exe in live:
+            starting = confined and dom == "init_t" and SYSTEMD.fullmatch(exe)
+            if dom in UNCONFINED - {"initrc_t"} and not starting:
+                free.setdefault(dom, exe)
+        for dom in sorted(free, key=lambda d: (d != "unconfined_service_t", d)):
             findings.append(
                 {
                     "kind": "UNCONFINED",
                     "unit": unit,
                     "predicted": want,
-                    "domain": "unconfined_service_t",
+                    "domain": dom,
+                    "exe": free[dom],
                 }
             )
     kernel, noexe = kernel_programs(proc, unreadable)
@@ -185,7 +224,7 @@ def audit(root, report_path, notes):
             f" ({', '.join(map(str, some[:5]))}{', ...' if len(some) > 5 else ''}):"
             " they were not checked (as root, the policy refuses it: selinux-why shows the denial)"
         )
-    return findings + kernel, noexe
+    return findings + kernel, noexe, unpredicted
 
 
 def kernel_programs(proc, unreadable):
@@ -309,14 +348,17 @@ def line(f):
             f"BOOLEAN {f['boolean']}: {on[f['running']]} at run time,"
             f" configured {on[f['configured']]}"
         )
-    return f"UNCONFINED {f['unit']}"
+    return f"UNCONFINED {f['unit']}" + (
+        f": {f['domain']} ({f['exe']})" if f["domain"] != "unconfined_service_t" else ""
+    )
 
 
 EPILOG = """\
 lines:
   MISMATCH <unit>     runs in another domain than the build predicted
   INITRC <unit>       a daemon left in the init script's domain
-  UNCONFINED <unit>   runs in unconfined_service_t (no policy for it upstream)
+  UNCONFINED <unit>   runs in unconfined_service_t (no policy for it upstream), or in
+                      the other domain named
   KERNEL <pid>        a program in the kernel's domain: nothing confines it
   BOOLEAN <name>      a boolean whose running value is not the configured one
 
@@ -354,7 +396,7 @@ def main():
         return 1
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
     notes = []
-    findings, unreadable = audit(args.root, report, notes)
+    findings, unreadable, unpredicted = audit(args.root, report, notes)
     findings += booleans(args.root, notes)
     mode_lines, mode_failed = mode(args.root, notes)
     if args.json:
@@ -378,7 +420,15 @@ def main():
     for n in notes:
         print(shown(f"selinux-audit: {n}"), file=sys.stderr)
     if not (findings or unreadable or notes or mode_failed or args.json):
-        print("selinux-audit: all fine: every service runs where predicted, no program in kernel_t")
+        every = "every service with a prediction" if unpredicted else "every service"
+        print(f"selinux-audit: all fine: {every} runs where predicted, no program in kernel_t")
+    if unpredicted:
+        n = len(unpredicted)
+        mode_lines.insert(
+            0,
+            f"selinux-audit: {n} service{'s' if n > 1 else ''} without a prediction,"
+            f" not compared: {', '.join(unpredicted)}",
+        )
     for m in mode_lines:
         print(shown(m), file=sys.stderr if args.json else sys.stdout)
     failed = mode_failed or any(f["kind"] in ("MISMATCH", "KERNEL") for f in findings)

@@ -4245,6 +4245,19 @@ def container_checks():
             want = f"system_u:object_r:container_file_t:s0:c{m.group(2)},c{m.group(3)}"
             assert label(f"{vol}/f") == want, (label(f"{vol}/f"), want)
             assert label(vol) == want, (label(vol), want)
+            # another container, given that file without :Z, may not read it:
+            # the type is its own (container_file_t), the categories are not.
+            # The file itself is mounted, so that its label decides and not
+            # the directory's. Given the first one's categories it reads it.
+            out = refused(
+                f"{run} -v {vol}/f:/f probe:latest cat /f 2>&1",
+                expect("container_t", "container_file_t", "file", "read", name="f"),
+            )
+            assert "Permission denied" in out, out
+            level = f"--security-opt label=level:s0:c{m.group(2)},c{m.group(3)}"
+            out = allowed(f"{run} {level} -v {vol}/f:/f probe:latest cat /f")
+            assert out.strip() == "x", out
+            assert label(f"{vol}/f") == want, (label(f"{vol}/f"), want)
             # a host directory given without :Z keeps its label; root in the
             # container may read it as far as permissions go, the policy not
             probe = f"/srv/{engine}-host/ctr-probe-{engine}"

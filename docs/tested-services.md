@@ -60,7 +60,7 @@ VM tests:
 
 - `desktop`: GNOME on Wayland with GDM
 - `desktop-plasma`: KDE Plasma 6 with SDDM
-- `desktop-staff`: the same with a confined (`staff_u`) login
+- `desktop-staff`: GNOME with a confined (`staff_u`) login
 - `desktop-xfce`: Xfce on X11 with LightDM
 - `enforcing`: a server system: daemons, logins, switches and rollback, reboots
 - `enforcing-trust-everything`: the same with `store.trust = "everything"` and Nix for confined logins
@@ -71,7 +71,7 @@ VM tests:
 - `nixos-init`: nixos-init in place of the activation script, on that overlay
 - `package-modules`: services confined by Fedora's per-package policy modules
 - `containers` (no table row): podman and docker containers run in `container_t`
-  and libvirt guests in `svirt_t`, each with categories of its own
+  and a libvirt guest without KVM in `svirt_tcg_t`, each with categories of its own
 
 ## Checked in a VM test
 

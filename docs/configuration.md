@@ -131,7 +131,7 @@ alone, which takes the context from the policy. What they start gets the user's 
 (a session bus `unconfined_dbusd_t` or `staff_dbusd_t`). A unit of a login
 user that runs a program keeps the domain the policy gives the program
 (`unconfined_service_t` if none), as on Fedora. So **Home Manager as a NixOS module**
-needs nothing: `home-manager-<user>.service` runs as the user, as it would with
+needs nothing (for a confined login only `nixForConfinedLogins = true`, see above): `home-manager-<user>.service` runs as the user, as it would with
 `home-manager.startAsUserService = true`. Until 2026-12-13 its script ran as an init
 script (`initrc_t`), and the session bus it starts for dconf became the system bus
 (`system_dbusd_t`), which cannot enter homes: `dconf.settings` failed to load. Details:
