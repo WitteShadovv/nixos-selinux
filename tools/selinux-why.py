@@ -10,7 +10,8 @@ checked:
 
   label     for a denial on a file: the file (from the record's path=, an
             absolute name=, or the event's PATH and CWD records, accepted only
-            when its inode is the one the denial names; without those, found
+            when its inode is the one the denial names, and it is not on
+            another file system than the record's dev=; without those, found
             by that inode on the file system of the record's dev=, and only
             under the record's name), its label, and the
             label the file contexts give it (the lookup restorecon makes,
@@ -389,6 +390,21 @@ def resolve(d, files):
 
 
 def locate(d, files):
+    if d["name"] == "/" and not d["path"] and d["dev"] and d["ino"]:
+        # (how the kernel names the root of any file system)
+        roots = files.mounts(d["dev"])
+        if roots is None:
+            return None, (
+                f"the record names the root of dev={d['dev']}: no mounted file system of that"
+                " name found"
+            )
+        good = [p for p in roots if str(files.inode(p)) == d["ino"]]
+        if len(good) == 1:
+            return good[0], None
+        return None, (
+            f"the record names the root of dev={d['dev']}, inode {d['ino']}:"
+            f" {', '.join(good) or 'no mount point has it'}"
+        )
     cands = []
     for p in (d["path"], d["name"]):
         if p and p.startswith("/"):
@@ -401,6 +417,7 @@ def locate(d, files):
     if d["name"] and not d["name"].startswith("/") and d["cwd"]:
         cands.append(os.path.join(d["cwd"], d["name"]))
     seen = []
+    elsewhere = None
     for p in cands:
         p = os.path.normpath(p)
         if p in seen:
@@ -415,7 +432,14 @@ def locate(d, files):
                 return p, "named in the record; it has no inode number to compare"
             continue
         if str(ino) == d["ino"]:
-            return p, None
+            if not files.elsewhere(p, d["dev"]):
+                return p, None
+            elsewhere = p
+    if elsewhere:
+        return None, (
+            f"{elsewhere} here is on another file system than dev={d['dev']} (a service can have"
+            " mounts of its own)"
+        )
     what = d["path"] or d["name"]
     if d["ino"] is None:
         return None, f"the record names no file it can be found by ({what or 'no name'})"
@@ -881,7 +905,7 @@ class Files:
         self._customizable = None
         self._contexts = None
         self._manifest = None
-        self._points = None
+        self._mounts = None
         self._found = {}
         self._searched = 0  # directory entries read by search(), of SEARCH_LIMIT
 
@@ -972,40 +996,75 @@ class Files:
                 print(f"warning: {b}; ignored", file=sys.stderr)
         return self._manifest.get(path)
 
-    def is_mount(self, path):
-        """Whether path is a mount point, a bind mount's too"""
-        if self._points is None:
+    def mount_table(self):
+        """[Mountinfo]; None if it cannot be read"""
+        if self._mounts is None:
             try:
                 with open(
                     self.mountinfo, encoding="utf-8", errors="surrogateescape", newline="\n"
                 ) as f:
-                    self._points = {m.path for m in selinux_lib.parse_mountinfo(f.read())}
+                    self._mounts = selinux_lib.parse_mountinfo(f.read())
             except OSError:
-                return True  # not known: no alias for it
-        return path in self._points
+                return None  # skip-ok: the callers say what they do not know then
+        return self._mounts
+
+    def is_mount(self, path):
+        """Whether path is a mount point, a bind mount's too; also if that is
+        not known"""
+        mounts = self.mount_table()
+        return mounts is None or any(m.path == path for m in mounts)
+
+    def block_device(self, dev):
+        """major:minor of the block device dev; None if there is none"""
+        try:
+            with open(f"/sys/class/block/{dev}/dev") as f:
+                return f.read().strip()
+        except OSError:
+            return None  # skip-ok: no block device: dev is a file system type (tmpfs)
+
+    def number(self, source):
+        """major:minor of a mount's source in /dev; None for any other"""
+        if not source.startswith("/dev/"):
+            return None
+        try:
+            n = os.stat(source).st_rdev
+        except OSError:
+            return None  # skip-ok: then the mount's own number has to match
+        return f"{os.major(n)}:{os.minor(n)}"
+
+    def mount_of(self, path):
+        """The Mountinfo path is on (the last one mounted there); None if not known"""
+        best = None
+        for m in self.mount_table() or ():
+            below = m.path == "/" or path == m.path or path.startswith(m.path + "/")
+            if below and (best is None or len(m.path) >= len(best.path)):
+                best = m
+        return best
+
+    def elsewhere(self, path, dev):
+        """Whether path is, for certain, on another file system than the
+        record's dev= names"""
+        m = self.mount_of(path)
+        if dev is None or m is None:
+            return False
+        majmin = self.block_device(dev)
+        if majmin:
+            # (btrfs has a number of its own, and one of several devices)
+            return m.fstype != "btrfs" and m.dev != majmin
+        types = {x.fstype for x in self.mount_table()}
+        return dev in types and dev not in (m.fstype, m.source)
 
     def mounts(self, dev):
         """The mount points of the file systems a record's dev= names: the
         kernel's name of a block device, or a file system type with no device
         (tmpfs: every tmpfs mount). One mount point per file system, the one
         that shows its root if there is one; None if dev names nothing."""
-        majmin = None
-        try:
-            with open(f"/sys/class/block/{dev}/dev") as f:
-                majmin = f.read().strip()
-        except OSError:
-            pass  # skip-ok: no block device: dev is a file system type (tmpfs)
+        majmin = self.block_device(dev)
         found = {}
-        try:
-            with open(
-                self.mountinfo, encoding="utf-8", errors="surrogateescape", newline="\n"
-            ) as f:
-                mounts = selinux_lib.parse_mountinfo(f.read())
-        except OSError:
-            return None  # skip-ok: the caller says no file system of dev was found
-        for m in mounts:
+        for m in self.mount_table() or ():
             if majmin:
-                ours = m.dev == majmin or m.source == f"/dev/{dev}"
+                # (btrfs: by its source, which can be /dev/mapper/<name>)
+                ours = majmin in (m.dev, self.number(m.source)) or m.source == f"/dev/{dev}"
             else:
                 ours = m.fstype == dev or m.source == dev
             if ours and (m.dev not in found or (m.root == "/" and found[m.dev][0] != "/")):

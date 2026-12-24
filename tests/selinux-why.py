@@ -43,6 +43,7 @@ class FakeFiles(why.Files):
         self.fs = fs if fs is not None else {"vda": [[(p, f[0]) for p, f in self.files.items()]]}
         self.searched = []
         self.points = {"/"}
+        self._mounts = []
 
     def is_mount(self, path):
         return path in self.points
@@ -1894,6 +1895,79 @@ for name, text, says in (
 status, out, err = main("-", stdin=b"----\ntime->Thu Dec 24 10:00:00 2026\n" + OTHER)
 assert (status, err) == (0, "") and "no denials and no SELinux errors" in out, (status, out, err)
 print("ok   input that is no audit record: said, exit status 1, never no denials")
+
+# the kernel writes name="/" for the root of any file system, and inode numbers
+# are each file system's own: a record's dev= says which one it is
+MOUNTS = (
+    "22 1 8:1 / / rw - ext4 /dev/root1 rw,seclabel\n"
+    "30 22 8:17 / /data rw - ext4 /dev/disk1 rw,seclabel\n"
+    "31 22 0:40 / /tmp rw - tmpfs tmpfs rw,seclabel\n"
+    "32 22 0:41 / /net rw - nfs4 srv:/x rw\n"
+    "33 22 8:18 / /boot rw - vfat /dev/disk2 rw\n"
+)
+
+
+class Mounted(FakeFiles):
+    """FakeFiles with the mounts above, and the block devices root1, disk1, ..."""
+
+    def mount_table(self):
+        return why.selinux_lib.parse_mountinfo(MOUNTS)
+
+    def block_device(self, dev):
+        return {"root1": "8:1", "disk1": "8:17", "disk2": "8:18"}.get(dev)
+
+    is_mount = why.Files.is_mount
+    mounts = why.Files.mounts
+
+
+ROOTS = {"/": (2, "root_t", "root_t"), "/data": (2, "default_t", "default_t")}
+SHADOW = {"/etc/shadow": (5, "shadow_t", "shadow_t"), "/tmp/x": (6, "tmp_t", "tmp_t")}
+for title, tclass, fields_, tree, want, verdict in (
+    ("the root of a disk", "dir", 'name="/" dev="disk1" ino=2', ROOTS, "file: /data\n", "policy"),
+    ("the root of /", "dir", 'name="/" dev="root1" ino=2', ROOTS, "file: /\n", "policy"),
+    (
+        "the root of a disk that is not mounted now",
+        "dir",
+        'name="/" dev="disk7" ino=2',
+        ROOTS,
+        "the record names the root of dev=disk7: no mounted file system of that name",
+        "no-boolean",
+    ),
+    (
+        "a path of another mount namespace",
+        "file",
+        'path="/etc/shadow" dev="tmpfs" ino=5',
+        SHADOW,
+        "/etc/shadow here is on another file system than dev=tmpfs",
+        "no-boolean",
+    ),
+    (
+        "a path on the disk",
+        "file",
+        'path="/etc/shadow" dev="root1" ino=5',
+        SHADOW,
+        "file: /etc/shadow\n",
+        "policy",
+    ),
+    (
+        "a path on a disk whose name nobody knows now",
+        "file",
+        'path="/etc/shadow" dev="dm-9" ino=5',
+        SHADOW,
+        "file: /etc/shadow\n",
+        "policy",
+    ),
+    ("a tmpfs", "file", 'path="/tmp/x" dev="tmpfs" ino=6', SHADOW, "file: /tmp/x\n", "policy"),
+):
+    t = "default_t" if tclass == "dir" else "shadow_t"
+    check(
+        f"dev=: {title}",
+        [avc(930, "write", "", t, tclass, fields_, http)],
+        Mounted(tree, fs={}),
+        FakePolicy([]),
+        [want],
+        [[verdict]],
+    )
 
 # a label that is no UTF-8 (a damaged file system can have anything there)
 getxattr = os.getxattr
