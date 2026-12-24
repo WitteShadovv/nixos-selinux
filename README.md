@@ -7,6 +7,7 @@
 [![Policy: Fedora targeted](https://img.shields.io/badge/policy-Fedora%20targeted-51A2DA.svg)](https://github.com/fedora-selinux/selinux-policy)
 [![nixpkgs: unstable | 26.11](https://img.shields.io/badge/nixpkgs-unstable%20%7C%2026.11-5277C3.svg?logo=nixos&logoColor=white)](https://github.com/WitteShadovv/nixos-selinux/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Binary cache: nixos-selinux.cachix.org](https://img.shields.io/badge/cachix-nixos--selinux-blue.svg)](https://nixos-selinux.cachix.org)
 
 SELinux is a Linux kernel feature that limits what each program may do, even when it
 runs as root. This NixOS module turns it on with **Fedora's targeted policy**, built from
@@ -27,6 +28,9 @@ boolean or a label.
 > is Fedora's; the riskier part is this repository's own code. Use a VM or a machine you
 > can reinstall. You start in permissive mode, where nothing is blocked, and booting
 > the previous generation undoes it.
+
+**Try it** without touching your system: `nix run github:WitteShadovv/nixos-selinux#demo-vm`
+boots a throwaway enforcing VM ([In a VM first](#in-a-vm-first)).
 
 ![Terminal in a test VM: SELinux enforcing, daemons in their Fedora domains, a denial
 of nginx explained by selinux-why, and the request working once the boolean it names is
@@ -84,7 +88,9 @@ keep working.
   switch enforcing off (`setenforce 0`). Anyone at the boot menu can too (`enforcing=0`,
   an older generation).
 - **Desktop applications are not confined one by one.** Fedora does not do that either.
-  For per-application sandboxing, look at Flatpak-style tools; they complement this.
+  For per-application sandboxing, use Flatpak, or
+  [flatnix](https://github.com/WitteShadovv/flatnix), the sister project, which runs
+  the desktop apps you install from nixpkgs in Flatpak's sandbox; they complement this.
 - **Services Fedora has no policy for run unconfined**: a program in
   `unconfined_service_t`, a unit's `script` in `initrc_t` (unconfined too, as on
   Fedora). That is every NixOS-only service, and every program without a Fedora domain;
@@ -137,12 +143,12 @@ keep working.
 - **Not tested:** other bare metal, large stores, desktops other than GNOME, Plasma, Xfce
   and Niri, nixos-container, use by many people over weeks. "No denials" always means
   "none during these tests".
-- **No releases yet**: `main` is the tested branch; pin a revision in your `flake.lock`
-  and update deliberately.
+- **No releases yet**: `main` is the tested branch; `development` has newer changes. Pin
+  a revision in your `flake.lock` and update deliberately.
 - **Security bugs found and fixed in December 2026**, among them: a file name in a
   package of the system that could inject lines into the store's label list (and so give any path any label, as root); a
   relabel that followed a link a user put in place of a persisted directory (and so
-  relabelled `/etc`; part of that fix is on `development` only); a line in `nix.extraOptions` that let confined logins into the
+  relabelled `/etc`); a line in `nix.extraOptions` that let confined logins into the
   unconfined Nix daemon without a warning. More
   are in [docs/status.md](docs/status.md#security-bugs-fixed). Expect more of this kind, and update when a fix lands.
   [SECURITY.md](SECURITY.md) says how to report one and what you trust.
@@ -160,13 +166,19 @@ not, compared with other options: [Why SELinux on NixOS?](docs/why-selinux-on-ni
   ([examples/demo-vm.nix](examples/demo-vm.nix)) boots a throwaway enforcing system with
   a few confined services. It needs KVM, about 2 GB of RAM and about 4 GB in the store.
   Unless your user is a trusted Nix user, Nix ignores the project's cache and compiles
-  the rebuilt packages first (half an hour or more). Without flakes in your `nix.conf`:
+  the rebuilt packages first (half an hour or more); the two warnings "ignoring untrusted
+  flake configuration setting" say that, and are expected. To fetch them from the cache
+  instead, build once as root, then run as yourself:
+  `sudo nix build --no-link --accept-flake-config github:WitteShadovv/nixos-selinux#demo-vm`.
+  Without flakes in your `nix.conf`:
   `nix --extra-experimental-features 'nix-command flakes' run …`.
 - **Watch the tests run:** `nix build -L
   github:WitteShadovv/nixos-selinux#checks.x86_64-linux.enforcing` boots a VM, enforcing,
   and runs the full test: minutes with KVM, after building or fetching the system. The
-  rebuilt packages are compiled first unless your Nix already uses the cache shown in
-  step 2 (`--option` on the command line works only for trusted Nix users).
+  rebuilt packages are compiled first unless your Nix already uses the cache
+  ([step 2](#on-a-machine) below), or you build it once as root with
+  `--accept-flake-config`, as for the demo VM (`--option` on the command line works
+  only for trusted Nix users).
   `#checks.x86_64-linux.first-switch` switches a running plain NixOS to SELinux, up to
   the reboot.
 - **Your own VM:** install NixOS in any virtual machine (QEMU, virt-manager, GNOME Boxes)
@@ -201,7 +213,9 @@ not, compared with other options: [Why SELinux on NixOS?](docs/why-selinux-on-ni
 
 Or, in an `/etc/nixos` without a `flake.nix`: `sudo nix flake init -t
 github:WitteShadovv/nixos-selinux` adds `flake.nix` and `selinux.nix` and prints the
-next steps. **Examples** to copy:
+next steps. Without flakes in root's `nix.conf`, run it as `sudo nix
+--extra-experimental-features 'nix-command flakes' flake init -t …`; `nixos-rebuild
+--flake` turns them on by itself. **Examples** to copy:
 [a desktop, permissive first](examples/desktop-permissive.nix),
 [a server](examples/server.nix), [impermanence](examples/impermanence.nix),
 [a confined administrator](examples/confined-admin.nix).

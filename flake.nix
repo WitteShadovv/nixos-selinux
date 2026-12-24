@@ -179,26 +179,46 @@
       templates.default = {
         path = ./templates/default;
         description = "Add SELinux (permissive first) to an existing NixOS configuration";
+        # nix flake init renders this as Markdown (lowdown): commands go in
+        # fenced blocks, which it prints verbatim, so that they paste whole
+        # (one line each: it puts a margin in front of every line of a block).
         welcomeText = ''
           Added flake.nix and selinux.nix. They belong next to your
           configuration.nix (and the hardware-configuration.nix it imports): in
           /etc/nixos, or a copy of both. Elsewhere: delete the two files and
           run this there.
 
-          1. In flake.nix, set nixpkgs to the NixOS you run now:
-             `sudo nix-channel --list` shows it (nixos-26.11, nixos-unstable).
-             Another one upgrades or downgrades the whole system.
-             Rename myhost to your hostname (`hostname`; `nixos` if you never
-             set networking.hostName).
-          2. If this directory is a git repository: git add flake.nix selinux.nix
-             (a flake sees only the files git knows). Imports of channels in
-             configuration.nix (<nixpkgs>, <home-manager/nixos>, ...) do not
-             work in a flake: `grep -n '<' configuration.nix` finds them.
+          1. In flake.nix, set nixpkgs to the NixOS you run now (nixos-26.11,
+             nixos-unstable); another one upgrades or downgrades the whole
+             system. This command shows it:
+
+             ```
+             sudo nix-channel --list
+             ```
+
+             Also rename myhost to your hostname: the command hostname prints
+             it (nixos if you never set networking.hostName).
+          2. If this directory is a git repository, add the two files (a flake
+             sees only the files git knows):
+
+             ```
+             git add flake.nix selinux.nix
+             ```
+
+             Imports of channels in configuration.nix (such as nixpkgs or
+             home-manager/nixos in angle brackets) do not work in a flake. This
+             finds them:
+
+             ```
+             grep -n '<' configuration.nix
+             ```
           3. Build for the next boot (boot, not switch: files are labelled at
-             boot), with the binary cache for this one run:
-               sudo nixos-rebuild boot --flake . \
-                 --option extra-substituters https://nixos-selinux.cachix.org \
-                 --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+             boot), with the binary cache for this one run (one line):
+
+             ```
+             sudo nixos-rebuild boot --flake . --option extra-substituters https://nixos-selinux.cachix.org --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
+             ```
+
              The cache has only what CI built for the nixpkgs revisions it
              tested; for another revision your machine builds systemd and a
              few others itself (systemd alone: 10-30 minutes).
@@ -208,8 +228,8 @@
              nothing. If the machine does not come up, pick the previous
              generation in the boot menu.
 
-          From now on the system follows this flake: `sudo nix flake update`
-          here updates it, nix-channel no longer does.
+          From now on the system follows this flake: sudo nix flake update in
+          this directory updates it; nix-channel no longer does.
         '';
       };
 
@@ -489,6 +509,9 @@
                   nixpkgs.lib.nixosSystem = args: args.modules;
                   nixos-selinux.nixosModules.default = "module";
                 }).nixosConfigurations.myhost;
+              # nix flake init renders the welcome text as Markdown, which
+              # joins a command continued with a backslash into the prose
+              welcomeLines = lib.splitString "\n" inputs.self.templates.default.welcomeText;
             in
             assert
               templateModules == [
@@ -496,6 +519,8 @@
                 "module"
                 ./templates/default/selinux.nix
               ];
+            assert lib.assertMsg (lib.all (l: !lib.hasSuffix "\\" l) welcomeLines)
+              "templates.default.welcomeText: a line ends in a backslash; put the command on one line in a fenced block";
             lib.concatLines (
               map (name: "${name} ${example ./examples/${name}.nix}") [
                 "desktop-permissive"
