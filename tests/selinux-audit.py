@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ def fake(root, procs, prediction, others=()):
     """procs: {cgroup path below system.slice: [(pid, domain, exe), ...]};
     others: [(pid, domain, exe), ...] outside system.slice"""
     os.makedirs(os.path.join(root, "proc"))
+    os.makedirs(os.path.join(root, "sys/fs/cgroup/system.slice"))
     for cg, members in procs.items():
         d = os.path.join(root, "sys/fs/cgroup/system.slice", cg)
         os.makedirs(d, exist_ok=True)
@@ -35,6 +37,8 @@ def fake(root, procs, prediction, others=()):
             os.symlink(exe, os.path.join(p, "exe"))
         with open(os.path.join(p, "comm"), "w", errors="surrogateescape") as f:
             f.write(os.path.basename(exe or "zombie") + "\n")
+    # a service that does not run: no real report is empty
+    prediction = {"idle.service": "sshd_t", **prediction}
     rep = os.path.join(root, "run/current-system/selinux/domains")
     os.makedirs(rep)
     with open(os.path.join(rep, "report.json"), "w") as f:
@@ -55,6 +59,17 @@ def fake(root, procs, prediction, others=()):
         f.write("1")
     with open(os.path.join(root, "run/current-system/selinux/mode"), "w") as f:
         f.write("enforcing\n")
+
+
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def replace_by_dir(path):
+    """A path that is there and that root cannot read either (EISDIR)"""
+    os.remove(path)
+    os.mkdir(path)
 
 
 def run(root, *extra, err=False):
@@ -126,6 +141,7 @@ check(
     [
         "UNCONFINED bar.service",
         "INITRC foo.service: /nix/store/cccc-foo/bin/food in initrc_t",
+        "selinux-audit: 1 service without a prediction, not compared: getty@tty1.service",
     ],
     0,
 )
@@ -141,8 +157,41 @@ check(
     [
         "MISMATCH web.service: predicted httpd_t, runs as unconfined_service_t (/w)",
         "UNCONFINED x.service",
+        "selinux-audit: 1 service without a prediction, not compared: x.service",
     ],
     1,
+)
+
+check(
+    "unconfined under another name than unconfined_service_t: said too",
+    {
+        "a.service": [(90, "init_t", "/a")],
+        "b.service": [(91, "unconfined_t", "/b")],
+        "c.service": [(92, "init_t", "/c")],
+        # where predicted, with a helper systemd has not started yet
+        "d.service": [(93, "sshd_t", SSHD), (94, "init_t", "/d")],
+        "e.service": [(95, "tor_t", "/e")],
+    },
+    {"a.service": "unresolved", "c.service": "init_t", "d.service": "sshd_t"},
+    [
+        "UNCONFINED a.service: init_t",
+        "UNCONFINED b.service: unconfined_t",
+        "UNCONFINED c.service: init_t",
+        "selinux-audit: 3 services without a prediction, not compared:"
+        " a.service, b.service, e.service",
+    ],
+    0,
+)
+check(
+    "all fine, but for a service without a prediction: not every service",
+    {"sshd.service": [(20, "sshd_t", SSHD)], "e.service": [(95, "tor_t", "/e")]},
+    {"sshd.service": "sshd_t"},
+    [
+        "selinux-audit: all fine: every service with a prediction runs where predicted,"
+        " no program in kernel_t",
+        "selinux-audit: 1 service without a prediction, not compared: e.service",
+    ],
+    0,
 )
 
 check(
@@ -167,6 +216,7 @@ with tempfile.TemporaryDirectory() as root:
     os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
     status, out, err = run(root, err=True)
     assert (status, out) == (1, "UNCONFINED a.service\n"), (status, out)
+    assert "without a prediction" not in out, out
     assert "no prediction" in err and "MISMATCH check was not made" in err, err
     print(
         "ok   no report: units audited without a prediction; the MISMATCH check not made, exits 1"
@@ -177,13 +227,43 @@ with tempfile.TemporaryDirectory() as root:
 # which root gets too)
 with tempfile.TemporaryDirectory() as root:
     fake(root, {"nginx.service": [(10, "httpd_t", NGINX)]}, {"nginx.service": "httpd_t"})
-    cur = os.path.join(root, "proc/10/attr/current")
-    os.remove(cur)
-    os.mkdir(cur)
+    replace_by_dir(os.path.join(root, "proc/10/attr/current"))
     status, out, err = run(root, err=True)
     assert (status, out) == (1, ""), (status, out, err)
     assert "cannot read the domain of 1 processes (10)" in err, err
     print("ok   a process whose domain cannot be read: counted, not all fine, exits 1")
+
+# services it cannot look at are no services that are fine: no system.slice, a
+# cgroup that is there but not readable, a prediction that is empty or damaged
+SLICE = "sys/fs/cgroup/system.slice"
+PREDICTION = "run/current-system/selinux/domains/report.json"
+for name, damage, says in (
+    ("no system.slice", lambda r: shutil.rmtree(os.path.join(r, SLICE)), "system.slice"),
+    (
+        "an unreadable cgroup.procs",
+        lambda r: replace_by_dir(os.path.join(r, SLICE, "x.service/cgroup.procs")),
+        "x.service",
+    ),
+    ("an empty prediction", lambda r: write(os.path.join(r, PREDICTION), "{}"), "no service"),
+    ("a damaged prediction", lambda r: write(os.path.join(r, PREDICTION), "{"), "cannot read"),
+    ("a prediction of another form", lambda r: write(os.path.join(r, PREDICTION), "[]"), "cannot"),
+):
+    with tempfile.TemporaryDirectory() as root:
+        fake(root, {"x.service": [(10, "init_t", NGINX)]}, {"x.service": "httpd_t"})
+        damage(root)
+        for mode in ([], ["--json"]):
+            status, out, err = run(root, *mode, err=True)
+            assert status == 1 and "all fine" not in out, (name, status, out, err)
+            assert says in err and "Traceback" not in err, (name, err)
+    print(f"ok   {name}: said, not all fine, exits 1")
+# a cgroup that went away meanwhile, or a threaded one (its processes are listed
+# above it), is none
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {"x.service": [(10, "httpd_t", NGINX)]}, {"x.service": "httpd_t"})
+    os.makedirs(os.path.join(root, SLICE, "x.service/gone"))
+    status, out, err = run(root, err=True)
+    assert (status, out, err) == (0, FINE + "\n", ""), (status, out, err)
+print("ok   a cgroup that went away: nothing to say")
 
 # no /sys/fs/selinux: SELinux is off, nothing can be checked
 with tempfile.TemporaryDirectory() as root:

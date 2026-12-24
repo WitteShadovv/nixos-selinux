@@ -30,6 +30,7 @@ like a line break and the fields of another entry. Therefore:
 
 import collections
 import ctypes
+import errno
 import fcntl
 import os
 import re
@@ -395,24 +396,33 @@ def parse_mountinfo(text):
 # --- services and their processes ---------------------------------------------
 
 
-def units(cgroot):
+def units(cgroot, unread=None):
     """{unit: [pid, ...]} for every service below cgroot, nested slices
     included. A unit's processes are those of its cgroup and of every cgroup
-    below it (a unit may delegate sub-cgroups)."""
+    below it (a unit may delegate sub-cgroups). The cgroups it cannot read
+    (cgroot itself also if there is none) go into the list unread; one that
+    went away meanwhile does not."""
     found = {}
-    for dirpath, dirnames, _ in os.walk(cgroot):
+
+    def failed(e):
+        # (a threaded cgroup lists its processes in the one above it)
+        gone = e.errno in (errno.ENOENT, errno.ENODEV, errno.EOPNOTSUPP)
+        if unread is not None and (not gone or e.filename == cgroot):
+            unread.append(e.filename)
+
+    for dirpath, dirnames, _ in os.walk(cgroot, onerror=failed):
         dirnames.sort()
         name = os.path.basename(dirpath)
         if not name.endswith(".service"):
             continue
         pids = []
-        for sub, subdirs, _ in os.walk(dirpath):
+        for sub, subdirs, _ in os.walk(dirpath, onerror=failed):
             subdirs.sort()
             try:
                 with open(os.path.join(sub, "cgroup.procs")) as f:
                     pids += [int(p) for p in f.read().split()]
-            except OSError:
-                pass  # skip-ok: the cgroup went away meanwhile
+            except OSError as e:
+                failed(e)
         # walk no further below a service: its sub-cgroups are its own
         dirnames.clear()
         if pids:
