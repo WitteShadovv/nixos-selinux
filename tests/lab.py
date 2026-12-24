@@ -6,8 +6,9 @@
 # logs in as) and DESKTOP (run the desktop checks
 # instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
 # and "etc-overlay-immutable" those of NixOS' /etc overlay, with "nixos-init"
-# those of nixos-init, with "image" those of an image-based system) are
-# prepended by tests/lib.nix.
+# those of nixos-init, with "image" those of an image-based system, with
+# "upgrade" those of an upgrade from the previous release, OLD_SYSTEM, to
+# NEW_SYSTEM and back) are prepended by tests/lib.nix.
 #
 # Two ways to use it:
 #  * as an automated check (default): boot and assert the claims made in the
@@ -4268,6 +4269,135 @@ def package_module_checks():
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
 
+PROFILE = "/nix/var/nix/profiles/system"
+# the one-off relabel of all file systems, as its log line starts (boot after boot)
+FULL_RELABEL = "relabelling all file systems"
+
+
+def boot_system(system):
+    """Shut down and boot `system` (DESKTOP "upgrade": OLD_SYSTEM, the
+    machine's own, or NEW_SYSTEM) as its boot loader entry would: its kernel,
+    initrd, kernel parameters and init (the last init= counts)."""
+    machine.shutdown()
+    if system != OLD_SYSTEM:
+        with open(f"{system}/kernel-params") as f:
+            params = f.read().strip()
+        os.environ["QEMU_OPTS"] = f"-kernel {system}/kernel -initrd {system}/initrd"
+        os.environ["QEMU_KERNEL_PARAMS"] = f"{params} init={system}/init"
+    try:
+        boot()
+    finally:
+        os.environ.pop("QEMU_OPTS", None)
+        os.environ.pop("QEMU_KERNEL_PARAMS", None)
+    wait_running()
+
+
+def switch(system):
+    """`nixos-rebuild switch` to `system`, whose generation the profile already
+    points at: a transient unit run by PID 1, as nixos-rebuild starts it."""
+    assert machine.succeed(f"readlink -f {PROFILE}").strip() == system
+    machine.succeed(f"{REBUILD} {system}/bin/switch-to-configuration switch")
+    wait_running()
+
+
+def upgrade_state(what, system, since, relabels):
+    """What every step of the upgrade test checks: `system` runs enforcing,
+    the relabel of all file systems ran this boot or not (`relabels`: only
+    the first boot; not every boot), the relabel's
+    records readable and none of a failure, the login notice saying what they
+    say, logins in their SELinux users, the services in the domains the build
+    predicted, and no denial but the known ones since byte `since`."""
+    pending = machine.execute("test -e /var/lib/selinux/relabel-pending")[0] == 0
+    with subtest(f"{what}: enforcing, no failed units"):
+        assert machine.succeed("readlink -f /run/current-system").strip() == system
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+    with subtest(f"{what}: the relabel's records"):
+        log = machine.succeed("journalctl -b -o cat")
+        ran = [x for x in log.splitlines() if FULL_RELABEL in x]
+        assert bool(ran) == relabels, [x for x in log.splitlines() if "relabel" in x]
+        print(machine.succeed("ls -la /var/lib/selinux"))
+        machine.succeed("test -e /var/lib/selinux/.relabelled")
+        for name in ("autorelabel", "relabel-gave-up", "relabel-failures"):
+            machine.succeed(f"test ! -e /var/lib/selinux/{name}")
+        # every record one the running system's tools can read: root's, not
+        # a link, and selinux-why reads them
+        files = machine.succeed(
+            "find /var/lib/selinux -maxdepth 1 \\( -type f -o -type l \\) -printf '%y %u %m %p\\n'"
+        )
+        print(files)
+        odd = [x for x in files.splitlines() if not x.startswith("f root ")]
+        assert not odd, odd
+        # its status header (and this boot's denials)
+        out = machine.succeed("selinux-why")
+        print(out)
+        assert ("relabel: pending" in out) == pending, out
+
+    with subtest(f"{what}: the login notice"):
+        out = machine.succeed("script -qec 'su - alice -c true' /dev/null")
+        assert "WARNING" not in out, out
+        assert ("relabel-pending" in out) == pending, out
+
+    with subtest(f"{what}: logins and services in their domains"):
+        # over ssh, with the key core_setup() left
+        for user, context in (
+            ("alice", "unconfined_u:unconfined_r:unconfined_t:"),
+            ("bob", "user_u:user_r:user_t:"),
+            ("carol", "staff_u:staff_r:staff_t:"),
+        ):
+            out = machine.succeed(
+                f"{SSH} {user}@localhost \"tr -d '\\0' < /proc/self/attr/current\""
+            )
+            assert out.startswith(context), f"{user}: {out}"
+        managers_gone()
+        wait_unit_context("sshd", "sshd_t")
+        status, out = machine.execute("selinux-audit")
+        print(out)
+        assert status == 0, out
+
+    with subtest(f"{what}: no denials but the known ones"):
+        unexpected = denials(**KNOWN, since=since)
+        assert not unexpected, explain(unexpected)
+
+
+def upgrade_checks():
+    """From the previous release (OLD_SYSTEM) to this one (NEW_SYSTEM) and
+    back, the way a user goes: nixos-rebuild switch, reboot, nixos-rebuild
+    switch --rollback, reboot, and the upgrade once more. Each system reads
+    the records of the relabel the other one wrote: none of them relabels all
+    file systems again, or fails at boot."""
+    since = 0
+    core_setup()
+    machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
+    # the first boot, with the previous release, relabels everything once
+    upgrade_state("previous release, first boot", OLD_SYSTEM, since, True)
+
+    since = audit_offset()
+    machine.succeed(f"nix-env -p {PROFILE} --set {NEW_SYSTEM}")
+    switch(NEW_SYSTEM)
+    upgrade_state("upgraded (switch)", NEW_SYSTEM, since, True)
+
+    since = audit_offset()
+    boot_system(NEW_SYSTEM)
+    upgrade_state("upgraded, rebooted", NEW_SYSTEM, since, False)
+
+    since = audit_offset()
+    machine.succeed(f"nix-env -p {PROFILE} --rollback")
+    switch(OLD_SYSTEM)
+    upgrade_state("rolled back (switch)", OLD_SYSTEM, since, False)
+
+    since = audit_offset()
+    boot_system(OLD_SYSTEM)
+    upgrade_state("rolled back, rebooted", OLD_SYSTEM, since, False)
+
+    since = audit_offset()
+    machine.succeed(f"nix-env -p {PROFILE} --switch-generation 2")
+    switch(NEW_SYSTEM)
+    boot_system(NEW_SYSTEM)
+    upgrade_state("upgraded again, rebooted", NEW_SYSTEM, since, False)
+
+
 # A denial provoked at the end of every suite (end_of_suite): it must reach the
 # audit log, or "no denials" would prove nothing. runcon asks for chronyd_t (a
 # confined daemon's domain) for true(1), which is no entry point of it: the
@@ -4363,6 +4493,7 @@ SUITES = {
     "image": image_checks,
     "containers": container_checks,
     "package-modules": package_module_checks,
+    "upgrade": upgrade_checks,
 }
 if LAB:
     serve(LAB)
