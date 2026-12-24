@@ -3508,6 +3508,14 @@ in
             # avahi's unit has systemd create this (ConfigurationDirectory=), which
             # init_t may not do inside avahi_conf_t; tmpfiles may
             ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
+            # plymouthd records how long the boot took in /var/lib/plymouth,
+            # which Fedora's package ships (plymouthd_var_lib_t). The plymouthd
+            # that would create it comes from the initrd and runs unconfined
+            # (kernel_t), so it would get /var/lib's type; Z fixes one made so.
+            ++ lib.optionals config.boot.plymouth.enable [
+              "d /var/lib/plymouth 0755 root root -"
+              "Z /var/lib/plymouth - - - -"
+            ]
             # see the file context entry for this directory
             ++ [ "d /run/nixos/network 0755 root root -" ]
             # The Nix daemon creates its build-log directory with the first build,
