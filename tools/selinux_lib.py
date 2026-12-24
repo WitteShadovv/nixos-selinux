@@ -195,8 +195,9 @@ CONTEXT_FILES = (
     "file_contexts.subs",
     "file_contexts.subs_dist",
 )
-# a changed spec below one of these, or more roots than MAX_ROOTS, is too
-# broad to walk on its own (a stall of minutes at boot): a full pass is asked for
+# a changed spec below one of these, or more directories to walk than
+# MAX_ROOTS (of those a machine has: relabel.py --since), is too much for a
+# boot (a stall of minutes): a full pass is asked for
 BROAD = {"/", "/home", "/var", "/var/lib", "/nix", "/srv", "/mnt", "/media", "/opt"}
 MAX_ROOTS = 50
 METACHARS = set(".*+?[]()|^${}")
@@ -353,9 +354,6 @@ def changed_roots(old, new):
                 roots.add(alias)
     # the outermost only
     roots = {r for r in roots if not any(o != r and under(r, o) for o in roots)}
-    if len(roots) > MAX_ROOTS:
-        broad.append(f"({len(roots)} directories)")
-        roots = set()
     return sorted(roots), broad
 
 

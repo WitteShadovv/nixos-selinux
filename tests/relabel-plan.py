@@ -25,6 +25,10 @@ def check(name, mounts, want, binds=(), subvols=None, keep=None):
     got = relabel.plan(
         relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds, subvols=subvols, keep=keep
     )
+    # setfiles is in the store: a run without the mount that has it cannot start
+    # it (btrfs with / and /nix as subvolumes, /nix bound from the same disk)
+    for path, _, detach, _ in got:
+        assert not [d for d in detach if relabel.under("/nix/store", d)], (name, path, detach)
     got = {path: excludes for path, excludes, *_ in got}
     want = {path: sorted(excludes) for path, excludes in want.items()}
     if got != want:
@@ -154,7 +158,7 @@ walks = relabel.plan(
     relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=SUBVOLS, skipped=skipped
 )
 assert skipped == [("/.snapshots/1/snapshot", RO), ("/snap", SNAP)], skipped
-assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/nix/store", "/home"], walks
+assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/home"], walks
 runs = relabel.since_runs(
     walks, ["/var/lib/machines/c1/etc", "/var/lib", "/snap/etc", "/.snapshots"], skipped
 )
@@ -398,7 +402,7 @@ check(
 )
 detach = dict((p, d) for p, _, d, _ in relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts))))
 d = detach["/"]
-assert set(d) == {"/persist-root/nix/store", "/nix/store", "/persist-root", "/var/lib/bound"}, d
+assert set(d) == {"/persist-root/nix/store", "/persist-root", "/var/lib/bound"}, d
 assert [x.count("/") for x in d] == sorted((x.count("/") for x in d), reverse=True), d
 print("ok   ... with the mounts below / detached, deepest first")
 # setfiles' messages as the VM test saw them: they start with its path
@@ -450,6 +454,11 @@ for code, text, want in (
     (255, f"open(/h) failed: {os.strerror(40)}\n", False),
     (255, f"Could not set context for /h/a:  {EACCES}\nopen(/h) failed: {relabel.ENOENT}\n", False),
     (255, "Error obtaining file context handle\n", False),
+    # 1 also before the walk, for file contexts it cannot load: no file named
+    (1, "fc: line 1 has invalid context x\nfc: Invalid argument\n", False),
+    (1, "", False),
+    (1, f'{SF}: Can\'t stat exclude path "/x", No such file or directory - ignoring.\n', False),
+    (1, f"{SF}: Path name too long\n", True),
     (-9, "", False),
 ):
     assert relabel.through(code, text, "/h") == want, (code, text)
@@ -492,6 +501,35 @@ got = {p: ex for p, ex, *_ in relabel.plan(relabel.parse_mountinfo(text), skippe
 assert sorted(got) == ["/", "/media/a\u2028b\u00a0c", "/old"], got
 assert [p for p, _ in skipped] == ["/data", "/usb"], skipped
 print("ok   context= mounts found after a mount point with U+2028 in its name")
+
+# A mount that is read-only (the mount, or its file system) takes no labels
+# (setfiles would fail on every file): not walked, said so once, and left out
+# of the walk above it. Not the store (read-only on NixOS: left out anyway).
+text = (
+    mountinfo(("8:1", "/", "/sysroot", "ext4"))
+    + "3 1 8:1 /nix/store /sysroot/nix/store ro,relatime shared:3 - ext4 /dev/x rw\n"
+    + "4 1 8:2 / /sysroot/iso ro,relatime shared:4 - ext4 /dev/y rw\n"
+    + "5 1 8:3 / /sysroot/old rw,relatime shared:5 - xfs /dev/z ro,attr2\n"
+    + "6 1 8:4 / /sysroot/old/new rw,relatime shared:6 - xfs /dev/w rw\n"
+)
+skipped = []
+walks = relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)
+got = {p: ex for p, ex, *_ in walks}
+assert sorted(got) == ["/", "/old/new"], got
+assert "/iso" in got["/"] and "/old" in got["/"], got
+assert [p for p, _ in skipped] == ["/iso", "/old"] and "read-only" in skipped[0][1], skipped
+# --since: a root in the read-only mount is not walked, one in a mount below it is
+runs = relabel.since_runs(walks, ["/old/x", "/old/new/y", "/iso/z"], skipped)
+assert sorted((w[0], d) for w, d, _ in runs) == [("/old/new", "/old/new/y")], runs
+# a bind mount made later from a read-only file system: the same
+binds = [("/old/a", "/srv/a")]
+skipped = []
+got = {p for p, *_ in relabel.plan(relabel.parse_mountinfo(text), binds=binds, skipped=skipped)}
+assert "/srv/a" not in got and "/srv/a" in [p for p, _ in skipped], (got, skipped)
+# not recorded as walked either: --late walks it once it is not read-only
+keys = relabel.trees(relabel.parse_mountinfo(text), [])
+assert sorted(k.split(" ", 1)[1] for k in keys) == ["/", "/old/new"], keys
+print("ok   a read-only mount is not walked")
 
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.
@@ -612,10 +650,10 @@ assert r == ["/mnt/sysimage/srv/a", "/srv/a"], r
 # nested roots: the outer one
 r, _ = roots({"file_contexts": ""}, {"file_contexts": "/srv/a(/.*)?\tx_t\n/srv/a/b(/.*)?\ty_t\n"})
 assert r == ["/srv/a"], r
-# too many directories: a full pass is asked for instead
+# many directories: all of them (relabel.py --since counts those that exist)
 many = "".join(f"/srv/d{i}(/.*)?\tx_t\n" for i in range(relabel.MAX_ROOTS + 1))
 r, broad = roots({"file_contexts": ""}, {"file_contexts": many})
-assert r == [] and broad and "directories" in broad[0], (r, broad)
+assert len(r) == relabel.MAX_ROOTS + 1 and broad == [], (r, broad)
 # the same specs in another order: the last of equal ones wins, which
 # files that changes cannot be told
 two = "/srv/a(/.*)?\tx_t\n/srv/[ab](/.*)?\ty_t\n"
@@ -674,4 +712,40 @@ with tempfile.TemporaryDirectory() as top:
     os.makedirs(f"{top}/etc/x")
     assert not relabel.reachable(f"{top}/home/x")
 print("ok   no exclude of another file system; mount points made without following links")
+
+# setfiles' messages are read in linear time, and not all kept: a user can
+# make a million files with a message of 4 KB each, or a name of many lines
+# that never ends like a message
+import time  # noqa: E402
+
+t = time.time()
+text = f"{SF}: Could not set context for /h/x\n" + "y\n" * 200000
+got = relabel.messages(text)
+assert len(got) == 200001 and time.time() - t < 10, (len(got), time.time() - t)
+text = "".join(f"Could not set context for /h/{i}:  {EPERM}\nz:  {EPERM}\n" for i in range(20000))
+t = time.time()
+got = relabel.messages(text)
+assert len(got) == 20000 and time.time() - t < 10, (len(got), time.time() - t)
+# (the newline at the end is part of no name)
+assert relabel.messages(f"Could not set context for /h/x:  {EPERM}\n") == [
+    f"Could not set context for /h/x:  {EPERM}"
+]
+code, text = relabel.said(
+    ["sh", "-c", "head -c 3000000 /dev/zero | tr '\\0' 'a' | fold >&2; exit 1"]
+)
+assert code == 1 and len(text) < 2 * relabel.KEPT + 100 and "messages left out: " in text, len(text)
+print("ok   setfiles' messages: read in linear time, the start and the end kept")
+
+# On a first boot with nixos-init the chroot has no /dev yet: setfiles runs
+# without /dev/null (nothing was labelled once, and no service started), and
+# what it writes to stdout, however much, holds nothing up and is not kept
+kept, os.devnull = os.devnull, "/nowhere/null"
+try:
+    got = relabel.said(["sh", "-c", "head -c 300000 /dev/zero; echo x >&2; exit 3"])
+finally:
+    os.devnull = kept
+assert got == (3, "x\n"), got
+got = relabel.said(["sh", "-c", "echo out; echo err >&2"], stdout=True)
+assert got == (0, "err\n", "out\n"), got
+print("ok   setfiles runs where there is no /dev/null")
 print("OK")
