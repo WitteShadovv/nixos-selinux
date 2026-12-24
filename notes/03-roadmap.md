@@ -1,7 +1,7 @@
 # Roadmap: from prototype to the way SELinux is done on NixOS
 
 Written 2026-12-07 from a review of what a complete solution would take: a list of
-requirements written by a second, independent AI review, checked against the state of the
+requirements written by a second, independent review by an LLM agent, checked against the state of the
 repository (where that list was wrong: "Disagreements" below).
 Each item says whether it is **done**, **in this repository now**, or **planned** (with
 what it needs). Status is kept up to date in this file; the evidence is in
