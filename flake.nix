@@ -1407,7 +1407,8 @@
             # user_u, guest_u or xguest_u keeps no admin role through sudo:
             # once enforcing, `sudo nixos-rebuild` fails for them. Named; fatal
             # in enforcing mode when root has no way in (immutable users, no
-            # password, no SSH key).
+            # password, no SSH key) and no other administrator keeps a role (one
+            # who can log in and run any command, or nixos-rebuild, as root).
             assert
               let
                 erin = extra: {
@@ -1429,6 +1430,34 @@
                 };
                 lockout = name: warns "makes ${name} (an administrator) ";
                 fatal = trips "and root has no way in";
+                user = name: uid: groups: seuser: {
+                  users.users.${name} = {
+                    isNormalUser = true;
+                    inherit uid;
+                    extraGroups = groups;
+                    hashedPassword = "$y$j9T$abc$def";
+                  };
+                  security.selinux.logins = lib.optionalAttrs (seuser != null) { ${name} = seuser; };
+                };
+                oneCommand = name: command: {
+                  security.sudo.extraRules = [
+                    {
+                      users = [ name ];
+                      commands = [ command ];
+                    }
+                  ];
+                };
+                restart = "/run/current-system/sw/bin/systemctl restart app.service";
+                # alice, __default__ = user_u, and deploy, who may run one command
+                deploy = aliceAs: {
+                  imports = [
+                    noWayBack
+                    (user "alice" 1006 [ "wheel" ] aliceAs)
+                    (user "deploy" 1007 [ ] null)
+                    (oneCommand "deploy" restart)
+                    { security.selinux.logins.__default__ = "user_u"; }
+                  ];
+                };
                 noWayBack = {
                   users.mutableUsers = false;
                   security.selinux.mode = "enforcing";
@@ -1480,7 +1509,60 @@
               && !(fatal (erin {
                 imports = [ noWayBack ];
                 security.selinux.logins.erin = "staff_u";
-              }));
+              }))
+              # another administrator keeps a role: warnings only
+              && !(fatal (deploy "staff_u"))
+              && lockout "deploy" (deploy "staff_u")
+              && !(lockout "alice" (deploy "staff_u"))
+              && !(fatal (deploy "unconfined_u"))
+              && !(fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+              }))
+              # none does: every one is user_u, or may run one command only
+              && fatal (deploy null)
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ ] "staff_u")
+                  (oneCommand "alice" restart)
+                ];
+              })
+              # nor one who has no password or key
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+                users.users.alice.hashedPassword = lib.mkForce null;
+              })
+              # nixos-rebuild is enough to change the configuration back
+              && !(fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ ] "staff_u")
+                  (oneCommand "alice" "/run/current-system/sw/bin/nixos-rebuild")
+                ];
+              }))
+              # staff_u gets no role from doas
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+                security.sudo.enable = false;
+                security.doas.enable = true;
+              })
+              # one command only, and nobody else: nothing is lost to anyone
+              && !(fatal {
+                imports = [
+                  noWayBack
+                  (user "deploy" 1007 [ ] "user_u")
+                  (oneCommand "deploy" restart)
+                ];
+              });
             # fatal while a login is a confined administrator (staff_u): their
             # sudo would stay staff_t and could not run nixos-rebuild
             assert

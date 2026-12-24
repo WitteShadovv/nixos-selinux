@@ -358,8 +358,10 @@ let
   # Administrators (wheel, or named by a rule of sudo, sudo-rs or doas) whose
   # login is an SELinux user without an administrator role: sudo leaves them
   # user_t (guest_t, xguest_t), so once enforcing `sudo nixos-rebuild` fails
-  # for them. Named in a warning; an assertion in enforcing mode when root has
-  # no way in either (users.mutableUsers = false, no password, no SSH key).
+  # for them. Named in a warning; an assertion in enforcing mode when they
+  # include everyone who may run any command or nixos-rebuild as root
+  # (fullAdmins) and root has no way in either (users.mutableUsers = false, no
+  # password, no SSH key).
   noAdminRole = [
     "user_u"
     "guest_u"
@@ -375,28 +377,87 @@ let
         && (
           lib.elem n (adminNames "users")
           || lib.any (g: lib.elem g ([ "wheel" ] ++ adminNames "groups")) (groupsOf n u)
+          || mayAll adminRules n u
         )
         && lib.elem (seuserOf n u) noAdminRole
       ) config.users.users
     )
   );
-  rootWayIn =
+  # Who may run any command, or nixos-rebuild, as root by a rule (wheel has one
+  # by default), not only other commands or as another user.
+  mayAll =
+    rules: n: u:
     let
-      root = config.users.users.root;
+      all =
+        c:
+        c == "ALL"
+        || (!lib.hasPrefix "!" c && baseNameOf (lib.head (lib.splitString " " c)) == "nixos-rebuild");
+    in
+    lib.any (
+      r:
+      (
+        lib.any (x: x == n || x == "ALL" || (u.uid != null && x == u.uid)) r.users
+        || lib.any (g: lib.elem g r.groups) (groupsOf n u)
+      )
+      && (
+        if r ? commands then
+          lib.any (c: all (c.command or c)) r.commands
+          && lib.elem (lib.head (lib.splitString ":" r.runAs)) [
+            "ALL"
+            "root"
+          ]
+        else
+          (r.cmd == null || all r.cmd)
+          && lib.elem r.runAs [
+            null
+            "root"
+          ]
+      )
+    ) rules;
+  fullAdmins = lib.filterAttrs (
+    n: u:
+    n != "root"
+    && (u.enable or true)
+    && (cfg.logins ? ${n} || u.isNormalUser || loginShell u)
+    && mayAll adminRules n u
+  ) config.users.users;
+  # Those who keep an administrator role and can log in. (staff_u gets the
+  # role from sudo only: doas changes none.)
+  keptAdmins = lib.filterAttrs (
+    n: u:
+    !(lib.elem (seuserOf n u) noAdminRole)
+    && loginShell u
+    && hasLogin u
+    && (
+      seuserOf n u != "staff_u"
+      || (config.security.sudo.enable && mayAll config.security.sudo.extraRules n u)
+    )
+  ) fullAdmins;
+  lockout =
+    cfg.mode == "enforcing"
+    && !rootWayIn
+    && keptAdmins == { }
+    && lib.any (n: fullAdmins ? ${n}) lockedOutAdmins;
+  # A password or an SSH key (or one could be set by passwd)
+  hasLogin =
+    u:
+    let
       # a hash that starts with ! or * locks the account
       hash = h: h != null && h != "" && !(lib.hasPrefix "!" h || lib.hasPrefix "*" h);
     in
-    !(lib.elem (sudoSeuserOf "root" root) noAdminRole)
-    && (
-      config.users.mutableUsers
-      || root.password != null
-      || root.initialPassword != null
-      || (root.hashedPasswordFile or null) != null
-      || hash root.hashedPassword
-      || hash root.initialHashedPassword
-      || root.openssh.authorizedKeys.keys != [ ]
-      || root.openssh.authorizedKeys.keyFiles != [ ]
-    );
+    config.users.mutableUsers
+    || u.password != null
+    || u.initialPassword != null
+    || (u.hashedPasswordFile or null) != null
+    || hash u.hashedPassword
+    || hash u.initialHashedPassword
+    || u.openssh.authorizedKeys.keys != [ ]
+    || u.openssh.authorizedKeys.keyFiles != [ ];
+  rootWayIn =
+    let
+      root = config.users.users.root;
+    in
+    !(lib.elem (sudoSeuserOf "root" root) noAdminRole) && hasLogin root;
   lockoutMessage =
     n:
     "security.selinux.logins makes ${n} (an administrator) ${
@@ -3082,11 +3143,11 @@ in
             assertion = builtins.match "[:#+].*" g == null;
             message = "security.selinux.logins.\"%${g}\": a group name that starts with :, # or + means something else to sudoers (a non-Unix group, a gid, a netgroup).";
           }) loginGroupNames
-          ++ lib.optionals (cfg.mode == "enforcing" && !rootWayIn) (
+          ++ lib.optionals lockout (
             map (n: {
               assertion = false;
-              message = "${lockoutMessage n} With users.mutableUsers = false and no password or SSH key for root (users.users.root), and root has no way in either: nobody could change the configuration back.";
-            }) lockedOutAdmins
+              message = "${lockoutMessage n} No other administrator with a password or SSH key keeps a role, and root has no way in either (users.mutableUsers = false, no password or SSH key in users.users.root): nobody could change the configuration back.";
+            }) (lib.filter (n: fullAdmins ? ${n}) lockedOutAdmins)
           )
           ++ [
             {
@@ -3100,7 +3161,7 @@ in
             ++
               lib.optional (loginGroupShadows != { })
                 "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users; the first by name wins (the order of seusers). Map such a login by name (with a uid) to choose."
-            ++ lib.optionals (cfg.mode != "enforcing" || rootWayIn) (map lockoutMessage lockedOutAdmins);
+            ++ lib.optionals (!lockout) (map lockoutMessage lockedOutAdmins);
 
           security.lsm = [ "selinux" ];
           # x86_64 kernels have SELinux from the kernel's defconfig; arm64's
