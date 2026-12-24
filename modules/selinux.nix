@@ -1149,8 +1149,12 @@ let
       echo "selinux-relabel-paths: SELinux is disabled, not relabelling $*"
       exit 0
     fi
+    ${setfilesEscape}
     paths=()
-    for p in "$@"; do paths+=("$(resolve "$p")"); done
+    for p in "$@"; do
+      setfiles_escape "$(resolve "$p")"
+      paths+=("$escaped")
+    done
     exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"
   '';
 
@@ -1164,7 +1168,8 @@ let
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
     shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
-    wrong() { [ -n "$($restorecon -n -v "$1" 2>/dev/null)" ]; }
+    ${setfilesEscape}
+    wrong() { setfiles_escape "$1"; [ -n "$($restorecon -n -v "$escaped" 2>/dev/null)" ]; }
     fix() { ${relabelPaths} "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
     for p in "$@"; do
       [ -e "$p" ] || [ -L "$p" ] || continue
@@ -1838,6 +1843,31 @@ let
   );
 
   setfiles = "${pkgs.policycoreutils}/bin/setfiles";
+  # setfiles and restorecon glob every path they are given (tools/selinux_lib.py
+  # setfiles_path): the shell function setfiles_escape, and the same in Nix
+  setfilesEscape = builtins.readFile ../tools/setfiles-escape.sh;
+  setfilesPath =
+    lib.replaceStrings
+      [
+        "\\"
+        "*"
+        "?"
+        "["
+        "]"
+        "{"
+        "}"
+        "~"
+      ]
+      [
+        "\\\\"
+        "\\*"
+        "\\?"
+        "\\["
+        "\\]"
+        "\\{"
+        "\\}"
+        "\\~"
+      ];
   fileContexts = "/etc/selinux/${cfg.type}/contexts/files/file_contexts";
 
   # The one-off relabel of everything outside the store, with this
@@ -2074,13 +2104,15 @@ let
   # those mount points, to be walked each on its own: those that are writable
   # and of a file system that keeps labels (labelledFsTypes, and tmpfs). One
   # whose name /proc/mounts had to escape (a space) is left out.
+  # (escaped for setfiles, which globs them)
   etcMounts = ''
+    ${setfilesEscape}
     while read -r _ _target _fstype _opts _; do
       case "$_target" in /etc/*) ;; *) continue ;; esac
       case "$_target" in *\\*) continue ;; esac
       case ",$_opts," in *,ro,*) continue ;; esac
       case " ${lib.concatStringsSep " " labelledFsTypes} tmpfs " in
-        *" $_fstype "*) echo "$_target" ;;
+        *" $_fstype "*) setfiles_escape "$_target" && printf '%s\n' "$escaped" ;;
       esac
     done < /proc/mounts
   '';
@@ -4123,7 +4155,7 @@ in
                     }
                     # a home directory activation has just created (not its contents;
                     # one that does not exist is no failure: -i)
-                    ${pkgs.policycoreutils}/bin/restorecon -F -i ${lib.escapeShellArgs homeDirs} || true # skip-ok: best effort, restorecon says what it could not label
+                    ${pkgs.policycoreutils}/bin/restorecon -F -i ${lib.escapeShellArgs (map setfilesPath homeDirs)} || true # skip-ok: best effort, restorecon says what it could not label
                     ${lib.optionalString labelStore ''
                       ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || {
                         echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
