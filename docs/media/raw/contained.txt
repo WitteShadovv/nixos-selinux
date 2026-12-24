@@ -1,0 +1,13 @@
+#=cmd cp "$(readlink -f "$(command -v bash)")" /tmp/nginx-shell && chcon -t httpd_exec_t /tmp/nginx-shell
+#=cmd wc -c /etc/shadow /etc/ssh/ssh_host_ed25519_key
+1169 /etc/shadow
+ 411 /etc/ssh/ssh_host_ed25519_key
+1580 total
+#=cmd cd / && runcon system_u:system_r:httpd_t:s0 /tmp/nginx-shell -c 'id; wc -c /etc/shadow /etc/ssh/ssh_host_ed25519_key'
+uid=0(root) gid=0(root) groups=0(root) context=system_u:system_r:httpd_t:s0
+wc: /etc/shadow: Permission denied
+wc: /etc/ssh/ssh_host_ed25519_key: Permission denied
+0 total
+#=status 1
+#=cmd ausearch -m avc -ts recent --raw | grep "^type=AVC.* name=\"shadow\""
+type=AVC msg=audit(1798075704.482:412): avc:  denied  { read } for  pid=1123 comm="wc" name="shadow" dev="vda" ino=150 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:shadow_t:s0 tclass=file permissive=0
