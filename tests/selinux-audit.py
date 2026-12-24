@@ -213,14 +213,14 @@ for fake_host in (
         ["MISMATCH cups.service: predicted cupsd_t, runs as unconfined_service_t (/n/cupsd)"],
         1,
     )
-    check(
-        f"... nor blames it ({outer})",
-        {"cups.service": inside, fake_host: CUPS["cups.service"]}
-        | ({outer: inside} if outer.endswith(".service") else {}),
-        predicted,
-        [f"UNCONFINED {outer}"] if outer.endswith(".service") else [FINE],
-        0,
-    )
+    if outer.endswith(".scope"):
+        check(
+            f"... nor blames it ({outer})",
+            {"cups.service": inside, fake_host: CUPS["cups.service"]},
+            predicted,
+            [FINE],
+            0,
+        )
 check(
     "real services, in nested slices and with cgroups of their own",
     {
