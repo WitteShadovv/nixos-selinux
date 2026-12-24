@@ -29,10 +29,11 @@ template, also when it just works.
 
 ## How this was made
 
-Most of the code, the tests and the notes were written with an AI coding assistant
-(Claude Code), under the direction of one maintainer. Changes are often merged by the AI
-once CI passes; changes to the policy, the labelling and the tools that run as root get
-an extra, independent AI review first. A person does not read every change. The notes
+Written mostly by LLM coding agents (Claude Code), directed, reviewed and tested by one
+maintainer: that covers the code, the tests and the notes. The maintainer reviews the
+direction and the results, not every line. Changes are often merged by the agents once
+CI passes; changes to the policy, the labelling and the tools that run as root get an
+extra, independent review by an LLM agent first. A person does not read every change. The notes
 name the test or experiment behind each claim; the raw output of most is in the
 repository. CI runs about 35 VM test jobs on every change.
 
@@ -161,7 +162,7 @@ comment that says why. The design notes discuss them: `notes/02-design.md` §6.
 
 ## Security bugs fixed
 
-Among the bugs AI reviews of the code found in December 2026, and that are fixed:
+Among the bugs reviews of the code by LLM agents found in December 2026, and that are fixed:
 
 - A file name with a line break in a package of the system could add lines to the label
   manifest, and so give any path any label, as root, before the policy loads (219031c).

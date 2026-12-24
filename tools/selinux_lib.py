@@ -201,6 +201,22 @@ MAX_ROOTS = 50
 METACHARS = set(".*+?[]()|^${}")
 
 
+# setfiles and restorecon (policycoreutils' process_glob) glob every path
+# they are given, on the command line and in -f input: braces (across `/`,
+# with `..`), `*`, `?`, `[...]`, a leading `~`. A name a user or a service
+# chose could point the walk at another tree, or hide one. With a backslash
+# before each of these they take the literal path (exclusions, -e, are not
+# globbed). tools/setfiles-escape.sh is the same for the shell scripts.
+# setfiles calls no setlocale: glob takes every 0x5c byte for a backslash,
+# also the second byte of a BIG5 or GBK character. So this works on bytes.
+GLOB = re.compile(rb"([\\*?\[\]{}~])")
+
+
+def setfiles_path(path):
+    """path as setfiles and restorecon must be given it to take it literally"""
+    return os.fsdecode(GLOB.sub(rb"\\\1", os.fsencode(path)))
+
+
 def under(path, top):
     """path is top or lies below it"""
     return top == "/" or path == top or path.startswith(top + "/")
