@@ -3161,6 +3161,9 @@ def impermanence_checks():
         hook = machine.succeed(
             "grep -l chronyc /etc/NetworkManager/dispatcher.d/03userscript*"
         ).strip()
+        # the switch's label until now: a wrong one from before is caught
+        # here, not taken for the older label this step gives it
+        assert label(hook) == hook_type, label(hook)
         machine.succeed(f"chcon -t NetworkManager_dispatcher_script_t {hook}")
         assert ":NetworkManager_dispatcher_script_t:" in label(hook), label(hook)
 
