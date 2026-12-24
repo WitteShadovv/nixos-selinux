@@ -619,6 +619,16 @@ USER_AVC_MAX = 1024 - 1
 # fields auditd writes quoted, or in hex when the value holds characters that
 # would break the record (a space, a quote); other values are written as they are
 UNTRUSTED = {"name", "path", "cwd", "comm", "exe"}
+# the fields of a denial before its contexts, and of a PATH record, in the
+# order the kernel writes them (named_fields)
+AVC_ORDER = (
+    "pid comm capability path name dev ino ioctlcmd"
+    " laddr lport faddr fport saddr src daddr dest netif"
+).split()
+PATH_ORDER = (
+    "item name inode dev mode ouid ogid rdev obj objtype nametype"
+    " cap_fp cap_fi cap_fe cap_fver cap_frootid"
+).split()
 
 
 def unhex(k, v):
@@ -638,6 +648,22 @@ def fields(text, interpreted=False):
         # (ausearch -i has decoded the names, and writes them without quotes)
         out.setdefault(k, v.strip("\"'") if interpreted else unhex(k, v))
     return out
+
+
+def named_fields(text, order):
+    """The fields of a record in ausearch -i, which writes names decoded and
+    without quotes, so that one can hold spaces and fields of its own: a value
+    goes up to the next field. Only when the fields are those the kernel
+    writes (`order`), in its order, each once; else {}: which of them a name
+    holds is not to be told."""
+    at = list(re.finditer(r"(?:^|\s)(\w+)=", text))
+    keys = [m.group(1) for m in at]
+    left = iter(order)
+    if not all(k in left for k in keys):
+        return {}
+    ends = [m.start() for m in at[1:]] + [len(text)]
+    values = [text[m.end() : end].rstrip(" ") for m, end in zip(at, ends, strict=True)]
+    return {k: v if k in UNTRUSTED else v.strip("\"'") for k, v in zip(keys, values, strict=True)}
 
 
 def events(lines):
@@ -673,12 +699,17 @@ def denials(lines, cut=None):
         interpreted = not RAW.fullmatch(EVENT.search(records[0][1]).group(1))
         for rtype, line in records:
             # (only the header's msg=audit(...): a name can hold one too)
+            text = HEADER.sub("", line)
             if rtype == "PATH":
                 f = fields(EVENT.sub("", line, count=1), interpreted)
+                if interpreted:
+                    f = named_fields(text, PATH_ORDER)
                 if "name" in f:
                     paths.append((f["name"], f.get("inode"), f.get("nametype")))
             elif rtype == "CWD":
                 cwd = fields(EVENT.sub("", line, count=1), interpreted).get("cwd")
+                if interpreted and text.startswith("cwd="):
+                    cwd = text[4:].rstrip(" ")  # (its only field)
         for rtype, line in records:
             if rtype not in ("AVC", "USER_AVC"):
                 continue
@@ -704,7 +735,14 @@ def denials(lines, cut=None):
                 f = fields(last.group(2), interpreted)
             elif last:
                 # the fields of the names, and the contexts over any they hold
-                f = fields(last.group(1) or "", interpreted) | fields(last.group(2), interpreted)
+                text = (last.group(1) or "").strip(" ")
+                f = named_fields(text, AVC_ORDER) if interpreted else fields(text)
+                if interpreted and "path" in f and "name" in f:
+                    f = {}  # (the kernel writes one of them: the other is comm's)
+                if interpreted and {"create", "add_name"} & set(m.group(1).split()):
+                    # (what is to be made has no inode yet: a name's own)
+                    f.pop("ino", None)
+                f |= fields(last.group(2), interpreted)
             else:
                 continue
             # (a number and a name, or not what the kernel writes)
