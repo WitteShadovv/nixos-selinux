@@ -1157,8 +1157,12 @@ let
       echo "selinux-relabel-paths: SELinux is disabled, not relabelling $*"
       exit 0
     fi
+    ${setfilesEscape}
     paths=()
-    for p in "$@"; do paths+=("$(resolve "$p")"); done
+    for p in "$@"; do
+      setfiles_escape "$(resolve "$p")"
+      paths+=("$escaped")
+    done
     exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"
   '';
 
@@ -1172,7 +1176,8 @@ let
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
     shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
-    wrong() { [ -n "$($restorecon -n -v "$1" 2>/dev/null)" ]; }
+    ${setfilesEscape}
+    wrong() { setfiles_escape "$1"; [ -n "$($restorecon -n -v "$escaped" 2>/dev/null)" ]; }
     fix() { ${relabelPaths} "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
     for p in "$@"; do
       [ -e "$p" ] || [ -L "$p" ] || continue
@@ -1846,6 +1851,31 @@ let
   );
 
   setfiles = "${pkgs.policycoreutils}/bin/setfiles";
+  # setfiles and restorecon glob every path they are given (tools/selinux_lib.py
+  # setfiles_path): the shell function setfiles_escape, and the same in Nix
+  setfilesEscape = builtins.readFile ../tools/setfiles-escape.sh;
+  setfilesPath =
+    lib.replaceStrings
+      [
+        "\\"
+        "*"
+        "?"
+        "["
+        "]"
+        "{"
+        "}"
+        "~"
+      ]
+      [
+        "\\\\"
+        "\\*"
+        "\\?"
+        "\\["
+        "\\]"
+        "\\{"
+        "\\}"
+        "\\~"
+      ];
   fileContexts = "/etc/selinux/${cfg.type}/contexts/files/file_contexts";
 
   # The one-off relabel of everything outside the store, with this
@@ -2082,13 +2112,15 @@ let
   # those mount points, to be walked each on its own: those that are writable
   # and of a file system that keeps labels (labelledFsTypes, and tmpfs). One
   # whose name /proc/mounts had to escape (a space) is left out.
+  # (escaped for setfiles, which globs them)
   etcMounts = ''
+    ${setfilesEscape}
     while read -r _ _target _fstype _opts _; do
       case "$_target" in /etc/*) ;; *) continue ;; esac
       case "$_target" in *\\*) continue ;; esac
       case ",$_opts," in *,ro,*) continue ;; esac
       case " ${lib.concatStringsSep " " labelledFsTypes} tmpfs " in
-        *" $_fstype "*) echo "$_target" ;;
+        *" $_fstype "*) setfiles_escape "$_target" && printf '%s\n' "$escaped" ;;
       esac
     done < /proc/mounts
   '';
@@ -3049,6 +3081,41 @@ in
         (lib.mkIf config.virtualisation.docker.enable {
           virtualisation.docker.daemon.settings.selinux-enabled = lib.mkDefault true;
         })
+        # A host directory given to a container without :z or :Z keeps its
+        # label, and container_t may use few host types (docs/recipes.md,
+        # "Container volumes"). Read from the option values alone: a volume
+        # whose host side is an absolute path outside the store and /etc
+        # (container_t reads etc_t), not below an alias, in a container not
+        # run with label=disable.
+        {
+          warnings =
+            let
+              aliased = lib.attrNames (cfg.pathAliases // cfg.fileAliases);
+              unlabelled =
+                volume:
+                let
+                  parts = lib.splitString ":" volume;
+                  host = lib.head parts;
+                  opts = if lib.length parts > 2 then lib.splitString "," (lib.elemAt parts 2) else [ ];
+                in
+                lib.hasPrefix "/" host
+                && !lib.hasPrefix "${builtins.storeDir}/" host
+                && !lib.hasPrefix "/etc/" host
+                && !lib.any (a: host == a || lib.hasPrefix "${lib.removeSuffix "/" a}/" host) aliased
+                && !lib.elem "z" opts
+                && !lib.elem "Z" opts;
+              found = lib.concatLists (
+                lib.mapAttrsToList (
+                  name: c:
+                  lib.optionals (!lib.any (lib.hasInfix "label=disable") (c.extraOptions or [ ])) (
+                    map (v: "${name}: ${v}") (lib.filter unlabelled (c.volumes or [ ]))
+                  )
+                ) (config.virtualisation.oci-containers.containers or { })
+              );
+            in
+            lib.optional (found != [ ])
+              "security.selinux: these virtualisation.oci-containers volumes give a host directory without :z or :Z, so the container may not use it once the machine enforces (container_t may not use most host labels): ${lib.concatStringsSep "; " found}. Add :Z (one container) or :z (shared), never on a home, /, /var/lib or another system directory; or label a directory of its own with security.selinux.pathAliases.\"<dir>\" = \"/srv/containers\"; or, for a socket or system path, extraOptions = [ \"--security-opt=label=disable\" ]. See docs/recipes.md, \"Container volumes\".";
+        }
         (lib.mkIf config.virtualisation.libvirtd.enable {
           virtualisation.libvirtd.package = lib.mkDefault (
             pkgs.libvirt.overrideAttrs (old: {
@@ -4113,7 +4180,7 @@ in
                     }
                     # a home directory activation has just created (not its contents;
                     # one that does not exist is no failure: -i)
-                    ${pkgs.policycoreutils}/bin/restorecon -F -i ${lib.escapeShellArgs homeDirs} || true # skip-ok: best effort, restorecon says what it could not label
+                    ${pkgs.policycoreutils}/bin/restorecon -F -i ${lib.escapeShellArgs (map setfilesPath homeDirs)} || true # skip-ok: best effort, restorecon says what it could not label
                     ${lib.optionalString labelStore ''
                       ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || {
                         echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2

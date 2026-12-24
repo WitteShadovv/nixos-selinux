@@ -300,6 +300,12 @@ let
   semanageConf = writeText "semanage.conf" ''
     module-store = direct
     expand-check = 0
+    # The newest version that every kernel in nixpkgs loads: 6.12 and 6.6 know
+    # none newer than 33. libsemanage writes libsepol's newest (35) otherwise,
+    # and PID 1 cannot convert it at boot: libselinux finds no libsepol to
+    # load on NixOS. A newer kernel loads 33 as well. (Fedora's policy uses
+    # nothing of 34 or 35: xperms in conditionals, neveraudit.)
+    policy-version = 33
     # The next three as in Red Hat's semanage.conf. ignoredirs: a login mapping
     # for a user whose home is one of these (root, system users) must not turn
     # that directory into a "home directory" in file_contexts.homedirs.
@@ -361,12 +367,43 @@ let
         ${lib.concatMapStrings (n: ''
           args+=(-i ${extraModulesPp}/${n}.pp)
         '') extraModuleNames}
-        ${lib.concatMapStrings (m: ''
-          args+=(-i ${m})
-        '') extraLinkModules}
         ${lib.optionalString isFedora ''
           args+=(-i $pp/permissivedomains.cil)
         ''}
+        # The name of every module so far. One of the user's with a name that
+        # is taken would take the place of that module without a word
+        # (audit2allow -M postgresql: a policy without postgresql_t).
+        names=" permissivedomains ${
+          toString (lib.optionals isFedora packageModuleNames ++ extraModuleNames)
+        } ${lib.concatMapStrings (t: "permissive_${t} ") permissiveDomains}"
+        for m in $pp/*.pp; do
+          names+="$(basename "$m" .pp) "
+        done
+        # semodule names a .cil module after its file, here with the store
+        # hash, which may start with a digit, which no name may: without it.
+        # (A .pp has its name inside, checked after the link.)
+        mkdir cil
+        add_module() {
+          local file=$1 name
+          name=$(basename "$file" | sed -E 's/^[0-9a-z]{32}-//; s/\.(cil|pp)$//')
+          if [[ $names == *" $name "* ]]; then
+            echo "security.selinux.policy.extraModules: there is a module $name already ($file); give yours another name" >&2
+            exit 1
+          fi
+          if ! [[ $name =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]]; then
+            echo "security.selinux.policy.extraModules: $file: a module's name starts with a letter and has letters, digits, _ and - only: rename the file" >&2
+            exit 1
+          fi
+          names+="$name "
+          if [ "''${file%.cil}" != "$file" ]; then
+            ln -s "$file" "cil/$name.cil"
+            file=cil/$name.cil
+          fi
+          args+=(-i "$file")
+        }
+        ${lib.concatMapStrings (m: ''
+          add_module ${m}
+        '') extraLinkModules}
 
         # libsemanage derives file_contexts.homedirs from the login mappings and
         # the password database: generic entries for /home/*, and specific ones
@@ -389,26 +426,49 @@ let
         EOF
         sed -i 's/^ *//; /^$/d' group
         export NSS_WRAPPER_PASSWD=$PWD/passwd NSS_WRAPPER_GROUP=$PWD/group
-        semod() {
-          LD_PRELOAD=${nss_wrapper}/lib/libnss_wrapper.so \
-            fakeroot semodule -g ${semanageConf} -p $out -n -s ${name} "$@"
-        }
-
         # "Error obtaining file context handle" printed here is harmless: libsemanage
         # tries to relabel its own output using the build host's file contexts.
+        semod() {
+          if LD_PRELOAD=${nss_wrapper}/lib/libnss_wrapper.so \
+            fakeroot semodule -g ${semanageConf} -p $out -n -s ${name} "$@" 2> semodule.log; then
+            cat semodule.log >&2
+            return
+          fi
+          cat semodule.log >&2
+          # It names lines of a module's CIL in its store, gone now: show the
+          # lines of a .cil module of the user's
+          { grep -oE '/modules/[0-9]+/[^/ ]+/cil:[0-9]+' semodule.log || true; } |
+            sed -E 's|^/modules/[0-9]+/([^/]+)/cil:([0-9]+)$|\1 \2|' | sort -u |
+            while read -r mod n; do
+              if [ -e "cil/$mod.cil" ]; then
+                sed -n "''${n}s|^|$mod: |p" "cil/$mod.cil" >&2
+              fi
+            done
+          exit 1
+        }
+
         semod -X 100 ${lib.optionalString disableDontaudit "-D"} "''${args[@]}"
 
-        # Every boolean, type and SELinux user the configuration names must be
-        # in the policy just linked: a misspelled boolean would be accepted
+        # A .pp has its module's name inside, whatever the file is called: one
+        # module for each file, or one took another's place
+        installed=($out/var/lib/selinux/${name}/active/modules/100/*/)
+        if [ "''${#installed[@]}" != "$(( ''${#args[@]} / 2 ))" ]; then
+          echo "security.selinux.policy.extraModules or packageModules: a module has the name of another one inside, and took its place;" \
+            "give yours another name (policy_module(...) or module ... in its .te)" >&2
+          exit 1
+        fi
+
+        # Every boolean, domain, port type and SELinux user the configuration
+        # names must be in the policy just linked: a misspelled boolean would be accepted
         # without a word, the others fail in the next link with libsemanage's
         # messages. One line per unknown name, with the closest the policy has.
         python3 -I ${./check-names.py} $out/etc/selinux/${name}/policy/policy.* <<'EOF'
         ${lib.concatStrings (
           lib.mapAttrsToList (n: _: "boolean	security.selinux.booleans.${n}	${n}
 ") booleans
-          ++ map (t: "type	security.selinux.permissiveDomains	${t}
+          ++ map (t: "domain	security.selinux.permissiveDomains	${t}
 ") permissiveDomains
-          ++ map (p: "type	security.selinux.ports (port ${toString p.port})	${p.type}
+          ++ map (p: "port type	security.selinux.ports (port ${toString p.port})	${p.type}
 ") ports
           ++ lib.mapAttrsToList (u: s: "user	security.selinux.logins.${u}	${s}
 ") logins
@@ -491,6 +551,10 @@ let
         ${subsCandidates}
         EOF
         touch $fc/derived-subs
+        # libselinux takes the last line that matches a path: what is below
+        # another one comes after it
+        { grep -v '^$' $fc/file_contexts.subs || true; } | LC_ALL=C sort > subs
+        cp subs $fc/file_contexts.subs
         cat > $fc/file_contexts.local <<'EOF'
         ${localFileContexts}
         EOF

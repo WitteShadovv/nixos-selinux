@@ -1,19 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- nixos-selinux wordmark. Source file: the text is live and uses Inter.
+<!-- nixos-selinux logo. Source file: the text is live and uses IBM Plex Mono SemiBold.
      render-logo.sh outlines it into ../logo-light.svg and ../logo-dark.svg and
      replaces INK and ACCENT with each theme's colours. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="489" height="80" viewBox="0 8 489 80">
-  <defs>
-    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
-      <rect width="96" height="96" fill="#fff"/>
-      <circle cx="27" cy="48" r="7" fill="#000"/>
-      <rect x="44" y="36" width="28" height="8" rx="4" fill="#000"/>
-      <rect x="44" y="52" width="20" height="8" rx="4" fill="#000"/>
-    </mask>
-  </defs>
-  <!-- Mark: a label tag, because SELinux decides by labels.
-       The hole and the two text lines are cut out with the mask. -->
-  <path mask="url(#cut)" fill="ACCENT" stroke="ACCENT" stroke-width="8" stroke-linejoin="round"
-        d="M8 48 L32 16 H86 V80 H32 Z"/>
-  <text x="108" y="65" font-family="Inter" font-weight="600" font-size="60" letter-spacing="-1" fill="INK">nixos-selinux</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="583" height="81" viewBox="0 0 583 81">
+  <!-- Mark, drawn on a 48-unit grid (3 units = 1 px at 16 px): "_t", the
+       suffix SELinux types carry by convention (bin_t, staff_t). Scaled so the
+       t's crossbar sits on the name's x-height and its foot on the baseline. -->
+  <g transform="translate(1.744 -2.384) scale(1.376)">
+    <rect x="6" y="36" width="15" height="6" fill="ACCENT"/>
+    <path d="M27 9 H30 V18 H39 V24 H30 V36 H39 V42 H24 V24 H18 V18 H24 V12 Z" fill="INK"/>
+  </g>
+  <!-- The name, tracking -0.015 em. The hyphen is drawn, not set: the font's
+       hyphen sits high, so it is lowered to the middle of the x-height, in ACCENT. -->
+  <text x="85.41 122.85 160.29 197.73 235.17 310.05 347.49 384.93 422.37 459.81 497.25 534.69" y="55.41" font-family="IBM Plex Mono" font-weight="600" font-size="64" fill="INK">nixosselinux</text>
+  <rect x="282.15" y="35.41" width="19.33" height="6.98" fill="ACCENT"/>
 </svg>

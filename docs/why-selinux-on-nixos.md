@@ -219,10 +219,11 @@ is the one this project builds.
   Xfce desktops and for servers. It has also run on cloud machines and on one desktop
   on bare metal. It has not been used by many people over
   weeks.
-- **Written mostly with an AI coding assistant** (Claude Code), under human direction.
-  No part has had an independent line-by-line review by a person yet
+- **Written mostly by LLM coding agents** (Claude Code), directed, reviewed and tested
+  by one maintainer, who reviews the direction and the results, not every line. No part
+  has had an independent line-by-line review by a person yet
   ([How this was made](status.md#how-this-was-made)).
-- **Bugs found by review.** Review passes, many of them by AI agents with a
+- **Bugs found by review.** Review passes, many of them by LLM agents with a
   security focus, found bugs in the tools that run as root. Each fix came with a
   regression test. Two examples from December 2026:
   - The full relabel bind-mounted a user's directory in a way that follows symbolic

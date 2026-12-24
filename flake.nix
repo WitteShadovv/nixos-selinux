@@ -98,6 +98,13 @@
         }
       );
 
+      # The module of the previous release, with that release's own policy
+      # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
+      # and rolls back to. Moved to main's new head after each release.
+      prevModule =
+        (builtins.getFlake "github:WitteShadovv/nixos-selinux/8d16bd6313d3f1e496569e9e1941640eaa42559e?narHash=sha256-O1%2BtV4FcI2Wd9gvhkx9Kw0Z%2FOc0spNgDWsccPevFjd4%3D")
+        .nixosModules.default;
+
       # A minimal system with SELinux, to build the policy and to check that the
       # module evaluates on its own.
       minimal =
@@ -258,7 +265,14 @@
         pkgs:
         let
           system = pkgs.stdenv.hostPlatform.system;
-          tests = import ./tests/lib.nix { inherit pkgs nixpkgs module; };
+          tests = import ./tests/lib.nix {
+            inherit
+              pkgs
+              nixpkgs
+              module
+              prevModule
+              ;
+          };
           # A script that links a system's policy again with neverallow
           # checking on (its build does not check them: expand-check = 0, as on
           # Fedora). It fails when the rules that break one are not exactly
@@ -408,11 +422,72 @@
                 )
               );
             in
-            pkgs.runCommand "selinux-bare-commands" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-              ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
-              python3 -I ${./tests/bare-commands.py} ${spec} builtins ${pkgs.shfmt}/bin/shfmt
-              touch $out
-            '';
+            pkgs.runCommand "selinux-bare-commands"
+              {
+                nativeBuildInputs = [ pkgs.python3 ];
+                passthru = { inherit spec; };
+              }
+              ''
+                ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
+                python3 -I ${./tests/bare-commands.py} ${spec} builtins ${pkgs.shfmt}/bin/shfmt
+                touch $out
+              '';
+          # shellcheck on the module's shell code with Nix's values filled in,
+          # as it runs (a bug such as `$mode''${bit}`, which is another variable
+          # once Nix fills in the bit, shows only there): every script
+          # bareCommands reads, and what it does not: the login hook
+          # (environment.extraInit) and the wrappers a system has in
+          # selinux/. Warnings and errors fail it.
+          generatedShell =
+            let
+              c = (minimal system).config;
+            in
+            pkgs.runCommand "selinux-generated-shell"
+              {
+                nativeBuildInputs = [
+                  pkgs.python3
+                  pkgs.shellcheck
+                ];
+              }
+              ''
+                mkdir dump
+                ${pkgs.bashInteractive}/bin/bash -c 'compgen -b; compgen -k' > builtins
+                python3 -I ${./tests/bare-commands.py} ${bareCommands.spec} builtins ${pkgs.shfmt}/bin/shfmt dump > /dev/null
+                cp ${pkgs.writeText "login-hook" c.environment.extraInit} dump/login-hook.sh
+                echo "login-hook.sh: environment.extraInit" >> dump/index
+                # and the shell scripts the hook runs (the login notice)
+                for p in $(grep -o '/nix/store/[a-z0-9]\{32\}-[^ ;"]*' dump/login-hook.sh | sort -u); do
+                  if head -n1 "$p" | grep -q '^#!.*/\(ba\)\?sh$'; then
+                    n=login-$(basename "$p").sh
+                    cp "$p" "dump/$n"
+                    echo "$n: $p" >> dump/index
+                  fi
+                done
+                cat dump/index
+                # SC2194, SC2050: a `case` or test over words Nix filled in (file
+                # system types, the mode bit); SC1007: `a= b=` on purpose, empty values
+                lint() { shellcheck -s bash -S warning -e SC2194,SC2050,SC1007 "$@"; }
+                # the check sees a variable that is never set: the bug above
+                printf 'if [ "$_selinux_mode1" = 1 ]; then :; fi\n' > planted.sh
+                if lint planted.sh > /dev/null; then
+                  echo "shellcheck missed a variable that is never set" >&2
+                  exit 1
+                fi
+                status=0
+                while IFS=: read -r f where; do
+                  # NixOS's activation script sets systemConfig for its snippets
+                  case "$where" in
+                    " activation snippet "*) sed -i '1i systemConfig=/run/current-system' "dump/$f" ;;
+                  esac
+                  lint "dump/$f" || status=1
+                done < dump/index
+                for f in ${c.system.build.toplevel}/selinux/{apply-labels,relabel}; do
+                  echo "$f"
+                  lint "$f" || status=1
+                done
+                if [ $status != 0 ]; then exit 1; fi
+                touch $out
+              '';
           # Evaluation only: the minimal system with each option away from its
           # default, one at a time, and with the Reference Policy. A nixpkgs
           # change that makes an assertion (the fall-open checks above all)
@@ -513,6 +588,7 @@
           # evaluates and builds a whole system with SELinux (no VM)
           minimal-system = (minimal system).config.system.build.toplevel;
           bare-commands = bareCommands;
+          generated-shell = generatedShell;
           # upstream-proposals/nixpkgs: each draft applies to the pinned nixpkgs
           # and evaluates (apply and evaluate only, no package build)
           upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
@@ -556,8 +632,10 @@
                 }).config.system.build.toplevel;
             in
             pkgs.runCommand "selinux-domain-check" { nativeBuildInputs = [ pkgs.setools ]; } ''
-              # (CI builds this check: it stands for bare-commands as well)
+              # (CI builds this check: it stands for bare-commands and
+              # generated-shell as well)
               test -e ${bareCommands}
+              test -e ${generatedShell}
               p=$(echo ${policy}/etc/selinux/targeted/policy/policy.*)
               keep() { bash ${./tools/keep-types.sh} "$p" kept --generic-attr base_ro_file_type "$@"; }
               anchors="--anchor init_exec_t --anchor sshd_exec_t --anchor shell_exec_t --anchor systemd_unit_file_t"
@@ -878,6 +956,30 @@
                     { nix.settings.build-dir = "/var/tmp/nix-builds"; }
                     # Fedora's per-package modules, one left out
                     { security.selinux.policy.packageModules.cockpit = null; }
+                    # an alias below a directory that is looked up as one in /etc
+                    {
+                      environment.etc.cups.source = "/var/lib/cups";
+                      security.selinux.pathAliases."/var/lib/cups/www" = "/var/www";
+                    }
+                    # a .cil module whose store path starts with a digit, which
+                    # no module's name may
+                    {
+                      security.selinux.policy.extraModules = [
+                        (lib.findFirst (f: builtins.match "[0-9].*" (baseNameOf f) != null)
+                          (throw "no hash starts with a digit")
+                          (
+                            map (
+                              n:
+                              builtins.toFile "local_test.cil" ''
+                                ; ${toString n}
+                                (type local_test_t)
+                                (roletype object_r local_test_t)
+                              ''
+                            ) (lib.range 1 99)
+                          )
+                        )
+                      ];
+                    }
                   ];
                 }).config.security.selinux.policy.package;
               # A misspelled boolean, permissive domain, port type or SELinux
@@ -893,11 +995,25 @@
                     };
                     security.selinux = {
                       booleans.httpd_can_network_conect = true;
-                      permissiveDomains = [ "httpd" ];
+                      # a misspelled domain, a file's type, an older name
+                      permissiveDomains = [
+                        "httpd"
+                        "var_lib_t"
+                      ];
                       ports = [
                         {
                           port = 2222;
                           type = "ssh_port";
+                        }
+                        # a domain
+                        {
+                          port = 8123;
+                          type = "httpd_t";
+                        }
+                        # an alias of container_port_t
+                        {
+                          port = 2375;
+                          type = "docker_port_t";
                         }
                       ];
                       logins.alice = "staf_u";
@@ -906,6 +1022,39 @@
                 ];
               };
               failed = pkgs.testers.testBuildFailure typos.config.security.selinux.policy.package;
+              refused =
+                policy:
+                pkgs.testers.testBuildFailure
+                  ((minimal system).extendModules {
+                    modules = [ { security.selinux = { inherit policy; }; } ];
+                  }).config.security.selinux.policy.package;
+              # A module of the user's named like one of Fedora's would take
+              # its place (audit2allow -M postgresql: no postgresql_t) ...
+              clash = file: refused { extraModules = [ (builtins.toFile file "") ]; };
+              # ... a .pp too, whose name is inside, whatever the file is called
+              clashInside = refused {
+                extraModules = [
+                  (pkgs.runCommand "mine.pp"
+                    {
+                      nativeBuildInputs = [
+                        pkgs.checkpolicy
+                        pkgs.semodule-utils
+                      ];
+                    }
+                    ''
+                      printf 'module gpg 1.0;\nrequire { type bin_t; }\ntype mine_t;\n' > gpg.te
+                      checkmodule -M -m -o gpg.mod gpg.te
+                      semodule_package -o $out -m gpg.mod
+                    ''
+                  )
+                ];
+              };
+              # a module that does not link says why, with its line
+              broken = refused {
+                extraModules = [
+                  "${pkgs.writeTextDir "broken.cil" "(allow nosuch_t bin_t (file (read)))\n"}/broken.cil"
+                ];
+              };
               staff = (minimal system).extendModules {
                 modules = [ { security.selinux.logins.alice = "staff"; } ];
               };
@@ -970,14 +1119,37 @@
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
-              grep -qF 'security.selinux.permissiveDomains: the policy has no type httpd (did you mean httpd_t' $log
-              grep -qF 'security.selinux.ports (port 2222): the policy has no type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.permissiveDomains: the policy has no domain httpd (did you mean httpd_t' $log
+              grep -qF 'security.selinux.permissiveDomains: var_lib_t is not a domain' $log
+              grep -qF 'security.selinux.ports (port 2222): the policy has no port type ssh_port (did you mean ssh_port_t' $log
+              grep -qF 'security.selinux.ports (port 8123): httpd_t is not a port type' $log
+              grep -qF 'security.selinux.ports (port 2375): docker_port_t is now called container_port_t' $log
               grep -qF 'security.selinux.logins.alice: the policy has no user staf_u (did you mean staff_u' $log
+              grep -F 'there is a module postgresql already' ${clash "postgresql.pp"}/testBuildFailure.log
+              # (from a package of its own)
+              grep -F 'there is a module mysql already' ${clash "mysql.cil"}/testBuildFailure.log
+              grep -F 'a module has the name of another one inside' ${clashInside}/testBuildFailure.log
+              # a name no module may have
+              grep -F "a module's name starts with a letter" ${clash "00-local.cil"}/testBuildFailure.log
+              grep -F 'broken: (allow nosuch_t bin_t (file (read)))' ${broken}/testBuildFailure.log
+              # the module with a digit first is in
+              seinfo "$p" -t local_test_t | grep -q local_test_t
+              # libselinux takes the last line that matches: what is below
+              # another one comes after it
+              grep -E '^/var/lib/cups(/www)? ' $fc/file_contexts.subs > subs
+              diff subs - <<'EOF'
+              /var/lib/cups /etc/cups
+              /var/lib/cups/www /var/www
+              EOF
+              # the version that the oldest kernels in nixpkgs load (6.12 and
+              # 6.6 know none newer)
+              [ "''${p##*.}" = 33 ]
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
-          # extraRules, nnpTransitions = "all", allowSuidMount = false); and
+          # extraRules, nnpTransitions = "all", allowSuidMount = false,
+          # store.trust = "everything", nixForConfinedLogins = true); and
           # (x86_64) on the GNOME desktop. A policy build, no VM. And the check
           # itself: a rule in an extra module that lets logins write shadow_t
           # fails it.
@@ -989,8 +1161,14 @@
                     {
                       security = {
                         auditd.enable = true;
-                        selinux.policy.nnpTransitions = "all";
-                        selinux.store.allowSuidMount = false;
+                        selinux = {
+                          policy.nnpTransitions = "all";
+                          store = {
+                            allowSuidMount = false;
+                            trust = "everything";
+                          };
+                          nixForConfinedLogins = true;
+                        };
                       };
                       networking = {
                         networkmanager.enable = true;
@@ -1479,6 +1657,53 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # an oci-containers volume of a host directory without :z or :Z
+            # is named; one with :Z, below an alias, in /etc, in the store, a
+            # named volume, or in a container run with label=disable is not
+            assert
+              let
+                ociWarnings =
+                  extra:
+                  let
+                    with' = (minimal system).extendModules {
+                      modules = [
+                        {
+                          security.selinux.pathAliases."/srv/app" = "/srv/containers";
+                          virtualisation.oci-containers.containers = {
+                            app = {
+                              image = "app";
+                              volumes = [
+                                "/var/lib/app:/data"
+                                "/var/lib/ok:/ok:ro,Z"
+                                "/srv/app/x:/x"
+                                "/etc/localtime:/etc/localtime:ro"
+                                "${pkgs.hello}:/hello:ro"
+                                "named:/named"
+                              ];
+                            };
+                          }
+                          // extra;
+                        }
+                      ];
+                    };
+                  in
+                  lib.filter (lib.hasInfix "oci-containers volumes") with'.config.warnings;
+                one = ociWarnings { };
+              in
+              lib.length one == 1
+              && lib.hasInfix "app: /var/lib/app:/data." (lib.head one)
+              && !lib.any (lib.hasInfix "/var/lib/ok") one
+              && !lib.any (lib.hasInfix "/srv/app/x") one
+              && !lib.any (lib.hasInfix "localtime") one
+              && !lib.any (lib.hasInfix "named:") one
+              &&
+                ociWarnings {
+                  sock = {
+                    image = "sock";
+                    volumes = [ "/run/docker.sock:/run/docker.sock" ];
+                    extraOptions = [ "--security-opt=label=disable" ];
+                  };
+                } == one;
             pkgs.runCommand "selinux-assertions" { inherit optionMatrix examples; } ''
               echo "$optionMatrix"
               echo "$examples"
@@ -1538,8 +1763,16 @@
           nixos-init = tests.mkNixosInit "nixos-init";
           # a live switch from a system without SELinux to one with it
           first-switch = tests.firstSwitch;
-          # nixos-enter into another installation leaves the host's SELinux alone
-          nixos-enter = tests.nixosEnter;
+          # nixos-enter into another installation leaves the host's SELinux
+          # alone. CI's list of VM jobs is kept by hand: this job also runs
+          # upgrade-rollback, until that has a job of its own.
+          nixos-enter = pkgs.linkFarm "selinux-nixos-enter-and-upgrade" {
+            nixos-enter = tests.nixosEnter;
+            upgrade-rollback = tests.mkUpgrade "upgrade-rollback";
+          };
+          # an upgrade from the previous release (prevModule), a reboot, the
+          # rollback to it and a reboot, and the upgrade again
+          upgrade-rollback = tests.mkUpgrade "upgrade-rollback";
           # an image built by image.repart, the store an erofs partition
           # labelled while it is built; and the same as a dm-verity /usr
           image-store = tests.mkImage "image-store";
@@ -1563,6 +1796,7 @@
             ruff
             python3
             attr # getfattr, for just test-applier
+            policycoreutils # the real setfiles, for tests/relabel-glob.py
             shellcheck
             actionlint
             zizmor
