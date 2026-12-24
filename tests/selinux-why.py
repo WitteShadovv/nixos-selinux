@@ -1304,6 +1304,21 @@ with tempfile.TemporaryDirectory() as tmp:
     # nothing of a USER_AVC is taken before its contexts: no path or name can match
     userland = [e for e in shipped if e["class"] in ("service", "system", "dbus")]
     assert userland and not [e for e in userland if {"path", "name"} & set(e["fields"])], userland
+    # what a guest's emulated TPM inherits from libvirtd; not of another
+    # program or domain, nor of another file
+    for guest in ("svirt_t", "svirt_tcg_t"):
+        tpm = [
+            avc(2090, "write", guest, "virtd_t", "fifo_file", 'path="pipe:[9]" ino=9'),
+            avc(2091, "write", guest, "init_var_run_t", "sock_file", 'name="notify" ino=8'),
+        ]
+        tpm = [x.replace('comm="bash"', 'comm="swtpm"') for x in tpm]
+        others = [
+            tpm[0].replace("swtpm", "qemu"),
+            tpm[1].replace('"notify"', '"private"'),
+            tpm[1].replace(guest, "container_t"),
+        ]
+        res = why.run(tpm + others, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+        assert [bool(r.get("known")) for r in res] == [True, True, False, False, False], res
     # dhcpc_hook_t: the denials seen, not every denial of the domain
     hook = [e for e in shipped if e["source"] == "dhcpc_hook_t"]
     assert hook and all(e["target"] for e in hook), hook
