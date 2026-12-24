@@ -94,8 +94,8 @@ shows the service's type (`postgresql_db_t`).
 agenix or `/var/lib/secrets`: `could not open file ...: Permission denied`.
 
 **Why:** sops-nix and agenix keep secrets on a ramfs below `/run/secrets.d` and
-`/run/agenix.d`, whose files get a generic type (`tmpfs_t`, or `initrc_state_t` when
-a service writes them). `/var/lib/secrets` is `var_lib_t`. Most confined daemons
+`/run/agenix.d`, whose files get a generic type (`tmpfs_t` or `initrc_state_t`, by
+who writes them). `/var/lib/secrets` is `var_lib_t`. Most confined daemons
 (PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. They may
 read `cert_t`, the type of `/etc/pki`.
 
@@ -123,8 +123,9 @@ security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
 - A secret that systemd reads for the daemon (`EnvironmentFile=`) needs none of this:
   systemd itself is not confined. systemd's `LoadCredential=` is not tested.
 
-The VM test `containers` checks both directories with `httpd_t` (nginx) and
-`postgresql_t`: refused before, readable after.
+The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`: a
+secret on a ramfs is refused, then read once tmpfiles relabelled it; one in
+`/var/lib/secrets` is read.
 
 **Check:** `ls -Z /run/secrets/` (through the link) shows `cert_t`.
 

@@ -4081,10 +4081,12 @@ def container_checks():
         # Copies of bash labelled as each daemon's program run as the daemon
         # would (as in the core test's "a compromised web server"). httpd_t
         # may read var_lib_t, postgresql_t not: both are refused what a
-        # ramfs gives, and read cert_t.
+        # ramfs gives, and read cert_t. Their directory is tmp_t, which both
+        # may search (not initrc_tmp_t, what the test's shell creates there).
         probe = "/tmp/secret-probe"
         machine.succeed(
-            f'mkdir -p {probe} && echo \'err=$( {{ : < "$1"; }} 2>&1 ) && exit 0;'
+            f"mkdir -p {probe} && chcon -t tmp_t {probe}"
+            f' && echo \'err=$( {{ : < "$1"; }} 2>&1 ) && exit 0;'
             ' case $err in *"Permission denied"*) exit 13;; esac; exit 1\''
             f" > {probe}/read"
         )
