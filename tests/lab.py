@@ -4069,6 +4069,76 @@ def container_checks():
             )
             assert "Permission denied" in out, out
 
+    with subtest("oci-containers: a directory aliased to /srv/containers needs no :z"):
+        # tests/lib.nix: the container `shared` writes to /srv/shared-vol
+        machine.wait_for_unit("podman-shared.service")
+        machine.wait_until_succeeds("test -s /srv/shared-vol/oci", timeout=300)
+        shared = label("/srv/shared-vol")
+        assert shared.split(":")[2] == "container_file_t", shared
+        assert ":container_t:" in machine.succeed("podman inspect -f '{{.ProcessLabel}}' shared")
+
+    with subtest("secrets: a confined daemon reads them once they are cert_t (docs/recipes.md)"):
+        # Copies of bash labelled as each daemon's program run as the daemon
+        # would (as in the core test's "a compromised web server"). httpd_t
+        # may read var_lib_t, postgresql_t not: both are refused what a
+        # ramfs gives, and read cert_t. Their directory is tmp_t, which both
+        # may search (not initrc_tmp_t, what the test's shell creates there).
+        probe = "/tmp/secret-probe"
+        machine.succeed(
+            f"mkdir -p {probe} && chcon -t tmp_t {probe}"
+            f' && echo \'err=$( {{ : < "$1"; }} 2>&1 ) && exit 0;'
+            ' case $err in *"Permission denied"*) exit 13;; esac; exit 1\''
+            f" > {probe}/read"
+        )
+        daemons = {"httpd_t": "httpd_exec_t", "postgresql_t": "postgresql_exec_t"}
+        for domain, exec_type in daemons.items():
+            machine.succeed(
+                f"cp $(readlink -f /run/current-system/sw/bin/bash) {probe}/{domain}"
+                f" && cp {probe}/read {probe}/{domain}.sh"
+                f" && chcon -t {exec_type} {probe}/{domain} {probe}/{domain}.sh"
+            )
+
+        def reads(domain, path):
+            return machine.execute(
+                f"runcon system_u:system_r:{domain}:s0 {probe}/{domain} {probe}/{domain}.sh {path}"
+                " </dev/null >/dev/null 2>&1"
+            )[0]
+
+        # what sops-nix and agenix do: a ramfs, a directory per generation,
+        # and a link to the current one
+        machine.succeed(
+            "mkdir -p /run/secrets.d"
+            " && mount -t ramfs -o nodev,nosuid,mode=0751 none /run/secrets.d"
+            " && mkdir /run/secrets.d/1 && echo key > /run/secrets.d/1/tls-key"
+            " && chmod 644 /run/secrets.d/1/tls-key && ln -sfn /run/secrets.d/1 /run/secrets"
+        )
+        try:
+            before = label("/run/secrets.d/1/tls-key").split(":")[2]
+            print(f"a secret on the ramfs, as created: {before}")
+            for domain in daemons:
+                w = audit_window()
+                assert reads(domain, "/run/secrets/tls-key") == 13, domain
+                w.expect(expect(domain, before, "file", "read open", name="tls-key"))
+            # what a switch does (sysinit-reactivation.target), and the boot
+            machine.succeed("systemctl restart systemd-tmpfiles-resetup.service")
+            assert label("/run/secrets.d/1/tls-key").split(":")[2] == "cert_t"
+            # the next generation inherits the label from the ramfs' root
+            machine.succeed("mkdir /run/secrets.d/2 && echo key > /run/secrets.d/2/tls-key")
+            assert label("/run/secrets.d/2/tls-key").split(":")[2] == "cert_t"
+            # and a secret on disk, below the alias pathAliases created
+            machine.succeed("echo pw > /var/lib/secrets/db-password")
+            assert label("/var/lib/secrets/db-password").split(":")[2] == "cert_t"
+            for domain in daemons:
+                for path in ("/run/secrets/tls-key", "/var/lib/secrets/db-password"):
+                    w = audit_window()
+                    assert reads(domain, path) == 0, (domain, path)
+                    w.clean()
+        finally:
+            machine.succeed(
+                f"rm -rf {probe} /run/secrets /var/lib/secrets/db-password"
+                " && umount /run/secrets.d && rmdir /run/secrets.d"
+            )
+
     with subtest("libvirt: a guest in svirt_t, with categories of its own"):
         machine.wait_for_unit("libvirtd.service")
         guest = audit_window()
