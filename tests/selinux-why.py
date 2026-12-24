@@ -40,6 +40,10 @@ class FakeFiles(why.Files):
         self.mani = manifest or {}
         self.fs = fs if fs is not None else {"vda": [[(p, f[0]) for p, f in self.files.items()]]}
         self.searched = []
+        self.points = {"/"}
+
+    def is_mount(self, path):
+        return path in self.points
 
     def search(self, ino, dev, name):
         self.searched.append((ino, dev, name))
@@ -604,10 +608,55 @@ results = check(
             ("httpd_t", "httpd_sys_rw_content_t", "file", "write", None),
         ]
     ),
-    ['security.selinux.pathAliases."/srv/site" = "/var/www";'],
+    [
+        'security.selinux.pathAliases."/srv/site" = "/var/www";',
+        "everything below /srv/site gets this label",
+    ],
     [["alias"]],
 )
 assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/etc/rt"], results
+
+# a whole volume, or a copy of a system directory on one: an alias would give
+# the service the keys and homes on it too. Said, with no line for it
+for path, points in (
+    ("/persist/x", ()),
+    ("/persist", ()),
+    ("/mnt/disk/x", ("/mnt/disk",)),
+    ("/persist/etc/x", ()),
+    ("/persist/var/lib/x", ()),
+    ("/persist/home/x", ()),
+    ("/persist/home/alice/x", ()),
+    ("/persist/root/x", ()),
+    # below another mount point: the directory the data is in
+    ("/mnt/disk/site/x", ("/mnt/disk",)),
+    ("/persist/var/lib/pgsql/x", ()),
+):
+    tclass = "dir" if path == "/persist" else "file"
+    files = FakeFiles(
+        {path: (47, "default_t", "default_t")},
+        contexts=[
+            ("/var/www(/.*)?", None, "httpd_sys_content_t"),
+            ("/var/lib/pgsql(/.*)?", None, "postgresql_db_t"),
+        ],
+    )
+    files.points |= set(points)
+    out = io.StringIO()
+    line = avc(1007, "read", "", "default_t", tclass, f'path="{path}" ino=47', http)
+    res = why.run(
+        [line],
+        files,
+        FakePolicy([("httpd_t", "httpd_sys_content_t", tclass, "read", None)]),
+        out=out,
+    )
+    text = out.getvalue()
+    if path in ("/mnt/disk/site/x", "/persist/var/lib/pgsql/x"):
+        assert f'pathAliases."{os.path.dirname(path)}" = "/var/www";' in text, text
+    else:
+        where = path if tclass == "dir" else os.path.dirname(path)
+        assert 'pathAliases."' not in text and res[0]["path_aliases"] == [], text
+        assert f"no alias for {where} itself" in text and res[0]["verdict"] == ["policy"], text
+        assert "directory of its own" in text and "on purpose" not in text, text
+print("ok   a mount point, a top-level directory or a copy of /etc or /home: no alias for it")
 
 # the path is chosen by whoever made it: a Nix string that holds it as it is
 for raw, want in (

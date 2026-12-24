@@ -26,6 +26,8 @@ prints for each only what it checked:
             contexts whose type is named after the domain and that the policy
             lets the domain use this way. One per type, its shortest path; the
             type that gives the domain the least it did not ask for first.
+            None for a mount point, a top-level directory or a copy of a
+            system directory (/persist/etc): keys and homes can be below it.
   port      for name_bind or name_connect on a port no service has
             (unreserved_port_t, ...): a security.selinux.ports line for it,
             with a port type the policy lets the domain bind or connect to
@@ -171,6 +173,9 @@ GENERIC = {
     "mnt_t",
     "unlabeled_t",
 }
+# directories many services and users share: a copy of one on another file system
+# (/persist/etc) is no directory of one service's data either
+SHARED = ("/etc", "/home", "/root", "/run", "/var", "/var/lib", "/var/log", "/var/cache")
 # the types the policy gives ports no service has: only these are relabelled
 GENERIC_PORTS = {
     "port_t",
@@ -769,6 +774,13 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
     ]
 
 
+def shared(path, files):
+    """Whether a directory can hold more than one service's data: a top-level
+    directory, a mount point, a copy of a SHARED one, or a home"""
+    home = os.path.dirname(path).endswith("/home")
+    return path.count("/") < 2 or files.is_mount(path) or path.endswith(SHARED) or home
+
+
 # --- the files ----------------------------------------------------------------
 
 
@@ -786,6 +798,7 @@ class Files:
         self._customizable = None
         self._contexts = None
         self._manifest = None
+        self._points = None
         self._found = {}
         self._searched = 0  # directory entries read by search(), of SEARCH_LIMIT
 
@@ -875,6 +888,18 @@ class Files:
             for b in bad:
                 print(f"warning: {b}; ignored", file=sys.stderr)
         return self._manifest.get(path)
+
+    def is_mount(self, path):
+        """Whether path is a mount point, a bind mount's too"""
+        if self._points is None:
+            try:
+                with open(
+                    self.mountinfo, encoding="utf-8", errors="surrogateescape", newline="\n"
+                ) as f:
+                    self._points = {m.path for m in selinux_lib.parse_mountinfo(f.read())}
+            except OSError:
+                return True  # not known: no alias for it
+        return path in self._points
 
     def mounts(self, dev):
         """The mount points of the file systems a record's dev= names: the
@@ -1105,6 +1130,9 @@ def explain(g, files, policy, values):
         r["stopgap"] = f'security.selinux.permissiveDomains = [ "{s}" ];'
     if c in FILE_CLASSES:
         r["path_aliases"] = alias_fixes(g, s, t, r.get("label", {}), files, policy, values)
+        if r["path_aliases"] and shared(r["path_aliases"][0]["path"], files):
+            r["alias_too_wide"] = r["path_aliases"][0]["path"]
+            r["path_aliases"] = []
         if r["path_aliases"]:
             r["verdict"].append("alias")
     if c in PROTOCOLS:
@@ -1227,6 +1255,17 @@ def render(r):
             f" {r['source']} may {' '.join(r['perms'])} (pick the one that fits), then switch:"
         )
         lines += [f"     {a['nix']}  ({a['type']})" for a in aliases]
+        lines.append(
+            f"     everything below {aliases[0]['path']} gets this label:"
+            " nothing else may be in there"
+        )
+    if r.get("alias_too_wide"):
+        lines.append(
+            f"  => {r['target']} is the type the file contexts give paths they have no entry for."
+            f" An alias would relabel all that is below it, so no alias for {r['alias_too_wide']}"
+            f" itself: put the data of {r['source']} in a directory of its own, and alias that"
+            " (security.selinux.pathAliases)"
+        )
     if "name_connect" in r["perms"]:
         lines.append(
             f"  => if {r['source']} is not meant to connect there, this can be an attack (a"
@@ -1269,7 +1308,7 @@ def render(r):
         lines.append("  booleans: none would allow this")
     if r.get("option"):
         lines.append(f"  => {r['option']}")
-    if "policy" in r["verdict"]:
+    if "policy" in r["verdict"] and not r.get("alias_too_wide"):
         lines.append(f"  => {VERDICT_POLICY}")
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this; the file's label was not checked")
@@ -1441,6 +1480,8 @@ def redact(r):
         lab = r.get("label") or {}
         if "fix" in lab:
             lab["fix"] = lab["fix"].replace(quoted(path), "<path>")
+        if r.get("alias_too_wide"):
+            r["alias_too_wide"] = "<dir>"
         for a in r.get("path_aliases") or []:
             a["path"] = "<dir>"
             a["nix"] = f'security.selinux.pathAliases."<dir>" = {nix_string(a["like"])};'
