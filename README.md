@@ -70,9 +70,8 @@ keep working.
   does; [docs/status.md](docs/status.md#rules-beyond-fedora) lists them.
 - **Containers and VM guests are labelled apart** as on Fedora: podman's and docker's
   containers in `container_t`, libvirt guests in `svirt_t`, each with categories of its
-  own: a per-container tag that keeps one container from another's files. The VM test
-  `containers` checks the tags, and that host files are refused; it does not yet check
-  one container reading another's. The container runtimes themselves are unconfined, as on Fedora,
+  own: a per-container tag that keeps one container from another's files (VM test
+  `containers`). The container runtimes themselves are unconfined, as on Fedora,
   and `--privileged` turns the separation off. nixos-container (systemd-nspawn) is not
   covered.
 - **Confined logins are a line or two.** `security.selinux.logins.alice = "staff_u";`
