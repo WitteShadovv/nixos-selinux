@@ -84,7 +84,7 @@ def read_optional(path):
         with open(path) as f:
             return f.read()
     except FileNotFoundError:
-        return None
+        return None  # skip-ok: an older generation; the caller says what that means
 
 
 def read_report(path, notes):
