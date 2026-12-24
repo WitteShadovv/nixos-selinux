@@ -628,12 +628,13 @@ def denials(lines):
         paths = []
         cwd = None
         for rtype, line in records:
+            # (only the header's msg=audit(...): a name can hold one too)
             if rtype == "PATH":
-                f = fields(EVENT.sub("", line))
+                f = fields(EVENT.sub("", line, count=1))
                 if "name" in f:
                     paths.append((f["name"], f.get("inode"), f.get("nametype")))
             elif rtype == "CWD":
-                cwd = fields(EVENT.sub("", line)).get("cwd")
+                cwd = fields(EVENT.sub("", line, count=1)).get("cwd")
         for rtype, line in records:
             if rtype not in ("AVC", "USER_AVC"):
                 continue
