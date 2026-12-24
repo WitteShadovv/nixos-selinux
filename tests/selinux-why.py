@@ -1313,7 +1313,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ]
         tpm = [x.replace('comm="bash"', 'comm="swtpm"') for x in tpm]
         others = [
-            tpm[0].replace("swtpm", "qemu"),
+            tpm[0].replace("swtpm", "qemu").replace("9", "7"),
             tpm[1].replace('"notify"', '"private"'),
             tpm[1].replace(guest, "container_t"),
         ]
@@ -1555,10 +1555,10 @@ web = FakePolicy(
     [
         ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
         ("httpd_t", "unreserved_port_t", "udp_socket", "name_bind", None),
-        ("httpd_t", "httpd_var_lib_t", "file", "write", None),
-        ("httpd_t", "var_t", "file", "write", None),
-        ("httpd_t", "httpd_log_t", "file", "write", None),
-        ("httpd_t", "tmp_t", "file", "write", None),
+        *(("httpd_t", "httpd_var_lib_t", "file", p, None) for p in ("create", "open", "write")),
+        *(("httpd_t", "var_t", "file", p, None) for p in ("create", "open", "write")),
+        *(("httpd_t", "httpd_log_t", "file", p, None) for p in ("create", "open", "write")),
+        *(("httpd_t", "tmp_t", "file", p, None) for p in ("create", "open", "write")),
         ("httpd_t", "user_home_t", "file", "read", (["httpd_read_user_content"], lambda b: b)),
         (
             "httpd_t",
@@ -1575,13 +1575,23 @@ web = FakePolicy(
             (["nis_enabled"], lambda b: b),
         ),
         # already on: nothing to widen
-        ("httpd_t", "httpd_sys_rw_content_t", "file", "write", (["httpd_unified"], lambda b: b)),
+        *(
+            ("httpd_t", "httpd_sys_rw_content_t", "file", p, (["httpd_unified"], lambda b: b))
+            for p in ("create", "open", "write")
+        ),
+        # it may only write to what another process opened
+        ("httpd_t", "httpd_inherit_t", "file", "write", None),
+        # a boolean for networks that carry labels gives a machine without one nothing
+        ("httpd_t", "db_peer_t", "peer", "recv", (["httpd_labelled"], lambda b: b)),
+        ("httpd_t", "db_peer_t", "association", "recvfrom", (["httpd_labelled"], lambda b: b)),
+        ("httpd_t", "db_t", "tcp_socket", "recvfrom", (["httpd_labelled"], lambda b: b)),
     ],
     booleans={
         "httpd_read_user_content": False,
         "httpd_can_network_connect": False,
         "nis_enabled": False,
         "httpd_unified": True,
+        "httpd_labelled": False,
     },
     attrs={
         "nsswitch_domain": {"httpd_t", "sshd_t", "init_t"},
@@ -1602,6 +1612,7 @@ web_files = FakeFiles(
         ("/var/lib/httpd(/.*)?", None, "httpd_var_lib_t"),
         ("/var/www/lib/httpd(/.*)?", None, "httpd_var_lib_t"),
         ("/var/log/httpd(/.*)?", None, "httpd_log_t"),
+        ("/var/x(/.*)?", None, "httpd_inherit_t"),
         ("/var(/.*)?", None, "var_t"),
         ("/var/www/html(/.*)?", None, "httpd_sys_rw_content_t"),
     ]
@@ -1639,13 +1650,31 @@ with tempfile.TemporaryDirectory() as root:
     # generic types (var_t) and types with no directory (tmp_t) are not listed;
     # a boolean already on widens nothing; the domain's own booleans first
     assert "var_t:" not in text.replace("lib_t:", "") and "tmp_t" not in text, text
-    assert "httpd_unified" not in text, text
+    assert "httpd_unified" not in text and "httpd_labelled" not in text, text
+    assert "httpd_inherit_t" not in text, text
     assert text.index("httpd_read_user_content") < text.index("nis_enabled"), text
     assert [p["type"] for p in r["ports"]] == ["http_port_t", "unreserved_port_t"], r["ports"]
     assert "ldap_port_t" not in [p["type"] for p in r["ports"]], r
 
     r = why.service("stopped.service", web, web_files, root)
     assert r["domain"] == "httpd_t" and r["how"] == "not running; the build predicts httpd_t", r
+    # a dot in the name; an instance the build knows as its template only;
+    # processes of the unit in another domain
+    fake_root(
+        root,
+        [
+            ("phpfpm-cloud.example.org.service", 51, "httpd_t"),
+            ("mixed.service", 52, "httpd_t"),
+            ("mixed.service", 53, "httpd_script_t"),
+        ],
+        {"job@.service": "httpd_t", "free.service": "unconfined_service_t"},
+    )
+    r = why.service("phpfpm-cloud.example.org", web, web_files, root)
+    assert r["domain"] == "httpd_t" and r["how"] == "runs as httpd_t (pid 51)", r
+    r = why.service("job@7", web, web_files, root)
+    assert r["how"] == "not running; the build predicts httpd_t", r
+    r = why.service("mixed", web, web_files, root)
+    assert r["how"] == "runs as httpd_t (pid 52); others of its processes as httpd_script_t", r
     r = why.service("gone", web, web_files, root)
     assert r["domain"] is None and "ports" not in r, r
     assert "does not list it" in why.render_service(r), r

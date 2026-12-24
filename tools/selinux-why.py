@@ -1968,8 +1968,16 @@ CGROUP = "/sys/fs/cgroup/system.slice"
 SHOW = 8
 
 
+# what a service needs to keep data of its own in files of a type
+KEEP = {"create", "open", "write"}
+# rules on these, and recvfrom, are for networks that carry labels (IPsec,
+# CIPSO): on any other they give nothing
+LABELLED_NETWORK = {"association", "peer"}
+
+
 def unit_name(name):
-    return name if "." in name else name + ".service"
+    # (a dot alone says nothing: phpfpm-cloud.example.org)
+    return name if name.endswith(".service") else name + ".service"
 
 
 def service_domain(unit, root="/"):
@@ -1979,15 +1987,23 @@ def service_domain(unit, root="/"):
     pids = selinux_lib.units(os.path.join(root, CGROUP.lstrip("/"))).get(unit, [])
     proc = os.path.join(root, "proc")
     unread = None  # a pid that runs, but whose domain cannot be read
+    runs = []
     for pid in pids:
         dom = selinux_lib.domain_of(proc, pid)
         if dom:
-            return dom, f"runs as {dom} (pid {pid})"
-        if os.path.lexists(os.path.join(proc, str(pid), "attr", "current")):
+            runs.append((dom, pid))
+        elif os.path.lexists(os.path.join(proc, str(pid), "attr", "current")):
             unread = unread or pid
+    if runs:
+        dom, pid = runs[0]
+        others = sorted({d for d, _ in runs} - {dom})
+        also = f"; others of its processes as {', '.join(others)}" if others else ""
+        return dom, f"runs as {dom} (pid {pid}){also}"
     try:
         with open(os.path.join(root, REPORT.lstrip("/"))) as f:
-            pred = json.load(f).get(unit)
+            known = json.load(f)
+        # (an instance started by hand is only known as its template)
+        pred = known.get(unit) or known.get(re.sub("@.*", "@.service", unit))
     except (OSError, ValueError, AttributeError):
         pred = None
     how = f"pid {unread} runs, its domain cannot be read" if unread else "not running"
@@ -2015,15 +2031,18 @@ def service_access(domain, policy, files, values):
 
     port_types = set(policy.port_types())
     bind = collections.defaultdict(set)  # port type -> protocols
-    write = set()
+    may = collections.defaultdict(set)  # file type -> those of KEEP
     widen = {}
     for target, tclass, perms, rule in policy.rules_from(domain):
+        if tclass in LABELLED_NETWORK or perms == {"recvfrom"}:
+            continue
         if rule.active(values):
             if "name_bind" in perms and tclass in PROTOCOLS:
                 for t in expand(target) & port_types:
                     bind[t].add(PROTOCOLS[tclass])
-            if tclass == "file" and "write" in perms:
-                write |= expand(target)
+            if tclass == "file" and perms & KEEP:
+                for t in expand(target):
+                    may[t] |= perms & KEEP
             continue
         for b in sorted(rule.booleans):
             if b not in values or not rule.active(dict(values, **{b: not values[b]})):
@@ -2032,6 +2051,8 @@ def service_access(domain, policy, files, values):
             w["broad"] += [
                 x for x in rule_breadth(policy, rule, domain, None) if x not in w["broad"]
             ]
+
+    write = {t for t, perms in may.items() if perms == KEEP}
 
     def mine(t):
         return 0 if t.startswith(stem(domain) + "_") else 1
