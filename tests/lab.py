@@ -786,6 +786,26 @@ make
 ./hello > "$out"
 """
 
+# A builder that uses the compiler cache builds share (programs.ccache, given
+# to builds as a sandbox path), as ccache does: a directory of its own in it,
+# a file written under a temporary name and renamed, locked, read back, and
+# the directory listed.
+BUILD_CACHE = r"""
+import fcntl, os
+
+d = os.path.join(os.environ["cache"], os.environ["entry"])
+os.makedirs(d, exist_ok=True)
+tmp = os.path.join(d, "entry.tmp")
+with open(tmp, "w") as f:
+    f.write("cached\n")
+os.rename(tmp, os.path.join(d, "entry"))
+with open(os.path.join(d, "entry")) as f:
+    fcntl.flock(f, fcntl.LOCK_SH)
+    text = f.read().strip()
+with open(os.environ["out"], "w") as f:
+    f.write(text + " " + " ".join(os.listdir(d)) + "\n")
+"""
+
 # dhcpc_hook_t: permissive in Fedora's own policy, so never enforced; each of
 # its denials must be in tools/known-denials.txt (end_of_suite). Every
 # other expected denial is one entry of `expected`, matched on its fields
@@ -2137,7 +2157,8 @@ def checks_core():
         machine.succeed(
             f"cat > /tmp/probes.py <<'EOS'\n{BUILD_PROBES}EOS\n"
             f"cat > /tmp/cc.sh <<'EOS'\n{BUILD_CC}EOS\n"
-            "chmod 644 /tmp/probes.py /tmp/cc.sh"
+            f"cat > /tmp/cache.py <<'EOS'\n{BUILD_CACHE}EOS\n"
+            "chmod 644 /tmp/probes.py /tmp/cc.sh /tmp/cache.py"
         )
         machine.succeed(
             "cat > /tmp/confined.py <<'EOS'\n"
@@ -2176,9 +2197,12 @@ def checks_core():
             '  args = if builder == "nix" then [ "--version" ]\n'
             '    else if builder == "cc" then [ "-c" (builtins.readFile ./cc.sh) ]\n'
             '    else [ "-I" "-c" (builtins.readFile\n'
-            '      (if mode == "probes" then ./probes.py else ./confined.py)) ];\n'
+            '      (if mode == "probes" then ./probes.py\n'
+            '       else if mode == "cache" then ./cache.py else ./confined.py)) ];\n'
             f'  sh = "${{builtins.storePath "{bash}"}}";\n'
             "  inherit mode paths;\n"
+            '  cache = "/var/cache/ccache";\n'
+            '  entry = "build${tag}";\n'
             '} // (if builder == "cc" then {\n'
             + "".join(f'  {k} = builtins.storePath "{v}";\n' for k, v in sorted(tools.items()))
             + "} else { }) // (if fixed then {\n"
@@ -2188,6 +2212,22 @@ def checks_core():
             "} else { }))\n"
             "EOS\n"
             "chmod 644 /tmp/confined.py /tmp/confined.nix"
+        )
+
+        emulated = dict(
+            line.split("=", 1) for line in machine.succeed("cat /etc/selinux-lab-emulated").split()
+        )
+        machine.succeed(
+            "cat > /tmp/emulated.nix <<'EOS'\n"
+            '{ tag ? "" }:\n'
+            "derivation {\n"
+            '  name = "selinux-emulated${tag}";\n'
+            f'  system = "{emulated["system"]}";\n'
+            f'  builder = "${{builtins.storePath "{emulated["busybox"]}"}}/bin/busybox";\n'
+            f'  args = [ "sh" "-c" "{emulated["busybox"]}/bin/busybox uname -m > $out" ];\n'
+            "}\n"
+            "EOS\n"
+            "chmod 644 /tmp/emulated.nix"
         )
 
         def build(args, user="alice"):
@@ -2236,6 +2276,18 @@ def checks_core():
             assert result(out) == BUILD_PROBES_EXPECTED, out
             out = build(f"--argstr builder cc --argstr mode cc {extra}", user=user)
             assert result(out) == "compiled", out
+            # the compiler cache (programs.ccache), a sandbox path
+            out = build(f"--argstr mode cache {extra}", user=user)
+            assert result(out) == "cached entry", out
+            # a build for the emulated system (boot.binfmt.emulatedSystems):
+            # the kernel runs its builder through qemu-user, the interpreter
+            # NixOS links in /run/binfmt (a sandbox path)
+            cmd = f"nix-build /tmp/emulated.nix --no-out-link {extra} 2>&1"
+            if user == "root":
+                out = machine.succeed(f"nix-build --store daemon {cmd[len('nix-build') :]}")
+            else:
+                out = machine.succeed(f"{SSH} {user}@localhost '{cmd}'")
+            assert result(out) == emulated["system"].split("-")[0], out
         # nix run by another service as root (here a unit's script, in
         # initrc_t, and a program PID 1 starts, in unconfined_service_t): not
         # in nix_daemon_t, so what it executes (builtins.exec here; git for
