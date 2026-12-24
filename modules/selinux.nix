@@ -682,6 +682,36 @@ let
       allow staff_t tmp_t:dir { relabelto rmdir };
 
       ########################################
+      # Mounts on a login's own configuration, cache and state directories
+      # (~/.config, ~/.cache, ~/.local: config_home_t, cache_home_t,
+      # gconf_home_t). Fedora lets a login mount on its home (user_home_t,
+      # a mountpoint) and on ~/.local/share (data_home_t), not on these: a
+      # bubblewrap sandbox binding ~/.config/dconf, and a user unit's
+      # CacheDirectory=, StateDirectory= or LogsDirectory= under
+      # ProtectHome=read-only (systemd makes them writable by a bind mount)
+      # are refused and do not start. The mounts are in the login's own
+      # mount namespace, on directories it may write anyway.
+      gen_require(`
+      	type config_home_t, cache_home_t, gconf_home_t;
+      	attribute login_userdomain;
+      ')
+      allow login_userdomain { config_home_t cache_home_t gconf_home_t }:dir mounton;
+
+      ########################################
+      # A confined login's transient and generated user units
+      # (systemd-run --user, a desktop's app-*.scope; /run/user/<uid>/systemd,
+      # user_tmp_t). Its user manager checks the login's start, stop and
+      # status against the unit file's label; Fedora gives logins these on
+      # unit files (systemd_unit_file_type) but not on user_tmp_t, so
+      # `systemctl --user status` of such a unit is refused. The files are
+      # the login's own: its user manager writes them in its runtime
+      # directory. Not enable or disable, which these units have no use for.
+      gen_require(`
+      	type user_tmp_t;
+      ')
+      allow { user_t staff_t } user_tmp_t:service { start stop status reload };
+
+      ########################################
       # Watching what does not change. Fedora lets a login watch /usr and
       # /etc (login_userdomain: usr_t, etc_t, locale_t), which an editor or a
       # desktop program does with its configuration and the time zone; on
