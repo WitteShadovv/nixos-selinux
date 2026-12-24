@@ -641,9 +641,14 @@ UNTRUSTED = {"name", "path", "cwd", "comm", "exe"}
 # the fields of a denial before its contexts, and of a PATH record, in the
 # order the kernel writes them (named_fields)
 AVC_ORDER = (
-    "pid comm capability path name dev ino ioctlcmd"
+    "pid comm capability kmod path name dev ino ioctlcmd"
     " laddr lport faddr fport saddr src daddr dest netif"
 ).split()
+# classes that have no file and no port, and the fields of those
+NO_OBJECT = re.compile(
+    r"process2?|cap(ability)?2?(_userns)?|key|bpf|perf_event|ipc|sem|msgq?|shm|security"
+)
+OBJECT = {"path", "name", "dev", "ino", "src", "dest", "kmod"}
 PATH_ORDER = (
     "item name inode dev mode ouid ogid rdev obj objtype nametype"
     " cap_fp cap_fi cap_fe cap_fver cap_frootid"
@@ -675,7 +680,7 @@ def named_fields(text, order):
     goes up to the next field. Only when the fields are those the kernel
     writes (`order`), in its order, each once; else {}: which of them a name
     holds is not to be told."""
-    at = list(re.finditer(r"(?:^|\s)(\w+)=", text))
+    at = list(re.finditer(r"(?:^|\s)([\w-]+)=", text))
     keys = [m.group(1) for m in at]
     left = iter(order)
     if not all(k in left for k in keys):
@@ -781,7 +786,15 @@ def denials(lines, cut=None):
                 if interpreted and {"create", "add_name"} & set(m.group(1).split()):
                     # (what is to be made has no inode yet: a name's own)
                     f.pop("ino", None)
-                f |= fields(last.group(2), interpreted)
+                tail = fields(last.group(2), interpreted)
+                tclass = tail.get("tclass", "")
+                # the kernel writes the device beside a file's name, but for
+                # a socket's: another one is of comm's making
+                loose = {"path", "name"} & set(f) and "dev" not in f
+                loose = loose and not tclass.startswith("unix_")
+                if interpreted and (loose or NO_OBJECT.fullmatch(tclass) and OBJECT & set(f)):
+                    f = {}
+                f |= tail
             else:
                 unread(line)
                 continue

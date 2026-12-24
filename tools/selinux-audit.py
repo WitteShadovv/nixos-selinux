@@ -24,7 +24,8 @@ out: it is no service, and runs as the login does), its domain from
       a process of the unit runs in unconfined_service_t (informational:
       upstream's domain for a service it has no policy for), or in another
       domain that confines nothing (init_t, unconfined_t, kernel_t), beside
-      processes where the build predicted them too. systemd's own process in
+      processes where the build predicted them too; one line for each such
+      domain, with the first program in it. systemd's own process in
       init_t, before it starts the program, is none.
   KERNEL <pid>: <exe> in kernel_t
       a program (anywhere, not only in a service) in the kernel's domain: it
@@ -79,7 +80,10 @@ from selinux_lib import STORE, UNCONFINED, domain_of, shown, units  # noqa: E402
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup"
 # systemd's own programs, which a service's process runs before its own
-SYSTEMD = re.compile(re.escape(STORE) + r"/[^/]+/lib/systemd/systemd(?:-executor)?")
+SYSTEMD = re.compile(
+    re.escape(STORE) + r"/[0-9a-z]{32}-systemd(?:-minimal)?-[0-9][^/]*/lib/systemd/systemd"
+    r"(?:-executor)?(?: \(deleted\))?"
+)
 BOOLEANS = "/run/current-system/selinux/policy/booleans"
 RUNNING = "/sys/fs/selinux/booleans"
 ENFORCE = "/sys/fs/selinux/enforce"
@@ -197,16 +201,20 @@ def audit(root, report_path, notes):
                         "pid": pid,
                     }
                 )
-        free = [
-            (dom != "unconfined_service_t", dom, exe)
-            for _, dom, exe in live
-            if dom in UNCONFINED - {"initrc_t"}
-            and not (confined and dom == "init_t" and SYSTEMD.fullmatch(exe))
-        ]
-        if free:
-            _, dom, exe = min(free)
+        free = {}  # domain: the first program in it
+        for _, dom, exe in live:
+            starting = confined and dom == "init_t" and SYSTEMD.fullmatch(exe)
+            if dom in UNCONFINED - {"initrc_t"} and not starting:
+                free.setdefault(dom, exe)
+        for dom in sorted(free, key=lambda d: (d != "unconfined_service_t", d)):
             findings.append(
-                {"kind": "UNCONFINED", "unit": unit, "predicted": want, "domain": dom, "exe": exe}
+                {
+                    "kind": "UNCONFINED",
+                    "unit": unit,
+                    "predicted": want,
+                    "domain": dom,
+                    "exe": free[dom],
+                }
             )
     kernel, noexe = kernel_programs(proc, unreadable)
     if unreadable:

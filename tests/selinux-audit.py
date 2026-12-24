@@ -102,7 +102,7 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
 FINE = "selinux-audit: all fine: every service runs where predicted, no program in kernel_t"
 NGINX = "/nix/store/aaaa-nginx/bin/nginx"
 SSHD = "/nix/store/bbbb-openssh/bin/sshd"
-SYSTEMD = "/nix/store/dddd-systemd-260"
+SYSTEMD = "/nix/store/" + "d" * 32 + "-systemd-260.1"
 
 check(
     "everything where predicted: one line that all is fine",
@@ -208,6 +208,28 @@ for who, procs, dom, exe in (
         [f"UNCONFINED nginx.service: {dom} ({exe})"],
         0,
     )
+FAKE = "/nix/store/" + "e" * 32 + "-app-1/lib/systemd/systemd"
+check(
+    "one line for each domain that confines nothing; systemd's own program alone is none",
+    {
+        "nginx.service": [
+            (10, "httpd_t", NGINX),
+            (11, "init_t", FAKE),
+            (12, "unconfined_service_t", "/x"),
+            (13, "unconfined_t", "/y"),
+            (14, "unconfined_t", "/z"),
+            # an update replaced it while it ran
+            (15, "init_t", SYSTEMD + "/lib/systemd/systemd-executor (deleted)"),
+        ]
+    },
+    {"nginx.service": "httpd_t"},
+    [
+        "UNCONFINED nginx.service",
+        f"UNCONFINED nginx.service: init_t ({FAKE})",
+        "UNCONFINED nginx.service: unconfined_t (/y)",
+    ],
+    0,
+)
 # services in slices of their own, and a login's user manager, which is no service
 check(
     "Slice=: a service outside system.slice; not a user manager",
