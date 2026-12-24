@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 
 spec = importlib.util.spec_from_file_location("why", sys.argv[1])
 why = importlib.util.module_from_spec(spec)
@@ -655,7 +656,8 @@ results = check(
         "(or http_cache_port_t)",
         "=> setsebool nis_enabled on would allow this",
         "broad: the rule is for nsswitch_domain (4 domains), not only httpd_t",
-        'security.selinux.ports = [ { port = 5353; protocol = "udp"; type = "dns_port_t"; } ];',
+        # (a second definition of the list would be an error)
+        'in the same list: { port = 5353; protocol = "udp"; type = "dns_port_t"; }\n',
     ],
     [["port", "boolean"], ["port"]],
 )
@@ -957,9 +959,23 @@ user_err2 = (
     ' res=failed\'\x1dUID="alice" AUID="alice"'
 )
 errs = why.selinux_errors(
-    [user_err2, user_err2.replace(":910)", ":911)").replace("pid=77 uid=1000", "pid=78 uid=0")]
+    [
+        user_err2,
+        user_err2.replace("0000.100:910)", "9000.1:911)").replace(
+            "pid=77 uid=1000", "pid=78 uid=0"
+        ),
+    ]
 )
 assert [e["count"] for e in errs] == [2], errs
+# with the time of the last: an old error is told from a new one
+at = time.strftime("%Y-%m-%d %H:%M", time.localtime(1765539000))
+assert f"SELinux error 2x (USER_SELINUX_ERR): last at {at}; not a" in why.render(errs[0]), errs
+for stamp, want in (
+    ("12/22/2026 07:00:00.100:9", "last at 12/22/2026 07:00:00; "),
+    (f"{'9' * 30}.1:9", "): not a denial"),
+):
+    (e,) = why.selinux_errors([user_err2.replace("1765530000.100:910", stamp)])
+    assert want in why.render(e), e
 assert "pid=77" in errs[0]["record"] and "\x1d" not in errs[0]["record"], errs
 assert "alice" not in errs[0]["record"], errs
 print("ok   USER_SELINUX_ERR from other processes and sessions: one group")
@@ -1039,7 +1055,17 @@ assert [r.get("known") for r in res] == [
     None,
     None,
 ], res
-assert "known and harmless: the JIT probes" in text and "=> nothing to do" in text, text
+assert "\n  known and harmless, nothing to do: the JIT probes\n" in text, text
+# in two lines each, above what somebody has to look at, wherever they were
+# logged; with the file, which can be all that tells two apart
+out = io.StringIO()
+back = why.run(lines[::-1], FakeFiles(), FakePolicy([]), out=out, known=known)
+parts = out.getvalue().split("\n\n")
+assert ["known and harmless" in x for x in parts[:4]] == [True, True, False, False], parts
+assert [x.count("\n") for x in parts[:2]] == [1, 1], parts
+assert "known" not in back[0] and "known" in back[3], back
+short = why.render(dict(res[3], known="reviewed"))
+assert short.endswith("\n  known and harmless, nothing to do: reviewed (/etc/shadow)"), short
 assert "stopgap" not in res[0] and "stopgap" in res[3], res
 assert "=> nothing to change now" in text, text
 assert text.rstrip().split("\n")[-1] == (

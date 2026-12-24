@@ -52,7 +52,8 @@ prints for each only what it checked:
   known     a denial that matches a line of known-denials.txt (next to
             this file; --known): reviewed as harmless, with the reason. The
             checks above still run (--json has them all), only the advice is
-            left out.
+            left out. These come first, in two lines each: the end is what a
+            terminal shows.
 
 Each ends with the next step, and the text ends with one line that counts
 the kinds of denial by what fixes them. Reading this boot's log, a status
@@ -64,7 +65,8 @@ SELINUX_ERR and USER_SELINUX_ERR records are not denials: the policy refused
 a context or a transition (an invalid context, a login mapped to a role its
 SELinux user may not have, a bad SELinuxContext=, a bounded transition).
 They are printed as they were logged, with a count, and not checked;
-records that differ only in pid=, uid=, auid= and ses= count as one.
+records that differ only in pid=, uid=, auid= and ses= count as one, with
+the time of the last.
 
 A USER_AVC record that fills libselinux' 1024 bytes (systemd writes the
 caller's command line into it as it is) may have lost its contexts, or end
@@ -114,13 +116,22 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 # the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
 # which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selinux_lib  # noqa: E402
-from selinux_lib import HEADER, denials, events, fields, shown  # noqa: E402, F401 (tests)
+from selinux_lib import (  # noqa: E402, F401 (tests)
+    EVENT,
+    HEADER,
+    RAW,
+    denials,
+    events,
+    fields,
+    shown,
+)
 from selinux_lib import ctx_type as type_of  # noqa: E402
 
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
@@ -229,10 +240,21 @@ def safe(v):
 PER_PROCESS = re.compile(r"(?<!\S)(?:pid|uid|auid|ses)=\S+\s*")
 
 
+def when(line):
+    """The time in a record's header, for people: "" when it has none"""
+    at = EVENT.search(line)[1]
+    if not RAW.fullmatch(at):
+        return at.rpartition(".")[0]  # (ausearch -i: a date, as the locale has it)
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(at.partition(".")[0])))
+    except (OverflowError, ValueError, OSError):
+        return ""  # skip-ok: no time a clock has: shown without one
+
+
 def selinux_errors(lines):
     """Every SELINUX_ERR and USER_SELINUX_ERR record, those that differ only in
-    PER_PROCESS fields together with a count: the first record as it was
-    logged, and the types it names."""
+    PER_PROCESS fields together with a count and the time of the last: the
+    first record as it was logged, and the types it names."""
     groups = collections.OrderedDict()
     for records in events(lines):
         for rtype, line in records:
@@ -252,6 +274,7 @@ def selinux_errors(lines):
                         "verdict": ["selinux-error"],
                     }
                 groups[key]["count"] += 1
+                groups[key]["last"] = when(line)
     return list(groups.values())
 
 
@@ -1122,11 +1145,13 @@ def onoff(v):
     return "on" if v else "off"
 
 
-def render(r):
+def render(r, first_port=True):
+    """first_port: no denial printed before this one named a port to label"""
     r = safe(r)
     if r["verdict"] == ["selinux-error"]:
+        last = f"last at {r['last']}; " if r["last"] else ""
         return (
-            f"SELinux error {r['count']}x ({r['type']}): not a denial; the policy refused"
+            f"SELinux error {r['count']}x ({r['type']}): {last}not a denial; the policy refused"
             " a context or a transition. As logged, not checked here:\n"
             f"  {r['record']}"
         )
@@ -1143,14 +1168,13 @@ def render(r):
         f"denied {r['count']}x: {r['source']} -> {r['target']} {r['class']} {{ {perms} }}"
         + (f" (by {', '.join(r['comms'])})" if r["comms"] else "")
     ]
+    if r.get("known"):  # (short: a healthy machine has these at every boot)
+        about = f" ({r['path']})" if r["class"] in FILE_CLASSES and r["path"] else ""
+        return f"{lines[0]}\n  known and harmless, nothing to do: {r['known']}{about}"
     if r["permissive"]:
         lines.append("  logged, not refused (permissive=1)")
     if r.get("permissive_domain"):
         lines.append(f"  {r['source']} is a permissive domain of the policy: never refused")
-    if r.get("known"):
-        lines.append(f"  known and harmless: {r['known']}")
-        lines.append("  => nothing to do (reviewed: known-denials.txt)")
-        return "\n".join(lines)
     if r["class"] in FILE_CLASSES:
         if r["path"]:
             lines.append(f"  file: {r['path']}")
@@ -1220,7 +1244,9 @@ def render(r):
             f"  => {p['protocol']} port {p['port']} is {r['target']}: label it with a type"
             f" {r['source']} may {' '.join(r['perms'])}:"
         )
-        lines.append(f"     {p['nix']}")
+        # (one list: a second definition of the option is an error)
+        entry = p["nix"].removeprefix("security.selinux.ports = [ ").removesuffix(" ];")
+        lines.append(f"     {p['nix']}" if first_port else f"     in the same list: {entry}")
         if len(ports) > 1:
             lines.append(f"     (or {', '.join(x['type'] for x in ports[1:])})")
     for fix in r.get("booleans", []):
@@ -1265,6 +1291,16 @@ def render(r):
             " the rest stays enforcing"
         )
     return "\n".join(lines)
+
+
+def render_all(results):
+    """The results as text: the known and harmless denials first, so that the
+    end, which a terminal shows, is what somebody has to look at."""
+    out, first_port = [], True
+    for r in sorted(results, key=lambda r: not r.get("known")):
+        out.append(render(r, first_port))
+        first_port = first_port and (bool(r.get("known")) or not r.get("ports"))
+    return out
 
 
 # what fixes a denial, in the order a summary counts it by
@@ -1457,7 +1493,7 @@ def report(results, head, include_paths=False):
         head = head + ["relabel: nothing pending"]
     body = [shown(x) for x in head] + [""]
     if results:
-        body += [render(r) + "\n" for r in results] + [shown(summary(results))]
+        body += [text + "\n" for text in render_all(results)] + [shown(summary(results))]
     else:
         body.append("no denials and no SELinux errors")
     text = "\n".join(body)
@@ -1720,7 +1756,7 @@ def run(lines, files, policy, as_json=False, out=sys.stdout, known=()):
             " security.selinux.policy.disableDontaudit = true links the policy without them.\n"
         )
     else:
-        out.write("\n\n".join(render(r) for r in results) + "\n\n")
+        out.write("\n\n".join(render_all(results)) + "\n\n")
         out.write(shown(summary(results)) + "\n")
     return results
 
