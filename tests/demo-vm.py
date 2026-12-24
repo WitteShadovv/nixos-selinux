@@ -8,11 +8,10 @@
 #
 # DEMO_IMAGE (the demo's root image), DEMO_DISK (its disk's name), DEMO_MOTD
 # (users.motd) and QEMU are prepended by tests/lib.nix; `demo` is the node.
+# os, re and subprocess come from the nixos-enter script before it (the test
+# driver's lint refuses a second import).
 import json
-import os
-import re
 import shlex
-import subprocess
 
 SSH = "ssh -n -o StrictHostKeyChecking=no -o BatchMode=yes"
 SUDO = "echo demo | sudo -S -p '' "
