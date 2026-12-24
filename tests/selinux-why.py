@@ -1464,7 +1464,7 @@ with tempfile.TemporaryDirectory() as root:
     os.remove(cur)
     os.mkdir(cur)
     r = why.service("hidden", web, web_files, root)
-    assert r["how"] == "pid 43 runs, its domain cannot be read, the build predicts httpd_t", r
+    assert r["how"] == "pid 43 runs, but its domain cannot be read, the build predicts httpd_t", r
 print("ok   --service: domain from the process or the prediction, ports, files, booleans")
 
 # --- --report: a block for the issue, without private paths and names -----------

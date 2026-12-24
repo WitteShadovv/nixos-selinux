@@ -141,8 +141,8 @@ def report(old_pkg, new_pkg, limit=50):
     if roots:
         out.append(
             "The next switch or boot relabels those of these directories that a machine has"
-            f" (tools/relabel.py --since). More than {selinux_lib.MAX_ROOTS} are left to a"
-            " full pass:"
+            f" (tools/relabel.py --since, but more than {selinux_lib.MAX_ROOTS} are left to"
+            " a full pass):"
         )
         out.append("")
         out += bullets([code(r) for r in roots], limit)
@@ -151,8 +151,8 @@ def report(old_pkg, new_pkg, limit=50):
         out.append(
             "**Too broad to relabel at a switch**: these changes can match below a whole"
             " tree, so machines apply them only with a full pass (`touch"
-            " /var/lib/selinux/autorelabel` and a reboot). The shells of root and wheel"
-            " say so until then:"
+            " /var/lib/selinux/autorelabel` and a reboot, and the shells of root and wheel"
+            " say so until then):"
         )
         out.append("")
         out += bullets([code(b) for b in dict.fromkeys(broad)], limit)

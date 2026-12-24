@@ -1753,7 +1753,7 @@ def service_domain(unit, root="/"):
             pred = json.load(f).get(unit)
     except (OSError, ValueError, AttributeError):
         pred = None
-    how = f"pid {unread} runs, its domain cannot be read" if unread else "not running"
+    how = f"pid {unread} runs, but its domain cannot be read" if unread else "not running"
     if isinstance(pred, dict) and isinstance(pred.get("domain"), str):
         return pred["domain"], f"{how}, the build predicts {pred['domain']}"
     return None, f"{how}, and the build's domain report does not list it"
@@ -1873,7 +1873,7 @@ def render_service(r):
         return "\n".join(lines)
     d = r["domain"]
     ports = r["ports"]
-    lines.append(f"  ports {d} may bind (by port type, a port has one):")
+    lines.append(f"  ports {d} may bind (by port type, and a port has one type):")
     for p in ports[:SHOW]:
         nums = ", ".join(p["ports"][:6]) + (", ..." if len(p["ports"]) > 6 else "")
         what = nums or ("/".join(p["protocols"]) + ": no port has this type")

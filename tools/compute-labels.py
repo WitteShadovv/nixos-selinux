@@ -385,7 +385,7 @@ def main():
     ap.add_argument(
         "--wrappers",
         help="JSON object: setuid wrapper path (/run/wrappers/bin/x) -> the store "
-        "program it runs, lets a launcher script's target be resolved",
+        "program it runs, so that a launcher script's target can be resolved",
     )
     args = ap.parse_args()
 
