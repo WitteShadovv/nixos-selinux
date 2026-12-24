@@ -5,6 +5,7 @@ import importlib.util
 import os
 import sys
 import tempfile
+import types
 
 spec = importlib.util.spec_from_file_location("policy_diff", sys.argv[1])
 policy_diff = importlib.util.module_from_spec(spec)
@@ -115,6 +116,92 @@ with tempfile.TemporaryDirectory() as top:
     # no compiled policy in a fake package: no type summary, and no failure
     check("no types without a policy", got, unwanted=["**Types**"])
 
+    # what decides whether a service is confined comes first, and is not cut
+    first = policy_diff.report(old, new, limit=0).split("**File contexts**")[0]
+    check(
+        "programs that lose or get a domain: first, never cut",
+        first,
+        [
+            "**Programs that lose their domain** (unconfined, unless their path only moved):\n\n"
+            "- `/usr/libexec/gone` `--`: was `system_u:object_r:gone_exec_t:s0`\n",
+            "Programs that get a domain, or another one (confined by it from now on):\n\n"
+            "- `/usr/libexec/new-daemon` `--`: `system_u:object_r:new_exec_t:s0`\n",
+        ],
+        ["bar_runtime_t", "more", "Modules"],
+    )
+
+    def modules(package, *names):
+        for m in names:
+            d = "var/lib/selinux/targeted/active/modules/100"
+            os.makedirs(os.path.join(package, d, m))
+
+    modules(old, "leaves", "stays")
+    check(
+        "modules of one side only: not compared",
+        policy_diff.report(old, new),
+        unwanted=["Modules"],
+    )
+    modules(new, "comes", "stays")
+    check(
+        "modules",
+        policy_diff.report(old, new, limit=0).split("**File contexts**")[0],
+        ["**Modules removed** (what only they confined is unconfined): `leaves`\n"]
+        + ["Modules added: `comes`\n"],
+        ["`stays`"],
+    )
+
+    # with setools (a fake one: a policy file has a type a line, and what it
+    # is) and a compiled policy on both sides
+    class FakeType(str):
+        ispermissive = False
+
+    class FakePolicy:
+        def __init__(self, path):
+            self.all, self.unconfined = [], []
+            with open(path) as f:
+                for line in f:
+                    name, *what = line.split()
+                    t = FakeType(name)
+                    t.ispermissive = "permissive" in what
+                    self.all.append(t)
+                    self.unconfined += [t] if "unconfined" in what else []
+
+        def types(self):
+            return self.all
+
+        def typeattributes(self):
+            unconfined, every = self.unconfined, self.all
+
+            class Attribute(str):
+                def expand(self):
+                    return unconfined if self == "unconfined_domain_type" else every
+
+            return [Attribute("domain"), Attribute("unconfined_domain_type")]
+
+    sys.modules["setools"] = types.SimpleNamespace(SELinuxPolicy=FakePolicy)
+    for package_dir, text in (
+        (old, "a_t\nb_t permissive\nc_t unconfined\nd_t\nold_t permissive\nsame_t permissive\n"),
+        (new, "a_t permissive\nb_t\nc_t\nd_t unconfined\nnew_t permissive\nsame_t permissive\n"),
+    ):
+        os.makedirs(os.path.join(package_dir, "etc/selinux/targeted/policy"))
+        with open(os.path.join(package_dir, "etc/selinux/targeted/policy/policy.33"), "w") as f:
+            f.write(text)
+    got = policy_diff.report(old, new, limit=0)
+    check(
+        "domains that are confined no more, or from now on",
+        got.split("**File contexts**")[0],
+        [
+            "**No longer confined** (permissive: refused nothing, only logged): `a_t`\n",
+            "**No longer confined** (unconfined: allowed nearly everything): `d_t`\n",
+            "New domains that are permissive for now: `new_t`\n",
+            "No longer permissive (enforced from now on): `b_t`\n",
+            "No longer unconfined (confined from now on): `c_t`\n",
+        ],
+        ["old_t", "same_t"],
+    )
+    check("types", got, ["**Types**: 1 added, 1 removed."])
+    del sys.modules["setools"]
+
     got = policy_diff.report(old, new, limit=1)
     check("lists cut at the limit", got, ["- ... and 1 more"])
 
@@ -127,7 +214,7 @@ with tempfile.TemporaryDirectory() as top:
             "Nothing to relabel.",
             "0 added, 0 removed, 0 with",
         ],
-        ["Too broad", "<details>"],
+        ["Too broad", "<details>", "confine", "Modules", "Programs"],
     )
 
     # a changed alias: both of its paths
