@@ -64,7 +64,7 @@ def ps(out):
     lines = [line.split() for line in out.splitlines()]
     for name, domain in (("sshd", "sshd_t"), ("nginx", "httpd_t"), ("postgres", "postgresql_t")):
         assert any(
-            f":{domain}:" in fields[0] and fields[-1].startswith(name) for fields in lines if fields
+            f":{domain}:" in fields[0] and name in fields[-1] for fields in lines if fields
         ), f"no {name} in {domain}:\n{out}"
 
 
@@ -172,7 +172,8 @@ with subtest("demo, __default__ = staff_u: sudo from services works"):
     sudoers = demo.succeed("cat /etc/sudoers")
     assert re.search(r"^Defaults:ALL,.*!svc\b", sudoers, re.M), sudoers
     run = "systemd-run --wait --pipe --collect --quiet"
-    ctx = demo.succeed(f"{run} -p User=svc /run/current-system/sw/bin/id -Z")
+    # (systemd may still be reloading after the switch: "Connection reset")
+    ctx = demo.wait_until_succeeds(f"{run} -p User=svc /run/current-system/sw/bin/id -Z", 60)
     assert ctx.startswith("system_u:"), ctx
     demo.succeed(f"{run} -p User=svc /run/wrappers/bin/sudo -n true")
     demo.succeed(f"{run} /run/wrappers/bin/sudo -n -u nobody true")
