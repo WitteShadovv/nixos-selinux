@@ -44,8 +44,9 @@
 
   # What it costs:
   # - alice cannot use the Nix daemon as herself (nix build, nix shell,
-  #   nix profile install): the daemon and its builds are not confined, so
-  #   they would let her run anything outside her confinement. She upgrades
+  #   nix profile install): the daemon is not confined, and its builds may do
+  #   more than her login may, so through them she could get around her
+  #   confinement. She upgrades
   #   the system as root: `sudo nixos-rebuild switch`. That also rules out
   #   `nix develop`, direnv with Nix, and Home Manager (standalone or as a
   #   NixOS module: its activation goes through the daemon).
