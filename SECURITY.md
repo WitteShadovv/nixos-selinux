@@ -2,10 +2,10 @@
 
 ## Reporting a vulnerability
 
-Please report privately, not in a public issue. GitHub's private vulnerability
-reporting is not switched on for this repository yet. Until it is, open an issue that
-asks for a private contact, and leave out the details. Once it is, use "Report a
-vulnerability" on the repository's Security tab.
+Report it privately through GitHub: on the repository page, open **Security**, then
+**Report a vulnerability**. Please do not open a public issue or pull request for it.
+The fix is developed in the private advisory, which is published once the fix is on
+`main`.
 
 Fixes go to the head of `main`. There are no older releases to patch.
 

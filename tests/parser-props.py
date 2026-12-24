@@ -473,8 +473,8 @@ MUTANTS = [
     (
         "setfiles",
         "relabel.py",
-        'return not first.startswith(f"Could not read {d}: ")',
-        'return f"Could not read {d}: " not in text',
+        "return not first.startswith(",
+        "return all(x not in text for x in",
     ),
     (
         "audit",
