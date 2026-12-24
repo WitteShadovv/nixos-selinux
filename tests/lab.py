@@ -4383,6 +4383,27 @@ def container_checks():
             expect("systemd_machined_t", "svirt_tcg_t", "dir", "search", comm="systemd-machine")
         )
 
+    with subtest("a full relabel keeps the volumes' labels, not one in a system directory"):
+        volumes = {f"/srv/{e}-vol/f": label(f"/srv/{e}-vol/f") for e in ("podman", "docker")}
+        assert all(":container_file_t:s0:c" in x for x in volumes.values()), volumes
+        machine.succeed(
+            "mkdir -p /usr/local/probe && touch /usr/local/probe/f /srv/podman-host/wrong",
+            "chcon -t container_file_t /usr/local/probe/f",
+            "chcon -t etc_t /srv/podman-host/wrong",
+            "touch /.autorelabel",
+        )
+        machine.shutdown()
+        boot()
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "relabelling all file systems" in log, log
+        for path, before in volumes.items():
+            assert label(path) == before, (path, label(path), before)
+        for path in ("/usr/local/probe/f", "/srv/podman-host/wrong"):
+            wanted = machine.succeed(f"matchpathcon -n {path}").strip()
+            assert label(path) == wanted, (path, label(path), wanted)
+        machine.succeed("rm -r /usr/local/probe /srv/podman-host/wrong")
+        machine.wait_until_succeeds("! systemctl is-system-running | grep -q starting", timeout=900)
+
     with subtest("no denials but those provoked, no failed units"):
         unexpected = denials(**KNOWN)
         assert not unexpected, explain(unexpected)

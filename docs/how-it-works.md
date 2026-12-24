@@ -67,8 +67,7 @@ It is merged by hand, after a look at the new rules.
   `/home`, `/var` and the like, or more than 50 directories) is not applied by itself.
   The switch says so, and [administrators' shells](state-and-units.md) warn (from
   `/var/lib/selinux/relabel-pending`), until `sudo touch /var/lib/selinux/autorelabel`
-  and a reboot apply it. That full relabel resets labels set by hand and the labels
-  podman or docker gave volumes (`:z`, `:Z`); see below.
+  and a reboot apply it. That full relabel resets labels set by hand; see below.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
 - An upgrade from an earlier version of `main` and a rollback to it work.
@@ -91,10 +90,15 @@ The first boot with SELinux does the same pass.
 
 - It walks every file outside the store, once. Its cost depends on how many files there
   are, not on the store.
-- It sets every label to what the policy says, as `fixfiles -F onboot` does on Fedora.
-  A label set with `chcon` does not survive it, also not one of the types Fedora's
-  relabel keeps (`customizable_types`, such as `container_file_t`). Declare a label
-  that is to stay in `policy.extraFileContexts`.
+- It sets every label to what the policy says, as `fixfiles onboot` does on Fedora. A
+  label set with `chcon` does not survive it. Declare a label that is to stay in
+  `policy.extraFileContexts`.
+- Like Fedora's, it keeps the types listed in the policy's `customizable_types`: container
+  volumes (`:z`, `:Z`), VM disks and `~/bin`. In system directories such as `/etc`,
+  `/usr` and `/var/lib/selinux`, and on programs that start a confined domain, it resets
+  these too.
+- To reset them everywhere, put `-F` in the file that asks for the relabel, as
+  `fixfiles -F onboot` does: `echo -F | sudo tee /var/lib/selinux/autorelabel`.
 - It reaches every file system the initrd mounts, and the btrfs subvolumes in them that
   are not mount points. It leaves out, each with a line in the log: read-only
   subvolumes (such as a snapper snapshot), which cannot take labels; and snapshots,

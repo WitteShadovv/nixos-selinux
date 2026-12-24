@@ -682,30 +682,37 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # before any full pass: nothing (the next boot's does it all)
     assert late() == []
-    assert go() == [f"-F {tree}"]
-    assert late() == [f"-F {home}"], late
+    assert go() == [f"-U {tree}"]
+    assert late() == [f"-U {home}"], late
     assert late() == []
     # a full pass asked for: /home again, at the next --late
     os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-U {tree}"]
+    assert late() == [f"-U {home}"]
+    # asked for with -F: here too, once
+    os.unlink(os.path.join(state, ".relabelled"))
+    with open(os.path.join(state, "autorelabel"), "w") as f:
+        f.write("-F\n")
     assert go() == [f"-F {tree}"]
     assert late() == [f"-F {home}"]
+    assert not has(state, "relabel-late-force") and late() == []
     # an installation from before the record: the initrd's --since makes it,
     # --late walks the rest once
     os.unlink(os.path.join(state, "relabelled-mounts"))
     assert late() == []
     assert go("--since") == []
-    assert late() == [f"-F {home}"]
+    assert late() == [f"-U {home}"]
     # a change of the file contexts below /home: the initrd walks only the
     # mount point; --late walks it in /home, without -F
     with open(fc, "a") as f:
         f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
     assert go("--since") == []
-    assert late() == [f"-C {home}/x"], late
+    assert late() == [f"-U {home}/x"], late
     assert late() == []
     # a walk that fails: once all the same, and root's logins say so until a
     # full pass goes through
     os.unlink(os.path.join(state, ".relabelled"))
-    assert go() == [f"-F {tree}"]
+    assert go() == [f"-U {tree}"]
     failing = os.path.join(tmp, "setfiles-fail")
     with open(failing, "w") as f:
         f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 255\n")
@@ -722,7 +729,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # not walked again, but the unit fails while it has given up
     assert go("--late", "--sysroot", "/", mounts=system, code=1) == []
     os.unlink(os.path.join(state, ".relabelled"))
-    assert go() == [f"-F {tree}"]
+    assert go() == [f"-U {tree}"]
     assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
 
     # records cut off (a power failure): taken as not there, and said so;
@@ -740,13 +747,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
     assert r.stderr.count("damaged") == 2, r.stderr
     with open(walked) as f:
-        assert f"-F {home}\n" in f.read()
+        assert f"-U {home}\n" in f.read()
     assert json.loads(read(state, "relabelled-mounts")), read(state, "relabelled-mounts")
     # one of the right JSON, but not the right shape
     with open(os.path.join(state, "relabelled-mounts"), "w") as f:
         f.write('{"a": 1}\n')
     got = late()
-    assert got == [f"-F {home}", f"-F {tree}"], got
+    assert got == [f"-U {home}", f"-U {tree}"], got
     # --since in the initrd: the roots left to --late, and the bind mounts
     with open(os.path.join(state, "relabel-late-roots"), "w") as f:
         f.write('{"roots": ')
@@ -773,8 +780,8 @@ with tempfile.TemporaryDirectory() as tmp:
     media = os.path.join(tmp, "media")
     os.makedirs(media)
     ctx = system + f"4 1 8:3 / {media} rw shared:3 - ext4 /dev/z rw,context=a:b:c:s0\n"
-    assert go() == [f"-F {tree}"]
-    assert go("--late", "--sysroot", "/", mounts=ctx) == [f"-F {home}"]
+    assert go() == [f"-U {tree}"]
+    assert go("--late", "--sysroot", "/", mounts=ctx) == [f"-U {home}"]
     print("ok   --late: a file system mounted with context= is left alone")
 
     # a full pass given up: --late fails at every boot, and the notice names

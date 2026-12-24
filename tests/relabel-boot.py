@@ -6,6 +6,9 @@ python3 -I tests/relabel-boot.py tools/relabel.py   (just test-applier)
   (or autorelabel=...) on the kernel command line, and when the journal's
   last boot is not in the list of boots with SELinux (once for each such
   boot: a journal no longer kept on disk ends with the same one for ever)
+- a full pass keeps customizable types (setfiles without -F), but in the
+  system's own directories and on programs with an entrypoint type; with the
+  word -F in /.autorelabel, as Fedora's fixfiles writes it, none
 - else: what activation rewrites (--label) with -F, then --since, then the
   home directories (--home) that exist and have no label yet
 - a full pass counts an attempt; the others do not; autorelabel on the
@@ -23,6 +26,7 @@ python3 -I tests/relabel-boot.py tools/relabel.py   (just test-applier)
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -56,6 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
         )
     os.chmod(fake, 0o755)
     autorelabel = os.path.join(tmp, "dot-autorelabel")
+    system = os.path.join(tree, "system")
     journal = os.path.join(tmp, "journal")
     os.makedirs(journal)
     # relabel.py with /.autorelabel, the journal and the labels of homes
@@ -69,6 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "spec.loader.exec_module(relabel)\n"
             f"relabel.AUTORELABEL = {autorelabel!r}\n"
             f"relabel.JOURNAL = {journal!r}\n"
+            f"relabel.SYSTEM = ({system!r},)\n"
             "relabel.has_label = lambda p: p.endswith('labelled')\n"
             "sys.exit(relabel.main())\n"
         )
@@ -115,7 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # no pass yet: a full one
     full, runs, out = boot(state)
-    assert full and f"F {tree}" in runs, (runs, out)
+    assert full and f"- {tree}" in runs, (runs, out)
     assert os.path.exists(os.path.join(state, ".relabelled"))
     # then: what activation rewrites, --since (nothing changed), new homes
     full, runs, out = boot(state)
@@ -128,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for trigger in (os.path.join(state, "autorelabel"), autorelabel):
         open(trigger, "w").close()
         full, runs, out = boot(state)
-        assert full and f"F {tree}" in runs and not os.path.exists(trigger), (trigger, runs)
+        assert full and f"- {tree}" in runs and not os.path.exists(trigger), (trigger, runs)
         assert not boot(state)[0]
     for cmdline in ("quiet autorelabel", "autorelabel=1 ro", "autorelabel"):
         full, runs, out = boot(state, cmdline)
@@ -136,6 +142,43 @@ with tempfile.TemporaryDirectory() as tmp:
     for cmdline in ("noautorelabel", "selinux.autorelabel=1", "quiet"):
         assert not boot(state, cmdline)[0], cmdline
     print("ok   autorelabel in the state directory, /.autorelabel, the kernel command line")
+
+    # -F: for everything only when the trigger says so, as `fixfiles -F
+    # onboot` writes it; else for the system's directories and programs
+    late_force = os.path.join(state, "relabel-late-force")
+    program = os.path.join(tree, "opt", "daemon")
+    os.makedirs(os.path.join(system, "sub"))
+    os.makedirs(os.path.dirname(program))
+    open(program, "w").close()
+    with open(fc, "a") as f:
+        f.write(f"{re.escape(program)}\t--\tsystem_u:object_r:x_exec_t:s0\n")
+        f.write(f"{re.escape(tree)}/a\t--\tsystem_u:object_r:x_t:s0\n")
+        f.write(f"{re.escape(tree)}/a/.*\t--\tsystem_u:object_r:y_exec_t:s0\n")
+        f.write(f"{re.escape(tree)}/gone\t--\tsystem_u:object_r:z_exec_t:s0\n")
+    for text in ("", "-N 1", "x-F", "F"):
+        with open(autorelabel, "w") as f:
+            f.write(text)
+        full, runs, out = boot(state)
+        forced = sorted(x for x in runs if x.startswith("F "))
+        assert full and f"- {tree}" in runs, (text, runs)
+        assert {x[2:] for x in forced} >= {system, program}, (text, runs)
+        assert not [x for x in forced if not x[2:].startswith((system, program))], (text, runs)
+        assert not os.path.exists(late_force), text
+    for trigger, text in (
+        (autorelabel, "-F "),
+        (autorelabel, "-N 2 -F\n"),
+        (f"{state}/autorelabel", "-F"),
+    ):
+        with open(trigger, "w") as f:
+            f.write(text)
+        full, runs, out = boot(state)
+        assert full and f"F {tree}" in runs and "-F asked for" in out, (text, runs, out)
+        assert not [x for x in runs if x.startswith("- ")], (text, runs)
+        # for what the initrd does not see (--late)
+        assert os.path.exists(late_force), text
+        os.unlink(late_force)
+    assert not boot(state)[0]
+    print("ok   a full pass keeps customizable types, unless asked for with -F")
 
     # the journal's last boot: one with SELinux, one without
     with open(os.path.join(state, "boots"), "w") as f:
@@ -171,7 +214,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.close(r_fd)
     assert r.returncode == 1 and "(ffff) ran without SELinux" in r.stdout, (r.stdout, r.stderr)
     full, runs, out = boot(state, boots=listed.replace("0 bbbb", "0 ffff"))
-    assert full and f"F {tree}" in runs, (runs, out)
+    assert full and f"- {tree}" in runs, (runs, out)
     assert not boot(state, boots=listed.replace("0 bbbb", "0 ffff"))[0]
     # nothing in the journal, or no journal: no full pass
     assert not boot(state, boots="")[0]
@@ -204,7 +247,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(attempts, "w") as f:
         f.write("3\n")
     full, runs, out = boot(state, "autorelabel")
-    assert full and f"F {tree}" in runs and not os.path.exists(attempts), (runs, out)
+    assert full and f"- {tree}" in runs and not os.path.exists(attempts), (runs, out)
     print("ok   autorelabel on the kernel command line starts the count again")
 
     # given up without a walk: what activation rewrote (/etc, /bin) and new
@@ -225,13 +268,13 @@ with tempfile.TemporaryDirectory() as tmp:
     failing_walk = os.path.join(tmp, "setfiles-fail-walk")
     with open(fake) as f, open(failing_walk, "w") as g:
         g.write(f.read())
-        g.write(f'case "$line" in "F {tree}") echo "Out of memory" >&2; exit 255 ;; esac\n')
+        g.write(f'case "$line" in "- {tree}") echo "Out of memory" >&2; exit 255 ;; esac\n')
     os.chmod(failing_walk, 0o755)
     state = os.path.join(tmp, "s5")
     gave_up = os.path.join(state, "relabel-gave-up")
     for attempt in (1, 2, 3):
         full, runs, out = boot(state, setfiles=failing_walk, code=1)
-        assert full and every_boot(runs[-2:]) and f"F {tree}" in runs, (attempt, runs, out)
+        assert full and every_boot(runs[-2:]) and f"- {tree}" in runs, (attempt, runs, out)
         assert os.path.exists(gave_up) == (attempt == 3), attempt
     # a home the passes never reached may hang or kill this boot too: given
     # up is recorded before it is walked
@@ -251,7 +294,7 @@ with tempfile.TemporaryDirectory() as tmp:
     dying_list = os.path.join(tmp, "setfiles-list")
     with open(fake) as f, open(dying_list, "w") as g:
         g.write(f.read())
-        g.write(f'case "$line" in "F {tree}") echo "Could not set context for {tree}/a:')
+        g.write(f'case "$line" in "- {tree}") echo "Could not set context for {tree}/a:')
         g.write('  Operation not supported" >&2; exit 255 ;; esac\n')
     os.chmod(dying_list, 0o755)
     # neither the notice nor the list can be written (as on a full disk; here
@@ -298,7 +341,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # has no autorelabel on its command line
     assert boot(state, "autorelabel", setfiles=failing, code=1)[0]
     full, runs, out = boot(state)
-    assert full and f"F {tree}" in runs and not boot(state)[0], (runs, out)
+    assert full and f"- {tree}" in runs and not boot(state)[0], (runs, out)
     print("ok   a pass asked for on the kernel command line that fails is tried again")
 
     # bind mounts made later, with '=' and a newline in their paths: kept

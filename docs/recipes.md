@@ -159,8 +159,8 @@ virtualisation.oci-containers.containers.app.volumes = [ "/var/lib/app:/data:Z" 
 - Never use `:Z` or `:z` on your home, `/`, `/etc`, `/var/lib` or other system
   directories. It relabels the whole tree for containers, and the system then cannot
   use it.
-- A full relabel (`/var/lib/selinux/autorelabel`, `/.autorelabel`) resets these labels.
-  podman puts a `:Z` label back at each `podman run`. docker does it only when the
+- A full relabel keeps these labels, unless it was asked for with
+  [`-F`](how-it-works.md#the-full-relabel). After that, podman puts a `:Z` label back at each `podman run`. docker does it only when the
   container is created.
 - NFS and SMB shares need the booleans `virt_use_nfs` or `virt_use_samba`.
 

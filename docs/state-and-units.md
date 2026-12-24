@@ -10,7 +10,7 @@ The state files are readable by root only. Read them with `sudo`, for example
 
 | File | What it means | What to do |
 |---|---|---|
-| `autorelabel` | you asked for a full relabel at the next boot | nothing: the next boot does it and removes the file. `sudo touch /var/lib/selinux/autorelabel` asks for one. It also works with a tmpfs root, where `/.autorelabel` is lost at shutdown |
+| `autorelabel` | you asked for a full relabel at the next boot | nothing: the next boot does it and removes the file. `sudo touch /var/lib/selinux/autorelabel` asks for one. It also works with a tmpfs root, where `/.autorelabel` is lost at shutdown. With `-F` in it, container volumes and VM disks are reset too |
 | `relabel-pending` | a change of the file contexts was too broad to relabel on a switch or at boot (it could match anywhere, or a whole tree such as `/home`) | `sudo touch /var/lib/selinux/autorelabel` and reboot |
 | `relabel-failures` | the last full relabel could not label these files (and btrfs subvolumes it could not find). They show up as denials. A file system mounted read-only is not listed, only logged (`journalctl -b -u selinux-relabel -u selinux-relabel-mounts`): it cannot take labels, and is labelled at the first boot that mounts it writable. A read-only root is listed | fix what is listed (often an unusual file system or file), then ask for a full relabel to clear the list |
 | `relabel-gave-up` | the full relabel failed or did not finish three times, and is not tried again. `selinux-relabel-mounts` fails at every boot until a full pass works | read `relabel-failures` and the boot log (`journalctl -b -u selinux-relabel-mounts`), fix the cause, then ask for a full relabel |
@@ -30,6 +30,7 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `.relabel-attempts`, `.relabelling` | a full relabel is under way or failed; counts the tries |
 | `.relabel-immutable` | a file whose immutable flag the relabel lifted for the moment, so the next run can set it again |
 | `applied` | a copy of the file contexts the last pass applied; the next boot or switch compares with it and relabels only what changed |
+| `relabel-late-force` | the full relabel was asked for with `-F`, for `selinux-relabel-mounts` |
 | `relabelled-mounts` | the file systems the full relabel walked; one mounted later for the first time is walked once |
 | `relabel-late-roots` | what the initrd's pass could not reach, for `selinux-relabel-mounts` |
 | `boots` | the last 100 boots that ran with SELinux. A boot without SELinux (for example a generation from before you turned it on) leaves files without labels, so the next boot with SELinux relabels everything |

@@ -72,8 +72,7 @@ change of the file contexts touches, as Fedora's fixfiles -C does after a
 policy update. A copy of the contexts the last pass applied is kept in
 /var/lib/selinux/applied; the specs that differ name the directories to
 walk (the regex up to its first metacharacter), plus their aliases
-(file_contexts.subs), plus bind mounts that are new. Those runs keep
-customizable types (no -F), like fixfiles -C. A change that can match
+(file_contexts.subs), plus bind mounts that are new. A change that can match
 anywhere or below a whole tree such as /home, and the same specs in
 another order (the last of equal ones wins), are not walked at boot: it is
 noted in /var/lib/selinux/relabel-pending, and every login of root and
@@ -87,6 +86,18 @@ through yet, when one is asked for (autorelabel on the kernel command line,
 /.autorelabel, /var/lib/selinux/autorelabel), or when the journal's last boot
 is not one with SELinux (once for each: boot-without); else what activation rewrites at every boot
 (--label), --since, and home directories that have no label yet (--home).
+
+Customizable types (the policy's contexts/customizable_types: container
+volumes given with :z or :Z, VM disks, ~/bin) are kept, as Fedora's
+autorelabel keeps them: setfiles runs with -U, which sets type, role and
+user but leaves such a file alone, not with -F. -F is used
+- for everything when the trigger asks for it as Fedora's does, with the word
+  -F in it (fixfiles -F onboot; echo -F > /.autorelabel, or in the state
+  directory's autorelabel);
+- always in the system's own directories (SYSTEM, and what --label names)
+  and on programs with an entrypoint type elsewhere (system_paths): there a
+  customizable type is a mistake or an attack, and a container or a user's
+  script could change what it is on.
 
 A file system mounted with context= shows one label for all its files and
 cannot be relabelled: no pass walks it.
@@ -150,6 +161,21 @@ ATTEMPTS = 3
 NO_LOGIN = "If nobody can log in: add enforcing=0 to the kernel command line in the boot menu"
 # the file whose immutable flag is lifted for the moment (in the state directory)
 IMMUTABLE = ".relabel-immutable"
+# a full pass that was asked for with -F: --late does its part so too
+LATE_FORCE = "relabel-late-force"
+# where no file keeps a customizable type (system_paths)
+SYSTEM = (
+    "/bin",
+    "/boot",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/nix",
+    "/sbin",
+    "/usr",
+    "/var/lib/nixos",
+    "/var/lib/selinux",
+)
 # seconds between progress lines of a long pass
 PROGRESS = 15
 # the split: how deep, how many runs (CPUs times RUNS_PER_CPU; a cap), and a
@@ -746,6 +772,63 @@ def since_runs(walks, roots, skipped=()):
     return runs
 
 
+def system_paths(args):
+    """Where a customizable type is never kept: SYSTEM, what every boot labels
+    (--label), the aliases of a directory in it (/persist/etc = /etc), and each
+    path outside it that the file contexts name as a program with an
+    entrypoint type (*_exec_t; exact paths only), if it is there."""
+    top = [*SYSTEM, *args.label]
+    texts = read_contexts(os.path.dirname(args.file_contexts))
+    subs = parse_subs(texts["file_contexts.subs"] + "\n" + texts["file_contexts.subs_dist"])
+    top += [a for a, b in subs if a != "/" and any(under(b, t) for t in top)]
+    found = set(top)
+    for name in ("file_contexts", "file_contexts.homedirs", "file_contexts.local"):
+        for (regex, _), context in parse_specs(texts[name]).items():
+            if not context.split(":")[2:3] or not context.split(":")[2].endswith("_exec_t"):
+                continue
+            path = spec_root(regex)
+            # (an exact path: what is left of the regex is the path itself)
+            if path is None or re.sub(r"\\(.)", r"\1", regex) != path:
+                continue
+            names = [path]
+            names += [join(a, path[len(b) :]) for a, b in subs if b != "/" and under(path, b)]
+            found |= {n for n in names if os.path.lexists(n)}
+    # the outermost only
+    return sorted(p for p in found if not any(o != p and under(p, o) for o in found))
+
+
+def forced(runs, walks, system, skipped=()):
+    """The runs (walk, directory, excludes, force) with -F on those in a
+    system path (system_paths), and a run of its own for each system path
+    that lies inside another run"""
+    out = [
+        (walk, d, excludes, force or any(under(d, s) for s in system))
+        for walk, d, excludes, force in runs
+    ]
+    done = {d for _, d, _, force in out if force}
+    for walk, d, excludes in since_runs(walks, system, skipped):
+        path, _, _, source = walk
+        # (only below a directory these runs walk)
+        inside = any(w[0] == path and under(d, top) for w, top, _, _ in runs)
+        if inside and d not in done and reachable(source + d[len(path) :] if source else d):
+            done.add(d)
+            out.append((walk, d, excludes, True))
+    return out
+
+
+def asked_force(args):
+    """Whether the trigger of a full pass has the word -F in it, as `fixfiles
+    -F onboot` writes it to /.autorelabel"""
+    for path in (AUTORELABEL, os.path.join(args.state, "autorelabel")):
+        try:
+            with open(path, errors="replace") as f:
+                if "-F" in f.read(4096).split():
+                    return True
+        except OSError:
+            pass  # skip-ok: not there, or not a file: it asks for nothing more
+    return False
+
+
 def linked(path):
     """Why path cannot be opened through no symbolic link but root's
     (open_nofollow), or None"""
@@ -816,10 +899,11 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
     def cmd(excludes):
         # -A: no table of every file labelled (only good for warnings about
         # hard links with conflicting labels), which takes memory by the file.
-        # Without -F (force): customizable types stay, like fixfiles -C.
+        # Without -F (force): customizable types stay, like fixfiles without
+        # -F; -U: but the user and the role are set, not only the type.
         # -C: exit status 1 for files it could not label, 255 for a fatal
         # error (see through()).
-        c = [args.setfiles, *(["-F"] if force else []), "-C", "-q", "-A", "-T", str(threads)]
+        c = [args.setfiles, "-F" if force else "-U", "-C", "-q", "-A", "-T", str(threads)]
         c += ["-n", "-v"] if dry else []
         for e in excludes:
             c += ["-e", e]
@@ -1059,7 +1143,11 @@ def run(args):
             # mount only here: no relabel would clear the list, and --late
             # walks it once it is not read-only, but never the root)
             problems.append(f"{path}: {why}")
-    runs = []
+    force = asked_force(args)
+    if force:
+        print("-F asked for: labels of container volumes and VM disks are reset too")
+        write(os.path.join(args.state, LATE_FORCE), "")
+    runs, prepared = [], []
     for walk in walks:
         walk = prepare(walk, problems)
         if walk is None:
@@ -1074,9 +1162,14 @@ def run(args):
                 + (f", in {len(parts)} runs" if len(parts) > 1 else "")
             )
         )
-        runs += [(walk, d, ex, True) for d, ex in parts]
+        prepared.append(walk)
+        runs += [(walk, d, ex, force) for d, ex in parts]
+    if not force:
+        runs = forced(runs, prepared, system_paths(args), skipped)
     went_through = execute(args, runs, cpus, problems=problems)
-    went_through = appeared(args, mounts, binds, walks, cpus, problems) and went_through
+    went_through = (
+        appeared(args, mounts, binds, walks, cpus, problems, force=force) and went_through
+    )
     report(args, runs, cpus, went_through, attempts + 1, t0)
     if went_through:
         # the labels on disk before the record that says they are there
@@ -1493,7 +1586,7 @@ def execute(args, runs, cpus, full=True, problems=()):
     return went_through
 
 
-def appeared(args, mounts, binds, walks, cpus, problems, keep=None):
+def appeared(args, mounts, binds, walks, cpus, problems, keep=None, force=False):
     """After a full pass (or --late's): the btrfs subvolumes made while it
     ran (a user can make them in a home directory). setfiles stops at their
     device number, and the plan (walks) did not know them, so they are
@@ -1524,7 +1617,7 @@ def appeared(args, mounts, binds, walks, cpus, problems, keep=None):
                 continue
             path, excludes, _, source = walk
             print(shown(f"a btrfs subvolume made during the pass: relabelling {path}"))
-            runs += [(walk, d, ex, True) for d, ex in split(path, excludes, cpus, source)]
+            runs += [(walk, d, ex, force) for d, ex in split(path, excludes, cpus, source)]
         listed = [x for x in listed if x not in problems]
         if runs or listed:
             went_through = execute(args, runs, cpus, full=False, problems=listed) and went_through
@@ -1787,6 +1880,8 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     skipped = []
     planned = plan(mounts, binds=binds, subvols=subvols, keep=new, skipped=skipped)
     walks = [w for w in (prepare(w, problems) for w in planned) if w is not None]
+    # (the full pass in the initrd was asked for with -F)
+    force = os.path.exists(os.path.join(args.state, LATE_FORCE))
     for path, why in skipped:
         print(shown(f"{path}: {why}"))
     runs = []
@@ -1794,7 +1889,7 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         path, excludes, _, source = walk
         parts = split(path, excludes, cpus, source)
         print(shown(f"relabelling {path}" + "".join(f" -e {e}" for e in excludes)))
-        runs += [(walk, d, ex, True) for d, ex in parts]
+        runs += [(walk, d, ex, force) for d, ex in parts]
     changed = load(roots_file, dict)
     if changed is not None:
         initrd = {x for x in changed.get("mounts", ()) if isinstance(x, str)}
@@ -1811,16 +1906,22 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
             if reachable(source + d[len(path) :] if source else d):
                 print(shown(f"file contexts changed: relabelling {d}"))
                 runs.append((walk, d, excludes, False))
+    if runs and not force:
+        runs = forced(runs, walks, system_paths(args), skipped)
     if not runs and not problems:
         went_through = True
     else:
         went_through = execute(args, runs, cpus, full=False, problems=problems)
-    went_through = appeared(args, mounts, binds, planned, cpus, problems, keep=new) and went_through
+    went_through = (
+        appeared(args, mounts, binds, planned, cpus, problems, keep=new, force=force)
+        and went_through
+    )
     # once, whether it went through or not (it is not repeated at every
     # boot); a full pass asked for (touch /var/lib/selinux/autorelabel) walks them again
     write(done_file, json.dumps(sorted(done | trees(mounts, binds)), indent=0) + "\n")
-    if os.path.exists(roots_file):
-        os.unlink(roots_file)
+    for used in (roots_file, os.path.join(args.state, LATE_FORCE)):
+        if os.path.exists(used):
+            os.unlink(used)
     if not went_through:
         msg = (
             "SELinux: relabelling the file systems mounted after the initrd ("
@@ -1904,7 +2005,9 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
         if source in new_sources:
             # never labelled where it is used: all of it
             print(shown(f"a new bind mount: relabelling {path} (from {source})"))
-            runs += [(walk, d, ex, True) for d, ex in split(path, excludes, cpus, source)]
+            runs += [(walk, d, ex, False) for d, ex in split(path, excludes, cpus, source)]
+    if runs:
+        runs = forced(runs, prepared, system_paths(args), skipped)
     went_through = execute(args, runs, cpus, full=False, problems=problems)
 
     if broad:
