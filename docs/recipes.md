@@ -103,10 +103,10 @@ shows the service's type (`postgresql_db_t`).
 `/var/lib/secrets`. It logs `could not open file ...: Permission denied`.
 
 **Why:** sops-nix and agenix keep secrets on a ramfs below `/run/secrets.d` and
-`/run/agenix.d`. Files there get a generic type, `tmpfs_t` or `initrc_state_t`. `/var/lib/secrets` is `var_lib_t`. Most confined daemons
-(PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. nginx
-(`httpd_t`) may read `var_lib_t`, but not the other two. All of them may read `cert_t`,
-the type of `/etc/pki`.
+`/run/agenix.d`. Files there get a generic type, `tmpfs_t` or `initrc_state_t`.
+`/var/lib/secrets` is `var_lib_t`. Most confined daemons (PostgreSQL, MariaDB, Redis, sshd,
+postfix and others) may read none of these. nginx (`httpd_t`) may read `var_lib_t`, but not
+the other two. All of them may read `cert_t`, the type of `/etc/pki`.
 
 **Fix:** label the secrets directory as `/etc/pki/tls/private` (`cert_t`). For a ramfs,
 also let tmpfiles restore the labels after the secrets are written. It runs at boot,
@@ -193,8 +193,8 @@ Files below `/etc` and the store need nothing: containers may read them.
 some files missing. Its log has `Permission denied (13)` for each such file.
 
 **Why:** a program that a unit starts enters the domain Fedora has for it. rsync runs in
-`rsync_t`, which may not read homes or most of the system. The same holds for other tools with a domain of their own, such as `mount`,
-`lvm`, `iptables` and `ssh-keygen`.
+`rsync_t`, which may not read homes or most of the system. The same holds for other tools
+with a domain of their own, such as `mount`, `lvm`, `iptables` and `ssh-keygen`.
 
 **Fix**, one of:
 

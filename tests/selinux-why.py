@@ -194,7 +194,7 @@ results = check(
         f"file: {PROBE}",
         "label: system_u:object_r:etc_t:s0, what the file contexts give it",
         "booleans: none would allow this",
-        "=> no label or boolean allows this; the policy denies it on purpose",
+        "=> no label or boolean allows this. The policy denies it on purpose",
         'stopgap: security.selinux.permissiveDomains = [ "user_t" ];',
     ],
     [["policy"]],
@@ -257,7 +257,7 @@ check(
     [avc(211, "add_name", "user_t", "etc_t", "dir", 'name="new" dev="vda"')],
     FakeFiles({"/etc": (3, "etc_t", "etc_t")}),
     FakePolicy([]),
-    ["the record names only the entry new", "the file's label was not checked"],
+    ["the record names only the entry new", "The file's label was not checked"],
     [["no-boolean"]],
 )
 
@@ -327,7 +327,7 @@ check(
     [avc(240, "read", "user_t", "shadow_t", "file", 'path="/etc/motd" ino=8')],
     FakeFiles({"/etc/motd": (8, "etc_t", "etc_t")}),
     FakePolicy([]),
-    ["label: system_u:object_r:etc_t:s0 now; it was system_u:object_r:shadow_t:s0 at the denial"],
+    ["label: system_u:object_r:etc_t:s0 now, was system_u:object_r:shadow_t:s0 at the denial"],
     [["policy"]],
 )
 
@@ -408,7 +408,7 @@ check(
     [
         "file: cannot resolve the path; no file with inode 1234 named gone on dev=vda:"
         " it is gone, or was renamed",
-        "=> no boolean allows this; the file's label was not checked",
+        "=> no boolean allows this. The file's label was not checked",
     ],
     [["no-boolean"]],
 )
@@ -1225,8 +1225,8 @@ with tempfile.TemporaryDirectory() as root:
     assert not any("relabel" in x for x in head), head
     assert "audit log: read (this boot's denials)" in head, head
     assert (
-        "boolean a is on, the configuration says off;"
-        " to keep it: security.selinux.booleans.a = true;" in head
+        "boolean a is on, the configuration says off."
+        " To keep it: security.selinux.booleans.a = true;" in head
     ), head
     assert any(x.startswith("boolean c is off") and "c = false;" in x for x in head), head
     assert not any(x.startswith("boolean b ") for x in head), head
@@ -1255,8 +1255,8 @@ with tempfile.TemporaryDirectory() as root:
     put("var/lib/selinux/relabel-gave-up", "")
     head = why.status(root)
     assert head[0] == (
-        "SELinux: permissive (the configuration says enforcing;"
-        ' to keep it: security.selinux.mode = "permissive";)'
+        "SELinux: permissive (the configuration says enforcing."
+        ' To keep it: security.selinux.mode = "permissive";)'
     ), head
     assert any(x.startswith("relabel: pending") for x in head), head
     assert any(x.startswith("relabel: failed") for x in head), head
@@ -1264,8 +1264,8 @@ with tempfile.TemporaryDirectory() as root:
     put("var/lib/selinux/relabel-failures", "/srv/x\n")
     head = why.status(root)
     assert (
-        "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
-        " they show up as denials. Once they are fixed, a full relabel clears the list:"
+        "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures)."
+        " They show up as denials. Once they are fixed, a full relabel clears the list:"
         " sudo touch /var/lib/selinux/autorelabel and reboot" in head
     ), head
 print(
@@ -1449,7 +1449,7 @@ with tempfile.TemporaryDirectory() as root:
     assert "ldap_port_t" not in [p["type"] for p in r["ports"]], r
 
     r = why.service("stopped.service", web, web_files, root)
-    assert r["domain"] == "httpd_t" and r["how"] == "not running; the build predicts httpd_t", r
+    assert r["domain"] == "httpd_t" and r["how"] == "not running, the build predicts httpd_t", r
     r = why.service("gone", web, web_files, root)
     assert r["domain"] is None and "ports" not in r, r
     assert "does not list it" in why.render_service(r), r
@@ -1464,7 +1464,7 @@ with tempfile.TemporaryDirectory() as root:
     os.remove(cur)
     os.mkdir(cur)
     r = why.service("hidden", web, web_files, root)
-    assert r["how"] == "pid 43 runs, its domain cannot be read; the build predicts httpd_t", r
+    assert r["how"] == "pid 43 runs, its domain cannot be read, the build predicts httpd_t", r
 print("ok   --service: domain from the process or the prediction, ports, files, booleans")
 
 # --- --report: a block for the issue, without private paths and names -----------
@@ -1534,7 +1534,7 @@ for w in (
 ):
     assert w in text, f"{w} not in\n{text}"
 text = why.report(results, head, include_paths=True)
-assert SECRET in text and "check them before you post" in text, text
+assert SECRET in text and "Check them before you post" in text, text
 assert lines[2].endswith("text") and text.splitlines()[-3] == text.splitlines()[2][:-4], text
 assert why.report([], ["SELinux: permissive"]).count("no denials") == 1
 # a line with backticks (a hostile file name with --include-paths) cannot close the fence

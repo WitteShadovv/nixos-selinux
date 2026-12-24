@@ -82,8 +82,8 @@ After the first `nixos-rebuild switch` to SELinux (instead of `boot`), logins sa
 `SELinux is configured and starts with the next boot`. That is expected: reboot.
 
 If the warning shows after a reboot (and the unit `selinux-inactive` failed), the kernel
-runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SELINUX`, or an `lsm=`
-on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
+runs without SELinux. Causes: a custom kernel built without `CONFIG_SECURITY_SELINUX`, or an
+`lsm=` on the command line that leaves selinux out (or `selinux=0`, where the kernel honours
 it). Nothing is enforced or labelled until that is fixed.
 
 The evaluation refuses what it can see in the configuration:
@@ -93,9 +93,9 @@ The evaluation refuses what it can see in the configuration:
 - a systemd, PAM or D-Bus package built without SELinux. A PAM without `pam_selinux.so` would
   stop every login.
 
-It warns about `enforcing=0` in `boot.kernelParams` while `security.selinux.mode = "enforcing"` (set the
-mode instead), and about sudo or OpenSSH built without SELinux. For sudo it refuses the
-configuration if a login is mapped to `staff_u`. Each message names the
+It warns about `enforcing=0` in `boot.kernelParams` while `security.selinux.mode =
+"enforcing"` (set the mode instead), and about sudo or OpenSSH built without SELinux. For
+sudo it refuses the configuration if a login is mapped to `staff_u`. Each message names the
 option to fix.
 
 ## Turning it off

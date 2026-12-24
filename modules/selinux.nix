@@ -224,10 +224,10 @@ let
           echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
         fi
         if [ -e $state/relabel-gave-up ]; then
-          echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up); files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+          echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up). Files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
         fi
         if [ -e $state/relabel-failures ]; then
-          echo "Note: the SELinux relabel could not label some files (listed in /var/lib/selinux/relabel-failures); they show up as denials. Once they are fixed, a full relabel clears the list: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+          echo "Note: the SELinux relabel could not label some files (listed in /var/lib/selinux/relabel-failures). They show up as denials. Once they are fixed, a full relabel clears the list: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
         fi
         # permissive as configured
         if [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; then
@@ -240,7 +240,7 @@ let
       if [ ! -e $booted/selinux/apply-labels ]; then
         echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
       else
-        echo "WARNING: SELinux is configured but not active; see: systemctl status selinux-inactive" >&2
+        echo "WARNING: SELinux is configured but not active. See: systemctl status selinux-inactive" >&2
       fi
     elif [ "$enforce" != ${modeBit} ]; then
       if [ "$enforce" = 1 ]; then now=enforcing; else now=permissive; fi
@@ -1715,7 +1715,7 @@ let
       # file-name collisions of high-privilege types (the labels' build),
       # without the expected ones
       if [ -s "$1/selinux/labels/unexpected-collisions.tsv" ]; then
-        echo "warning: SELinux: programs of different packages get the same high-privilege type by their name; check that each of them should have it (type, package, path):" >&2
+        echo "warning: SELinux: programs of different packages get the same high-privilege type by their name. Check that each of them should have it (type, package, path):" >&2
         cut -f1,2,4 "$1/selinux/labels/unexpected-collisions.tsv" | sed 's/^/  /' >&2
       fi
     ''
@@ -1823,10 +1823,10 @@ let
 
     Apply the store labels of a system generation (default: the running one,
     /run/current-system) to the Nix store. Activation and the store optimiser
-    run it; run it by hand as root after `nix-store --optimise` or
+    run it. Run it by hand as root after `nix-store --optimise` or
     `nix-store --repair-path`. Options after TOPLEVEL go to its
-    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them;
-    with two tiers, --deep checks every file of the trusted paths instead of
+    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them.
+    With two tiers, --deep checks every file of the trusted paths instead of
     only the paths that are new).
 
     Examples:
@@ -3168,7 +3168,7 @@ in
           ]
           ++ map (name: {
             assertion = !(lib.hasInfix "\n" name || lib.hasInfix "\r" name || lib.hasInfix "\t" name);
-            message = "security.selinux.logins: the name ${builtins.toJSON name} has a line break or a tab; sudoers and seusers cannot hold it.";
+            message = "security.selinux.logins: the name ${builtins.toJSON name} has a line break or a tab. sudoers and seusers cannot hold it.";
           }) (lib.attrNames cfg.logins)
           ++ map (g: {
             assertion = builtins.match "[:#+].*" g == null;
@@ -3183,7 +3183,7 @@ in
           ++ [
             {
               assertion = !(cfg.logins ? ALL);
-              message = "security.selinux.logins.ALL: ALL is a reserved word of sudoers (it means every user); use __default__ to map every login that has no mapping of its own.";
+              message = "security.selinux.logins.ALL: ALL is a reserved word of sudoers (it means every user). Use __default__ to map every login that has no mapping of its own.";
             }
           ];
 
@@ -3191,7 +3191,7 @@ in
             map (c: c.message) (lib.filter (c: !c.fatal && !c.ok) fallOpen)
             ++
               lib.optional (loginGroupShadows != { })
-                "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users; the first by name wins (the order of seusers). Map such a login by name (with a uid) to choose."
+                "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users. The first by name wins (the order of seusers). Map such a login by name (with a uid) to choose."
             ++ lib.optionals (!lockout) (map lockoutMessage lockedOutAdmins);
 
           security.lsm = [ "selinux" ];
@@ -3330,7 +3330,7 @@ in
               );
             in
             lib.optional (found != [ ])
-              "security.selinux: these virtualisation.oci-containers volumes give a host directory without :z or :Z, so the container may not use it once the machine enforces (container_t may not use most host labels): ${lib.concatStringsSep "; " found}. Add :Z (one container) or :z (shared), never on a home, /, /var/lib or another system directory; or label a directory of its own with security.selinux.pathAliases.\"<dir>\" = \"/srv/containers\"; or, for a socket or system path, extraOptions = [ \"--security-opt=label=disable\" ]. See docs/recipes.md, \"Container volumes\".";
+              "security.selinux: these virtualisation.oci-containers volumes give a host directory without :z or :Z, so the container may not use it once the machine enforces (container_t may not use most host labels): ${lib.concatStringsSep "; " found}. Add :Z (one container) or :z (shared), never on a home, /, /var/lib or another system directory. Or label a directory of its own with security.selinux.pathAliases.\"<dir>\" = \"/srv/containers\". Or, for a socket or system path, extraOptions = [ \"--security-opt=label=disable\" ]. See docs/recipes.md, \"Container volumes\".";
         }
         (lib.mkIf config.virtualisation.libvirtd.enable {
           virtualisation.libvirtd.package = lib.mkDefault (
@@ -4354,7 +4354,7 @@ in
                   # not this system's to change; this system gets its own on its
                   # boot (the initrd labels the store and /etc, and a new installation's
                   # first boot relabels all file systems).
-                  echo "SELinux: not the running system (nixos-enter or a chroot); its policy, booleans and mode are left alone, this system is labelled when it boots" >&2
+                  echo "SELinux: not the running system (nixos-enter or a chroot). Its policy, booleans and mode are left alone. This system is labelled when it boots" >&2
                 elif [ -e /sys/fs/selinux/enforce ]; then
                   # Live switch. Load the new policy first so that its types are known,
                   # then fix up what activation wrote and label the new closure. The
@@ -4440,7 +4440,7 @@ in
                     ${pkgs.policycoreutils}/bin/restorecon -F -i ${lib.escapeShellArgs (map setfilesPath homeDirs)} || true # skip-ok: best effort, restorecon says what it could not label
                     ${lib.optionalString labelStore ''
                       ${relabelStore}/bin/selinux-relabel-store "$systemConfig" ${lib.optionalString twoTier "--deep"} || {
-                        echo "SELinux: labelling the new closure failed; run selinux-relabel-store" >&2
+                        echo "SELinux: labelling the new closure failed. Run selinux-relabel-store" >&2
                         _selinux_failed=1
                       }
                     ''}
@@ -4459,10 +4459,10 @@ in
                         _selinux_failed=1
                       fi
                     elif [ "$(cat /sys/fs/selinux/enforce)" != ${modeBit} ]; then
-                      echo "SELinux: the mode set at run time stays; the configuration says ${cfg.mode} (setenforce ${modeBit}, or the next boot)" >&2
+                      echo "SELinux: the mode set at run time stays. The configuration says ${cfg.mode} (setenforce ${modeBit}, or the next boot)" >&2
                     fi
                   else
-                    echo "SELinux: the new policy did not load; booleans, labels of the new closure and mode left as they were" >&2
+                    echo "SELinux: the new policy did not load. Booleans, labels of the new closure and mode left as they were" >&2
                     : > "$_selinux_unapplied"
                     [ "$_selinux_prev_mode" = ${cfg.mode} ] || : > "$_selinux_mode_unapplied"
                     # What activation has just written to /etc carries the label it

@@ -15,10 +15,10 @@ before the login screen, in two steps:
    datasets or a `/home` that is not needed for boot, are labelled in the same boot by
    `selinux-relabel-mounts`. This happens before the rest of the system starts.
 
-Later boots and switches label only what is new or what a policy update changed. You can ask for another
-full pass with `sudo touch /var/lib/selinux/autorelabel`. One also runs after a boot without
-SELinux, for example an older generation or `selinux=0`, because such a boot leaves new files
-without labels.
+Later boots and switches label only what is new or what a policy update changed. You can ask
+for another full pass with `sudo touch /var/lib/selinux/autorelabel`. One also runs after a
+boot without SELinux, for example an older generation or `selinux=0`, because such a boot
+leaves new files without labels.
 
 ## How long it takes
 
@@ -53,9 +53,9 @@ the GNOME keyring, which asks for its password once.
 Let the pass finish. If it is cut off (power loss, a forced reset, out of memory):
 
 - The next boot starts the full pass again from the beginning.
-- Each try is counted. After three tries that did not finish, it stops trying and
-  writes `/var/lib/selinux/relabel-gave-up`. The machine still boots,
-  [administrators' shells](state-and-units.md) warn, and `selinux-relabel-mounts` fails at every boot. See
+- Each try is counted. After three tries that did not finish, it stops trying and writes
+  `/var/lib/selinux/relabel-gave-up`. The machine still boots, [administrators'
+  shells](state-and-units.md) warn, and `selinux-relabel-mounts` fails at every boot. See
   [The relabel gave up](recovery.md#the-relabel-gave-up).
 
 With the recommended first setting (`mode = "permissive"`), files without a label

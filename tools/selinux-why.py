@@ -160,7 +160,7 @@ SEARCH_LIMIT = 2_000_000
 SHOW_ALIKE = 20
 
 VERDICT_POLICY = (
-    "no label or boolean allows this; the policy denies it on purpose"
+    "no label or boolean allows this. The policy denies it on purpose"
     " (or needs a policy change, which this module does not make)"
 )
 
@@ -375,7 +375,7 @@ def locate(d, files):
         if d["ino"] is None:
             # nothing to compare with: only a path the record states itself
             if p in (d["path"], d["name"]):
-                return p, "named in the record; it has no inode number to compare"
+                return p, "named in the record, which has no inode number to compare"
             continue
         if str(ino) == d["ino"]:
             return p, None
@@ -1085,7 +1085,7 @@ def read_known(path):
         words = spec.split()
         extra = dict(w.split("=", 1) for w in words[4:] if "=" in w)
         if not sep or len(words) < 4 or len(extra) != len(words) - 4:
-            print(f"warning: {shown(path)}:{n}: not a known denial; ignored", file=sys.stderr)
+            print(f"warning: {shown(path)}:{n}: not a known denial, ignored", file=sys.stderr)
             continue
         # the class and the permissions are always named; a comm=, name= or
         # path= only narrows a line that names both types too: a process sets
@@ -1093,7 +1093,7 @@ def read_known(path):
         if "*" in words[2:4] or (extra and "*" in words[:2]):
             print(
                 f"warning: {shown(path)}:{n}: a known denial names its class and permissions,"
-                " and both types when it names a field; ignored",
+                " and both types when it names a field. Ignored",
                 file=sys.stderr,
             )
             continue
@@ -1247,7 +1247,7 @@ def render(r):
     r = safe(r)
     if r["verdict"] == ["selinux-error"]:
         return (
-            f"SELinux error {r['count']}x ({r['type']}): not a denial; the policy refused"
+            f"SELinux error {r['count']}x ({r['type']}): not a denial. The policy refused"
             " a context or a transition. As logged, not checked here:\n"
             f"  {r['record']}"
         )
@@ -1296,7 +1296,7 @@ def render(r):
         ref = "the label manifest gives" if "manifest" in lab else "the file contexts give"
         want = lab.get("manifest", lab.get("expected"))
         if lab.get("changed_since"):
-            lines.append(f"  label: {cur} now; it was {lab['changed_since']} at the denial")
+            lines.append(f"  label: {cur} now, was {lab['changed_since']} at the denial")
         if lab.get("relabel_to"):
             how = ""
             if lab.get("customizable"):
@@ -1315,15 +1315,15 @@ def render(r):
             lines.append(f"  label: {cur}, what {ref} it")
         elif "manifest" in lab:
             lines.append(
-                f"  label: {cur}; a store path the label manifest does not list (it carries"
-                " the store's default label; not checked here)"
+                f"  label: {cur}; a store path the label manifest does not list. It carries"
+                " the store's default label (not checked here)"
             )
         else:
             lines.append(f"  label: {cur}; the file contexts give it no label")
     if r.get("missing_types"):
         lines.append(
-            f"  {', '.join(r['missing_types'])}: not a type of the loaded policy;"
-            " the policy was not consulted"
+            f"  {', '.join(r['missing_types'])}: not a type of the loaded policy,"
+            " so the policy was not consulted"
         )
         lines.append(
             "  => run selinux-why where it was logged, or give that system's policy (--policy)"
@@ -1335,7 +1335,7 @@ def render(r):
             " the denial was not for a missing allow rule (a constraint, an ioctl command"
             " filter, or a boolean or policy that has changed since)"
         )
-        lines.append("  => nothing to change now; if it comes back, report it (denial report)")
+        lines.append("  => nothing to change now. If it comes back, report it (denial report)")
         return "\n".join(lines)
     aliases = r.get("path_aliases")
     if aliases:
@@ -1391,8 +1391,8 @@ def render(r):
                         f" {a['target']} ({a['types']} types), not only {r['target']}"
                     )
         lines.append(
-            "     until the next boot, or a switch that changes its value or default;"
-            f" to keep it: {keep}"
+            "     until the next boot, or a switch that changes its value or default."
+            f" To keep it: {keep}"
         )
     if "booleans" in r and not r["booleans"]:
         lines.append("  booleans: none would allow this")
@@ -1401,16 +1401,16 @@ def render(r):
     if "policy" in r["verdict"] and not r.get("alias_too_wide"):
         lines.append(f"  => {VERDICT_POLICY}")
     elif "no-boolean" in r["verdict"]:
-        lines.append("  => no boolean allows this; the file's label was not checked")
+        lines.append("  => no boolean allows this. The file's label was not checked")
     if not r.get("stopgap") and ("policy" in r["verdict"] or "no-boolean" in r["verdict"]):
         lines.append(
-            "  => logged, not refused: nothing breaks now; report it if the service needs this"
+            "  => logged, not refused: nothing breaks now. Report it if the service needs this"
         )
     if r.get("stopgap"):
         lines.append(f"  => stopgap: {r['stopgap']}")
         lines.append(
-            f"     only {r['source']} is then refused nothing (what it does is still logged);"
-            " the rest stays enforcing"
+            f"     only {r['source']} is then refused nothing (what it does is still logged)."
+            " The rest stays enforcing"
         )
     return "\n".join(lines)
 
@@ -1508,24 +1508,24 @@ def status(root="/", boot=True):
         line = f"SELinux: {mode}"
         if want and want != mode:
             line += (
-                f' (the configuration says {want}; to keep it: security.selinux.mode = "{mode}";)'
+                f' (the configuration says {want}. To keep it: security.selinux.mode = "{mode}";)'
             )
         out.append(line)
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-pending")):
         out.append(
-            "relabel: pending for paths too broad to relabel on a switch;"
-            " to apply: sudo touch /var/lib/selinux/autorelabel and reboot"
+            "relabel: pending for paths too broad to relabel on a switch."
+            " To apply: sudo touch /var/lib/selinux/autorelabel and reboot"
         )
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-gave-up")):
         out.append(
-            "relabel: failed and not tried again (files may lack labels);"
-            " to retry: sudo touch /var/lib/selinux/autorelabel and reboot"
+            "relabel: failed and not tried again (files may lack labels)."
+            " To retry: sudo touch /var/lib/selinux/autorelabel and reboot"
         )
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-failures")):
         # the wording of the login notice (modules/selinux.nix)
         out.append(
-            "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
-            " they show up as denials. Once they are fixed, a full relabel clears the list:"
+            "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures)."
+            " They show up as denials. Once they are fixed, a full relabel clears the list:"
             " sudo touch /var/lib/selinux/autorelabel and reboot"
         )
     if boot:
@@ -1546,8 +1546,8 @@ def status(root="/", boot=True):
             continue
         on = now.split()[0] == "1"
         out.append(
-            f"boolean {name} is {onoff(on)}, the configuration says {onoff(value == '1')};"
-            f" to keep it: security.selinux.booleans.{name} = {str(on).lower()};"
+            f"boolean {name} is {onoff(on)}, the configuration says {onoff(value == '1')}."
+            f" To keep it: security.selinux.booleans.{name} = {str(on).lower()};"
         )
     if unread:
         out.append(
@@ -1714,7 +1714,7 @@ def report(results, head, include_paths=False, root="/", notes=()):
     runs = [len(m) for m in re.findall(r"`+", text)]
     fence = "`" * max([3] + [n + 1 for n in runs])
     note = (
-        "Paths outside /nix/store are shown; check them before you post."
+        "Paths outside /nix/store are shown. Check them before you post."
         if include_paths
         else "Paths but those of this system's programs, file names, host and account names, and"
         " commands that are no program of this system are left out"
@@ -1755,7 +1755,7 @@ def service_domain(unit, root="/"):
         pred = None
     how = f"pid {unread} runs, its domain cannot be read" if unread else "not running"
     if isinstance(pred, dict) and isinstance(pred.get("domain"), str):
-        return pred["domain"], f"{how}; the build predicts {pred['domain']}"
+        return pred["domain"], f"{how}, the build predicts {pred['domain']}"
     return None, f"{how}, and the build's domain report does not list it"
 
 
@@ -1851,7 +1851,7 @@ def service(unit, policy, files, root="/"):
         return r
     unconfined = policy.members("unconfined_domain_type") or ()
     if domain in selinux_lib.UNCONFINED or domain in unconfined or domain == "unresolved":
-        r["note"] = "not confined: SELinux restricts it little or not at all; nothing to widen"
+        r["note"] = "not confined: SELinux restricts it little or not at all. Nothing to widen"
         return r
     if policy.permissive(domain):
         r["note"] = f"{domain} is a permissive domain: what it does is logged, never refused"
@@ -1873,7 +1873,7 @@ def render_service(r):
         return "\n".join(lines)
     d = r["domain"]
     ports = r["ports"]
-    lines.append(f"  ports {d} may bind (by port type; a port has one type):")
+    lines.append(f"  ports {d} may bind (by port type, a port has one):")
     for p in ports[:SHOW]:
         nums = ", ".join(p["ports"][:6]) + (", ..." if len(p["ports"]) > 6 else "")
         what = nums or ("/".join(p["protocols"]) + ": no port has this type")
