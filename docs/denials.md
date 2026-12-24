@@ -40,6 +40,9 @@ Denials reviewed as harmless (`tools/known-denials.txt`) are marked "known and h
 Each denial ends with a next step, and a last line counts them by fix. Reading this boot's
 log, a header first shows the mode, a pending or failed relabel, and booleans set at run
 time, with the Nix line that keeps each. `selinux-audit` prints one line when all is fine.
+When SELinux runs permissive, or `permissiveDomains` names domains, a line after it says
+so: there denials are logged, not refused. Permissive while the configuration says
+enforcing (`setenforce 0`) makes it exit 1.
 
 It also prints the SELinux errors that are not denials (`SELINUX_ERR`,
 `USER_SELINUX_ERR`), as they were logged. The policy refused a context or a transition:

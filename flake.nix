@@ -397,6 +397,59 @@
                 ++ units "unit" options.systemd.services (
                   name: config.systemd.services.${name}.environment.PATH
                 ) { };
+              # A larger system: the options and services whose snippets and
+              # units only exist when enabled (two-tier store, relabelBeforeStart,
+              # a staff_u login, services with rules of their own), and one with
+              # an immutable /etc overlay and userborn.
+              larger = (minimal system).extendModules {
+                modules = [
+                  {
+                    security.selinux = {
+                      mode = "enforcing";
+                      store.allowSuidMount = false;
+                      logins.alice = "staff_u";
+                      relabelBeforeStart.probe = [ "/var/lib/probe" ];
+                    };
+                    users.users.alice = {
+                      isNormalUser = true;
+                      uid = 1000;
+                      extraGroups = [ "wheel" ];
+                    };
+                    systemd.services.probe.script = "true";
+                    services = {
+                      nginx.enable = true;
+                      printing.enable = true;
+                      usbguard.enable = true;
+                      nscd.enableNsncd = true;
+                      haproxy = {
+                        enable = true;
+                        config = "";
+                      };
+                      colord.enable = true;
+                      openssh.enable = true;
+                      postgresql.enable = true;
+                      resolved.enable = false;
+                    };
+                    networking.networkmanager.enable = true;
+                    networking.resolvconf.enable = true;
+                    security.auditd.enable = true;
+                    virtualisation.docker.enable = true;
+                    virtualisation.libvirtd.enable = true;
+                  }
+                ];
+              };
+              etcOverlay = (minimal system).extendModules {
+                modules = [
+                  {
+                    system.etc.overlay = {
+                      enable = true;
+                      mutable = false;
+                    };
+                    services.userborn.enable = true;
+                    boot.initrd.systemd.enable = true;
+                  }
+                ];
+              };
               spec = pkgs.writeText "bare-commands.json" (
                 builtins.toJSON (
                   contexts (minimal system)
@@ -405,6 +458,8 @@
                       modules = [ { security.selinux.checks.domains = "warn"; } ];
                     }
                   )
+                  ++ contexts larger
+                  ++ contexts etcOverlay
                 )
               );
             in
@@ -742,18 +797,29 @@
             '';
           # A package that ships a program named passwd gets shadow's passwd_exec_t
           # by its name; the labels' collisions.tsv must name it next to shadow.
+          # A file system's mount helper (mount_exec_t from any package, as on
+          # Fedora) is listed but expected.
           collisions =
             let
               fake = pkgs.writeShellScriptBin "passwd" "echo not the real passwd";
+              helper = pkgs.writeShellScriptBin "mount.fakefs" "echo a mount helper";
               labels =
                 ((minimal system).extendModules {
-                  modules = [ { environment.systemPackages = [ fake ]; } ];
+                  modules = [
+                    {
+                      environment.systemPackages = [
+                        fake
+                        helper
+                      ];
+                    }
+                  ];
                 }).config.security.selinux.labels;
             in
             pkgs.runCommand "selinux-collisions" { } ''
               cat ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tpasswd\tCOLLISION\t${fake}/bin/passwd$' ${labels}/collisions.tsv
               grep -P '^passwd_exec_t\tshadow\tCOLLISION\t/nix/store/[^\t]*/bin/passwd$' ${labels}/collisions.tsv
+              grep -P '^mount_exec_t\tmount.fakefs\tCOLLISION\t${helper}/bin/mount.fakefs$' ${labels}/collisions.tsv
               # the build and the switch name only collisions that are not
               # expected: here the second passwd and the real one, nothing else
               cat ${labels}/unexpected-collisions.tsv
@@ -1128,6 +1194,84 @@
                 security.selinux.mode = "permissive";
               });
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            # An administrator (wheel, or named by a sudo rule) whose login is
+            # user_u, guest_u or xguest_u keeps no admin role through sudo:
+            # once enforcing, `sudo nixos-rebuild` fails for them. Named; fatal
+            # in enforcing mode when root has no way in (immutable users, no
+            # password, no SSH key).
+            assert
+              let
+                erin = extra: {
+                  imports = [
+                    {
+                      users.users.erin = {
+                        isNormalUser = true;
+                        uid = 1004;
+                        extraGroups = [ "wheel" ];
+                      };
+                      users.users.frank = {
+                        isNormalUser = true;
+                        uid = 1005;
+                      };
+                      security.selinux.logins.__default__ = "user_u";
+                    }
+                    extra
+                  ];
+                };
+                lockout = name: warns "makes ${name} (an administrator) ";
+                fatal = trips "and root has no way in";
+                noWayBack = {
+                  users.mutableUsers = false;
+                  security.selinux.mode = "enforcing";
+                };
+              in
+              lockout "erin" (erin { })
+              && !(lockout "frank" (erin { }))
+              && !(lockout "erin" (erin {
+                security.selinux.logins.erin = "staff_u";
+              }))
+              && !(lockout "erin" (erin {
+                security.selinux.logins.erin = "unconfined_u";
+              }))
+              && !(lockout "erin" (erin {
+                security.selinux.logins."%wheel" = "staff_u";
+              }))
+              && lockout "erin" (erin {
+                security.selinux.logins."%wheel" = "guest_u";
+              })
+              && lockout "frank" (erin {
+                security.sudo.extraRules = [
+                  {
+                    users = [ "frank" ];
+                    commands = [ "ALL" ];
+                  }
+                ];
+              })
+              && !(lockout "erin" (erin {
+                security.sudo.enable = false;
+              }))
+              && !(fatal (erin { }))
+              && fatal (erin noWayBack)
+              && !(fatal (erin {
+                imports = [ noWayBack ];
+                users.users.root.hashedPassword = "$y$j9T$abc$def";
+              }))
+              && fatal (erin {
+                imports = [ noWayBack ];
+                users.users.root.hashedPassword = "!";
+              })
+              && !(fatal (erin {
+                imports = [ noWayBack ];
+                users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAA root" ];
+              }))
+              && !(fatal (erin {
+                imports = [ noWayBack ];
+                security.selinux.mode = lib.mkForce "permissive";
+              }))
+              && !(fatal (erin {
+                imports = [ noWayBack ];
+                security.selinux.logins.erin = "staff_u";
+              }));
             # fatal while a login is a confined administrator (staff_u): their
             # sudo would stay staff_t and could not run nixos-rebuild
             assert

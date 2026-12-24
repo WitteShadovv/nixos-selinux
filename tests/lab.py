@@ -2473,6 +2473,8 @@ def checks_switches():
         print(out)
         assert status == 0, out
         assert "MISMATCH" not in out, out
+        # the domain this test keeps permissive is named with the summary
+        assert re.search(r"permissiveDomains\): tftpd_t: denials are logged", out), out
         # a template's instance is predicted under the name systemd gives it
         # (getty.target wants autovt@tty1, an alias): the audit compares it
         machine.succeed("test -d /sys/fs/cgroup/system.slice/system-getty.slice/getty@tty1.service")

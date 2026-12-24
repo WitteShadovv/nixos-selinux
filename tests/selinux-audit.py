@@ -50,6 +50,11 @@ def fake(root, procs, prediction, others=()):
     pol = os.path.join(root, "run/current-system/selinux/policy")
     os.makedirs(pol)
     open(os.path.join(pol, "booleans"), "w").close()
+    # enforcing, as configured
+    with open(os.path.join(root, "sys/fs/selinux/enforce"), "w") as f:
+        f.write("1")
+    with open(os.path.join(root, "run/current-system/selinux/mode"), "w") as f:
+        f.write("enforcing\n")
 
 
 def run(root, *extra, err=False):
@@ -68,7 +73,7 @@ def check(name, procs, prediction, want_lines, want_status, others=()):
         got = out.splitlines()
         jstatus, jout = run(root, "--json")
         kinds = [f["kind"] for f in json.loads(jout)]
-    want_kinds = [w.split()[0] for w in want_lines if w != FINE]
+    want_kinds = [w.split()[0] for w in want_lines if not w.startswith("selinux-audit:")]
     if got != want_lines or status != want_status or jstatus != want_status or kinds != want_kinds:
         print(f"FAIL {name}:\n  got  {status} {got} {kinds}\n  want {want_status} {want_lines}")
         sys.exit(1)
@@ -184,6 +189,7 @@ with tempfile.TemporaryDirectory() as root:
 with tempfile.TemporaryDirectory() as root:
     fake(root, {"nginx.service": [(10, "httpd_t", NGINX)]}, {"nginx.service": "httpd_t"})
     os.rmdir(os.path.join(root, "sys/fs/selinux/booleans"))
+    os.remove(os.path.join(root, "sys/fs/selinux/enforce"))
     os.rmdir(os.path.join(root, "sys/fs/selinux"))
     status, out, err = run(root, err=True)
     assert (status, out) == (1, ""), (status, out, err)
@@ -306,3 +312,66 @@ with tempfile.TemporaryDirectory() as root:
     assert "cannot read the running value of 2 booleans (a_bool, b_bool" in err, err
     assert "not_loaded" not in err, err
 print("ok   unreadable running booleans: counted, not all fine, exits 1")
+
+# The running mode. Permissive as configured: said with the summary (it is no
+# failure, but "all fine" alone reads as "enforced"); permissive while the
+# configuration says enforcing (setenforce 0, enforcing=0): said, exits 1.
+PERMISSIVE = "denials are logged, not refused"
+
+
+def mode_case(running, configured, domains=None):
+    with tempfile.TemporaryDirectory() as root:
+        fake(root, {"sshd.service": [(20, "sshd_t", SSHD)]}, {"sshd.service": "sshd_t"})
+        with open(os.path.join(root, "sys/fs/selinux/enforce"), "w") as f:
+            f.write(running)
+        mode = os.path.join(root, "run/current-system/selinux/mode")
+        if configured is None:
+            os.remove(mode)
+        else:
+            with open(mode, "w") as f:
+                f.write(configured + "\n")
+        if domains is not None:
+            with open(
+                os.path.join(root, "run/current-system/selinux/permissive-domains"), "w"
+            ) as f:
+                f.write(domains)
+        status, out, err = run(root, err=True)
+        jstatus, jout, jerr = run(root, "--json", err=True)
+        assert json.loads(jout) == [], jout
+        assert jstatus == status, (jstatus, status)
+        return status, out.splitlines(), err
+
+
+status, out, err = mode_case("0", "permissive")
+assert status == 0 and out[0] == FINE and len(out) == 2, (status, out, err)
+assert "SELinux runs permissive, as configured" in out[1] and PERMISSIVE in out[1], out
+print("ok   permissive as configured: named next to all fine, exits 0")
+
+status, out, err = mode_case("0", "enforcing")
+assert status == 1 and FINE not in out and len(out) == 1, (status, out, err)
+assert "configuration says enforcing" in out[0] and PERMISSIVE in out[0], out
+assert "setenforce 1" in out[0], out
+print("ok   permissive while configured enforcing: said, not all fine, exits 1")
+
+status, out, err = mode_case("0", None)
+assert status == 0 and out[0] == FINE and len(out) == 2, (status, out, err)
+assert "SELinux runs permissive" in out[1] and PERMISSIVE in out[1], out
+print("ok   permissive, configured mode not recorded (older generation): named, exits 0")
+
+status, out, err = mode_case("1", "enforcing", "httpd_t\nmyapp_t\n")
+assert status == 0 and out[0] == FINE and len(out) == 2, (status, out, err)
+assert "httpd_t, myapp_t" in out[1] and PERMISSIVE in out[1], out
+assert "permissiveDomains" in out[1], out
+print("ok   enforcing with configured permissive domains: named, exits 0")
+
+status, out, err = mode_case("1", "enforcing", "")
+assert (status, out) == (0, [FINE]), (status, out, err)
+print("ok   enforcing, no permissive domains: all fine alone")
+
+with tempfile.TemporaryDirectory() as root:
+    fake(root, {}, {})
+    os.remove(os.path.join(root, "sys/fs/selinux/enforce"))
+    status, out, err = run(root, err=True)
+    assert (status, out) == (1, ""), (status, out, err)
+    assert "running mode" in err, err
+print("ok   the running mode cannot be read: says so, not all fine, exits 1")
