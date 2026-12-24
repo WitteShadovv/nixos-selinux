@@ -69,8 +69,8 @@ keep working.
   about 150 rules and file-label lines. Some of them allow more than Fedora
   does; [docs/status.md](docs/status.md#rules-beyond-fedora) lists them.
 - **Containers and VM guests are labelled apart** as on Fedora: podman's and docker's
-  containers in `container_t`, libvirt guests in `svirt_t`, each with categories of its
-  own: a per-container tag that keeps one container from another's files (VM test
+  containers in `container_t`, libvirt guests in `svirt_t` (`svirt_tcg_t`
+  without KVM), each with categories of its own: a per-container tag that keeps one container from another's files (VM test
   `containers`). The container runtimes themselves are unconfined, as on Fedora,
   and `--privileged` turns the separation off. nixos-container (systemd-nspawn) is not
   covered.
@@ -341,7 +341,8 @@ More: [docs/how-it-works.md](docs/how-it-works.md).
 - **AppArmor on NixOS** (`security.apparmor`, part of NixOS and not experimental).
   Profiles are written per program and name paths, so on NixOS they name store paths; a
   handful of NixOS modules ship one. Simpler than SELinux, needs no rebuilt systemd,
-  PAM or sshd, but has far less policy available for NixOS.
+  PAM or sshd, but has far less policy available for NixOS. You have to choose: this
+  module refuses a configuration that also enables `security.apparmor`.
 - **Fedora, RHEL and their derivatives.** SELinux on by default, maintained by the
   policy's authors and used by many people for many years. If you need SELinux you can
   rely on today, use one of those.

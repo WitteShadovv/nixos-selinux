@@ -69,7 +69,7 @@ TEST_LEGEND = {
     "image-store": "an image built by `image.repart`, the store an erofs partition",
     "image-store-verity": "the same, the store a dm-verity `/usr`",
     "desktop": "GNOME on Wayland with GDM",
-    "desktop-staff": "the same with a confined (`staff_u`) login",
+    "desktop-staff": "GNOME with a confined (`staff_u`) login",
     "desktop-plasma": "KDE Plasma 6 with SDDM",
     "desktop-xfce": "Xfce on X11 with LightDM",
     "package-modules": "services confined by Fedora's per-package policy modules",
@@ -341,7 +341,7 @@ def main():
         w(f"- `{name}`: {TEST_LEGEND[name]}\n")
     w(
         "- `containers` (no table row): podman and docker containers run in `container_t`\n"
-        "  and libvirt guests in `svirt_t`, each with categories of its own\n\n"
+        "  and a libvirt guest without KVM in `svirt_tcg_t`, each with categories of its own\n\n"
     )
 
     w("## Checked in a VM test\n\n")

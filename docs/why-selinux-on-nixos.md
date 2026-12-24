@@ -49,7 +49,8 @@ Here you set booleans in your Nix configuration, for example
 
 This project builds Fedora's targeted policy, unmodified, and adds a module for NixOS.
 So a daemon gets Fedora's rules for its domain. The add-on also widens some rules for
-NixOS (every domain may read and run programs in the store; a service may change domain
+NixOS (every domain may read and map everything in the store, while running a program
+from it still needs Fedora's rules; a service may change domain
 when it starts a program even under `NoNewPrivileges=`; the Nix daemon and builds; `modules/selinux.nix`). It is not identical to a Fedora system.
 
 What this adds to systemd sandboxing:
@@ -126,8 +127,12 @@ capabilities. SELinux still holds if those are bypassed, for example through a k
 bug, or in a unit that runs as root.
 It also matters for the many services whose module sets no sandbox.
 
-This is what the policy says. No VM test attacks nginx yet: the VM tests check that
-nginx runs in `httpd_t`, serves pages, and causes no unexpected denial.
+The table is what the policy says. The VM test `enforcing` checks part of it: a program
+run as root in `httpd_t`, in place of a taken-over nginx, is refused `/etc/shadow`, a
+host key of sshd, and files in `/root`, in a user's home and in its `~/.ssh`, although
+the file modes allow the read. The test does not exploit nginx itself. The other rows
+are read from the policy only, except `cert_t`: the VM test `containers` reads such a
+secret from `httpd_t`.
 
 ## What it does not do
 
@@ -200,6 +205,8 @@ nginx runs in `httpd_t`, serves pages, and causes no unexpected denial.
 Notes on the table:
 
 - **systemd sandboxing and SELinux work together.** Keep both.
+- **SELinux and AppArmor cannot both be on.** The module refuses a configuration that
+  also enables `security.apparmor`.
 - **AppArmor** confines programs by profiles ([apparmor.net](https://apparmor.net/)).
   A profile attaches to a program by its path, and upstream profiles name FHS paths
   such as `/usr/sbin/<daemon>`. On NixOS programs live under `/nix/store`, so a profile
