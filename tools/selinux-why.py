@@ -18,7 +18,8 @@ checked:
             through libselinux). When restorecon would change the label (only
             the type counts, and a customizable type it keeps without -F),
             it says so and whether the policy allows the access to the new
-            label. Store paths are labelled from the
+            label; not on a file system that keeps no labels (vfat, NFS, a
+            mount with context=), where the mount gives the label. Store paths are labelled from the
             system's label manifest, not the file contexts: there the manifest
             is the reference, and selinux-relabel-store the fix.
   alias     for a file whose label is the one the file contexts give, but a
@@ -494,7 +495,10 @@ def label_facts(d, path, files, policy, values):
     if path == "/nix/store" or not path.startswith("/nix/store/"):
         want = files.expected(path)
         out["expected"] = want
-        if want and type_of(want) != type_of(cur):
+        mount = files.unlabelled(path)
+        if mount and type_of(want) != type_of(cur):
+            out["mount"] = mount
+        elif want and type_of(want) != type_of(cur):
             if files.customizable(type_of(cur)):
                 # restorecon keeps a customizable type; -F resets it all the same
                 # (the path escaped: restorecon globs it)
@@ -825,6 +829,7 @@ def alias_fixes(g, source, target, label, files, policy, values, limit=3):
         target not in GENERIC
         or not path
         or label.get("relabel_to")
+        or label.get("mount")
         or label.get("changed_since")
         # (below /mnt/<name> and /media/<name> the file contexts give no label)
         or type_of(label.get("expected")) not in (target, None)
@@ -1040,6 +1045,16 @@ class Files:
             if below and (best is None or len(m.path) >= len(best.path)):
                 best = m
         return best
+
+    def unlabelled(self, path):
+        """The type of the file system path is on when it keeps no labels (the
+        kernel says seclabel for one that does); None if it does, or not known"""
+        m = self.mount_of(path)
+        if m is None or "seclabel" in m.options.split(","):
+            return None
+        # (no mount has it when SELinux is off)
+        labels = any("seclabel" in x.options.split(",") for x in self.mount_table())
+        return m.fstype if labels else None
 
     def elsewhere(self, path, dev):
         """Whether path is, for certain, on another file system than the
@@ -1454,6 +1469,12 @@ def render(r, first_port=True):
                     if lab["allowed_after"]
                     else f"     the policy denies this access to {type_of(lab['relabel_to'])} too"
                 )
+        elif lab.get("mount"):
+            lines.append(
+                f"  label: {cur}; its file system ({lab['mount']}) keeps no labels of its own, or"
+                " is mounted with one for all: the mount gives it, and only its options can"
+                " change it (context=)"
+            )
         elif want:
             lines.append(f"  label: {cur}, what {ref} it")
         elif "manifest" in lab:

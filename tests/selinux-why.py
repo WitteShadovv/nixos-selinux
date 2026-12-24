@@ -1969,6 +1969,22 @@ for title, tclass, fields_, tree, want, verdict in (
         [[verdict]],
     )
 
+# restorecon cannot set a label where the mount gives it (vfat, NFS, context=)
+for path, t, dev, want, verdict in (
+    ("/boot/loader/x", "dosfs_t", "disk2", "its file system (vfat) keeps no labels", ["policy"]),
+    ("/net/x", "nfs_t", "0:41", "its file system (nfs4) keeps no labels", ["policy"]),
+    ("/data/x", "tmp_t", "disk1", "run restorecon -v /data/x", ["relabel"]),
+):
+    results = check(
+        f"a label that is not the file contexts' on {path}",
+        [avc(940, "read", "", t, "file", f'path="{path}" dev="{dev}" ino=7', http)],
+        Mounted({path: (7, t, "boot_t")}, fs={}),
+        FakePolicy([]),
+        [want],
+        [verdict],
+    )
+    assert ("restorecon" in why.render(results[0])) == (verdict == ["relabel"]), results
+
 # a label that is no UTF-8 (a damaged file system can have anything there)
 getxattr = os.getxattr
 os.getxattr = lambda *a, **k: b"u:object_r:\xff_t:s0\0"
