@@ -70,6 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
     labels = os.path.join(tmp, "labels")
     open(labels, "w").close()
     store_state = os.path.join(tmp, "store-state")
+    roots_links = os.path.join(tmp, "roots-links")
     journal = os.path.join(tmp, "journal")
     os.makedirs(journal)
     # relabel.py with /.autorelabel, the journal and the labels of homes
@@ -110,8 +111,13 @@ with tempfile.TemporaryDirectory() as tmp:
             "    real_fsync(fd)\n"
             "os.fsync = fsync\n"
             "relabel.has_label = lambda p: p.endswith('labelled')\n"
+            # (the links that count as root's: here all are the user's)
+            f"roots = lambda: open({roots_links!r}).read().split()\n"
+            "real_linked = relabel.linked\n"
+            "relabel.linked = lambda p: None if p in roots() else real_linked(p)\n"
             "sys.exit(relabel.main())\n"
         )
+    open(roots_links, "w").close()
     mountinfo = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
     new_home = os.path.join(tree, "home", "new")
     old_home = os.path.join(tree, "home", "labelled")
@@ -664,14 +670,18 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def planned(extra, mounts):
         """the paths --plan names"""
-        cmd = [sys.executable, "-I", relabel_py, "--plan", "--file-contexts", fc]
+        cmd = [sys.executable, "-I", wrapped, relabel_py, "--plan", "--file-contexts", fc]
         cmd += ["--setfiles", fake, *extra]
         r = subprocess.run(cmd, input=mounts, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         return [x.split(" ")[0] for x in r.stdout.splitlines()]
 
+    with open(roots_links, "w") as f:
+        f.write("\n".join(os.path.join(tree, x) for x in ("homes", "link-a")))
     walks = planned(linked, mountinfo)
     assert exports["link-a"] in walks and exports["homes"] not in walks, walks
+    with open(roots_links, "w") as f:
+        f.write(os.path.join(tree, "homes"))
     full, runs, out = boot(os.path.join(tmp, "s-linked"), extra=linked)
     assert full and f"{exports['homes']}: shows files that are labelled at another" in out, out
     assert not [x for x in runs if exports["homes"] in x and not x.startswith("F ")], runs
@@ -687,6 +697,16 @@ with tempfile.TemporaryDirectory() as tmp:
     walks = planned([*binds, f"--user-home={data}/home/alice"], both)
     assert sorted(walks) == sorted([tree, data, log]), walks
     print("ok   ... and what else a disk with homes holds is labelled where it is used")
+    # a home whose source another user swapped for a link to a mount of its own:
+    # that mount is labelled all the same
+    os.makedirs(log)
+    swapped = os.path.join(tree, "swapped")
+    os.symlink(log, swapped)
+    apart = mountinfo + f"3 2 8:4 / /sysroot{log} rw shared:3 - ext4 /dev/l rw\n"
+    bob = os.path.join(tree, "home", "bob")
+    walks = planned(["--bind", swapped, bob, f"--user-home={bob}"], apart)
+    assert log in walks, walks
+    print("ok   a user's link keeps no other mount from being labelled")
     spec = importlib.util.spec_from_file_location("relabel", relabel_py)
     relabel = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(relabel)

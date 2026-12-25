@@ -916,6 +916,13 @@ def linked(path):
         return e.strerror or str(e)
 
 
+def real_source(path):
+    """The real path of a bind mount's source. As written if it is reached
+    through a link that is not root's: that mount is not made (detached), and
+    what a user's link leads to is no reason to leave anything else alone."""
+    return path if linked(path) else os.path.realpath(path)
+
+
 def detached(paths, bind=None):
     """For the child about to run setfiles: a mount namespace of its own,
     private (so that nothing below propagates back), without these mounts,
@@ -1202,7 +1209,7 @@ def run(args):
     contexts = read_contexts(os.path.dirname(args.file_contexts))
     # (those made later too, by the real path of what they show: the aliases
     # know a symbolic link as the configuration writes it)
-    later = later_mounts(mounts, [(os.path.realpath(source), target) for source, target in binds])
+    later = later_mounts(mounts, [(real_source(source), target) for source, target in binds])
     leave_homes(
         mounts + later,
         args.user_home,
