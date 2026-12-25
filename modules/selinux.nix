@@ -4306,7 +4306,7 @@ in
                 if chroot /sysroot "$closure/selinux/apply-labels" "$closure" ${lib.optionalString twoTier "--allow-lower"}; then
                   rm -f ${labelFailed}
                 else
-                  echo "SELinux: labelling the store failed. Programs without a label may not start while SELinux enforces. If this boot gets stuck: add enforcing=0 to the kernel command line in the boot menu" >&2
+                  echo "SELinux: labelling the store failed, at least in part. Programs without a label may not start while SELinux enforces. If this boot gets stuck: add enforcing=0 to the kernel command line in the boot menu" >&2
                   exit 1
                 fi
               '';

@@ -95,8 +95,8 @@ The first boot with SELinux does the same pass.
   label that is to stay in `policy.extraFileContexts`.
 - Like Fedora's, it keeps the types listed in the policy's `customizable_types`: container
   volumes (`:z`, `:Z`), VM disks and `~/bin`. In system directories such as `/etc`,
-  `/usr`, `/nix/var` and `/var/lib/selinux` it resets these too. So it does on programs that
-  start a confined domain, if the policy names their exact path.
+  `/usr`, `/nix/var` and `/var/lib/selinux` it resets these too. It also resets them on programs
+  that start a confined domain, if the policy names their exact path.
 - To reset them everywhere, put `-F` in the file that asks for the relabel, as
   `fixfiles -F onboot` does: `echo -F | sudo tee /var/lib/selinux/autorelabel`.
 - It reaches every file system the initrd mounts, and the btrfs subvolumes in them that
