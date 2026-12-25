@@ -293,11 +293,12 @@ def parse_specs(text):
 
 
 def parse_subs(text):
-    """[(alias, original)] of file_contexts.subs text"""
+    """[(alias, original)] of file_contexts.subs text, as libselinux reads it:
+    the first two words of a line, whatever follows them"""
     subs = []
     for line in text.splitlines():
         f = line.split()
-        if len(f) == 2 and not f[0].startswith("#"):
+        if len(f) >= 2 and not f[0].startswith("#"):
             subs.append((f[0], f[1]))
     return subs
 

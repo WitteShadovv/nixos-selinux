@@ -1253,11 +1253,8 @@ let
         if gid == null then 4294967294 else gid;
       members = membersOf g;
     }) loginGroupNames;
-    extraSubs = lib.concatStrings (
-      lib.mapAttrsToList (from: to: "${from} ${to}\n") (
-        lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to)) bindAliases // aliases
-      )
-    );
+    extraSubs = lib.concatStrings (lib.mapAttrsToList (from: to: "${from} ${to}\n") aliases);
+    bindMounts = aliasedBinds;
     # NixOS declaring "/etc/<x> lives in <state path>" (environment.etc with a
     # source outside the store, e.g. cups' /etc/cups -> /var/lib/cups): the state
     # path holds what upstream keeps in /etc/<x>. The policy build keeps the
@@ -2104,6 +2101,7 @@ let
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
       --state ${stateDir} \
+      --not-at ${policy}/relabel-not-at \
       ${
         lib.concatMapStringsSep " " (
           b:
@@ -2162,26 +2160,27 @@ let
     )
   );
 
-  # The source of a bind mount is labelled as its mount point
-  # (file_contexts.subs): it is the same inode, so a lookup by either path
-  # must give the same label, whoever looks it up. tmpfiles' `z`/`Z` on the
+  # All paths of a bind mount show the same inodes, so a lookup by any of them
+  # must give the same label, whoever looks it up: tmpfiles' `z`/`Z` on the
   # source (an impermanence setup fixing the owner of /persistent/home/<user>)
-  # restores the source's label, and without this gave the home default_t; so
-  # did a restorecon of the persistent volume. Not the store or what holds it,
-  # on either side (its labels are the module's own; `/` bound a second time
-  # would make every path an alias), not a source bound to two places, and
-  # pathAliases win.
-  bindAliases =
+  # or a restorecon of the persistent volume, which without an alias
+  # (file_contexts.subs) gave the home default_t. Which path is the alias of
+  # the other depends on what the policy says of them: the source of a
+  # persisted directory, the mount point of a standard directory shown a second
+  # time (/home at /export/home, whose label would let every domain read the
+  # homes). So the policy build decides (pkgs/selinux-policy/bind-subs.py). Not
+  # the store or what holds it, on either side: its labels are the module's
+  # own, and `/` bound a second time would make every path an alias.
+  aliasedBinds =
     let
       store = builtins.storeDir;
-      ok =
-        b: !(covers store b.where || covers b.where store || covers store b.what || covers b.what store);
-      targets = what: lib.unique (map (b: b.where) (lib.filter (b: b.what == what) bindMounts));
+      holdsStore = path: covers store path || covers path store;
     in
-    lib.listToAttrs (
-      map (b: lib.nameValuePair b.what b.where) (
-        lib.filter (b: ok b && lib.length (targets b.what) == 1) bindMounts
-      )
+    lib.unique (
+      map (b: [
+        b.what
+        b.where
+      ]) (lib.filter (b: !(holdsStore b.what || holdsStore b.where)) bindMounts)
     );
   # Where the module's state directory is while the initrd runs: the source
   # of the bind mount that will cover it, if there is one (impermanence

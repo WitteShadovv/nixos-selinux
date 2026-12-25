@@ -88,8 +88,9 @@ security.selinux.pathAliases."/data/pg" = "/var/lib/postgresql";
 The right-hand sides come from Fedora's file contexts. The VM tests cover the default
 paths, not these moves.
 
-Bind mounts need nothing: the source of every bind mount is an alias of its mount point
-already (this covers impermanence).
+Bind mounts need nothing. A persisted directory gets the labels of its mount point. A
+standard directory that you mount a second time somewhere else keeps its own. Set
+`pathAliases` if you want it the other way round.
 
 Files that exist already keep their old label until you relabel them:
 `sudo restorecon -R /data/pg`.

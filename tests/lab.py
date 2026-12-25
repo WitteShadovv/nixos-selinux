@@ -3519,9 +3519,29 @@ def relabel_mounts_checks():
         late = machine.succeed("journalctl -b -o cat -u selinux-relabel-mounts")
         assert sorted(walked(late)) == ["/data", "/data/vol", "/home"], late
 
+    def shown_twice():
+        # (the types by name: matchpathcon would repeat a wrong alias)
+        for paths, t in (
+            (("/home", "/export/home", "/export/my homes"), "home_root_t"),
+            (("/home/alice", "/export/home/alice"), "user_home_dir_t"),
+            (("/home/alice/.ssh/authorized_keys", "/export/home/alice/.ssh"), "ssh_home_t"),
+            (("/var/log", "/var/log/journal", "/export/log"), "var_log_t"),
+        ):
+            for path in paths:
+                out = machine.succeed(f"stat -c %C '{path}'").strip()
+                assert out.split(":")[2] == t, (path, out)
+        # a lookup by the other path changes nothing
+        out = machine.succeed("restorecon -n -v -R /home /export/home /var/log /export/log 2>&1")
+        assert "Would relabel" not in out, out
+
+    with subtest("standard directories bind mounted a second time keep their labels"):
+        print(machine.succeed("cat /etc/selinux/targeted/contexts/files/file_contexts.subs"))
+        shown_twice()
+
     with subtest("the next boot relabels none of it again"):
         machine.shutdown()
         boot()
+        shown_twice()
         log = relabel_log()
         assert "relabelling all file systems" not in log and not walked(log), log
         assert not wrong(), wrong()

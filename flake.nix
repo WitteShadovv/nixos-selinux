@@ -1058,6 +1058,22 @@
                       environment.etc.cups.source = "/var/lib/cups";
                       security.selinux.pathAliases."/var/lib/cups/www" = "/var/www";
                     }
+                    # bind mounts: a persisted directory, and a standard one
+                    # that is shown a second time
+                    {
+                      fileSystems =
+                        lib.mapAttrs
+                          (_: device: {
+                            inherit device;
+                            fsType = "none";
+                            options = [ "bind" ];
+                          })
+                          {
+                            "/var/lib/later" = "/persist/var/lib/later";
+                            "/export/home" = "/home";
+                            "/export/my homes" = "/home";
+                          };
+                    }
                     # a .cil module whose store path starts with a digit, which
                     # no module's name may
                     {
@@ -1238,6 +1254,13 @@
               /var/lib/cups /etc/cups
               /var/lib/cups/www /var/www
               EOF
+              # the labels of a bind mount are those of the path the policy knows
+              grep -xF '/persist/var/lib/later /var/lib/later' $fc/file_contexts.subs
+              grep -xF '/export/home /home' $fc/file_contexts.subs
+              if grep -E '^/home |^/export/my' $fc/file_contexts.subs; then exit 1; fi
+              ${lib.getBin pkgs.libselinux}/bin/matchpathcon -f $fc/file_contexts /home/x/.ssh/id /export/home/x/.ssh/id > keys
+              [ "$(grep -c :ssh_home_t: keys)" = 2 ]
+              grep -xF '["/export/my homes"]' ${policy}/relabel-not-at
               # the version that the oldest kernels in nixpkgs load (6.12 and
               # 6.6 know none newer)
               [ "''${p##*.}" = 33 ]

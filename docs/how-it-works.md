@@ -125,10 +125,11 @@ An example: [examples/impermanence.nix](../examples/impermanence.nix).
 - What a switch writes into a persisted directory below `/etc` (NetworkManager's dispatcher
   scripts in `/etc/NetworkManager`) is labelled after activation, as the rest of `/etc` is,
   and again on every boot, once those directories are mounted.
-- The source of every bind mount is an alias of its mount point
-  (`file_contexts.subs`). Whatever labels it by the source's path gives it the label of
-  the place it is used: a tmpfiles `z /persistent/home/<user> ...` rule, or a
-  `restorecon -R /persistent`.
+- All paths of a bind mount get the same labels (`file_contexts.subs`). A persisted
+  directory gets those of its mount point. That also holds for a tmpfiles
+  `z /persistent/home/<user> ...` rule and for `restorecon -R /persistent`.
+- A standard directory that you mount a second time keeps its own labels. With `/home`
+  bound to `/export/home`, both are labelled as `/home`.
 
 If you upgrade from a version before 2026-12-21, a persisted home or a file below `/etc` can
 have a wrong label. One `nixos-rebuild switch` and a reboot fix it.

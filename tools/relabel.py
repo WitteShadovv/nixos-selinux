@@ -37,6 +37,9 @@ it sees the mounts as they are below /sysroot.
    after it, as a run of its own; one made after that is listed in
    relabel-failures. (bcachefs gives its subvolumes the
    file system's device number: setfiles walks into them.)
+   A mount point named in --not-at is not walked: its files are labelled at
+   the other path that shows them (a bind mount of a standard directory at a
+   path that file_contexts.subs cannot name).
    A mount of a tree that another mount already shows in full is not run
    twice. Where two mounts show the same files, the deeper directory of the
    file system wins (a bind mount's target, as with impermanence: /var/log,
@@ -325,15 +328,21 @@ def plain(name):
     return not any(ord(c) < 32 or ord(c) == 127 for c in name)
 
 
+ELSEWHERE = "shows files that are labelled at another path"
+
+
 class Mount:
+    # the mount points of --not-at
+    elsewhere = frozenset()
+
     def __init__(self, dev, root, path, fstype, source=None, parent=None, fixed=False):
         self.dev = dev  # major:minor of the file system
         self.root = root  # the directory of that file system that is mounted
         self.path = path  # where (inside the system being booted)
         self.fstype = fstype
-        # why none of its files can be relabelled, or False: mounted with
-        # context= (one label for every file) or read-only
-        self.fixed = fixed
+        # why none of its files can be relabelled here, or False: mounted with
+        # context= (one label for every file) or read-only, or ELSEWHERE
+        self.fixed = fixed or (path in self.elsewhere and ELSEWHERE)
         # a bind mount the system makes later, from this path: not mounted yet
         self.source = source
         # a nested btrfs subvolume, not mounted itself: the mount it is seen in
@@ -418,6 +427,8 @@ def subvolume_mounts(mounts, subvols):
     for dev, vols in subvols.items():
         for root, why in vols:
             seen = [m for m in mounts if m.dev == dev and under(root, m.root)]
+            # (labelled at the other path, and so is what is below it)
+            seen = [m for m in seen if m.fixed != ELSEWHERE] or seen
             # (one that is mounted is walked as that mount)
             if not seen or any(m.root == root for m in seen):
                 continue
@@ -880,6 +891,11 @@ def main():
         metavar=("SOURCE", "TARGET"),
         help="a bind mount the system makes after the initrd",
     )
+    ap.add_argument(
+        "--not-at",
+        metavar="FILE",
+        help="a JSON list of mount points whose files are labelled at another path",
+    )
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
     ap.add_argument("--plan", action="store_true", help="print the plan and stop")
     ap.add_argument(
@@ -1010,6 +1026,8 @@ def run(args):
             os.unlink(relabelled)
 
     binds = [tuple(b) for b in args.bind]
+    if args.not_at:
+        Mount.elsewhere = frozenset(load(args.not_at, list) or ())
     # (as bytes: a carriage return in a mount point's name ends no line)
     mounts = parse_mountinfo(sys.stdin.buffer.read().decode(errors="surrogateescape"), args.sysroot)
     if not args.plan:

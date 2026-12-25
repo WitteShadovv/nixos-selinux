@@ -91,6 +91,7 @@ test name="enforcing":
 # libselinux), of the store labelling decision and of the domain prediction.
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
+    python3 -I tests/bind-subs.py pkgs/selinux-policy/bind-subs.py
     python3 -I tests/relabel-plan.py tools/relabel.py
     python3 -I tests/relabel-split-props.py tools/relabel.py
     python3 -I tests/relabel-run.py tools/relabel.py

@@ -293,6 +293,39 @@ walks = relabel.plan(
 assert ("/var/lib/machines/c1", [], [], "/persistent/var/lib/machines/c1") in walks, walks
 print("ok   ... made for its run, from where it is now")
 
+# A standard directory shown a second time, at a mount point that
+# file_contexts.subs cannot name (a blank): it is walked where it is, not at
+# that mount point, whose labels would be those of any directory there
+HOMES = INITRD + [
+    ("8:1", "/", "/sysroot", "ext4"),
+    ("8:1", "/nix/store", "/sysroot/nix/store", "ext4"),
+]
+SHOWN = "/export/my homes"
+relabel.Mount.elsewhere = frozenset([SHOWN])
+check(
+    "--not-at: /home on the root file system, shown a second time after the initrd",
+    HOMES,
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN])},
+    binds=[("/home", SHOWN)],
+)
+check(
+    "... mounted already",
+    [*HOMES, ("8:1", "/home", "/sysroot/export/my\\040homes", "ext4")],
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN])},
+)
+check(
+    "... with a btrfs subvolume in it, walked where /home is",
+    INITRD
+    + [
+        ("0:50", "/", "/sysroot", "btrfs"),
+        ("0:50", "/nix/store", "/sysroot/nix/store", "btrfs"),
+    ],
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN]), "/home/alice": []},
+    binds=[("/home", SHOWN)],
+    subvols={"0:50": [("/home/alice", None)]},
+)
+relabel.Mount.elsewhere = frozenset()
+
 # The machine of the report: tmpfs root, a LUKS ext4 volume at /persistent,
 # and impermanence's bind mounts out of it, the store among them (also
 # mounted at /persistent/nix/store). Before, /persistent was walked whole:
@@ -610,6 +643,9 @@ assert r == ["/opt/x", "/srv/web", "/var/lib/newd"], r
 assert broad == ["/(.*/)?\\.ssh(/.*)?"], broad
 # nothing changed
 assert roots({"file_contexts": OLD}, {"file_contexts": OLD}) == ([], [])
+# an alias with a blank in its path, which earlier versions wrote: libselinux
+# read two words of it (/home as /export/my), so that all homes were labelled
+assert roots({"file_contexts.subs": "/home /export/my homes\n"}, {}) == ([], ["/home"])
 # the same spec in .local counts too; a file type of its own is another spec
 r, _ = roots(
     {"file_contexts": OLD},

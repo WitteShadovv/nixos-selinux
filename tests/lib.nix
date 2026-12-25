@@ -506,7 +506,7 @@ rec {
   mkRelabelMounts =
     name:
     mkLab name (
-      { pkgs, ... }:
+      { lib, pkgs, ... }:
       {
         security.selinux.mode = "enforcing";
         users.users.alice.uid = 1000;
@@ -530,7 +530,21 @@ rec {
             device = "/dev/disk/by-label/home";
             fsType = "ext4";
           };
-        };
+        }
+        # standard directories shown a second time (an export): their files
+        # keep their labels, also where the mount point has a blank
+        //
+          lib.mapAttrs
+            (_: device: {
+              inherit device;
+              fsType = "none";
+              options = [ "bind" ];
+            })
+            {
+              "/export/home" = "/home";
+              "/export/my homes" = "/home";
+              "/export/log" = "/var/log";
+            };
         environment.systemPackages = [ pkgs.btrfs-progs ];
         # a live switch (NixOS tests leave switch-to-configuration out)
         system.switch.enable = true;
