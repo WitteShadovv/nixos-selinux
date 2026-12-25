@@ -197,7 +197,9 @@ def bind_aliases(binds, declared, policy):
     mounts = Binds(binds)
     paths = sorted({p for b in binds for p in b}, key=lambda p: (len(p), p))
     classes, seen = [], set()
-    for path in paths:
+    # (an alias inside a mount, /var/lib/cups with all of /var persisted, is
+    # one for every path of that directory)
+    for path in [*paths, *sorted(declared)]:
         if path not in seen:
             classes.append(mounts.names(path))
             seen.update(classes[-1])

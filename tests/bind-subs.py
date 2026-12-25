@@ -196,6 +196,24 @@ check(
     {"/persist/home": "/home"},
     {"/persist": "/"},
 )
+CUPS = {"/var/lib/cups": "/etc/cups", "/var/lib/cups/www": "/var/www"}
+check(
+    "aliases inside a persisted directory",
+    [("/persist/var", "/var")],
+    {
+        "/persist/var": "/var",
+        "/persist/var/lib/cups": "/etc/cups",
+        "/persist/var/lib/cups/www": "/var/www",
+    },
+    CUPS,
+)
+check(
+    "... that is an alias itself",
+    [("/persist/var/lib/cups", "/var/lib/cups")],
+    {"/persist/var/lib/cups": "/etc/cups", "/persist/var/lib/cups/www": "/var/www"},
+    CUPS,
+)
+check("aliases outside all mounts", [], {}, CUPS)
 check(
     "a label for the mount point",
     [("/home/nas", "/srv/nas")],

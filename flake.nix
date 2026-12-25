@@ -1070,6 +1070,7 @@
                           })
                           {
                             "/var/lib/later" = "/persist/var/lib/later";
+                            "/var/lib/cups" = "/persist/var/lib/cups";
                             "/export/home" = "/home";
                             "/export/my homes" = "/home";
                           };
@@ -1257,6 +1258,9 @@
               # the labels of a bind mount are those of the path the policy knows
               grep -xF '/persist/var/lib/later /var/lib/later' $fc/file_contexts.subs
               grep -xF '/export/home /home' $fc/file_contexts.subs
+              # ... and of an alias of that one
+              grep -xF '/persist/var/lib/cups /etc/cups' $fc/file_contexts.subs
+              grep -xF '/persist/var/lib/cups/www /var/www' $fc/file_contexts.subs
               if grep -E '^/home |^/export/my' $fc/file_contexts.subs; then exit 1; fi
               ${lib.getBin pkgs.libselinux}/bin/matchpathcon -f $fc/file_contexts /home/x/.ssh/id /export/home/x/.ssh/id > keys
               [ "$(grep -c :ssh_home_t: keys)" = 2 ]
