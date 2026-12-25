@@ -251,7 +251,7 @@ let
         echo "WARNING: SELinux is configured but not active. See: systemctl status selinux-inactive" >&2
       fi
     elif [ "$enforce" = 0 ] && [ ${modeBit} = 1 ] && [ -e $first ]; then
-      echo "Note: SELinux is not enforcing yet. This boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on. Before that, look at sudo selinux-why and try a login over SSH." >&2
+      echo "Note: SELinux is not enforcing yet. This boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on. Before that, run sudo selinux-why and try a login over SSH." >&2
       if [ -e $unlabelled ] || { [ -x $state ] && { [ ! -e $state/.relabelled ] || [ -e $state/relabel-gave-up ]; }; }; then
         echo "WARNING: labelling the files failed. The next boot enforces all the same, which can keep you from logging in. Before you reboot: sudo journalctl -b -u selinux-label -u selinux-relabel -u selinux-relabel-mounts" >&2
       fi
