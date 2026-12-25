@@ -109,7 +109,7 @@ class Policy:
 
     def is_home(self, path):
         """whether the policy takes it for a home, or for the directory of all"""
-        return self.types(path)[0] in (HOME, HOME_ROOT)
+        return path == "/root" or self.types(path)[0] in (HOME, HOME_ROOT)
 
     def nobodys(self, path):
         """whether it is in a home of the policy's (/home/<name>) that no
@@ -120,14 +120,12 @@ class Policy:
         )
 
     def level(self, path):
-        """0: the policy does not know it, 1: it may be a home (nobodys), 2:
-        which part of the system it is in, 3: what it holds"""
-        if self.nobodys(path):
-            return 1
+        """0: the policy does not know it, 1: which part of the system it is
+        in, 2: what it holds"""
         directory, file = self.types(path)
         # (a type for just any file there says nothing of this one)
         types = {directory, file if file != self.types(sibling(path))[1] else directory}
-        return max(0 if t in UNKNOWN else 2 if t in GENERIC else 3 for t in types)
+        return max(0 if t in UNKNOWN else 1 if t in GENERIC else 2 for t in types)
 
     def names_below(self, path):
         """whether the policy names something below it"""
@@ -137,9 +135,6 @@ class Policy:
     def stands_out(self, path):
         """whether the policy means this path, not all paths next to it"""
         return self.types(path) != self.types(sibling(path)) or self.names_below(path)
-
-    def rank(self, path):
-        return self.stands_out(path), self.level(path), self.names_below(path)
 
 
 class Binds:
@@ -155,6 +150,18 @@ class Binds:
     def holding(self, path):
         """the mount point path is below, or is, or None"""
         return max((t for t in self.source if under(path, t)), key=len, default=None)
+
+    def behind(self, name):
+        """the paths name shows the files of: by way of the mount it is on, of
+        the one that path is on, and so on"""
+        found = []
+        for _ in self.source:
+            at = self.holding(name)
+            if at is None:
+                break
+            name = self.source[at] + name[len(at) :]
+            found.append(name)
+        return found
 
     def hides_source(self, target):
         source = self.source[target]
@@ -211,10 +218,18 @@ class Binds:
 def best(names, binds, policy):
     """The one of names whose labels their files get. None if the policy knows
     several mount points equally well."""
+    behind = {n: set(binds.behind(n)) for n in names}
     # users' homes are labelled as homes, whatever the policy knows the other
     # path for: a service that may read /var/ftp may not read them there
-    if any(map(policy.holds_home, names)):
-        names = [n for n in names if policy.holds_home(n) or policy.is_home(n)]
+    held = {n for n in names if policy.holds_home(n)}
+    if held:
+        # (a home below the mount point is hidden by the mount: with /home at
+        # /var/www, one in /var/www/x does not count)
+        names = (
+            [n for n in names if n in held and policy.is_home(n)]
+            or [n for n in names if policy.is_home(n) or (n in held and not behind[n] & held)]
+            or [n for n in names if n in held]
+        )
     # not <prefix><name>, a persisted directory or a view of a standard one (an
     # export, a chroot)
     names = [
@@ -225,8 +240,17 @@ def best(names, binds, policy):
             for n in names
         )
     ]
-    top = max(map(policy.rank, names))
-    names = [n for n in names if policy.rank(n) == top]
+    # What is below /home but no declared home (nobodys) can be anything: a
+    # directory of the system wins (/home/log at /var/log). Not one it is
+    # mounted from: with /var/lib/homes/bob at /home/bob, it is bob's home.
+    system = {n for n in names if policy.level(n) > 0 and not policy.nobodys(n)}
+
+    def rank(name):
+        low = policy.nobodys(name) and system - behind[name]
+        return policy.stands_out(name), 0 if low else policy.level(name), policy.names_below(name)
+
+    top = max(map(rank, names))
+    names = [n for n in names if rank(n) == top]
     # equally good: the mount point, where the files are used, and of a mount
     # made from another one the first
     targets = [n for n in names if n in binds.source]

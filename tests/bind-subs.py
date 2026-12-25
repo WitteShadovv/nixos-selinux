@@ -129,6 +129,26 @@ for source, target in (
     ("/root", "/var/ftp"),
 ):
     check(f"homes: {source} at {target}", [(source, target)], {target: source})
+# ... also if another user's home is there, which the mount hides
+for source, target, home in (
+    ("/home", "/var/www", "/var/www/x"),
+    ("/home/alice", "/srv", "/srv/git"),
+    ("/home/alice", "/var/ftp", "/var/ftp"),
+    ("/root", "/var/ftp", "/var/ftp"),
+    ("/data/home", "/var/www", "/var/www/x"),
+):
+    check(
+        f"homes: {source} at {target}, with the home {home}",
+        [(source, target)],
+        {target: source},
+        homes=[*HOMES, "/data/home/dave", home],
+    )
+check(
+    "homes: two that show each other",
+    [("/data/a", "/data/b"), ("/data/b", "/data/a")],
+    {},
+    homes=["/data/a/x", "/data/b/x"],
+)
 # ... and one that is not below /home the label it has there
 DATA = ["/data/home/alice"]
 for source, target in (
@@ -178,6 +198,38 @@ for source, target in (
     ("/home/bob/.ssh", "/var/lib/backup"),
 ):
     check(f"unknown user: {source} at {target}", [(source, target)], {target: source})
+# ... nor does the place in the system that such a home is mounted from
+for source, target in (
+    ("/var/lib/homes/bob", "/home/bob"),
+    ("/srv/www/bob", "/home/bob"),
+    ("/var/lib/state/bobdocs", "/home/bob/docs"),
+):
+    check(f"unknown user: {source} at {target}", [(source, target)], {source: target})
+check(
+    "... shown again elsewhere",
+    [("/var/lib/homes/bob", "/home/bob"), ("/home/bob/docs", "/export/docs")],
+    {"/var/lib/homes/bob": "/home/bob", "/export/docs": "/home/bob/docs"},
+)
+check(
+    "... but what the policy names stays that",
+    [("/var/lib/postgresql", "/home/bob/pg")],
+    {"/home/bob/pg": "/var/lib/postgresql"},
+)
+# (a persisted one is still a source for the system directory)
+check(
+    "disk at /home: /home/jellyfin persisted, at /var/lib/jellyfin",
+    [("/persist/home/jellyfin", "/home/jellyfin"), ("/home/jellyfin", "/var/lib/jellyfin")],
+    {p: "/var/lib/jellyfin" for p in ("/persist/home/jellyfin", "/home/jellyfin")},
+)
+check(
+    "disk at /home: persisted, and its jellyfin at /var/lib/jellyfin",
+    [("/persist/home", "/home"), ("/persist/home/jellyfin", "/var/lib/jellyfin")],
+    {
+        "/persist/home": "/home",
+        "/persist/home/jellyfin": "/var/lib/jellyfin",
+        "/home/jellyfin": "/var/lib/jellyfin",
+    },
+)
 
 # with what is mounted below it (rbind)
 check("rbind: exported", [("/home", "/export/home", True)], {"/export/home": "/home"})
