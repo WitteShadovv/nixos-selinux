@@ -153,8 +153,9 @@ The module only knows paths as the configuration writes them. It does not know t
 - A mount whose source is a symbolic link. Write the real path instead.
 - A mount made by hand or by a script.
 
-The relabel recognises homes there too and leaves their labels alone. Do not run `restorecon`
-on the second path. It would give the files the labels of that path.
+The relabel recognises the homes of declared users there too and leaves their labels alone.
+Other files can get the labels of the second path. So can homes if you run `restorecon` on
+that path.
 
 ## The `/etc` overlay and nixos-init
 

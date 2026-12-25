@@ -3864,12 +3864,20 @@ Reviews by LLM agents with a security focus found these; the list was in
 - A standard directory bind mounted a second time took the generic label of the second
   place. With `/home` at `/export/home` all homes were `usr_t`, which every domain may
   read, so only the mode bits kept a confined service out of `~/.ssh`. The policy build now
-  picks the path the policy knows best (`pkgs/selinux-policy/bind-subs.py`). An affected
-  machine needs one full relabel after the update: `sudo touch /var/lib/selinux/autorelabel`
-  and a reboot.
+  picks one path for all of a mount's files (`pkgs/selinux-policy/bind-subs.py`). Homes stay
+  homes, and for the rest the path wins that the policy knows best. A second review found
+  what the first fix missed. It did not see `rbind` and `mountConfig.Options`. It got a home
+  at a directory with labels of its own (`/var/ftp`) wrong, and homes outside `/home`. One
+  disk mounted at two places was not covered. And `/home/log` at `/var/log` had become a
+  home. The configuration does not show every mount, so the relabel leaves homes alone too
+  (`leave_homes` in `tools/relabel.py`). It does so for homes only. A persisted directory
+  mounted by a script is used at its mount point. An affected machine needs one full relabel
+  after the update: `sudo touch /var/lib/selinux/autorelabel` and a reboot.
 - With `nixForConfinedLogins = false`, the default, the module added every declared user to
   a `nix.settings.allowed-users` list the owner had set. The owner's list is now used as it
-  is.
+  is, also one set with `mkDefault` (the module's has priority 1400). There is no warning for
+  users who are missing from it. It would fire for every list that is meant to keep someone
+  out, such as `[ "@wheel" ]`.
 - Any user could hold the store labeller's lock (`/nix/var/nix/selinux` was 0755) and so
   stop every `nixos-rebuild switch`. The directory is now 0700, and a wait ends after 30
   minutes with a message.

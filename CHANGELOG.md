@@ -2,6 +2,27 @@
 
 Each release has a section here. The git history has the details.
 
+## Unreleased
+
+### Changed
+
+- Your own `nix.settings.allowed-users` is used as you wrote it. The module used to add every
+  declared user who is not confined. If someone loses Nix after the update, add them to your
+  list.
+
+### Security
+
+- Homes that you mount a second time keep their labels. With `/home` bound to `/export/home`
+  they got the label of `/export`, which every service may read. Only the file modes still
+  protected `~/.ssh`. The same happened with `rbind`, with a home bound to a place like
+  `/var/ftp`, and with a disk mounted at two places. If you have such a mount, relabel once
+  after the update: run `sudo touch /var/lib/selinux/autorelabel` and reboot.
+- A list in `nix.settings.allowed-users` now keeps out whom you left out. The module had let
+  them in again.
+- Any user could hold the store labeller's lock and so block every `nixos-rebuild switch`.
+  Only root can open it now. Reboot once after the update, or end the process that
+  `sudo lslocks` shows on `/nix/var/nix/selinux`.
+
 ## 0.1.0
 
 The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
