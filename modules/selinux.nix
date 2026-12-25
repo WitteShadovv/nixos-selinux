@@ -3114,7 +3114,8 @@ in
         description = ''
           The store is a read-only image that was labelled when it was built. Nothing
           labels it at boot, on a switch or after the store optimiser. Everything
-          outside the store is labelled as usual.
+          outside the store is labelled as usual. Such a system enforces from its
+          first boot.
 
           An erofs store that `image.repart` builds is labelled by itself. Other
           image builders can use

@@ -371,15 +371,22 @@ with tempfile.TemporaryDirectory() as tmp:
     out = boot(state, extra=[first], mounts=disks)[2]
     assert other in out and not permissive(state)[0], out
     # ... but not the store's directory at a second place (/persist/nix/store),
-    # which its own labeller labelled just before. Another directory of that
-    # disk does count
-    for root, permits in (("/nix/store", True), ("/nix/store-old", False)):
+    # which its own labeller labelled just before, nor one inside it. What
+    # does count: another directory of that disk, one above the store, and
+    # another disk
+    for dev, root, permits in (
+        ("8:4", "/nix/store", True),
+        ("8:4", "/nix/store/x", True),
+        ("8:4", "/nix/store-old", False),
+        ("8:4", "/nix", False),
+        ("8:5", "/nix/store", False),
+    ):
         twice = mountinfo + "4 2 8:4 /nix/store /sysroot/nix/store rw shared:3 - ext4 /dev/z rw\n"
-        twice += f"5 2 8:4 {root} /sysroot{other} rw shared:3 - ext4 /dev/z rw\n"
-        state = fresh("store-twice-" + os.path.basename(root), labelled=[other])
+        twice += f"5 2 {dev} {root} /sysroot{other} rw shared:3 - ext4 /dev/z rw\n"
+        state = fresh(f"store-twice-{dev}-{root}".replace("/", "_"), labelled=[other])
         out = boot(state, extra=[first], mounts=twice)[2]
-        assert (other in out.partition("labelled before")[2]) != permits, (root, out)
-        assert permissive(state)[0] == permits, (root, out)
+        assert (other in out.partition("labelled before")[2]) != permits, (dev, root, out)
+        assert permissive(state)[0] == permits, (dev, root, out)
     state = fresh("emptied-too", has_copy=True)
     assert boot(state, extra=[first])[0] and not permissive(state)[0]
     # one without labels, put into a machine that enforced
