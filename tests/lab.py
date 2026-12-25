@@ -665,18 +665,19 @@ def allowed(cmd):
 
 
 @contextmanager
-def stand_ins(work, daemons):
-    """Copies of bash labelled as daemons' programs ({domain: the type of its
-    program}), which run as the daemon would, below `work` (removed after).
-    Gives a function (domain, action, path, user=None): "read" or "append" on
-    `path` in that domain, as root or `user`; 0 when it worked, 13 when it
-    was refused (EACCES)."""
+def stand_ins(work, *domains):
+    """Copies of bash labelled as daemons' programs (x_exec_t for the domain
+    x_t), which run as the daemon would, below `work` (removed after). Gives a
+    function (domain, action, path, user=None): "read" or "append" on `path`
+    in that domain, as root or `user`; 0 when it worked, 13 when it was
+    refused (EACCES)."""
     # `work` is tmp_t, which the domains may search (not initrc_tmp_t, what
     # the test's shell creates there)
     machine.succeed(f"mkdir -p {work} && chcon -t tmp_t {work}")
     for action, redirect in {"read": "<", "append": ">>"}.items():
-        for domain, exec_type in daemons.items():
+        for domain in domains:
             script = f"{work}/{domain}.{action}"
+            exec_type = f"{domain.removesuffix('_t')}_exec_t"
             machine.succeed(
                 f'echo \'err=$( {{ : {redirect} "$1"; }} 2>&1 ) && exit 0;'
                 f' case $err in *"Permission denied"*) exit 13;; esac; exit 1\' > {script}'
@@ -1691,7 +1692,7 @@ def checks_core():
         in_db()
         # httpd_t (nginx, here as root) may create files in var_lib_t, the
         # type of /nix/var/nix
-        with stand_ins("/tmp/db-probe", {"httpd_t": "httpd_exec_t"}) as run:
+        with stand_ins("/tmp/db-probe", "httpd_t") as run:
             w = audit_window()
             assert run("httpd_t", "append", "/nix/var/nix/db-probe") == 0
             w.clean()
@@ -4404,7 +4405,7 @@ def container_checks():
     with subtest("secrets: a confined daemon reads those of agenix, sops-nix and on disk"):
         # httpd_t may read var_lib_t, postgresql_t not: both are refused what
         # a ramfs gives, and read cert_t (docs/recipes.md, "Secrets").
-        daemons = {"httpd_t": "httpd_exec_t", "postgresql_t": "postgresql_exec_t"}
+        daemons = ("httpd_t", "postgresql_t")
 
         def readable(*paths):
             for path in paths:
@@ -4414,7 +4415,7 @@ def container_checks():
                     assert run(domain, "read", path) == 0, (domain, path)
                     w.clean()
 
-        with stand_ins("/tmp/secret-probe", daemons) as run:
+        with stand_ins("/tmp/secret-probe", *daemons) as run:
             # agenix' own module installed this one in the initrd, before the
             # policy was loaded (tests/lib.nix)
             assert machine.succeed("cat /run/agenix/probe").strip() == "agenix-probe"
@@ -4601,50 +4602,48 @@ def package_module_checks():
                 want = "certmonger_var_lib_t" if private else "cert_t"
                 assert label(path).split(":")[2] == want, (path, label(path))
 
-        def serial():
+        def serial(cert):
             return machine.succeed(
-                f"openssl x509 -noout -serial -in {acme}/web.test/cert.pem"
+                f"openssl x509 -noout -serial -in {acme}/{cert}/cert.pem"
             ).strip()
 
-        def served(port, *args):
-            return machine.wait_until_succeeds(
-                f"openssl s_client -connect 127.0.0.1:{port} -servername web.test"
-                f" {' '.join(args)} </dev/null 2>/dev/null | openssl x509 -noout -serial",
+        def serves(cert, port, *args):
+            """waits: nginx reloads after a renewal, not as part of it"""
+            machine.wait_until_succeeds(
+                f"openssl s_client -connect 127.0.0.1:{port} -servername {cert}"
+                f" {' '.join(args)} </dev/null 2>/dev/null"
+                f" | openssl x509 -noout -serial | grep -x {serial(cert)}",
                 timeout=120,
-            ).strip()
+            )
 
         # two certificates of one account, for different groups: systemd hands
         # the account's files to the other group each time (StateDirectory=)
         for cert in ("web.test", "mail.test"):
             machine.wait_until_succeeds(f"test -e {acme}/{cert}/acme-success", timeout=300)
         machine.wait_until_succeeds(
-            "! systemctl list-jobs --no-legend | grep -q acme-order-renew", timeout=300
+            "! systemctl list-jobs --no-legend | grep acme-order-renew", timeout=300
         )
         print(explain(denials(**KNOWN)))
         acme_labels()
-        first = serial()
+        first = serial("web.test")
         # nginx, redis and postfix read the key themselves
         for unit, domain in {"redis-tls": "redis_t", "nginx": "httpd_t"}.items():
             machine.succeed(f"systemctl restart {unit}.service")
             wait_unit_context(unit, domain)
-        assert served(443) == first
-        assert served(6379) == first
+        serves("web.test", 443)
+        serves("web.test", 6379)
         machine.succeed("systemctl restart postfix.service")
-        assert (
-            served(25, "-starttls smtp")
-            == machine.succeed(f"openssl x509 -noout -serial -in {acme}/mail.test/cert.pem").strip()
-        )
+        serves("mail.test", 25, "-starttls smtp")
         # a renewal, once per group: a new certificate, labelled as the first
         for cert in ("mail.test", "web.test"):
             machine.succeed(f"systemctl start acme-order-renew-{cert}.service")
-        assert serial() != first
+        assert serial("web.test") != first
         acme_labels()
-        machine.wait_until_succeeds("systemctl is-active nginx.service")
-        assert served(443) == serial()
+        serves("web.test", 443)
         # PostgreSQL and MariaDB may read it too; the account key none may
         account = machine.succeed(f"find {acme}/.lego/accounts -name '*.key'").split()[0]
-        daemons = {"postgresql_t": "postgresql_exec_t", "mysqld_t": "mysqld_exec_t"}
-        with stand_ins("/tmp/acme-probe", daemons) as run:
+        daemons = ("postgresql_t", "mysqld_t")
+        with stand_ins("/tmp/acme-probe", *daemons) as run:
             for domain in daemons:
                 w = audit_window()
                 assert run(domain, "read", f"{acme}/web.test/key.pem", user="acme") == 0, domain

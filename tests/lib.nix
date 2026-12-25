@@ -1334,30 +1334,41 @@ rec {
           "web.test"
           "mail.test"
         ];
-        systemd.services.pebble = {
-          wantedBy = [ "multi-user.target" ];
-          before = [ "acme-setup.service" ];
-          environment = {
-            PEBBLE_VA_NOSLEEP = "1";
-            PEBBLE_WFE_NONCEREJECT = "0";
+        systemd = {
+          services = {
+            pebble = {
+              wantedBy = [ "multi-user.target" ];
+              before = [ "acme-setup.service" ];
+              environment = {
+                PEBBLE_VA_NOSLEEP = "1";
+                PEBBLE_WFE_NONCEREJECT = "0";
+              };
+              postStart = "until : < /dev/tcp/127.0.0.1/14000; do sleep 0.2; done 2> /dev/null";
+              serviceConfig = {
+                DynamicUser = true;
+                ExecStart = "${pkgs.pebble}/bin/pebble -config ${
+                  pkgs.writeText "pebble.json" (
+                    builtins.toJSON {
+                      pebble = {
+                        listenAddress = "127.0.0.1:14000";
+                        managementListenAddress = "127.0.0.1:15000";
+                        certificate = "${acmeServer}/acme.test.cert.pem";
+                        privateKey = "${acmeServer}/acme.test.key.pem";
+                        httpPort = 80;
+                        tlsPort = 443;
+                      };
+                    }
+                  )
+                }";
+              };
+            };
+            # A failed order is tried again after 15 minutes, so the CA listens
+            # (postStart) and nginx answers before the first one. The nginx
+            # module sees to that for its own web.test only.
+            "acme-order-renew-mail.test".after = [ "nginx.service" ];
           };
-          serviceConfig = {
-            DynamicUser = true;
-            ExecStart = "${pkgs.pebble}/bin/pebble -config ${
-              pkgs.writeText "pebble.json" (
-                builtins.toJSON {
-                  pebble = {
-                    listenAddress = "127.0.0.1:14000";
-                    managementListenAddress = "127.0.0.1:15000";
-                    certificate = "${acmeServer}/acme.test.cert.pem";
-                    privateKey = "${acmeServer}/acme.test.key.pem";
-                    httpPort = 80;
-                    tlsPort = 443;
-                  };
-                }
-              )
-            }";
-          };
+          # flatpak's system helper (below)
+          packages = [ pkgs.flatpak ];
         };
         # three confined daemons that serve the certificates
         users.users.redis-tls.extraGroups = [ "nginx" ];
@@ -1404,7 +1415,6 @@ rec {
           pkgs.openssl
         ];
         services.dbus.packages = [ pkgs.flatpak ];
-        systemd.packages = [ pkgs.flatpak ];
         virtualisation.memorySize = lib.mkForce 2048;
       }
     );
