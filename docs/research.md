@@ -70,8 +70,8 @@ experiments/lab/wait-ready /tmp/selinux-lab
 LAB=/tmp/selinux-lab experiments/lab/try-subtest "part of a subtest's name"
 ```
 
-The build-time domain check over ~75 service modules at once, without booting anything,
-from `prototype/`: `nix build .#service-matrix-domains` (report in `result/report.txt`).
+The build-time domain check over ~75 service modules at once, without booting anything
+(in CI): `nix build .#checks.x86_64-linux.service-matrix` (report in `result/report.txt`).
 
 The real-machine tests used `nixosConfigurations.cloud-*` (one per file system
 layout), installed with [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).

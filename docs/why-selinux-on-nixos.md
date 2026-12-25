@@ -98,9 +98,10 @@ module sets no sandbox.
 
 The VM test `enforcing` checks part of the table. It runs a program as root in `httpd_t`.
 That program is refused `/etc/shadow`, an sshd host key and files in `/root`, in a user's
-home and in its `~/.ssh`. The test doesn't exploit nginx itself. The VM test
-`package-modules` covers the `cert_t` row and `containers` the `nixos_secret_t` row. The
-other rows come from the policy only.
+home and in its `~/.ssh`. The test doesn't exploit nginx itself. The demo VM runs the same
+script as `sudo break-in`. With `--compare` it runs again without SELinux enforcing for a
+moment, and then every read succeeds. The VM test `package-modules` covers the `cert_t` row
+and `containers` the `nixos_secret_t` row. The other rows come from the policy only.
 
 ## Where it stops
 

@@ -753,6 +753,22 @@
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
             '';
+          # The service matrix (roadmap C1, tests/service-matrix.nix): ~75
+          # service modules at once, never booted. The domain check over all of
+          # them fails the build when a service would run outside the domain
+          # upstream has for it.
+          service-matrix =
+            (lib.nixosSystem {
+              modules = [
+                module
+                ./tests/test-system.nix
+                ./tests/service-matrix.nix
+                {
+                  nixpkgs.hostPlatform = system;
+                  security.selinux.enable = true;
+                }
+              ];
+            }).config.security.selinux.domainReport;
           # The notices at login and in interactive shells: the hook parses in
           # every shell's generated files (bash, zsh, and fish through
           # babelfish, which once turned `read` and `{ }` into something
@@ -1737,6 +1753,28 @@
                 security.selinux.mode = "permissive";
               });
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            # root mapped to staff_u by name: a root service's sudo fails
+            assert warns "sudo run by a service as root fails" { security.selinux.logins.root = "staff_u"; };
+            # the same for a system user named; not without sudo
+            assert warns "sudo run by a service as nobody fails" {
+              security.selinux.logins.nobody = "staff_u";
+            };
+            assert
+              !(warns "sudo run by a service as" {
+                security.selinux.logins.root = "staff_u";
+                security.sudo.enable = false;
+              });
+            assert
+              !(warns "sudo run by a service as" {
+                users.users.bob = {
+                  isNormalUser = true;
+                  uid = 1001;
+                };
+                security.selinux.logins = {
+                  bob = "staff_u";
+                  __default__ = "staff_u";
+                };
+              });
             # An administrator (wheel, or named by a sudo rule) whose login is
             # user_u, guest_u or xguest_u keeps no admin role through sudo:
             # once enforcing, `sudo nixos-rebuild` fails for them. Named; fatal
@@ -1980,25 +2018,69 @@
               && lib.any (
                 l: lib.hasPrefix "Defaults:ALL," l && lib.hasInfix ",!nobody," l && lib.hasInfix ",!carol" l
               ) byDefault
-              # a system user with a login shell is a login: it gets the role
-              && lib.elem "Defaults:deploy ${role}" (
-                lib.filter (l: l != "") (
-                  lib.splitString "\n"
-                    ((minimal system).extendModules {
-                      modules = [
-                        {
-                          users.groups.deploy = { };
-                          users.users.deploy = {
-                            isSystemUser = true;
-                            group = "deploy";
-                            useDefaultShell = true;
-                            extraGroups = [ "wheel" ];
-                          };
-                          security.selinux.logins.__default__ = "staff_u";
-                        }
-                      ];
-                    }).config.security.sudo.extraConfig
-                )
+              # a system user with a login shell that may use sudo (wheel, a
+              # sudo rule) is a login: it gets the role; a service account with
+              # a shell (postgres) does not, its services' sudo would fail
+              && (
+                let
+                  shelled = lib.filter (l: l != "") (
+                    lib.splitString "\n"
+                      ((minimal system).extendModules {
+                        modules = [
+                          {
+                            users.groups = {
+                              deploy = { };
+                              ci = { };
+                              ops = { };
+                            };
+                            users.users = {
+                              deploy = {
+                                isSystemUser = true;
+                                group = "deploy";
+                                useDefaultShell = true;
+                                extraGroups = [ "wheel" ];
+                              };
+                              ci = {
+                                isSystemUser = true;
+                                group = "ci";
+                                useDefaultShell = true;
+                              };
+                              # in a group a sudo rule names
+                              ops = {
+                                isSystemUser = true;
+                                group = "ops";
+                                useDefaultShell = true;
+                              };
+                              alice = {
+                                isNormalUser = true;
+                                uid = 1000;
+                              };
+                            };
+                            security.sudo.extraRules = [
+                              {
+                                users = [ "ci" ];
+                                commands = [ "ALL" ];
+                              }
+                              {
+                                groups = [ "ops" ];
+                                commands = [ "ALL" ];
+                              }
+                            ];
+                            services.postgresql.enable = true;
+                            security.selinux.logins.__default__ = "staff_u";
+                          }
+                        ];
+                      }).config.security.sudo.extraConfig
+                  );
+                in
+                lib.elem "Defaults:deploy ${role}" shelled
+                && lib.elem "Defaults:ci ${role}" shelled
+                && lib.elem "Defaults:alice ${role}" shelled
+                && !(lib.any (lib.hasPrefix "Defaults:postgres ") shelled)
+                && lib.elem "Defaults:ops ${role}" shelled
+                && lib.any (
+                  l: lib.hasPrefix "Defaults:ALL," l && builtins.match ".*,!postgres[, ].*" l != null
+                ) shelled
               )
               # names are escaped for sudoers, names like an alias too
               && lib.elem "Defaults:%domain\\ admins ${role}" (lines {
