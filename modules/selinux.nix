@@ -1788,14 +1788,14 @@ let
         esac
       done
     ''}
-    # One labeller at a time: activation, the optimiser's ExecStartPost and
-    # selinux-pre-switch can overlap, and each rewrites the state files and
-    # /nix/store/.links. The lock is the state directory itself, so that no
-    # new (unlabelled, in the initrd) file is created for it. The descriptor
-    # stays open across exec, so the lock is held until the labeller exits.
-    ${pkgs.coreutils}/bin/mkdir -p /nix/var/nix/selinux
-    exec 9</nix/var/nix/selinux
-    ${pkgs.util-linux}/bin/flock 9
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.util-linux
+      ]
+    }:$PATH
+    ${builtins.readFile ../tools/state-lock.sh}
+    lock_state /nix/var/nix/selinux 1800 || exit
     exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 

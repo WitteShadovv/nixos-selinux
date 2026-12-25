@@ -2488,6 +2488,8 @@ def checks_switches():
             assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         assert label(probe) == BORN, label(probe)
         machine.fail(f"grep -F {probe} /nix/var/nix/selinux/applied")
+        # the labeller's records and its lock are root's alone
+        assert machine.succeed("stat -c %a:%u /nix/var/nix/selinux").strip() == "700:0"
         machine.succeed(f"{rebuild} {stc}")
         # the switch: activation loads gen2's policy, then labels
         assert "selinux_lab_new_exec_t" in loaded_types()

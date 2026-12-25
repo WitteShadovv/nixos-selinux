@@ -36,7 +36,8 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `boot-without` | the last boot without SELinux that a full relabel was asked for, so that each such boot asks only once |
 | `targeted/` (the policy's name) | the policy store's locks and a link to the running generation's policy |
 
-The store's labels have records of their own, in `/nix/var/nix/selinux`:
+The store's labels have records of their own, in `/nix/var/nix/selinux`. Only root can
+open this directory. It is also the labeller's lock, so two runs never overlap.
 
 | File | What |
 |---|---|
