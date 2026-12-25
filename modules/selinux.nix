@@ -2704,11 +2704,9 @@ in
       default = true;
       description = ''
         Label the secrets of sops-nix and agenix (`cert_t`) so that confined
-        services can read them. This happens when one of their modules is
-        imported and declares secrets. SELinux then lets every domain that may
-        read `cert_t` read all of these secrets, which is most of them. The
-        owner and mode of each file still decide. Set it to `false` to label
-        them yourself.
+        services can read them. SELinux then lets about 610 confined domains
+        read all of these secrets, as far as the owner and mode of each file
+        allow. Turning it off takes effect at the next boot.
       '';
     };
 

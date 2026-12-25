@@ -105,11 +105,13 @@ them, the module labels their folder as `/etc/pki/tls/private`. That is `/run/se
 for sops-nix and `age.secretsMountPoint` for agenix. Files there are `cert_t`, a type that
 confined services may read.
 
-**The trade-off:** SELinux then lets every domain that may read `cert_t` read all of these
-secrets. That is most confined domains, among them nginx, the databases and confined
-logins. The owner and mode of each file still decide who reads it, as they do without
-SELinux. Some domains may skip them when they run as root, nginx's among them. Keep
-secrets mode `0400` or `0440` and owned by the service.
+**The trade-off:** SELinux then lets about 610 confined domains read all of these secrets.
+Among them are nginx, the databases, confined logins and virtual machines. The owner and
+mode of each file still decide who reads it, as they do without SELinux.
+
+sops-nix and agenix give a secret to root with mode `0400` unless you say otherwise. Every
+service in one of these domains that runs as root can read such a secret. That includes
+QEMU, which NixOS runs as root by default. Give each secret to the user of its service.
 
 To turn this off:
 
@@ -117,6 +119,12 @@ To turn this off:
 security.selinux.labelSecrets = false;
 ```
 
+This takes effect at the next boot. Until then the folder keeps its label, also for new
+secrets.
+
+- A label of your own wins. A line for the folder in `pathAliases`, `fileAliases` or
+  `policy.extraFileContexts` replaces the module's. A line in `policy.extraFileContexts`
+  for one secret in it works too ([example](#container-volumes)).
 - The password hashes of sops-nix (`neededForUsers`) are left out. agenix keeps all
   secrets in one folder, so password hashes there get the label too.
 - A secret that agenix copies elsewhere (`symlink = false` with a `path`) keeps the
@@ -141,12 +149,12 @@ security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
 - New files in a `cert_t` directory are `cert_t` too, so a new generation of secrets
   works before the next relabel.
 - A secret that systemd reads for the daemon (`EnvironmentFile=`) needs none of this:
-  systemd itself is not confined. The tests do not cover systemd's
+  systemd may read `/var/lib` and `/run`. The tests do not cover systemd's
   `LoadCredential=`.
 
 The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`. Both read a
 secret of agenix, one from a folder set up as sops-nix does it and one in
-`/var/lib/secrets`.
+`/var/lib/secrets`. A domain that may not read `cert_t` is refused all three.
 
 **Check:** `ls -Z /run/secrets/` (through the link) shows `cert_t`.
 
@@ -158,8 +166,11 @@ Postfix, PostgreSQL, MariaDB, Redis and most other confined services may then re
 as far as the file modes allow.
 
 The account keys in `/var/lib/acme/.lego` get `certmonger_var_lib_t`, which none of these
-services may read. A line of your own for `/var/lib/acme` in `pathAliases`, `fileAliases`
-or `policy.extraFileContexts` turns both labels off.
+services may read.
+
+A line of your own for `/var/lib/acme` itself turns both labels off. That is
+`/var/lib/acme` in `pathAliases` or `fileAliases`, or `/var/lib/acme(/.*)?` in
+`policy.extraFileContexts`. A line for one certificate or file in it changes only that one.
 
 **Check:** `sudo ls -Z /var/lib/acme/<name>` shows `cert_t`.
 
@@ -186,6 +197,19 @@ virtualisation.oci-containers.containers.app.volumes = [ "/var/lib/app:/data:Z" 
 - A full relabel (`/var/lib/selinux/autorelabel`, `/.autorelabel`) resets these labels.
   podman puts a `:Z` label back at each `podman run`. docker does it only when the
   container is created.
+- A switch resets these labels on a secret of sops-nix or agenix. The container then
+  cannot open the secret until it restarts. Mount it without `:z` and label it in the
+  configuration instead. `environmentFiles` needs no label, because podman or docker
+  reads the file itself.
+
+  ```nix
+  security.selinux.policy.extraFileContexts = ''
+    /run/secrets\.d/[0-9]+/app-password gen_context(system_u:object_r:container_file_t,s0)
+  '';
+  ```
+
+  For agenix the path begins with `/run/agenix\.d/`. Every container may read a secret
+  with this label.
 - NFS and SMB shares need the booleans `virt_use_nfs` or `virt_use_samba`.
 
 **A directory of its own for containers**, with no `:z` on each volume: label it as
