@@ -164,8 +164,9 @@ A service's directory can also be a declared home or hold one. Say a user's home
 `/data/www` and the web server can't read them. If the server should read them, add
 `pathAliases."/data/www" = "/var/www"`.
 
-A service's directory that you bind to a new place below `/home` gets the labels of a home
-too. With `/var/lib/jellyfin` at `/home/media`, for example, add
+Some services have no type of their own for their directory in the policy, such as Jellyfin.
+If you bind such a directory to a new place below `/home`, it gets the labels of a home too.
+With `/var/lib/jellyfin` at `/home/media`, for example, add
 `pathAliases."/home/media" = "/var/lib/jellyfin"`.
 
 The module only knows paths as the configuration writes them. It does not know these mounts:

@@ -215,7 +215,6 @@ check(
     [("/var/lib/postgresql", "/home/bob/pg")],
     {"/home/bob/pg": "/var/lib/postgresql"},
 )
-# (a persisted one is still a source for the system directory)
 # /var/lib as a whole seen below /home too: what is persisted on its own is no
 # home there, only another view of /var/lib
 for state in ("/home/state", "/home/alice/state"):
@@ -229,6 +228,7 @@ check(
     [("/srv/www", "/home/web"), ("/home/web/site", "/export/site")],
     {"/home/web": "/srv/www", **{p: "/srv/www/site" for p in ("/home/web/site", "/export/site")}},
 )
+# (a persisted one is still a source for the system directory)
 check(
     "disk at /home: /home/jellyfin persisted, at /var/lib/jellyfin",
     [("/persist/home/jellyfin", "/home/jellyfin"), ("/home/jellyfin", "/var/lib/jellyfin")],
