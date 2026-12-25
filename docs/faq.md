@@ -1,10 +1,7 @@
 # Questions people ask
 
-Short answers to the surprises that come up most. Each links to the longer text.
-
 **`semanage` or `setsebool -P` does nothing. Why?**
-`/etc/selinux` is read-only: the policy comes from the build. Declare the same in the
-configuration (`booleans`, `ports`, `logins`, `pathAliases`, `permissiveDomains`) and
+`/etc/selinux` is read-only because the policy comes from the build. Set the same in your configuration (`booleans`, `ports`, `logins`, `pathAliases`, `permissiveDomains`) and
 switch. [When something is denied](denials.md) has a
 [table of Fedora's commands and their options here](denials.md#fedoras-commands-and-their-options-here).
 `setsebool` without `-P` works until the next boot.
@@ -16,13 +13,14 @@ keep a label, declare it in `policy.extraFileContexts` or with `pathAliases`.
 See [The full relabel](how-it-works.md#the-full-relabel).
 
 **My container volume lost its label.**
-A full relabel keeps the labels podman and docker gave volumes (`:z`, `:Z`), unless it was
-asked for with `-F` or the volume is in a system directory such as `/etc`. podman puts a `:Z` label back at each `podman run`; docker only when the container is
-created. See [Container volumes](recipes.md#container-volumes).
+A full relabel keeps the labels podman and docker gave volumes (`:z`, `:Z`). It resets them
+only if it was asked for with `-F` or if the volume is in a system directory such as `/etc`.
+podman puts a `:Z` label back at each `podman run`. docker does it only when the container
+is created. See [Container volumes](recipes.md#container-volumes).
 
 **`nix-env` or `nix profile` says permission denied for a confined login.**
-The Nix daemon refuses confined logins (`staff_u`, `user_u`) by default: through it they
-could run things unconfined. `nixForConfinedLogins = true` lets them in, and undoes much
+The Nix daemon refuses confined logins (`staff_u`, `user_u`) by default because through it
+they could run things unconfined. `nixForConfinedLogins = true` lets them in, and undoes much
 of their confinement. `sudo` keeps Nix. See
 [Confining your own login](configuration.md#confining-your-own-login).
 
@@ -52,5 +50,5 @@ generation. See [Recovery](recovery.md) and
 [Nobody can log in](recipes.md#nobody-can-log-in).
 
 **How do I turn it off?**
-Boot a generation without SELinux, or set `security.selinux.enable = false` and
-rebuild. See [Turning it off](recovery.md#turning-it-off).
+Boot a generation without SELinux. Or set `security.selinux.enable = false`, run
+`nixos-rebuild boot` and reboot. See [Turning it off](recovery.md#turning-it-off).

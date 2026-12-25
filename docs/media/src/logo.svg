@@ -3,12 +3,11 @@
      render-logo.sh outlines it into ../logo-light.svg and ../logo-dark.svg and
      replaces INK and ACCENT with each theme's colours. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="583" height="81" viewBox="0 0 583 81">
-  <!-- Mark, drawn on a 48-unit grid (3 units = 1 px at 16 px): "_t", the
-       suffix SELinux types carry by convention (bin_t, staff_t). Scaled so the
-       t's crossbar sits on the name's x-height and its foot on the baseline. -->
-  <g transform="translate(1.744 -2.384) scale(1.376)">
-    <rect x="6" y="36" width="15" height="6" fill="ACCENT"/>
-    <path d="M27 9 H30 V18 H39 V24 H30 V36 H39 V42 H24 V24 H18 V18 H24 V12 Z" fill="INK"/>
+  <!-- Mark, on a 48-unit grid: a label with a keyhole. SELinux gives every file
+       and process a label and decides access by it. -->
+  <g transform="translate(-1.9 -4.4) scale(1.56)">
+    <path fill-rule="evenodd" d="M17.2 8 H41 a4 4 0 0 1 4 4 V36 a4 4 0 0 1 -4 4 H17.2 a4 4 0 0 1 -3.3 -1.75 L4.4 25.7 a3 3 0 0 1 0 -3.4 L13.9 9.75 A4 4 0 0 1 17.2 8 Z M27.4 24.27 A5 5 0 1 1 32.6 24.27 L34.6 33 H25.4 Z" fill="INK"/>
+    <circle cx="13" cy="24" r="3" fill="ACCENT"/>
   </g>
   <!-- The name, tracking -0.015 em. The hyphen is drawn, not set: the font's
        hyphen sits high, so it is lowered to the middle of the x-height, in ACCENT. -->

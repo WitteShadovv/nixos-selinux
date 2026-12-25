@@ -4,10 +4,10 @@
 #
 # Do not add this to an ordinary install. Everything outside /persist is gone
 # at the next boot, /home and /etc/nixos included. The fileSystems below
-# stand for the ones your setup has already; take only the SELinux parts
+# stand for the ones your setup has already. Take only the SELinux parts
 # (/var/lib/selinux persisted, the pathAliases line) into your own
 # configuration, and keep persisting what you persist now. It uses plain
-# NixOS options; with the impermanence module, see the note at the end.
+# NixOS options. With the impermanence module, see the note at the end.
 #
 # This file is evaluated in CI. The VM test `impermanence` boots a similar
 # setup: a tmpfs root with /nix and /var/log bound in the initrd as here, and

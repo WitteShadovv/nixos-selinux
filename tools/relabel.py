@@ -1226,7 +1226,7 @@ def run(args):
         give_up(args, mounts, binds, attempts + 1, attempts_file, gave_up)
     else:
         print(
-            "SELinux: the one-off relabel failed; it will run again on the next boot",
+            "SELinux: the one-off relabel failed. It will run again on the next boot",
             file=sys.stderr,
         )
     new_homes(args)
@@ -1457,8 +1457,8 @@ def give_up(args, mounts, binds, attempts, attempts_file, gave_up):
     selinux-relabel-mounts (--late) fail at every boot. Exit status 1."""
     failures = os.path.join(args.state, "relabel-failures")
     msg = (
-        f"SELinux: the one-off relabel failed or did not finish {attempts} times;"
-        " not trying again (touch /var/lib/selinux/autorelabel and reboot to)"
+        f"SELinux: the one-off relabel failed or did not finish {attempts} times."
+        " Not trying again (touch /var/lib/selinux/autorelabel and reboot to)"
         + (f". What it could not label: {failures}" if os.path.exists(failures) else "")
     )
     print(msg, file=sys.stderr)
@@ -1689,7 +1689,7 @@ def execute(args, runs, cpus, full=True, problems=()):
                     os.close(fd)
                 if right:
                     # (a message made with a file name can name one)
-                    print(shown(f"  {p}: immutable, already labelled; its flag left as it is"))
+                    print(shown(f"  {p}: immutable, already labelled, its flag left as it is"))
                     continue
                 if done:
                     print(shown(f"  {p}: immutable, labelled with the flag lifted"))
@@ -2071,7 +2071,7 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         msg = (
             "SELinux: relabelling the file systems mounted after the initrd ("
             + (" ".join(sorted({w[0] for w, _, _, _ in runs})) or "btrfs subvolumes made meanwhile")
-            + ") failed; not trying again (touch /var/lib/selinux/autorelabel and reboot to)"
+            + ") failed. Not trying again (touch /var/lib/selinux/autorelabel and reboot to)"
         )
         print(shown(msg), file=sys.stderr)
         # the logins of root and wheel say so, as after a full pass given up

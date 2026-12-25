@@ -4,14 +4,15 @@ The mechanism in more detail, and the main differences from Fedora and from NixO
 without SELinux. The rules that allow more than Fedora's are listed in
 [status.md](status.md#rules-beyond-fedora). The design and its evidence: `notes/02-design.md`.
 
-Short version: build an upstream policy unmodified (Fedora's works best). Compute the
-labels of the system closure at build time, by looking every store file up under its
-FHS-equivalent path. Write them as ordinary xattrs from the initrd, before the policy is
-loaded.
+The module builds an upstream policy unmodified, by default Fedora's. At build time it looks
+every file of the system up under the path it would have on Fedora and records its label. The
+initrd writes those labels as ordinary xattrs before the policy loads. There is no FUSE layer
+and no kernel patch.
 
-The NixOS-specific policy is small: a few dozen rule statements for the base system and
-a few services, about a dozen giving the Nix daemon a domain of its own, about 70
-confining its builds (`nix_build_t`, `nix_hook_t`), and about 15 file-context lines (more with some options).
+The NixOS-specific policy is small: a few dozen rule statements for the base system and a
+few services, about a dozen giving the Nix daemon a domain of its own, about 70 confining
+its builds (`nix_build_t`, `nix_hook_t`), and about 15 file-context lines (more with some
+options).
 
 ## What differs from Fedora
 
@@ -32,9 +33,9 @@ Details: `notes/02-design.md` §6.
 
 ## What differs from NixOS without SELinux
 
-Besides the labels: auditd is switched on, as on Fedora. `/usr/share/zoneinfo` exists, a link to `/etc/zoneinfo`. Most domain
-transitions start the new program with AT_SECURE, and glibc then ignores `TZDIR`. It
-looks a zone name in `TZ` up in that directory instead.
+Besides the labels: auditd is switched on, as on Fedora. `/usr/share/zoneinfo` exists, a
+link to `/etc/zoneinfo`. Most domain transitions start the new program with AT_SECURE, and
+glibc then ignores `TZDIR`. It looks a zone name in `TZ` up in that directory instead.
 
 ## Policy updates
 
@@ -42,11 +43,10 @@ The policy is a Fedora release tag from Fedora's rawhide line, because NixOS shi
 software than the latest released Fedora. A weekly workflow:
 
 - moves it, container-selinux and the per-package modules (`policy.packageModules`) to
-  their newest tags that are a week old;
-- moves the per-package modules without a usable tag (fail2ban's, frr's and grafana's,
-  kept in Fedora's packages, and usbguard's) to the newest commit of their branch,
-  without that delay;
-- runs all of CI on the result;
+  their newest tags that are a week old
+- moves the per-package modules without a usable tag to the newest commit of their branch, without
+  that delay (fail2ban, frr, grafana and usbguard)
+- runs all of CI on the result
 - opens a pull request with what changes in the compiled policy (`sediff`).
 
 It is merged by hand, after a look at the new rules.
@@ -67,19 +67,19 @@ It is merged by hand, after a look at the new rules.
   `/home`, `/var` and the like, or more than 50 directories) is not applied by itself.
   The switch says so, and [administrators' shells](state-and-units.md) warn (from
   `/var/lib/selinux/relabel-pending`), until `sudo touch /var/lib/selinux/autorelabel`
-  and a reboot apply it. That full relabel resets labels set by hand; see below.
+  and a reboot apply it. That full relabel resets labels set by hand, see below.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
-- An upgrade from an earlier version of `main` and a rollback to it work.
-  The VM test `upgrade-rollback` boots a small enforcing server with the module of that
-  version, pinned in `flake.nix` (the one-off relabel runs), switches to this version, reboots, rolls
-  back with `switch` and reboots into the old generation, then upgrades again. At each
-  step it checks: enforcing, no failed unit, no full relabel after the first boot, no
-  relabel failure, the relabel records readable by the tools of the running version,
-  the login notice, logins in their SELinux users, `selinux-audit` clean, no denial
-  but the known ones. It covers that one version only, not older ones, and the
-  module's state, not your own configuration changes. The test emulates the boot loader
-  (it boots the chosen generation's kernel, initrd and init).
+- An upgrade from an earlier version of `main` and a rollback to it work. The VM test
+  `upgrade-rollback` boots a small enforcing server with the module of that version, pinned
+  in `flake.nix` (the one-off relabel runs), switches to this version, reboots, rolls back
+  with `switch` and reboots into the old generation, then upgrades again. At each step it
+  checks: enforcing, no failed unit, no full relabel after the first boot, no relabel
+  failure, the relabel records readable by the tools of the running version, the login
+  notice, logins in their SELinux users, `selinux-audit` clean, no denial but the known
+  ones. It covers that one version only, not older ones, and the module's state, not your
+  own configuration changes. The test emulates the boot loader (it boots the chosen
+  generation's kernel, initrd and init).
 
 ## The full relabel
 
@@ -100,18 +100,17 @@ The first boot with SELinux does the same pass.
 - To reset them everywhere, put `-F` in the file that asks for the relabel, as
   `fixfiles -F onboot` does: `echo -F | sudo tee /var/lib/selinux/autorelabel`.
 - It reaches every file system the initrd mounts, and the btrfs subvolumes in them that
-  are not mount points. It leaves out, each with a line in the log: read-only
-  subvolumes (such as a snapper snapshot), which cannot take labels; and snapshots,
-  whose files keep the labels of what they were taken of (as on Fedora, whose setfiles
-  stops at every subvolume).
-- File systems mounted only after the initrd (a `/home` that is not `neededForBoot`,
-  ZFS datasets that `zfs-mount.service` mounts) are labelled by
-  `selinux-relabel-mounts.service` in the same boot, after `local-fs.target` and before
-  `sysinit.target`. It walks each one once after every full pass (and once on systems
-  upgraded from a version without it). `/var/lib/selinux/relabelled-mounts` records what
-  has been walked. If a walk fails, it is not retried, and
-  [administrators' shells](state-and-units.md) warn until a full pass goes through. A file system first mounted later is
-  walked at the next boot that has it mounted by then.
+  are not mount points. It leaves out read-only subvolumes, which cannot take labels.
+  It also leaves out snapshots. Their files keep the labels of what they were taken of. Each
+  one gets a line in the log.
+- File systems mounted only after the initrd (a `/home` that is not `neededForBoot`, ZFS
+  datasets that `zfs-mount.service` mounts) are labelled by `selinux-relabel-mounts.service`
+  in the same boot, after `local-fs.target` and before `sysinit.target`. It walks each one
+  once after every full pass (and once on systems upgraded from a version without it).
+  `/var/lib/selinux/relabelled-mounts` records what has been walked. If a walk fails, it is
+  not retried, and [administrators' shells](state-and-units.md) warn until a full pass goes
+  through. A file system first mounted later is walked at the next boot that has it mounted
+  by then.
 - That means every file system mounted at boot that keeps labels, whatever is on it: a
   second disk in `fileSystems`, such as another Linux system's root (dual boot) or a
   backup disk, gets this system's labels too. Mount such a disk only when you need it
@@ -127,18 +126,16 @@ An example: [examples/impermanence.nix](../examples/impermanence.nix).
   finds them in `fileSystems` and `systemd.mounts`, and labels each persisted directory
   at the path where it is used (`/var/lib/NetworkManager`, not
   `/persistent/var/lib/NetworkManager`).
-- What a switch writes into a persisted directory below `/etc` (NetworkManager's
-  dispatcher scripts in `/etc/NetworkManager`) is labelled after activation, as the rest of `/etc` is, and again
-  on every boot, once those directories are mounted.
+- What a switch writes into a persisted directory below `/etc` (NetworkManager's dispatcher
+  scripts in `/etc/NetworkManager`) is labelled after activation, as the rest of `/etc` is,
+  and again on every boot, once those directories are mounted.
 - The source of every bind mount is an alias of its mount point
   (`file_contexts.subs`). Whatever labels it by the source's path gives it the label of
   the place it is used: a tmpfiles `z /persistent/home/<user> ...` rule, or a
   `restorecon -R /persistent`.
 
-Fixed recently, corrected by one `nixos-rebuild switch` (or `nh os switch`) and a reboot:
-before 2026-12-18 such a tmpfiles rule left a persisted home `default_t`; before
-2026-12-21 a label that a `boot` and reboot left below `/etc` stayed until the next
-switch.
+If you upgrade from a version before 2026-12-21, a persisted home or a file below `/etc` can
+have a wrong label. One `nixos-rebuild switch` and a reboot fix it.
 
 ## The `/etc` overlay and nixos-init
 
@@ -161,7 +158,7 @@ services.openssh.hostKeys = [
 security.selinux.pathAliases."/var/lib/ssh" = "/etc/ssh";
 ```
 
-systemd-sysusers in place of userborn is set up the same way, but not tested.
+systemd-sysusers in place of userborn is set up the same way. CI does not cover it.
 
 ## Store file names and labels
 
@@ -169,7 +166,7 @@ Store files get their type from their name. So any package that ships a program 
 `passwd`, `su`, `mount`, `sshd`, ... gets that program's privileged type.
 `$toplevel/selinux/labels/collisions.tsv` lists every store file that got such a type
 (those programs' exec types and the `*shadow*` types). It marks `COLLISION` where
-packages of different names got the same one. It is a report; nothing fails on it.
+packages of different names got the same one. It is a report and nothing fails on it.
 The build and every switch print the `COLLISION` lines, except a short list that
 ordinary systems have (`expectedCollisions` in `modules/selinux.nix`: PAM's and tcb's
 `unix_chkpwd`, the `login` of shadow and util-linux, the SELinux tools, `su` and
@@ -185,7 +182,7 @@ default. Such a name could not be written as one line of the label manifest. Eve
 that reads the manifest takes a line only if it is one context and one path below the
 store. At build time any other line stops the build. On a machine (the labeller at boot,
 activation and before a switch, and `selinux-why`) such a line is dropped with a warning
-and its path keeps the store default; the rest is applied. So a switch back to a
+and its path keeps the store default. The rest is applied. So a switch back to a
 generation built before names were checked still works. The labeller also drops such a
 line from its own record of earlier runs and leaves that path alone.
 The format is in `tools/selinux_lib.py`.
@@ -197,9 +194,9 @@ MariaDB, `fail2ban-selinux`, `flatpak-selinux`, `cockpit-ws-selinux`, `frr-selin
 `grafana-selinux`, `usbguard-selinux`. Here their modules are built into the policy,
 unmodified, whether the service is enabled or not (`policy.packageModules`).
 
-- These services run in Fedora's domains: MariaDB in `mysqld_t` (VM test `enforcing`);
-  fail2ban, grafana, cockpit, frr, usbguard and flatpak's system helper in theirs (VM
-  test `package-modules`).
+- These services run in Fedora's domains. The VM test `enforcing` checks MariaDB in
+  `mysqld_t`. The VM test `package-modules` checks fail2ban, grafana, cockpit, frr, usbguard
+  and flatpak's system helper.
 - MariaDB's server and usbguard's rule files each need a path equivalence in the
   module, as NixOS puts them elsewhere.
 - Left out: `tpm2-abrmd-selinux` (nixpkgs' tpm2-abrmd is a wrapper script its domain may
@@ -213,7 +210,9 @@ unmodified, whether the service is enabled or not (`policy.packageModules`).
 They are kept apart as on Fedora. podman's and docker's containers run in
 `container_t`, libvirt's guests in `svirt_t` (`svirt_tcg_t` without KVM), each with
 categories of its own. A volume
-given with `:Z` is labelled for its container alone.
+given with `:Z` is labelled for its container alone. The container runtimes themselves are
+unconfined, as on Fedora, and `--privileged` turns the separation off. nixos-container is
+not covered.
 
 With SELinux enabled, the module turns on docker's SELinux support (`selinux-enabled`)
 and builds libvirt with its SELinux driver, which nixpkgs leaves out. libvirt then comes
