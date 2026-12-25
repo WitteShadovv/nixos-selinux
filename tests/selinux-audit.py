@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import types
 
 TOOL = sys.argv[1]
 spec = importlib.util.spec_from_file_location("audit", TOOL)
@@ -697,6 +699,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert self_check(tmp, mdmon, {}, accept=["mdmon@.service"]) == ([], False)
     print("ok   self-check: a program in kernel_t is named with its unit")
 
+    # a file name is whoever's made it: no line of its own in the journal or in
+    # the state, no control characters, and known again at the next boot
+    odd = [(71, "kernel_t", "/tmp/a\n<0>SELinux: b\x1b[31m")]
+    said, notice = self_check(tmp, {}, {}, others=odd)
+    assert len(said) == 1 and notice, said
+    assert "confines a\\x0a<0>SELinux: b\\x1b[31m, in kernel_t" in said[0], said
+    with open(os.path.join(tmp, "state", "self-check")) as f:
+        assert len(f.read().splitlines()) == 1
+    assert self_check(tmp, {}, {}, others=odd) == ([], True)
+    print("ok   self-check: a program's name is escaped where it is logged and kept")
+
 with tempfile.TemporaryDirectory() as tmp:
     # a check it could not make: said once, no notice (nothing was found)
     def no_report(root):
@@ -708,6 +721,84 @@ with tempfile.TemporaryDirectory() as tmp:
     assert self_check(tmp, GOOD, WANT) == ([], False)
     assert len(self_check(tmp, GOOD, WANT, change=no_report)[0]) == 1
     print("ok   self-check: a check that could not be made is said once")
+
+with tempfile.TemporaryDirectory() as tmp:
+    # the state cannot be written, or read (a full or damaged disk): the notice
+    # is there all the same, and the journal says it
+    os.makedirs(os.path.join(tmp, "state", "self-check"))
+    said, notice = self_check(tmp, LOST, WANT)
+    assert notice and said[0] == NGINX_LOST and len(said) == 2, said
+    assert "cannot keep" in said[1], said
+    os.rmdir(os.path.join(tmp, "state", "self-check"))
+    with open(os.path.join(tmp, "state", "self-check"), "wb") as f:
+        f.write(b"\xff\xfe\n")
+    assert self_check(tmp, LOST, WANT) == ([NGINX_LOST], True)
+    print("ok   self-check: the notice comes first, whatever becomes of the state")
+
+
+def self_check_waits(tmp, procs, during):
+    """self_check in this process, with its waits: `during` is called with the
+    tree and the seconds of each; (journal lines, the waits)"""
+    root = tempfile.mkdtemp(dir=tmp)
+    fake(root, procs, WANT)
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        during(root, len(waits))
+
+    args = types.SimpleNamespace(
+        root=root,
+        accept=[],
+        again=mod.AGAIN,
+        said=os.path.join(root, "said"),
+        notice=os.path.join(root, "notice"),
+    )
+    real = mod.time, mod.systemctl
+    mod.time = types.SimpleNamespace(sleep=sleep, monotonic=time.monotonic)
+    mod.systemctl = lambda *a, **kw: "active"
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            during(root, 0)
+            report = os.path.join(root, mod.REPORT.lstrip("/"))
+            assert mod.self_check(args, report) == 0
+    finally:
+        mod.time, mod.systemctl = real
+    return out.getvalue().splitlines(), waits
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    # caught between systemd's own process and its program: right at the
+    # second look
+    def settles(root, waited):
+        if waited == 1:
+            shutil.rmtree(root)
+            fake(root, GOOD, WANT)
+
+    assert self_check_waits(tmp, LOST, settles) == ([], [mod.AGAIN]) and mod.AGAIN >= 5
+    assert self_check_waits(tmp, GOOD, lambda *a: None) == ([], [])
+    said, waits = self_check_waits(tmp, LOST, lambda *a: None)
+    assert said == [NGINX_LOST] and waits == [mod.AGAIN], (said, waits)
+    print("ok   self-check: looks twice before it says anything")
+
+    # a switch runs: it waits until its lock is gone, and looks then
+    def switch(root, waited):
+        lock = os.path.join(root, mod.SWITCH_LOCK.lstrip("/"))
+        locks = os.path.join(root, "proc", "locks")
+        if waited == 0:
+            os.makedirs(os.path.dirname(lock))
+            write(lock, "")
+            st = os.stat(lock)
+            dev = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}"
+            write(locks, f"1: FLOCK  ADVISORY  WRITE 812 {dev}:{st.st_ino} 0 EOF\n")
+        elif waited == 3:
+            shutil.rmtree(root)
+            fake(root, GOOD, WANT)
+
+    said, waits = self_check_waits(tmp, LOST, switch)
+    assert said == [] and len(waits) == 3, (said, waits)
+    print("ok   self-check: waits for a switch that runs")
 
 with tempfile.TemporaryDirectory() as root:
     # a switch holds the lock (/proc/locks tells; a waiter for another does not)

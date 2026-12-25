@@ -352,6 +352,7 @@ def mode(root, notes):
 
 SWITCH_LOCK = "/run/nixos/switch-to-configuration.lock"
 WAIT = 900  # seconds at most, for the boot and for a switch to finish
+AGAIN = 10  # seconds until the second look
 UNCHECKED = "it could not look at everything"
 
 
@@ -409,7 +410,8 @@ def misplaced(root, report, accept):
                 )
     if notes or noexe:
         lines.add(UNCHECKED)
-    return lines, set(procs) - wrong
+    # (a program's name can hold anything: one line each, as it is logged)
+    return {shown(x) for x in lines}, set(procs) - wrong
 
 
 def self_check(args, report):
@@ -429,12 +431,24 @@ def self_check(args, report):
         time.sleep(args.again)
         later, right = misplaced(args.root, report, args.accept)
         now &= later
-    said = set((read_optional(args.said) or "").splitlines())
+    problems = []
+    try:
+        # (first: whatever becomes of the state)
+        if now - {UNCHECKED}:
+            write_state(args.notice, "".join(f"{x}\n" for x in sorted(now - {UNCHECKED})))
+        elif os.path.exists(args.notice):
+            os.unlink(args.notice)
+    except OSError as e:
+        problems.append(f"cannot make the notice for terminals: {e}")
+    try:
+        said = set((read_optional(args.said) or "").splitlines())
+    except (OSError, ValueError):
+        said = set()  # skip-ok: damaged, so all is said again, and it is written anew below
     for x in sorted(now - said):
         if x == UNCHECKED:
             print(f"<5>SELinux: the self-check: {x}. For more: sudo selinux-audit")
         else:
-            print(shown(f"<4>SELinux: {x}. For more: sudo selinux-audit"))
+            print(f"<4>SELinux: {x}. For more: sudo selinux-audit")
     keep, predicted = set(now), read_report(report, [])
     for x in sorted(said - now):
         unit = x.split(": ")[0]
@@ -443,11 +457,12 @@ def self_check(args, report):
         elif unit in predicted and not is_accepted(unit, args.accept):
             keep.add(x)
     if keep != said:
-        write_state(args.said, "".join(f"{x}\n" for x in sorted(keep)))
-    if now - {UNCHECKED}:
-        write_state(args.notice, "".join(f"{x}\n" for x in sorted(now - {UNCHECKED})))
-    elif os.path.exists(args.notice):
-        os.unlink(args.notice)
+        try:
+            write_state(args.said, "".join(f"{x}\n" for x in sorted(keep)))
+        except OSError as e:
+            problems.append(f"cannot keep what it has said, so it says it again: {e}")
+    for x in problems:
+        print(shown(f"<5>SELinux: the self-check {x}"))
     return 0
 
 
@@ -508,7 +523,7 @@ def main():
     ap.add_argument("--said", default="/var/lib/selinux/self-check", help=argparse.SUPPRESS)
     ap.add_argument("--notice", default="/run/selinux-self-check", help=argparse.SUPPRESS)
     ap.add_argument("--accept", action="append", default=[], help=argparse.SUPPRESS)
-    ap.add_argument("--again", type=float, default=10, help=argparse.SUPPRESS)
+    ap.add_argument("--again", type=float, default=AGAIN, help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     if not os.path.isdir(os.path.join(args.root, "sys/fs/selinux")):

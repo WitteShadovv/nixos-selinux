@@ -3028,7 +3028,8 @@ in
           Units to leave out of {option}`security.selinux.checks.domains`. They still
           run unconfined, or are refused, at run time. The check after each boot and
           switch (`selinux-self-check`) doesn't report them either. `foo@.service`
-          stands for every instance.
+          stands for every instance. A program that runs in the kernel's domain
+          outside every service has no unit to name here and is always reported.
         '';
       };
     };
