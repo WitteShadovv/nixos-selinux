@@ -4075,7 +4075,8 @@ in
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
               gen_require(`
               	type nmbd_t, nmbd_var_run_t, smbd_var_run_t;
-              	type samba_dcerpcd_t, samba_dcerpcd_var_run_t;
+              	type samba_dcerpcd_t, samba_dcerpcd_var_run_t, samba_spool_t;
+              	type urandom_device_t;
               ')
               filetrans_pattern(nmbd_t, smbd_var_run_t, nmbd_var_run_t, file, "nmbd.pid")
               filetrans_pattern(samba_dcerpcd_t, smbd_var_run_t, samba_dcerpcd_var_run_t,
@@ -4084,6 +4085,16 @@ in
               # domain, look it up by its pid file.
               filetrans_pattern(samba_dcerpcd_t, smbd_var_run_t, samba_dcerpcd_var_run_t,
               	file, "samba-bgqd.pid")
+              # smbd writes a print job to the spool directory. rpcd_spoolss checks
+              # it there, prints it and deletes it. Fedora's policy still has smbd
+              # do that, and hides the denial. (smbd starts samba-dcerpcd with the
+              # job's file open, which that has no use for.)
+              read_files_pattern(samba_dcerpcd_t, samba_spool_t, samba_spool_t)
+              delete_files_pattern(samba_dcerpcd_t, samba_spool_t, samba_spool_t)
+              dontaudit samba_dcerpcd_t samba_spool_t:file write;
+              # The helpers open it for writing as they start, and go on without.
+              # Fedora hides the same denial of smbd_t.
+              dontaudit samba_dcerpcd_t urandom_device_t:chr_file write;
             '')
             (lib.mkIf (isFedora && config.power.ups.enable) ''
               # A driver gives its socket to the group of the UPS users.

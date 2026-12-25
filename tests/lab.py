@@ -4995,7 +4995,7 @@ def service_checks():
             machine.wait_until_succeeds("wbinfo -p", timeout=60)
 
         with subtest(f"round {n}: Samba lists the printers, its helper has a pid file"):
-            machine.wait_until_succeeds("rpcclient -N localhost -c enumprinters", timeout=60)
+            machine.wait_until_succeeds("rpcclient -U% localhost -c enumprinters", timeout=60)
             machine.wait_until_succeeds("pgrep -F /run/samba/samba-bgqd.pid", timeout=60)
             assert ":samba_dcerpcd_var_run_t:" in label("/run/samba/samba-bgqd.pid")
 

@@ -38,6 +38,7 @@ Each release has a section here. The git history has the details.
 - Postfix, Samba, OpenLDAP, Tor and NUT (`power.ups`) didn't work while enforcing, and a
   Redis server with a name of its own lost its label. NixOS keeps their files in other
   places than Fedora. A new VM test covers them.
+- Print jobs on a Samba share whose directory is `/var/spool/samba` were refused.
 - Dovecot, squid and the NFS server could not write some of their own files.
 - A service with `confinement.enable = true` or a `RootDirectory=` didn't start while
   enforcing. systemd may now bind the journal's sockets into it.

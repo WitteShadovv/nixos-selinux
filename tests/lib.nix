@@ -1598,12 +1598,12 @@ rec {
             nmbd.enable = true;
             winbindd.enable = true;
             # a printer that is a file: the helper reads the job, prints it and
-            # deletes it
+            # deletes it (a line `printing` would come after `print command` in
+            # smb.conf and reset it)
             settings.lab = {
               path = "/var/spool/samba";
               printable = "yes";
               "guest ok" = "yes";
-              printing = "bsd";
               "print command" = "cat %s > /var/lib/samba/printed/job; rm %s";
             };
           };
