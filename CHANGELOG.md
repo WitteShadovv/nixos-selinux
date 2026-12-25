@@ -37,7 +37,15 @@ Each release has a section here. The git history has the details.
   they got the label of `/export`, which every service may read. Only the file modes still
   protected `~/.ssh`. The same happened with `rbind`, with a home bound to a place like
   `/var/ftp`, and with a disk mounted at two places. If you have such a mount, relabel once
-  after the update: run `sudo touch /var/lib/selinux/autorelabel` and reboot.
+  after the update: run `sudo touch /var/lib/selinux/autorelabel` and reboot. This resets
+  types that you set with `chcon`, but not those of container volumes (`:z`, `:Z`) and VM
+  disks.
+- If homes were bound to a place for container volumes, such as `/srv/containers`, that
+  relabel is not enough. Run `echo -F | sudo tee /var/lib/selinux/autorelabel` and reboot.
+  It resets the labels of all container volumes and VM disks too.
+- With such a mount a service can lose access if its directory is a declared home or holds
+  one. An alias gives the service's label back
+  ([how](docs/how-it-works.md#files-that-are-mounted-twice)).
 - A list in `nix.settings.allowed-users` now keeps out whom you left out. The module had let
   them in again.
 - Any user could hold the store labeller's lock and so block every `nixos-rebuild switch`.

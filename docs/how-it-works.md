@@ -159,6 +159,11 @@ picks one of the paths and labels the files as it would label them there
 This works for `bind` and `rbind` in `fileSystems` and `systemd.mounts`. It also works for a
 disk or subvolume that you mount at two places. `pathAliases` overrides it.
 
+A service's directory can also be a declared home or hold one. Say a user's home is
+`/data/www/site` and you bind `/data/www` to `/var/www`. The files are then labelled as a
+home and the web server can't read them. If the server should read them, add
+`pathAliases."/data/www" = "/var/www"`.
+
 The module only knows paths as the configuration writes them. It does not know these mounts:
 
 - A mount whose source is a symbolic link. Write the real path instead.

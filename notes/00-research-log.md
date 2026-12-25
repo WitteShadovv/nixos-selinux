@@ -3871,8 +3871,13 @@ Reviews by LLM agents with a security focus found these; the list was in
   disk mounted at two places was not covered. And `/home/log` at `/var/log` had become a
   home. The configuration does not show every mount, so the relabel leaves homes alone too
   (`leave_homes` in `tools/relabel.py`). It does so for homes only. A persisted directory
-  mounted by a script is used at its mount point. An affected machine needs one full relabel
-  after the update: `sudo touch /var/lib/selinux/autorelabel` and a reboot.
+  mounted by a script is used at its mount point. A third review found two gaps in that. The
+  home of a user who is not declared lost its label when it was mounted from a directory of
+  the system (`/var/lib/homes/bob` at `/home/bob`). And in the initrd the relabel did not look
+  at mounts still to come, such as one from a symbolic link. An affected machine needs one
+  full relabel after the update: `sudo touch /var/lib/selinux/autorelabel` and a reboot. Homes
+  once bound to `/srv/containers` need `-F` in that file. `container_file_t` is a customizable
+  type, and a plain relabel keeps those.
 - With `nixForConfinedLogins = false`, the default, the module added every declared user to
   a `nix.settings.allowed-users` list the owner had set. The owner's list is now used as it
   is, also one set with `mkDefault` (the module's has priority 1400). There is no warning for
