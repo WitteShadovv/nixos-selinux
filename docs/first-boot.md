@@ -48,10 +48,12 @@ shows no denial and no SELinux error for sshd or your login. An sshd that
   enforces.
 - If `/var/lib/selinux` isn't kept across reboots, every boot enforces.
 - An [image with a read-only store](configuration.md#image-based-systems) enforces from its
-  first boot. Its store got the labels when it was built.
-- To enforce from the very first boot, for example on a machine you set up unattended, add
-  `enforcing=1` to `boot.kernelParams`. Remove it after the setup. It also wins over a later
-  `mode = "permissive"`.
+  first boot. Its store got the labels when it was built. If you add SELinux to an image
+  that is already in use, start with `mode = "permissive"`, because that boot labels its
+  other files.
+- To enforce from the very first boot, for example on a cloud image or a machine you set up
+  unattended, add `enforcing=1` to `boot.kernelParams`. Remove it after the setup. It also
+  wins over a later `mode = "permissive"`.
 
 ## How long it takes
 
