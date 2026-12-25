@@ -22,15 +22,21 @@ On first entry the shell installs the git hooks (`pre-commit`,
 | commit-msg | checks that the subject is a Conventional Commit |
 | pre-push | `just check`, which runs every linter over the whole tree, the labeller's tests and `just flake-check` |
 
-Do not bypass the hooks with `--no-verify`. CI runs the same checks, plus
-the builds and the VM tests.
+Do not bypass the hooks with `--no-verify`. CI runs the linters and the labeller's tests
+again, then the builds and the VM tests. `just flake-check` runs only here.
+
+## Memory of the flake check
+
+`just flake-check` checks the same outputs as `nix flake check --no-build`. That command needs
+more than 7 GB in one process. `tests/flake-check.sh` therefore runs one process after another,
+each for a share of the outputs. The share with the `assertions` check needs about 4 GB, the
+others at most about 3 GB. `FLAKE_CHECK_SHARES` sets the number of shares (8 by default).
 
 ## Evaluating on another machine
 
-`just flake-check` runs `nix flake check --no-build`, which needs a few GiB of memory. To run
-it on another machine, set `FLAKE_CHECK_NIX` to a command that runs `nix` there with the
-arguments it is given. It has to work in a copy of the working tree. For example, a wrapper
-can copy the tree over SSH and run `nix "$@"` in it:
+To run `nix flake check --no-build` on another machine, set `FLAKE_CHECK_NIX` to a command that
+runs `nix` there with the arguments it is given. It has to work in a copy of the working tree.
+For example, a wrapper can copy the tree over SSH and run `nix "$@"` in it:
 
 ```sh
 FLAKE_CHECK_NIX=/path/to/remote-nix git push
