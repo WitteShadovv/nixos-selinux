@@ -39,7 +39,9 @@ it sees the mounts as they are below /sysroot.
    file system's device number: setfiles walks into them.)
    A mount point named in --not-at is not walked: its files are labelled at
    the other path that shows them (a bind mount of a standard directory at a
-   path that file_contexts.subs cannot name).
+   path that file_contexts.subs cannot name). Nor is a mount that shows users'
+   homes at a path without an alias (made by hand, or from a symbolic link):
+   those are labelled where they are homes, not as what the other place holds.
    A mount of a tree that another mount already shows in full is not run
    twice. Where two mounts show the same files, the deeper directory of the
    file system wins (a bind mount's target, as with impermanence: /var/log,
@@ -414,6 +416,49 @@ def later_mounts(mounts, binds):
             Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=src.fixed)
         )
     return later
+
+
+def aliased(path, subs):
+    """path as the file contexts look it up. subs: the text of
+    file_contexts.subs_dist and of file_contexts.subs. libselinux follows one
+    alias of the second, then one of the first, each time the last line that
+    fits."""
+    for text in reversed(subs):
+        for alias, original in reversed(selinux_lib.parse_subs(text)):
+            if under(path, alias):
+                path = original.rstrip("/") + path[len(alias) :] or "/"
+                break
+    return path
+
+
+def leave_homes(mounts, homes, subs):
+    """Marks the mounts that are not to be walked because their files are
+    users' homes, seen at another path without an alias (subs). homes:
+    the homes the system declares, besides /home and /root. Only homes: of
+    other files seen twice, the second place may be the one they are used at,
+    as with a persisted directory."""
+    homes = ["/home", "/root", *homes]
+
+    def holds(path):
+        return any(under(home, path) for home in homes)
+
+    for m in mounts:
+        if m.fstype not in LABELLED or m.fixed or holds(aliased(m.path, subs)):
+            continue
+        for n in mounts:
+            if n is m or n.dev != m.dev or not under(m.root, n.root):
+                continue
+            path = join(n.path, m.root[len(n.root) :] if n.root != "/" else m.root)
+            if (
+                holds(path)
+                and aliased(path, subs) != aliased(m.path, subs)
+                # (not below a mount that hides it there)
+                and not any(
+                    o.path != n.path and under(o.path, n.path) and under(path, o.path)
+                    for o in mounts
+                )
+            ):
+                m.fixed = ELSEWHERE
 
 
 def subvolume_mounts(mounts, subvols):
@@ -896,6 +941,13 @@ def main():
         metavar="FILE",
         help="a JSON list of mount points whose files are labelled at another path",
     )
+    ap.add_argument(
+        "--user-home",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a home directory the system declares, besides those in /home",
+    )
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
     ap.add_argument("--plan", action="store_true", help="print the plan and stop")
     ap.add_argument(
@@ -1030,6 +1082,12 @@ def run(args):
         Mount.elsewhere = frozenset(load(args.not_at, list) or ())
     # (as bytes: a carriage return in a mount point's name ends no line)
     mounts = parse_mountinfo(sys.stdin.buffer.read().decode(errors="surrogateescape"), args.sysroot)
+    contexts = read_contexts(os.path.dirname(args.file_contexts))
+    leave_homes(
+        mounts,
+        args.user_home,
+        [contexts["file_contexts.subs_dist"], contexts["file_contexts.subs"]],
+    )
     if not args.plan:
         restore_immutable(args)
     if full and attempts >= ATTEMPTS:

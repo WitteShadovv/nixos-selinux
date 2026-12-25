@@ -3570,6 +3570,15 @@ def relabel_mounts_checks():
         assert ":tmp_t:" in got, got
         assert after == before, (before, after)
 
+    with subtest("homes mounted a second time by hand keep their labels"):
+        # (the configuration has no alias for this path)
+        machine.succeed("mkdir /srv/hand && mount --bind /home/alice /srv/hand")
+        machine.succeed("systemctl restart selinux-relabel-mounts")
+        late = machine.succeed("journalctl -b -o cat -u selinux-relabel-mounts")
+        machine.succeed("umount /srv/hand && rmdir /srv/hand")
+        assert "/srv/hand: shows files that are labelled at another path" in late, late
+        shown_twice()
+
     with subtest("a full pass asked for (/.autorelabel) relabels them again, not a snapshot"):
         machine.succeed(
             "chcon -t tmp_t /home/alice/.ssh/authorized_keys /data/vol/file /srv/sub/file"

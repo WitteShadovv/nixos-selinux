@@ -2110,6 +2110,7 @@ let
       --setfiles ${setfiles} \
       --state ${stateDir} \
       --not-at ${policy}/relabel-not-at \
+      ${lib.escapeShellArgs (map (home: "--user-home=${home}") userHomes)} \
       ${
         lib.concatMapStringsSep " " (
           b:
