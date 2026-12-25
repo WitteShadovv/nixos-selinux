@@ -36,6 +36,8 @@ Each release has a section here. The git history has the details.
   Redis server with a name of its own lost its label. NixOS keeps their files in other
   places than Fedora. A new VM test covers them.
 - Dovecot, squid and the NFS server could not write some of their own files.
+- If a service's setup script makes a directory such as `/var/lib/app/data`, `/var/lib/app`
+  gets its label too.
 - A service with `confinement.enable = true` or a `RootDirectory=` didn't start while
   enforcing. systemd may now bind the journal's sockets into it.
 

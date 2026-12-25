@@ -1529,9 +1529,9 @@ rec {
             settings = {
               dovecot_config_version = config.services.dovecot2.package.version;
               dovecot_storage_version = config.services.dovecot2.package.version;
-              mail_driver = "mbox";
-              mail_path = "~/mail";
-              mail_inbox_path = "/var/spool/mail/%{user}";
+              # (where NixOS' Postfix delivers to, and how)
+              mail_driver = "maildir";
+              mail_path = "/var/spool/mail/%{user}";
               protocols = [ "imap" ];
             };
           };
