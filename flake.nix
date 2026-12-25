@@ -1431,7 +1431,9 @@
               # systemd relabels /run at boot; the rest is tmpfiles', also
               # right after the units that install the secrets
               for d in /run/secrets.d /run/agenix.d; do
-                grep -qxF "Z $d - - - -" ${all.config.environment.etc."tmpfiles.d".source}/00-nixos.conf
+                grep -qxF "Z $d - - - -" ${
+                  lib.removeSuffix "/*" all.config.environment.etc."tmpfiles.d".source
+                }/00-nixos.conf
               done
               for u in sops-install-secrets agenix-install-secrets; do
                 test -e ${all.config.environment.etc."systemd/system".source}/$u.service
