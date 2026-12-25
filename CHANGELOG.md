@@ -11,11 +11,27 @@ Each release has a section here. The git history has the details.
   skips it.
 - A check after each boot and switch compares the domains of your services with those the build
   predicted. It logs each difference once.
+- Confined services can read the secrets of sops-nix and agenix. `secretReaders` says which
+  ones may. `labelSecrets = false` turns the label off.
+- Confined services can read the certificates of `security.acme`. They can't read the
+  account keys.
 
 ### Changed
 
+- A confined login can't read a secret of sops-nix or agenix any more, even one it owns.
+  Label that secret `user_home_t` with a line in `policy.extraFileContexts`
+  ([recipe](docs/recipes.md#secrets)).
+- Remove the `fileAliases` line and the tmpfiles rule for `/run/secrets.d` or
+  `/run/agenix.d` if you have them from the old recipe. The line keeps the old label
+  `cert_t`, which far more programs may read. The build warns about it. If a login program
+  reads a secret, add it to `secretReaders`.
 - A full relabel keeps the labels of container volumes and VM disks, as on Fedora. To reset
   them too, write `-F` into the file that asks for the relabel.
+
+### Security
+
+- About 190 confined domains could create files in the folder of Nix's database. The
+  database now has a type of its own that confined services can't write.
 
 ## 0.1.0
 

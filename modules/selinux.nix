@@ -127,6 +127,36 @@ let
     path: !isStorePath path && path != "/run/binfmt" && path != nixBuildCache && !labelledHere path
   ) nixSandboxPaths;
 
+  # NixOS' ACME module keeps its certificates here. Paths the configuration
+  # labels or aliases itself are left to it.
+  acmeDir = "/var/lib/acme";
+  acmeLabels = config.security.acme.certs != { } && !labelledHere acmeDir && !(aliases ? ${acmeDir});
+
+  # Where sops-nix and agenix keep the decrypted secrets, when the
+  # configuration imports their modules and declares secrets (labelSecrets):
+  # the mount points, below which each generation has a directory. sops-nix has
+  # no option for its own. Its secrets for users (neededForUsers: password
+  # hashes, in /run/secrets-for-users.d) are not for services: left out.
+  secretDirs = lib.optionals cfg.labelSecrets (
+    lib.optional (
+      options ? sops.secrets
+      && lib.any (s: !(s.neededForUsers or false)) (lib.attrValues config.sops.secrets)
+    ) "/run/secrets.d"
+    ++ lib.optional (
+      options ? age.secretsMountPoint && lib.any (s: s.enable or true) (lib.attrValues config.age.secrets)
+    ) config.age.secretsMountPoint
+  );
+  # Those the module labels: not one the configuration labels or aliases itself.
+  labelledSecretDirs = lib.filter (dir: !labelledHere dir && !(aliases ? ${dir})) secretDirs;
+  # Who may read them: systemd, for its units, whatever the list says.
+  secretReaders = [ "init_t" ] ++ cfg.secretReaders;
+  # The units that install them where activation does not (with
+  # systemd-sysusers or userborn).
+  secretUnits = [
+    "sops-install-secrets"
+    "agenix-install-secrets"
+  ];
+
   # The mount of `mounts` deepest at or above `path`, or null; `at` names the
   # attribute with the mount point.
   deepestCovering =
@@ -583,7 +613,8 @@ let
       ];
 
   nixosFc = pkgs.writeText "nixos.fc" ''
-    # NixOS specific file contexts. Only upstream types are used.
+    # NixOS specific file contexts: upstream's types, and those of the policy
+    # text below (the store's, Nix's own).
 
     /nix			-d	gen_context(system_u:object_r:${storeType},s0)
     /nix/store		-d	gen_context(system_u:object_r:${newPathType},s0)
@@ -601,6 +632,9 @@ let
     # they name, so they get Fedora's type for /var/lib/selinux, which only
     # root's admin and policy tools write. Many daemons may write var_lib_t.
     /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
+    # Nix's database says which store paths are valid and what refers to them
+    # (see nix_db_t in the policy text).
+    /nix/var/nix/db(/.*)?		gen_context(system_u:object_r:nix_db_t,s0)
     /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
       if nixDomain then "nix_var_run_t" else "var_run_t"
     },s0)
@@ -610,6 +644,23 @@ let
       /usr/bin/nix-daemon	--	gen_context(system_u:object_r:nix_daemon_exec_t,s0)
     ''}
     /nix/var/log(/.*)?		gen_context(system_u:object_r:var_log_t,s0)
+    ${lib.optionalString acmeLabels ''
+      # NixOS' ACME module: the type Fedora gives /etc/letsencrypt/live and
+      # /var/lib/letsencrypt. What only the client uses gets the type of
+      # certmonger's state, which few domains may read: the account keys and
+      # the client's own copies of the certificates' keys (.lego), and the key
+      # of the authority for the first, self-signed certificates (.minica).
+      ${acmeDir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)
+      ${acmeDir}/\.lego(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+      ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+    ''}
+    ${lib.optionalString (labelledSecretDirs != [ ]) ''
+      # The secrets of sops-nix and agenix (labelSecrets). File contexts and not
+      # an alias, so that a line of the user's own for a file in it holds.
+      ${lib.concatMapStringsSep "\n" (
+        dir: "${lib.escapeRegex dir}(/.*)?	gen_context(system_u:object_r:nixos_secret_t,s0)"
+      ) labelledSecretDirs}
+    ''}
     ${lib.optionalString nixBuildDomain ''
       # Builds' directories (build-dir): what the build makes, like the
       # sandbox's chroot in the store, is born with a new store path's type.
@@ -727,6 +778,48 @@ let
       allow domain nix_store_t:dir list_dir_perms;
       allow domain nix_store_t:file { read_file_perms map };
       allow domain nix_store_t:lnk_file read_lnk_file_perms;
+
+      ########################################
+      # Nix's database (/nix/var/nix/db). In var_lib_t about 190 confined
+      # domains could create entries in it, and nfsd_t and rpcd_t write its
+      # files. Root's unconfined domains (the daemon, its hooks, services,
+      # unconfined_t, sysadm_t) have every file type and need no rule. A
+      # confined login reaches the database through the daemon only.
+      # Not Fedora's rpm_var_lib_t: logins, containers and snmpd_t may read
+      # that, and Red Hat's tools write it. A security file, as
+      # semanage_store_t is, so that rules and booleans for every ordinary
+      # file (chronyc_t, samba_export_all_rw) leave it out. What may write
+      # every file but passwords still can: tmpfiles, rsync_full_access.
+      type nix_db_t;
+      files_security_file(nix_db_t)
+      # As with ordinary files, systemd may mount it in a unit's sandbox
+      # (ReadWritePaths=, BindPaths=, as nixpkgs' harmonia has it): a security
+      # file is left out of the rule for those.
+      allow init_t nix_db_t:{ dir file } mounton;
+
+      ########################################
+      # The secrets of sops-nix and agenix (labelSecrets), read by the domains
+      # in secretReaders. Not Fedora's cert_t, which about 610 confined domains
+      # may read, confined logins and virtual machines among them. A security
+      # file, so that rules and booleans for every ordinary file leave it out.
+      type nixos_secret_t;
+      files_security_file(nixos_secret_t)
+      # systemd reads them for a unit (EnvironmentFile=, LoadCredential=) and
+      # mounts them in its sandbox (BindReadOnlyPaths=).
+      allow init_t nixos_secret_t:{ dir file } mounton;
+      # Passing through the directory is for everyone, as its mode allows: a
+      # secret in it with a label of its own is open to who may read that.
+      allow domain nixos_secret_t:dir search_dir_perms;
+      gen_require(`
+      	${
+         lib.concatMapStringsSep "\n\t" (
+           name: "${if lib.hasSuffix "_t" name then "type" else "attribute"} ${name};"
+         ) secretReaders
+       }
+      ')
+      allow { ${toString secretReaders} } nixos_secret_t:dir list_dir_perms;
+      allow { ${toString secretReaders} } nixos_secret_t:file { read_file_perms map };
+      allow { ${toString secretReaders} } nixos_secret_t:lnk_file read_lnk_file_perms;
     ''
     + lib.optionalString twoTier ''
 
@@ -2661,6 +2754,53 @@ in
       '';
     };
 
+    labelSecrets = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Label the secrets of sops-nix and agenix (`nixos_secret_t`) so that
+        confined services can read them. The domains in `secretReaders` may then
+        read all of these secrets, as far as the owner and mode of each file
+        allow. Turning it off takes effect at the next boot.
+      '';
+    };
+
+    secretReaders = mkOption {
+      type = types.listOf (types.strMatching "[A-Za-z][A-Za-z0-9_]*");
+      default = [
+        # what systemd starts as a daemon
+        "daemon"
+        # and what such a daemon starts, or a unit, to do its work: Postfix's
+        # and Dovecot's own processes, sshd's, CGI scripts, swanctl, openconnect
+        "postfix_domain"
+        "dovecot_domain"
+      ]
+      # (in the Reference Policy sshd's sessions are sshd_t)
+      ++ lib.optional isFedora "sshd_session_t"
+      ++ [
+        "httpd_sys_script_t"
+        "ipsec_mgmt_t"
+        "vpnc_t"
+        # sendmail and msmtp, as services call them
+        "sendmail_t"
+        "system_mail_t"
+        "logrotate_mail_t"
+        "logwatch_mail_t"
+      ];
+      defaultText = lib.literalMD "the group `daemon` and the programs daemons start for their work";
+      example = [
+        "httpd_t"
+        "postgresql_t"
+      ];
+      description = ''
+        The confined domains that may read the secrets of sops-nix and agenix. A
+        name that ends in `_t` is a domain, any other a group of domains (an
+        attribute of the policy). A list of your own replaces this one. systemd,
+        services that are not confined and a few system tools that may read
+        nearly every file can always read them.
+      '';
+    };
+
     pathAliases = mkOption {
       type = types.attrsOf absolutePath;
       default = { };
@@ -3599,6 +3739,46 @@ in
         (lib.mkIf config.services.haproxy.enable {
           security.selinux.fileAliases."/run/haproxy" = "/run";
         })
+        # When sops-nix's and agenix' secrets get their label (nixosFc), or the
+        # one the user gave their directory (docs/recipes.md, "Secrets").
+        # Mounted by activation, a new mount gets it at boot from systemd
+        # (relabel-extra.d) and on a switch from tmpfiles; mounted by a unit,
+        # right after that unit has run. What is created in it later inherits
+        # the type. (The drop-in of a unit that does not exist does nothing.)
+        (lib.mkIf (secretDirs != [ ]) {
+          systemd.tmpfiles.rules = map (d: "Z ${d} - - - -") secretDirs;
+          systemd.packages = map (
+            name:
+            pkgs.writeTextDir "etc/systemd/system/${name}.service.d/selinux-secrets.conf" ''
+              [Service]
+              ExecStartPost=-+${config.systemd.package}/bin/systemd-tmpfiles --create ${
+                lib.concatMapStringsSep " " (d: "--prefix=${d}") secretDirs
+              }
+            ''
+          ) secretUnits;
+          # The alias from the recipe before nixos_secret_t still wins.
+          warnings =
+            lib.concatMap
+              (
+                option:
+                map
+                  (
+                    dir:
+                    "security.selinux.${option}.\"${dir}\" is from an old recipe. It gives your secrets the label cert_t, which about 610 confined domains may read, confined logins and virtual machines among them. Remove this line. The module then labels the directory itself (docs/recipes.md, \"Secrets\")."
+                  )
+                  (
+                    lib.attrNames (
+                      lib.filterAttrs (
+                        dir: to: lib.elem (noSlash dir) secretDirs && noSlash to == "/etc/pki/tls/private"
+                      ) cfg.${option}
+                    )
+                  )
+              )
+              [
+                "fileAliases"
+                "pathAliases"
+              ];
+        })
         # NixOS' /etc overlay: the image with labels (etcMetadataImage above).
         (lib.mkIf etcOverlay.enable {
           system.build.etcMetadataImage = lib.mkForce etcMetadataImage;
@@ -3733,6 +3913,22 @@ in
               ')
               allow init_t auditd_log_t:dir { create getattr setattr };
             '')
+            (lib.mkIf acmeLabels ''
+              # The ACME units have systemd create their directories in
+              # /var/lib/acme (StateDirectory=), and give the account keys to
+              # the group of the certificate at hand (certificates of several
+              # groups share an account). It does the same for all that is in
+              # /var/lib/acme when the directory has another owner, say after a
+              # restore from a backup (cert.pem is a symlink), or the unit fails.
+              # Fedora lets it create such directories, but not add them to one
+              # of these types, nor change the owner of files in them.
+              gen_require(`
+              	type cert_t, certmonger_var_lib_t;
+              ')
+              allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
+              allow init_t cert_t:{ file lnk_file } setattr;
+              allow init_t certmonger_var_lib_t:file setattr;
+            '')
             (lib.mkIf (config.networking.networkmanager.enable && config.networking.resolvconf.enable) (
               ''
                 # NixOS has NetworkManager drive openresolv (Fedora: NetworkManager
@@ -3854,6 +4050,12 @@ in
             # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
             # Created by tmpfiles it is labelled, and the logs inherit that.
             ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
+            # Nix's database: made by the first Nix that runs, or restored from
+            # a backup, it would keep the type of /nix/var
+            ++ lib.optionals config.nix.enable [
+              "d /nix/var/nix/db 0755 ${config.nix.daemonUser} ${config.nix.daemonGroup} -"
+              "Z /nix/var/nix/db - - - -"
+            ]
             # A build-dir of its own choosing (nixpkgs creates the default
             # one): the daemon would create it with the type of what holds it,
             # and one made before nixBuildDomain keeps the type it has.

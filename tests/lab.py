@@ -718,6 +718,41 @@ def allowed(cmd):
     return out
 
 
+@contextmanager
+def stand_ins(work, *domains):
+    """Copies of bash labelled as daemons' programs (x_exec_t for the domain
+    x_t), which run as the daemon would, below `work` (removed after). Gives a
+    function (domain, action, path, user=None): "read" or "append" on `path`
+    in that domain, as root or `user`; 0 when it worked, 13 when it was
+    refused (EACCES)."""
+    # `work` is tmp_t, which the domains may search (not initrc_tmp_t, what
+    # the test's shell creates there)
+    machine.succeed(f"mkdir -p {work} && chcon -t tmp_t {work}")
+    for action, redirect in {"read": "<", "append": ">>"}.items():
+        for domain in domains:
+            script = f"{work}/{domain}.{action}"
+            exec_type = f"{domain.removesuffix('_t')}_exec_t"
+            machine.succeed(
+                f'echo \'err=$( {{ : {redirect} "$1"; }} 2>&1 ) && exit 0;'
+                f' case $err in *"Permission denied"*) exit 13;; esac; exit 1\' > {script}'
+                f" && cp $(readlink -f /run/current-system/sw/bin/bash) {work}/{domain}"
+                f" && chcon -t {exec_type} {script} {work}/{domain}"
+            )
+
+    def run(domain, action, path, user=None):
+        switch_user = f"setpriv --reuid={user} --regid={user} --init-groups " if user else ""
+        # (without SHELL bash looks its user up, which not every domain may)
+        return machine.execute(
+            f"SHELL=/bin/sh {switch_user}runcon system_u:system_r:{domain}:s0 {work}/{domain}"
+            f" {work}/{domain}.{action} {path} </dev/null >/dev/null 2>&1"
+        )[0]
+
+    try:
+        yield run
+    finally:
+        machine.succeed(f"rm -rf {work}")
+
+
 def summary(lines):
     """Denials, one line per distinct kind: what the allowlists are made of."""
     kinds = set()
@@ -1699,6 +1734,58 @@ def checks_core():
             )
             if not had_ssh:
                 machine.succeed("rmdir /home/alice/.ssh")
+
+    with subtest("the Nix database: its own label, and no confined daemon creates anything in it"):
+        db = "/nix/var/nix/db"
+
+        def in_db():
+            files = machine.succeed(f"find {db}").split()
+            assert f"{db}/db.sqlite" in files, files
+            for f in files:
+                assert label(f) == "system_u:object_r:nix_db_t:s0", (f, label(f))
+
+        in_db()
+        # httpd_t (nginx, here as root) may create files in var_lib_t, the
+        # type of /nix/var/nix
+        with stand_ins("/tmp/db-probe", "httpd_t") as attempt:
+            w = audit_window()
+            assert attempt("httpd_t", "append", "/nix/var/nix/db-probe") == 0
+            w.clean()
+            machine.succeed("rm /nix/var/nix/db-probe")
+            w = audit_window()
+            assert attempt("httpd_t", "append", f"{db}/db-probe") == 13
+            w.expect(expect("httpd_t", "nix_db_t", "dir", "search write add_name"))
+            machine.fail(f"test -e {db}/db-probe")
+            # (refused at the directory or at the file)
+            w = audit_window()
+            assert attempt("httpd_t", "append", f"{db}/db.sqlite") == 13
+            w.may(
+                expect("httpd_t", "nix_db_t", "dir", "search"),
+                expect("httpd_t", "nix_db_t", "file", "append open"),
+            )
+        # a unit whose sandbox has it writable and all else read-only, as
+        # nixpkgs' harmonia: systemd mounts the directory, or a file of it
+        for path, works in {
+            db: f"touch {db}/db-probe && rm {db}/db-probe",
+            f"{db}/db.sqlite": f"test -w {db}/db.sqlite",
+        }.items():
+            w = audit_window()
+            machine.succeed(
+                "systemd-run --wait --collect --quiet -E PATH -p ProtectSystem=strict"
+                " -p ProtectHome=true -p PrivateTmp=true -p NoNewPrivileges=true"
+                f" -p CapabilityBoundingSet= -p ReadWritePaths={path}"
+                f" $(command -v bash) -c '{works} && ! touch /nix/var/nix/db-probe'"
+            )
+            w.clean()
+        # the daemon and root's own nix (a local store) write it: add, collect
+        for remote in ("", "NIX_REMOTE=daemon "):
+            path = allowed(
+                f"echo 'db-probe {remote}' > /tmp/db-file && {remote}nix-store --add /tmp/db-file"
+            ).strip()
+            allowed(f"{remote}nix-store --check-validity {path}")
+            allowed(f"{remote}nix-store --delete {path}")
+            machine.fail(f"nix-store --check-validity {path}")
+        in_db()
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
@@ -3743,6 +3830,9 @@ def etc_overlay_state(mutable, system="/run/current-system"):
     assert label("/etc/selinux-lab-big") == etc, label("/etc/selinux-lab-big")
     assert machine.succeed("wc -c < /etc/selinux-lab-big").strip() == "5000"
     label_audit("/etc /var/lib/nixos" + (" /.rw-etc" if mutable else ""))
+    # agenix' secrets, which a unit installs here (userborn), not activation
+    secret = label("$(readlink -f /run/agenix/probe)")
+    assert secret.split(":")[2] == "nixos_secret_t", secret
     # nothing tried to relabel the image (read-only: systemd logs every entry
     # it fails to fix after loading the policy)
     relabel_failures()
@@ -4455,67 +4545,93 @@ def container_checks():
         assert shared.split(":")[2] == "container_file_t", shared
         assert ":container_t:" in machine.succeed("podman inspect -f '{{.ProcessLabel}}' shared")
 
-    with subtest("secrets: a confined daemon reads them once they are cert_t (docs/recipes.md)"):
-        # Copies of bash labelled as each daemon's program run as the daemon
-        # would (as in the core test's "a compromised web server"). httpd_t
-        # may read var_lib_t, postgresql_t not: both are refused what a
-        # ramfs gives, and read cert_t. Their directory is tmp_t, which both
-        # may search (not initrc_tmp_t, what the test's shell creates there).
-        probe = "/tmp/secret-probe"
-        machine.succeed(
-            f"mkdir -p {probe} && chcon -t tmp_t {probe}"
-            f' && echo \'err=$( {{ : < "$1"; }} 2>&1 ) && exit 0;'
-            ' case $err in *"Permission denied"*) exit 13;; esac; exit 1\''
-            f" > {probe}/read"
-        )
-        daemons = {"httpd_t": "httpd_exec_t", "postgresql_t": "postgresql_exec_t"}
-        for domain, exec_type in daemons.items():
-            machine.succeed(
-                f"cp $(readlink -f /run/current-system/sw/bin/bash) {probe}/{domain}"
-                f" && cp {probe}/read {probe}/{domain}.sh"
-                f" && chcon -t {exec_type} {probe}/{domain} {probe}/{domain}.sh"
-            )
+    with subtest("secrets: a confined daemon reads those of agenix, sops-nix and on disk"):
+        # httpd_t may read var_lib_t, postgresql_t not: both are refused what
+        # a ramfs gives, and read nixos_secret_t (docs/recipes.md, "Secrets").
+        # setkey_t may not, nor may a guest's QEMU, which NixOS runs as root.
+        # Each runs as the secret's owner, who alone may read it by its mode
+        # (0400): what is refused is refused by SELinux.
+        daemons = ("httpd_t", "postgresql_t")
+        other = "setkey_t"
+        work = "/tmp/secret-probe"
 
-        def reads(domain, path):
+        def as_guest(path):
+            # from a unit of root's: the test's shell may not enter svirt_t
             return machine.execute(
-                f"runcon system_u:system_r:{domain}:s0 {probe}/{domain} {probe}/{domain}.sh {path}"
-                " </dev/null >/dev/null 2>&1"
+                "systemd-run --wait --collect --quiet -E SHELL=/bin/sh -E HOME=/"
+                " -p StandardInput=null -p StandardOutput=null -p StandardError=null"
+                " /run/current-system/sw/bin/runcon system_u:system_r:svirt_t:s0"
+                f" {work}/qemu {work}/qemu.read {path}"
             )[0]
 
-        # what sops-nix and agenix do: a ramfs, a directory per generation,
-        # and a link to the current one
-        machine.succeed(
-            "mkdir -p /run/secrets.d"
-            " && mount -t ramfs -o nodev,nosuid,mode=0751 none /run/secrets.d"
-            " && mkdir /run/secrets.d/1 && echo key > /run/secrets.d/1/tls-key"
-            " && chmod 644 /run/secrets.d/1/tls-key && ln -sfn /run/secrets.d/1 /run/secrets"
-        )
-        try:
-            before = label("/run/secrets.d/1/tls-key").split(":")[2]
-            print(f"a secret on the ramfs, as created: {before}")
+        def readable(path, user=None):
+            assert machine.succeed(f"stat -Lc '%a %U' {path}").strip() == f"400 {user or 'root'}"
+            assert label(f"$(readlink -f {path})").split(":")[2] == "nixos_secret_t", path
             for domain in daemons:
                 w = audit_window()
-                assert reads(domain, "/run/secrets/tls-key") == 13, domain
-                w.expect(expect(domain, before, "file", "read open", name="tls-key"))
-            # what a switch does (sysinit-reactivation.target), and the boot
-            machine.succeed("systemctl restart systemd-tmpfiles-resetup.service")
-            assert label("/run/secrets.d/1/tls-key").split(":")[2] == "cert_t"
-            # the next generation inherits the label from the ramfs' root
-            machine.succeed("mkdir /run/secrets.d/2 && echo key > /run/secrets.d/2/tls-key")
-            assert label("/run/secrets.d/2/tls-key").split(":")[2] == "cert_t"
-            # and a secret on disk, below the alias pathAliases created
-            machine.succeed("echo pw > /var/lib/secrets/db-password")
-            assert label("/var/lib/secrets/db-password").split(":")[2] == "cert_t"
-            for domain in daemons:
-                for path in ("/run/secrets/tls-key", "/var/lib/secrets/db-password"):
-                    w = audit_window()
-                    assert reads(domain, path) == 0, (domain, path)
-                    w.clean()
-        finally:
+                assert attempt(domain, "read", path, user) == 0, (domain, path)
+                w.clean()
+            w = audit_window()
+            assert attempt(other, "read", path, user) == 13, path
+            w.expect(expect(other, "nixos_secret_t", "file", "read open"))
+            if not user:
+                w = audit_window()
+                assert as_guest(path) == 13, path
+                w.expect(expect("svirt_t", "nixos_secret_t", "file", "read open"))
+
+        with stand_ins(work, *daemons, other) as attempt:
             machine.succeed(
-                f"rm -rf {probe} /run/secrets /var/lib/secrets/db-password"
-                " && umount /run/secrets.d && rmdir /run/secrets.d"
+                f"cp {work}/{other} {work}/qemu && cp {work}/{other}.read {work}/qemu.read"
+                f" && chcon -t qemu_exec_t {work}/qemu {work}/qemu.read"
             )
+            store_file = "/run/current-system/nixos-version"
+            assert attempt(other, "read", store_file) == 0
+            assert as_guest(store_file) == 0
+            # agenix' own module installed this one in the initrd, before the
+            # policy was loaded (tests/lib.nix)
+            assert machine.succeed("cat /run/agenix/probe").strip() == "agenix-probe"
+            readable("/run/agenix/probe")
+            # what sops-nix does, first on a switch: a ramfs, a directory per
+            # generation, and a link to the current one
+            machine.succeed(
+                "mkdir -p /run/secrets.d"
+                " && mount -t ramfs -o nodev,nosuid,mode=0751 none /run/secrets.d"
+                " && mkdir /run/secrets.d/1 && echo key > /run/secrets.d/1/tls-key"
+                " && chown sshd:sshd /run/secrets.d/1/tls-key"
+                " && echo pw > /run/secrets.d/1/app-password"
+                " && chmod 400 /run/secrets.d/1/* && ln -sfn /run/secrets.d/1 /run/secrets"
+            )
+            try:
+                before = label("/run/secrets.d/1/tls-key").split(":")[2]
+                print(f"a secret on the ramfs, as created: {before}")
+                for domain in daemons:
+                    w = audit_window()
+                    assert attempt(domain, "read", "/run/secrets/tls-key", "sshd") == 13, domain
+                    w.expect(expect(domain, before, "file", "read open", name="tls-key"))
+                # what a switch does (sysinit-reactivation.target)
+                machine.succeed("systemctl restart systemd-tmpfiles-resetup.service")
+                # the next generation inherits the label from the ramfs' root
+                machine.succeed("mkdir /run/secrets.d/2 && echo key > /run/secrets.d/2/tls-key")
+                assert label("/run/secrets.d/2/tls-key").split(":")[2] == "nixos_secret_t"
+                # and a secret on disk, in a directory with that label
+                machine.succeed(
+                    "echo pw > /var/lib/secrets/db-password"
+                    " && chmod 400 /var/lib/secrets/db-password"
+                )
+                readable("/run/secrets/tls-key", "sshd")
+                readable("/var/lib/secrets/db-password")
+                # a container reads the one with a label for it, not the others
+                volume = "podman run --rm --network none -v {}:/secret:ro probe:latest cat /secret"
+                assert allowed(volume.format("/run/secrets/app-password")).strip() == "pw"
+                refused(
+                    volume.format("/run/agenix/probe"),
+                    expect("container_t", "nixos_secret_t", "file", "read open", name="probe"),
+                )
+            finally:
+                machine.succeed(
+                    "rm -rf /run/secrets /var/lib/secrets/db-password"
+                    " && umount /run/secrets.d && rmdir /run/secrets.d"
+                )
 
     with subtest("libvirt: a guest in svirt_t, with categories of its own"):
         machine.wait_for_unit("libvirtd.service")
@@ -4679,6 +4795,79 @@ def package_module_checks():
         )
         assert ours == fedora, (ours, fedora)
 
+    with subtest(
+        "ACME: confined daemons serve the certificate, the account key stays with the client"
+    ):
+        acme = "/var/lib/acme"
+
+        def acme_labels():
+            machine.succeed(f"test -s {acme}/web.test/key.pem")
+            for path in machine.succeed(f"find {acme}").split():
+                private = path.startswith((f"{acme}/.lego", f"{acme}/.minica"))
+                want = "certmonger_var_lib_t" if private else "cert_t"
+                assert label(path).split(":")[2] == want, (path, label(path))
+
+        def serial(cert):
+            return machine.succeed(
+                f"openssl x509 -noout -serial -in {acme}/{cert}/cert.pem"
+            ).strip()
+
+        def serves(cert, port, *args):
+            """waits: nginx reloads after a renewal, not as part of it"""
+            machine.wait_until_succeeds(
+                f"openssl s_client -connect 127.0.0.1:{port} -servername {cert}"
+                f" {' '.join(args)} </dev/null 2>/dev/null"
+                f" | openssl x509 -noout -serial | grep -x {serial(cert)}",
+                timeout=120,
+            )
+
+        # two certificates of one account, for different groups: systemd hands
+        # the account's files to the other group each time (StateDirectory=)
+        for cert in ("web.test", "mail.test"):
+            machine.wait_until_succeeds(f"test -e {acme}/{cert}/acme-success", timeout=300)
+        machine.wait_until_succeeds(
+            "! systemctl list-jobs --no-legend | grep acme-order-renew", timeout=300
+        )
+        print(explain(denials(**KNOWN)))
+        acme_labels()
+        first = serial("web.test")
+        # nginx, redis and postfix read the key themselves
+        for unit, domain in {"redis-tls": "redis_t", "nginx": "httpd_t"}.items():
+            machine.succeed(f"systemctl restart {unit}.service")
+            wait_unit_context(unit, domain)
+        serves("web.test", 443)
+        serves("web.test", 6379)
+        machine.succeed("systemctl restart postfix.service")
+        serves("mail.test", 25, "-starttls smtp")
+        # a renewal, once per group: a new certificate, labelled as the first
+        for cert in ("mail.test", "web.test"):
+            machine.succeed(f"systemctl start acme-order-renew-{cert}.service")
+        assert serial("web.test") != first
+        acme_labels()
+        serves("web.test", 443)
+        # restored with the wrong owner: systemd hands it all back to acme
+        machine.succeed(f"chown -Rh root:root {acme}")
+        machine.succeed("systemctl restart acme-setup.service")
+        for path in ("web.test/key.pem", "web.test/cert.pem", ".lego/accounts"):
+            assert machine.succeed(f"stat -c %U {acme}/{path}").strip() == "acme", path
+        acme_labels()
+        # PostgreSQL and MariaDB may read it too; the account key none may
+        account = machine.succeed(f"find {acme}/.lego/accounts -name '*.key'").split()[0]
+        daemons = ("postgresql_t", "mysqld_t")
+        with stand_ins("/tmp/acme-probe", *daemons) as attempt:
+            for domain in daemons:
+                w = audit_window()
+                assert attempt(domain, "read", f"{acme}/web.test/key.pem", user="acme") == 0, domain
+                w.clean()
+                w = audit_window()
+                assert attempt(domain, "read", account, user="acme") == 13, domain
+                # postgresql_t may not enter the directory, mysqld_t not read the file
+                tclass, perms = {
+                    "postgresql_t": ("dir", "search"),
+                    "mysqld_t": ("file", "read open"),
+                }[domain]
+                w.expect(expect(domain, "certmonger_var_lib_t", tclass, perms))
+
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
             f"{root} busctl call org.freedesktop.Flatpak.SystemHelper"
@@ -4759,6 +4948,14 @@ def upgrade_state(what, system, since, relabels):
         print(out)
         assert ("relabel: pending" in out) == pending, out
 
+    with subtest(f"{what}: the Nix database's label"):
+        for f in ("db", "db/db.sqlite"):
+            want = machine.succeed(f"matchpathcon -n /nix/var/nix/{f}").strip()
+            assert label(f"/nix/var/nix/{f}") == want, (f, label(f"/nix/var/nix/{f}"), want)
+        if system == NEW_SYSTEM:
+            assert ":nix_db_t:" in label("/nix/var/nix/db/db.sqlite")
+        machine.succeed("nix-store --verify")
+
     with subtest(f"{what}: the login notice"):
         out = machine.succeed("script -qec 'su - alice -c true' /dev/null")
         assert "WARNING" not in out, out
@@ -4792,6 +4989,18 @@ def upgrade_checks():
     switch --rollback, reboot, and the upgrade once more. Each system reads
     the records of the relabel the other one wrote: none of them relabels all
     file systems again, or fails at boot."""
+
+    def relabelled():
+        """The switch relabelled the Nix database because its file context
+        changed (tools/relabel.py --since). Its label does not show that:
+        the new system's tmpfiles line sets it as well, later."""
+        said = [
+            x
+            for x in machine.succeed("journalctl -b -o cat").splitlines()
+            if "file contexts changed: relabelling " in x
+        ]
+        assert any("/nix/var/nix/db" in x.split() for x in said), said
+
     since = 0
     core_setup()
     machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
@@ -4801,6 +5010,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --set {NEW_SYSTEM}")
     switch(NEW_SYSTEM)
+    relabelled()
     upgrade_state("upgraded (switch)", NEW_SYSTEM, since, True)
 
     since = audit_offset()
@@ -4810,6 +5020,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --rollback")
     switch(OLD_SYSTEM)
+    relabelled()
     upgrade_state("rolled back (switch)", OLD_SYSTEM, since, False)
 
     since = audit_offset()
@@ -4819,6 +5030,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --switch-generation 2")
     switch(NEW_SYSTEM)
+    relabelled()
     boot_system(NEW_SYSTEM)
     upgrade_state("upgraded again, rebooted", NEW_SYSTEM, since, False)
 
