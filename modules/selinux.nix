@@ -3989,14 +3989,15 @@ in
             };
             restartIfChanged = false;
             # (/run outlives `systemctl soft-reboot`, which starts sysinit.target
-            # again: not permissive a second time)
+            # again: not permissive a second time. Used up first: if that
+            # fails, the boot enforces.)
             script = ''
+              mv ${firstBootWants} ${firstBootDone}
               enforce=/sys/fs/selinux/enforce
               if echo 0 > $enforce; then
-                mv ${firstBootWants} ${firstBootDone}
                 echo "<4>SELinux is not enforcing yet: this boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on."
               else
-                rm -f ${firstBootWants}
+                rm -f ${firstBootDone}
                 echo "<4>SELinux: this first boot was to be permissive, but the mode could not be set (the boolean secure_mode_policyload refuses it). It enforces."
               fi
             '';
