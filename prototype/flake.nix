@@ -192,18 +192,6 @@
         cloud-zfs-selinux = mkCloud "zfs" true;
         cloud-tmpfs-selinux = mkCloud "tmpfs" true;
 
-        # Many service modules at once, never booted: the build-time domain
-        # prediction over all of them (`nix build .#service-matrix-domains`).
-        service-matrix = lib.nixosSystem {
-          inherit system;
-          modules = [
-            selinuxModule
-            ../tests/test-system.nix
-            ./nixos/service-matrix.nix
-            { security.selinux.enable = true; }
-          ];
-        };
-
         # A plain NixOS system without SELinux. Used as realistic input for the
         # label-computation experiments (what would the closure be labelled as?).
         baseline = lib.nixosSystem {
@@ -289,8 +277,6 @@
         lab-fedora-desktop-permissive = self.labs.fedora-desktop-permissive.driver;
         lab-fedora-desktop-enforcing = self.labs.fedora-desktop-enforcing.driver;
         policy-refpolicy = self.labs.refpolicy-permissive.nodes.machine.security.selinux.policy.package;
-        service-matrix-domains =
-          self.nixosConfigurations.service-matrix.config.security.selinux.domainReport;
       };
     };
 }

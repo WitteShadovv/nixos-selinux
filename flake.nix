@@ -753,6 +753,22 @@
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
             '';
+          # The service matrix (roadmap C1, tests/service-matrix.nix): ~75
+          # service modules at once, never booted. The domain check over all of
+          # them fails the build when a service would run outside the domain
+          # upstream has for it.
+          service-matrix =
+            (lib.nixosSystem {
+              modules = [
+                module
+                ./tests/test-system.nix
+                ./tests/service-matrix.nix
+                {
+                  nixpkgs.hostPlatform = system;
+                  security.selinux.enable = true;
+                }
+              ];
+            }).config.security.selinux.domainReport;
           # The notices at login and in interactive shells: the hook parses in
           # every shell's generated files (bash, zsh, and fish through
           # babelfish, which once turned `read` and `{ }` into something
