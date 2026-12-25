@@ -1140,6 +1140,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return argparse.Namespace(all=False, files=[], ausearch=exe)
 
     # ausearch exits 1 both when nothing matches and when it cannot read the log
+    why.AUDITD_PID = sys.argv[1]  # (any file: auditd runs, whatever this machine has)
     assert why.read_input(fake_ausearch("<no matches>", 1)) == ([], [])
     print("ok   no matches: nothing to say")
     try:
