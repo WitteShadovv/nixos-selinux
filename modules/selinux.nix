@@ -1827,22 +1827,25 @@ let
     Apply the store labels of a system generation (default: the running one,
     /run/current-system) to the Nix store. Activation and the store optimiser
     run it. Run it by hand as root after `nix-store --optimise` or
-    `nix-store --repair-path`. Options after TOPLEVEL go to its
-    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them.
-    With two tiers, --deep checks every file of the trusted paths instead of
-    only the paths that are new).
+    `nix-store --repair-path`. Without arguments it checks every file of the
+    running system. Options after TOPLEVEL go to its selinux/apply-labels
+    (TOPLEVEL/selinux/apply-labels --help lists them. With two tiers, --deep
+    checks every file of the trusted paths instead of only the paths that are
+    new).
 
     Examples:
       sudo selinux-relabel-store
-      sudo selinux-relabel-store /run/current-system --deep
+      sudo selinux-relabel-store /nix/var/nix/profiles/system --deep
 
     Exit status: 0 when the labels were applied, non-zero when that failed.
     EOF
         exit 0
         ;;
     esac
-    toplevel=''${1:-/run/current-system}
-    [ $# -eq 0 ] || shift
+    # (by hand: what the optimiser replaced is in paths that are not new)
+    [ $# -gt 0 ] || set -- /run/current-system --deep
+    toplevel=$1
+    shift
     exec ${withWritableStore ''"$0/selinux/apply-labels" "$0" "$@"''} "$toplevel" "$@"
   '';
 

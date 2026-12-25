@@ -621,6 +621,33 @@ want "$S"/m1-sys/bin/svc httpd_exec_t
   exit 1
 }
 
+# A package built here can have two names for one file (`ln` in its install
+# phase); Nix keeps the link. Its link count says nothing about .links.
+echo "== hard links within a path of the system: canonical, whatever the link count"
+mkdir -p "$S"/p1-sys/bin "$S"/p1-sys/sbin "$S"/p2-user "$S"/p3-user
+echo linked > "$S"/p1-sys/bin/one
+ln "$S"/p1-sys/bin/one "$S"/p1-sys/sbin/two
+echo copied > "$S"/p1-sys/bin/three
+ln "$S"/p1-sys/bin/three "$S"/p1-sys/sbin/four
+# here a user's copy was canonical first
+echo copied > "$S"/p3-user/copy
+find "$S"/p[13]-* -exec setfattr -h -n security.selinux -v "$U" {} +
+ln "$S"/p3-user/copy "$S/.links/$(python3 -I "$AP" --hash-file "$S"/p3-user/copy)"
+printf '%s\n' "$S"/m1-sys "$S"/p1-sys > trusted
+two --register-links > /dev/null
+linked=$S/.links/$(python3 -I "$AP" --hash-file "$S"/p1-sys/bin/one)
+[ "$linked" -ef "$S"/p1-sys/bin/one ] && [ "$linked" -ef "$S"/p1-sys/sbin/two ] || {
+  echo "FAIL: two names of one file, not the canonical copy"
+  exit 1
+}
+for f in bin/three sbin/four; do
+  [ "$S"/p3-user/copy -ef "$S"/p1-sys/$f ] || {
+    echo "FAIL: $f is not a link to the canonical copy"
+    exit 1
+  }
+done
+for f in bin/one sbin/two bin/three sbin/four; do want "$S"/p1-sys/$f bin_t; done
+
 echo "== a store that cannot be labelled at all (read-only, no permission): the run stops"
 echo ro > "$S"/m3-ro # (born untrusted: trusted, it is raised)
 for e in EROFS EACCES EPERM; do
