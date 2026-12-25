@@ -4234,7 +4234,7 @@ in
 
           # Fedora's packages ship these directories, or its units make them. Here
           # the first to need one makes it, with a type the others may not write
-          # to: nmbd (smbd and winbindd follow), the script that installs NUT's
+          # to: nmbd (smbd and winbindd follow), winbindd, the script that installs NUT's
           # passwords, the script that also runs squid once, Dovecot, and PID 1
           # for the mount in /var/lib/nfs. The z and Z lines fix what was made so
           # before. In a file that comes last: a line of yours for the same
@@ -4255,6 +4255,14 @@ in
                     Z = { };
                   };
                   "/run/lock/samba".Z = { };
+                })
+                (lib.mkIf (config.services.samba.enable && config.services.samba.winbindd.enable) {
+                  # (the mode winbindd asks for; the group may be another one,
+                  # of the programs that use its privileged pipe)
+                  "/var/lib/samba/winbindd_privileged" = {
+                    d.mode = "0750";
+                    Z = { };
+                  };
                 })
                 (lib.mkIf config.power.ups.enable {
                   "/run/nut" = {
