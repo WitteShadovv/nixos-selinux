@@ -1395,24 +1395,14 @@ let
   # entry directly in it. Deeper entries of a directory that was right are
   # left alone, so a large state directory costs a lookup per top-level entry.
   # Failures are logged; they do not keep the service from starting. The check
-  # is restorecon -n without -R: it only reads, and only the path itself
+  # is restorecon -n without -R: it only reads, and only the paths themselves
   # (setfiles always walks the whole tree).
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
-    shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
+    relabel=${relabelPaths}
     ${setfilesEscape}
-    wrong() { setfiles_escape "$1"; [ -n "$($restorecon -n -v "$escaped" 2>/dev/null)" ]; }
-    fix() { ${relabelPaths} "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
-    for p in "$@"; do
-      [ -e "$p" ] || [ -L "$p" ] || continue
-      if wrong "$p"; then
-        fix "$p"
-      elif [ -d "$p" ] && [ ! -L "$p" ]; then
-        for c in "$p"/*; do
-          if wrong "$c"; then fix "$c"; fi
-        done
-      fi
-    done
+    ${builtins.readFile ../tools/relabel-setup.sh}
+    relabel_setup "$@"
     exit 0
   '';
 

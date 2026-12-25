@@ -82,7 +82,7 @@ test name="enforcing":
 # tmpfs takes security.* xattrs), of the one-off relabel's plan, of its
 # walks on hostile names with the real setfiles (-n: nothing written), of the
 # tests' fake setfiles against the real one (dry runs only where SELinux
-# runs), and of
+# runs), of what is relabelled after a service's setup script, and of
 # selinux-audit on fake /proc and /sys trees, of policy-diff on fake policy
 # packages, of selinux-why with a fake policy and fake files, of the labels
 # of the /etc overlay's image on a fake dump, of the file contexts a store
@@ -97,6 +97,7 @@ test-applier:
     python3 -I tests/relabel-boot.py tools/relabel.py
     python3 -I tests/relabel-glob.py tools/relabel.py tools/setfiles-escape.sh
     python3 -I tests/setfiles-contract.py tools/relabel.py tests/relabel-run.py
+    bash tests/relabel-setup.sh tools/relabel-setup.sh tools/setfiles-escape.sh
     python3 -I tests/selinux-audit.py tools/selinux-audit.py
     python3 -I tests/policy-diff.py tools/policy-diff.py
     python3 -I tests/selinux-why.py tools/selinux-why.py
