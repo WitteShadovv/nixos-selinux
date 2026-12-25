@@ -26,6 +26,7 @@ def boot(*params):
 
 
 def new_disk():
+    machine.shutdown()  # (if it runs)
     os.makedirs(machine.state_dir, exist_ok=True)
     disk = os.path.join(machine.state_dir, os.path.basename(DISK_NAME))
     if os.path.exists(disk):
