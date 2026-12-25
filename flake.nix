@@ -102,7 +102,7 @@
       # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
       # and rolls back to. Moved to main's new head after each release.
       prevModule =
-        (builtins.getFlake "github:WitteShadovv/nixos-selinux/8d16bd6313d3f1e496569e9e1941640eaa42559e?narHash=sha256-O1%2BtV4FcI2Wd9gvhkx9Kw0Z%2FOc0spNgDWsccPevFjd4%3D")
+        (builtins.getFlake "github:WitteShadovv/nixos-selinux/14251e7300fb5b5f343481c9803fcfe6926b74b1?narHash=sha256-cKQRsqjzJvxjc39v1TAf%2BUA9eYikUNVzwWdKVU7OCvI%3D")
         .nixosModules.default;
 
       # A minimal system with SELinux, to build the policy and to check that the
@@ -196,7 +196,7 @@
           run this there.
 
           1. In flake.nix, set nixpkgs to the NixOS you run now (nixos-26.11,
-             nixos-unstable); another one upgrades or downgrades the whole
+             nixos-unstable). Another one upgrades or downgrades the whole
              system. This command shows it:
 
              ```
@@ -227,7 +227,7 @@
              ```
 
              The cache has only what CI built for the nixpkgs revisions it
-             tested; for another revision your machine builds systemd and a
+             tested. For another revision your machine builds systemd and a
              few others itself (systemd alone: 10-30 minutes).
           4. Reboot. The first boot labels every file once (seconds to minutes,
              longer with a big /home or a hard disk): do not power off during
@@ -236,7 +236,7 @@
              generation in the boot menu.
 
           From now on the system follows this flake: sudo nix flake update in
-          this directory updates it; nix-channel no longer does.
+          this directory updates it. nix-channel no longer does.
         '';
       };
 
@@ -817,7 +817,10 @@
                 hook() {
                   script=$(grep -o '/nix/store/[^ ;]*-selinux-login-notice' $1 | head -1)
                   sed -e "s|^sys=.*|sys=$T/sys|" -e "s|^state=.*|state=$T/state|" \
-                    -e "s|^booted=.*|booted=$T/booted|" $script > $2-notice
+                    -e "s|^booted=.*|booted=$T/booted|" \
+                    -e "s|^first=.*|first=$T/first|" \
+                    -e "s|^unlabelled=.*|unlabelled=$T/unlabelled|" \
+                    -e "s|^check=.*|check=$T/check|" $script > $2-notice
                   chmod +x $2-notice
                   grep -m1 -F "$script" $1 | sed "s|$script|$PWD/$2-notice|" > $2.sh
                   babelfish < $2.sh > $2.fish
@@ -844,10 +847,51 @@
                   expect_not "WARNING"
                   run e $shell bob users
                   expect_not "SELinux"
+                  # selinux-self-check found something: to administrators
+                  rm $T/state/relabel-pending; touch $T/check
+                  run e $shell alice "users wheel"
+                  expect "To see which: sudo selinux-audit"
+                  run e $shell bob users
+                  expect_not "SELinux"
+                  rm $T/check
                   # the configured mode is not the one that runs
-                  echo 0 > $T/sys/enforce; rm $T/state/relabel-pending
+                  echo 0 > $T/sys/enforce
                   run e $shell bob users
                   expect "Note: SELinux runs permissive, the configuration says enforcing"
+                  # the boot that labelled the files for the first time: to
+                  # everyone, with a warning only where the labelling failed
+                  # (the state directory is root's: to others it says nothing)
+                  mkdir $T/first; touch $T/state/.relabelled
+                  run e $shell bob users
+                  expect "Reboot to turn enforcing on."
+                  expect_not "WARNING"
+                  expect_not "the configuration says"
+                  rm $T/state/.relabelled
+                  run e $shell bob users
+                  expect "WARNING: labelling the files failed."
+                  # the store alone
+                  touch $T/state/.relabelled $T/unlabelled
+                  run e $shell bob users
+                  expect "WARNING: labelling the files failed."
+                  rm $T/unlabelled
+                  # given up: said once, and not that nothing tries it again
+                  # where the next boot does (autorelabel)
+                  touch $T/state/.relabelled $T/state/relabel-gave-up $T/state/autorelabel
+                  run e $shell alice "users wheel"
+                  expect "WARNING: labelling the files failed."
+                  expect_not "is not tried again"
+                  rm $T/state/autorelabel
+                  run e $shell alice "users wheel"
+                  expect "is not tried again"
+                  rm $T/state/relabel-gave-up
+                  # no longer once it enforces, nor where permissive is configured
+                  echo 1 > $T/sys/enforce
+                  run e $shell bob users
+                  expect_not "SELinux"
+                  echo 0 > $T/sys/enforce
+                  run p $shell bob users
+                  expect_not "SELinux"
+                  rmdir $T/first
                   # permissive as configured: the reminder, to administrators
                   run p $shell root root
                   expect "Note: SELinux is permissive, as configured"
@@ -1246,6 +1290,289 @@
               [ "''${p##*.}" = 33 ]
               touch $out
             '';
+          # Labels the module gives state that Fedora's policy does not know:
+          # Nix's database, NixOS' ACME directory, the secrets of sops-nix and
+          # agenix (their own modules). Who may write or read them is checked
+          # against the linked policy, and when the last two apply at all.
+          state-labels =
+            let
+              sops = {
+                imports = [ tests.sopsModule ];
+                sops =
+                  let
+                    # not the real one: its Go program would be compiled
+                    package = pkgs.writeShellScriptBin "sops-install-secrets" "exit 0";
+                  in
+                  {
+                    inherit package;
+                    validationPackage = package;
+                    validateSopsFiles = false;
+                    defaultSopsFile = "/nonexistent";
+                  };
+              };
+              age.imports = [ tests.agenixModule ];
+              sopsSecret = {
+                imports = [ sops ];
+                sops.secrets.tls-key = { };
+              };
+              ageSecret = {
+                imports = [ age ];
+                age.identityPaths = [ "/nonexistent" ];
+                age.secrets.password.file = "/nonexistent";
+              };
+              selinux = modules: ((minimal system).extendModules { inherit modules; }).config.security.selinux;
+              # the secret directories the module labels in a configuration
+              labelled =
+                modules:
+                let
+                  fc = (selinux modules).policy.package.extraModules.nixos.fc.text;
+                in
+                lib.filter
+                  (
+                    dir:
+                    lib.hasInfix "\n${lib.escapeRegex dir}(/.*)?\tgen_context(system_u:object_r:nixos_secret_t,s0)\n" fc
+                  )
+                  [
+                    "/run/secrets.d"
+                    "/run/agenix.d"
+                    "/run/other.d"
+                  ];
+              off.security.selinux.labelSecrets = false;
+              acme.security.acme = {
+                acceptTerms = true;
+                defaults.email = "hostmaster@example.org";
+                certs."example.org".webroot = "/var/lib/acme/acme-challenge";
+              };
+              all = (minimal system).extendModules {
+                modules = [
+                  sopsSecret
+                  ageSecret
+                  acme
+                  # units install the secrets, not activation
+                  { services.userborn.enable = true; }
+                  # a label of the user's own for one secret
+                  {
+                    security.selinux.policy.extraFileContexts = ''
+                      /run/secrets\.d/[0-9]+/web-key	gen_context(system_u:object_r:httpd_config_t,s0)
+                    '';
+                  }
+                ];
+              };
+              files = c: "${c.policy.package}/etc/selinux/targeted/contexts/files/file_contexts";
+              python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
+              access = pkgs.writeText "access.py" ''
+                # the domains that have all of PERM... on TYPE:CLASS, one per
+                # line, with the booleans it takes ("rsync_t rsync_full_access").
+                # Left out: those that have every file type, the permissive ones.
+                import sys
+
+                import setools
+
+                policy = setools.SELinuxPolicy(sys.argv[1])
+                ftype, tclass, *perms = sys.argv[2:]
+                names = {ftype, *map(str, policy.lookup_type(ftype).attributes())}
+                # permission -> domain -> the conditions of its rules ("": always)
+                when = {perm: {} for perm in perms}
+                for r in policy.terules():
+                    if (
+                        r.ruletype != setools.TERuletype.allow
+                        or str(r.tclass) != tclass
+                        or str(r.target) not in names
+                    ):
+                        continue
+                    try:
+                        condition = str(r.conditional)
+                    except setools.exception.RuleNotConditional:
+                        condition = ""
+                    for perm in r.perms & set(perms):
+                        for source in r.source.expand():
+                            when[perm].setdefault(source, set()).add(condition)
+                found = set.intersection(*map(set, when.values()))
+                found &= set(policy.lookup_typeattr("domain").expand())
+                found -= set(policy.lookup_typeattr("files_unconfined_type").expand())
+                for t in sorted(found, key=str):
+                    if not t.ispermissive:
+                        needs = [when[perm][t] for perm in perms if "" not in when[perm][t]]
+                        # (one that is enough for all of them, if there is)
+                        enough = set.intersection(*needs) if needs else set()
+                        print(t, *sorted(enough or set().union(*needs)))
+              '';
+            in
+            # Nix's database belongs to the daemon's user
+            assert lib.elem "d /nix/var/nix/db 0755 nixd nixg -"
+              ((minimal system).extendModules {
+                modules = [
+                  {
+                    nix = {
+                      daemonUser = "nixd";
+                      daemonGroup = "nixg";
+                    };
+                  }
+                ];
+              }).config.systemd.tmpfiles.rules;
+            assert labelled [ ] == [ ];
+            # imported, with nothing declared, or only users' password hashes
+            assert
+              labelled [
+                sops
+                age
+              ] == [ ];
+            assert
+              labelled [
+                sops
+                { sops.secrets.hash.neededForUsers = true; }
+              ] == [ ];
+            assert labelled [ sopsSecret ] == [ "/run/secrets.d" ];
+            assert labelled [ ageSecret ] == [ "/run/agenix.d" ];
+            # agenix' own option, and the switch that turns it off
+            assert
+              labelled [
+                ageSecret
+                { age.secretsMountPoint = "/run/other.d"; }
+              ] == [ "/run/other.d" ];
+            assert
+              labelled [
+                sopsSecret
+                ageSecret
+                off
+              ] == [ ];
+            # an alias or a label of the user's own for the directory wins
+            assert lib.all
+              (
+                own:
+                labelled [
+                  sopsSecret
+                  ageSecret
+                  { security.selinux = own; }
+                ] == [ "/run/secrets.d" ]
+              )
+              [
+                { fileAliases."/run/agenix.d" = "/etc/ssh"; }
+                { pathAliases."/run/agenix.d/" = "/etc/ssh"; }
+                { policy.extraFileContexts = "/run/agenix.d(/.*)? gen_context(system_u:object_r:etc_t,s0)"; }
+                { policy.extraFileContexts = "/run/agenix\\.d(/.*)?	gen_context(system_u:object_r:etc_t,s0)"; }
+              ];
+            # the alias of the old recipe gets a warning, others do not
+            assert
+              let
+                warned =
+                  aliases:
+                  lib.any (lib.hasInfix "Remove this line")
+                    ((minimal system).extendModules {
+                      modules = [
+                        ageSecret
+                        { security.selinux = aliases; }
+                      ];
+                    }).config.warnings;
+              in
+              warned { fileAliases."/run/agenix.d" = "/etc/pki/tls/private"; }
+              && warned { pathAliases."/run/agenix.d/" = "/etc/pki/tls/private/"; }
+              && !warned {
+                fileAliases."/run/agenix.d" = "/etc/ssh";
+                pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
+              };
+            # a list of the user's own replaces who may read them
+            assert lib.hasInfix "allow { init_t postgresql_t } nixos_secret_t:file "
+              (selinux [
+                { security.selinux.secretReaders = [ "postgresql_t" ]; }
+              ]).policy.package.extraModules.nixos.te.text;
+            pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.bin ]; } ''
+              set -eu
+              is() { # file contexts, path, type
+                # (32768: a regular file. Without it Fedora's rule for symlinks
+                # in /etc would match too.)
+                t=$(selabel_lookup -b file -f "$1" -t 32768 -k "$2" | sed -n 's/^Default context: *//p' | cut -d: -f3)
+                [ "$t" = "$3" ] || { echo "$2: $t, not $3" >&2; exit 1; }
+              }
+              fc=${files all.config.security.selinux}
+              for f in db db/db.sqlite db/db.sqlite-wal; do is $fc /nix/var/nix/$f nix_db_t; done
+              is $fc /nix/var/nix/dbx var_lib_t
+              is $fc /nix/var/nix/gc.lock var_lib_t
+              for f in "" /example.org/key.pem /acme-challenge/.well-known/acme-challenge/token; do
+                is $fc /var/lib/acme$f cert_t
+              done
+              for f in .lego/accounts/x/y.key .lego/example.org/x/example.org.key .minica/key.pem; do
+                is $fc /var/lib/acme/$f certmonger_var_lib_t
+              done
+              # (the last one also matches Fedora's rules for *cron* and *pid in /run)
+              for f in /run/secrets.d /run/secrets.d/1/tls-key /run/agenix.d/1/password \
+                /run/secrets.d/1/borg-cron.pid; do
+                is $fc $f nixos_secret_t
+              done
+              is $fc /run/secrets.d/1/web-key httpd_config_t
+              is $fc /run/secrets-for-users.d/1/hash var_run_t
+              # none of it without ACME and secrets
+              fc=${files (minimal system).config.security.selinux}
+              is $fc /var/lib/acme/example.org/key.pem var_lib_t
+              is $fc /run/secrets.d/1/tls-key var_run_t
+
+              # systemd relabels /run at boot; the rest is tmpfiles', also
+              # right after the units that install the secrets
+              for d in /run/secrets.d /run/agenix.d; do
+                grep -qxF "Z $d - - - -" ${
+                  lib.removeSuffix "/*" all.config.environment.etc."tmpfiles.d".source
+                }/00-nixos.conf
+              done
+              for u in sops-install-secrets agenix-install-secrets; do
+                test -e ${all.config.environment.etc."systemd/system".source}/$u.service
+                grep -F -- '--create --prefix=/run/secrets.d --prefix=/run/agenix.d' \
+                  ${all.config.environment.etc."systemd/system".source}/$u.service.d/selinux-secrets.conf
+              done
+
+              p=$(echo ${all.config.security.selinux.policy.package}/etc/selinux/targeted/policy/policy.*)
+              who() { ${python}/bin/python3 -I ${access} "$p" "$@"; }
+              # Nix's database is written by no confined domain but those that may
+              # write every file except passwords: the kernel's own threads,
+              # tmpfiles, and rsync with a boolean that is off by default
+              for a in "dir add_name" "dir remove_name" "file open write" "file open append" "file unlink"; do
+                who nix_db_t $a > writers
+                printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
+              done
+              # systemd may mount it in a unit's sandbox (ReadWritePaths=)
+              for c in dir file; do
+                who nix_db_t $c mounton > mounters
+                grep -qx init_t mounters
+              done
+              # and confined logins cannot read it
+              who nix_db_t file open read > readers
+              cat readers
+              if grep -E '^(user|staff|guest|xguest)_t' readers; then exit 1; fi
+              # the certificates, and what only the ACME client uses
+              who cert_t file open read > cert
+              who certmonger_var_lib_t file open read > account
+              echo "cert_t: $(wc -l < cert) confined domains may read it, certmonger_var_lib_t: $(wc -l < account)"
+              for d in httpd_t postfix_smtpd_t postgresql_t mysqld_t redis_t; do
+                grep -qx $d cert
+                if grep -q "^$d\b" account; then echo "$d may read the ACME account key" >&2; exit 1; fi
+              done
+              # and systemd creates the client's directories and hands them over
+              for a in "cert_t dir add_name" "cert_t file setattr" "cert_t lnk_file setattr" \
+                "certmonger_var_lib_t dir add_name" "certmonger_var_lib_t file setattr"; do
+                who $a > able
+                grep -qx init_t able
+              done
+              # the secrets: daemons, their helpers and systemd read them, not
+              # logins, guests, containers, desktop programs or builds
+              who nixos_secret_t file open read > secret
+              echo "nixos_secret_t: $(wc -l < secret) confined domains may read it"
+              for d in init_t httpd_t httpd_sys_script_t postgresql_t mysqld_t redis_t sshd_t postfix_smtpd_t \
+                dovecot_auth_t ipsec_mgmt_t vpnc_t system_mail_t; do
+                grep -qx $d secret || { echo "$d may not read secrets" >&2; exit 1; }
+              done
+              for d in user_t staff_t guest_t xguest_t svirt_t svirt_tcg_t container_t nix_build_t mozilla_t \
+                chrome_sandbox_t thumb_t setkey_t; do
+                if grep "^$d\b" secret; then echo "$d may read secrets" >&2; exit 1; fi
+              done
+              for a in "dir add_name" "file open write" "file open append" "file unlink"; do
+                who nixos_secret_t $a > writers
+                printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
+              done
+              for c in dir file; do
+                who nixos_secret_t $c mounton > mounters
+                grep -qx init_t mounters
+              done
+              touch $out
+            '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
           # extraRules, nnpTransitions = "all", allowSuidMount = false,
@@ -1260,6 +1587,11 @@
                   modules = [
                     {
                       security = {
+                        acme = {
+                          acceptTerms = true;
+                          defaults.email = "hostmaster@example.org";
+                          certs."example.org".webroot = "/var/lib/acme/acme-challenge";
+                        };
                         auditd.enable = true;
                         selinux = {
                           policy.nnpTransitions = "all";
@@ -1290,6 +1622,8 @@
                 }).config;
             in
             pkgs.runCommand "selinux-neverallow" { } ''
+              # (CI builds this check: it stands for state-labels as well)
+              test -e ${inputs.self.checks.${system}.state-labels}
               ${checkNeverallow (minimal system).config}
               ${checkNeverallow allRules}
               ${lib.optionalString (system == "x86_64-linux")
@@ -1410,7 +1744,8 @@
             # user_u, guest_u or xguest_u keeps no admin role through sudo:
             # once enforcing, `sudo nixos-rebuild` fails for them. Named; fatal
             # in enforcing mode when root has no way in (immutable users, no
-            # password, no SSH key).
+            # password, no SSH key) and no other administrator keeps a role (one
+            # who can log in and run any command, or nixos-rebuild, as root).
             assert
               let
                 erin = extra: {
@@ -1432,6 +1767,34 @@
                 };
                 lockout = name: warns "makes ${name} (an administrator) ";
                 fatal = trips "and root has no way in";
+                user = name: uid: groups: seuser: {
+                  users.users.${name} = {
+                    isNormalUser = true;
+                    inherit uid;
+                    extraGroups = groups;
+                    hashedPassword = "$y$j9T$abc$def";
+                  };
+                  security.selinux.logins = lib.optionalAttrs (seuser != null) { ${name} = seuser; };
+                };
+                oneCommand = name: command: {
+                  security.sudo.extraRules = [
+                    {
+                      users = [ name ];
+                      commands = [ command ];
+                    }
+                  ];
+                };
+                restart = "/run/current-system/sw/bin/systemctl restart app.service";
+                # alice, __default__ = user_u, and deploy, who may run one command
+                deploy = aliceAs: {
+                  imports = [
+                    noWayBack
+                    (user "alice" 1006 [ "wheel" ] aliceAs)
+                    (user "deploy" 1007 [ ] null)
+                    (oneCommand "deploy" restart)
+                    { security.selinux.logins.__default__ = "user_u"; }
+                  ];
+                };
                 noWayBack = {
                   users.mutableUsers = false;
                   security.selinux.mode = "enforcing";
@@ -1483,7 +1846,60 @@
               && !(fatal (erin {
                 imports = [ noWayBack ];
                 security.selinux.logins.erin = "staff_u";
-              }));
+              }))
+              # another administrator keeps a role: warnings only
+              && !(fatal (deploy "staff_u"))
+              && lockout "deploy" (deploy "staff_u")
+              && !(lockout "alice" (deploy "staff_u"))
+              && !(fatal (deploy "unconfined_u"))
+              && !(fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+              }))
+              # none does: every one is user_u, or may run one command only
+              && fatal (deploy null)
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ ] "staff_u")
+                  (oneCommand "alice" restart)
+                ];
+              })
+              # nor one who has no password or key
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+                users.users.alice.hashedPassword = lib.mkForce null;
+              })
+              # nixos-rebuild is enough to change the configuration back
+              && !(fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ ] "staff_u")
+                  (oneCommand "alice" "/run/current-system/sw/bin/nixos-rebuild")
+                ];
+              }))
+              # staff_u gets no role from doas
+              && fatal (erin {
+                imports = [
+                  noWayBack
+                  (user "alice" 1006 [ "wheel" ] "staff_u")
+                ];
+                security.sudo.enable = false;
+                security.doas.enable = true;
+              })
+              # one command only, and nobody else: nothing is lost to anyone
+              && !(fatal {
+                imports = [
+                  noWayBack
+                  (user "deploy" 1007 [ ] "user_u")
+                  (oneCommand "deploy" restart)
+                ];
+              });
             # fatal while a login is a confined administrator (staff_u): their
             # sudo would stay staff_t and could not run nixos-rebuild
             assert
@@ -1733,7 +2149,8 @@
               });
             # A PAM service that starts sessions without pam_selinux is named
             # while anyone is confined; security.selinux.pamServices adds it.
-            # run0 (with polkit) has it as login and sshd do.
+            # run0 (with polkit) and cockpit have it as login and sshd do,
+            # cockpit also when nobody is confined.
             assert
               let
                 pamWarnings =
@@ -1742,12 +2159,16 @@
                   services.cockpit.enable = true;
                   security.polkit.enable = true;
                 };
-                added = lib.recursiveUpdate cockpit { security.selinux.pamServices = [ "cockpit" ]; };
+                other.security.pam.services.other.startSession = true;
+                added = lib.recursiveUpdate other { security.selinux.pamServices = [ "other" ]; };
+                pamOf = config: service: lib.hasInfix "pam_selinux.so" config.security.pam.services.${service}.text;
               in
               pamWarnings { } == [ ]
-              && map (lib.hasInfix "PAM service cockpit ") (pamWarnings cockpit) == [ true ]
+              && map (lib.hasInfix "PAM service other ") (pamWarnings other) == [ true ]
               && pamWarnings added == [ ]
-              && lib.hasInfix "pam_selinux.so" (confined cockpit).security.pam.services.systemd-run0.text;
+              && pamWarnings cockpit == [ ]
+              && pamOf (confined cockpit) "systemd-run0"
+              && pamOf ((minimal system).extendModules { modules = [ cockpit ]; }).config "cockpit";
             # nixBuildDomain: a hook given as a path outside the store is named
             # (it would run confined, or not at all), one in the store is not;
             # a build-dir of its own is created and labelled by tmpfiles.
@@ -1769,6 +2190,61 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # nixBuildDomain and sandbox paths: one outside the store is named
+            # (builds may not be able to use it), but not /run/binfmt and the
+            # store paths of boot.binfmt.emulatedSystems, the compiler cache of
+            # programs.ccache (labelled for builds), nor one the configuration
+            # labels itself.
+            assert
+              let
+                with' = extra: ((minimal system).extendModules { modules = [ extra ]; }).config;
+                sandboxWarnings =
+                  extra: lib.filter (lib.hasInfix "a sandbox path in nix.settings") (with' extra).warnings;
+                sccache = "/var/cache/sccache";
+              in
+              map (lib.hasInfix sccache) (sandboxWarnings {
+                nix.settings.extra-sandbox-paths = [ "${sccache}?" ];
+              }) == [ true ]
+              &&
+                sandboxWarnings {
+                  programs.ccache.enable = true;
+                  nix.settings.extra-sandbox-paths = [
+                    "/var/cache/ccache"
+                    "/bin/sh=${pkgs.bash}/bin/sh"
+                  ];
+                  boot.binfmt.emulatedSystems = [
+                    (if system == "x86_64-linux" then "aarch64-linux" else "x86_64-linux")
+                  ];
+                } == [ ]
+              &&
+                sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [ sccache ];
+                  security.selinux.policy.extraFileContexts = "${sccache}(/.*)? gen_context(system_u:object_r:nix_store_t,s0)";
+                } == [ ]
+              &&
+                sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [ sccache ];
+                  security.selinux.nixBuildDomain = false;
+                } == [ ]
+              &&
+                lib.elem "z /var/cache/ccache - - - -"
+                  (with' {
+                    programs.ccache.enable = true;
+                    nix.settings.extra-sandbox-paths = [ "/var/cache/ccache" ];
+                  }).systemd.tmpfiles.rules
+              # an entry for another path does not count, and "target=source"
+              # splits at the first "=" (the source here is outside the store)
+              &&
+                map (lib.hasInfix sccache) (sandboxWarnings {
+                  nix.settings.extra-sandbox-paths = [
+                    "/x=${sccache}=${pkgs.bash}"
+                    sccache
+                  ];
+                  security.selinux.policy.extraFileContexts = "${sccache}-old(/.*)? gen_context(system_u:object_r:nix_store_t,s0)";
+                }) == [
+                  true
+                  true
+                ];
             # Port entries libsemanage would refuse only when it links the
             # policy, without naming the option: beyond 65535, a range written
             # backwards, and entries that overlap within a protocol (with the
@@ -1980,6 +2456,8 @@
           nixos-init = tests.mkNixosInit "nixos-init";
           # a live switch from a system without SELinux to one with it
           first-switch = tests.firstSwitch;
+          # the first boot when labelling fails or is cut off
+          first-boot = tests.firstBoot;
           # nixos-enter into another installation leaves the host's SELinux
           # alone. CI's list of VM jobs is kept by hand: this job also runs
           # upgrade-rollback, until that has a job of its own.
@@ -2013,7 +2491,7 @@
             ruff
             python3
             attr # getfattr, for just test-applier
-            policycoreutils # the real setfiles, for tests/relabel-glob.py
+            policycoreutils # the real setfiles, for tests/relabel-glob.py and setfiles-contract.py
             shellcheck
             actionlint
             zizmor

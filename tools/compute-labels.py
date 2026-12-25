@@ -166,10 +166,11 @@ def unit_start_scripts(units_dir, script_fhs, programs=()):
             continue
         with open(path, errors="replace") as f:
             for line in f:
-                m = re.match(r"\s*ExecStart\s*=\s*[@\-:+!]*(/nix/store/\S+)", line)
-                if not m:
+                m = re.match(r"\s*ExecStart\s*=(.*)", line)
+                prog = selinux_lib.exec_program(m.group(1))[0] if m else None
+                if not prog or not prog.startswith("/"):
                     continue
-                prog = os.path.realpath(m.group(1))
+                prog = os.path.realpath(prog)
                 if not prog.startswith(STORE + "/") or not os.path.isfile(prog):
                     continue
                 top = top_of(prog)
@@ -347,7 +348,7 @@ def main():
         "--mode",
         choices=["faithful", "uniform"],
         default="uniform",
-        help="faithful: every entry gets exactly what upstream would give the FHS path; "
+        help="faithful: every entry gets exactly what upstream would give the FHS path. "
         "uniform: directories, symlinks and plain data get --default-type, and a "
         "regular file keeps its upstream type only if that type is in --keep-types",
     )
@@ -355,7 +356,7 @@ def main():
     ap.add_argument(
         "--keep-types",
         help="file with one type per line: the types that have a functional role "
-        "(entrypoints, unit files, kernel modules); used by uniform mode",
+        "(entrypoints, unit files, kernel modules), used by uniform mode",
     )
     ap.add_argument(
         "--manifest-tsv", help="write manifest of non-default labels here (context<TAB>path)"
@@ -385,7 +386,7 @@ def main():
     ap.add_argument(
         "--wrappers",
         help="JSON object: setuid wrapper path (/run/wrappers/bin/x) -> the store "
-        "program it runs; lets a launcher script's target be resolved",
+        "program it runs, so that a launcher script's target can be resolved",
     )
     args = ap.parse_args()
 

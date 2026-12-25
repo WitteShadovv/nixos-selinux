@@ -26,6 +26,8 @@ py-lint:
     git ls-files '*.py' | xargs ruff format --check
     git ls-files '*.py' | xargs ruff check
     python3 -I tests/lint-silent.py
+    # it finds neither systemd's and D-Bus' denials nor a refused login
+    ! git grep -nE 'ausearch -m avc( |$)' -- 'tools/' 'docs/*.md'
 
 # Every tracked shell script: *.sh and anything with a sh/bash shebang.
 sh-lint:
@@ -38,15 +40,15 @@ actions-lint:
 # Lint, test the labeller, then evaluate every output of the flake (no VM tests built).
 check: lint test-applier flake-check
 
-# Every output of the flake evaluates (nothing is built). FLAKE_CHECK_NIX
-# (default `nix`, split into words) runs it instead: a wrapper that runs
-# Nix on a remote machine in a copy of the working tree (CONTRIBUTING.md).
+# Every output of the flake evaluates (nothing is built), in several small
+# processes (tests/flake-check.sh). FLAKE_CHECK_NIX (split into words) runs one
+# `nix flake check` instead: a wrapper that runs Nix on a remote machine
+# in a copy of the working tree (CONTRIBUTING.md).
 # With it set, the tree must be clean and, in the pre-push hook, HEAD the
 # commit being pushed, so that the copy is that commit.
 flake-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    nix_cmd=(nix)
     if [ -n "${FLAKE_CHECK_NIX:-}" ]; then
         read -r -a nix_cmd <<< "$FLAKE_CHECK_NIX"
         if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
@@ -62,9 +64,10 @@ flake-check:
             exit 2
         fi
         echo "flake-check: evaluating with FLAKE_CHECK_NIX ($FLAKE_CHECK_NIX) at $(git rev-parse HEAD)"
+        "${nix_cmd[@]}" flake check --no-build
+    else
+        tests/flake-check.sh
     fi
-    echo "${nix_cmd[*]} flake check --no-build"
-    "${nix_cmd[@]}" flake check --no-build
 
 # Build the policy and a whole system with SELinux (no VM).
 build:
@@ -77,7 +80,9 @@ test name="enforcing":
 
 # Logic tests of the store labeller (no root, no SELinux: a user namespace's
 # tmpfs takes security.* xattrs), of the one-off relabel's plan, of its
-# walks on hostile names with the real setfiles (-n: nothing written), and of
+# walks on hostile names with the real setfiles (-n: nothing written), of the
+# tests' fake setfiles against the real one (dry runs only where SELinux
+# runs), of what is relabelled after a service's setup script, and of
 # selinux-audit on fake /proc and /sys trees, of policy-diff on fake policy
 # packages, of selinux-why with a fake policy and fake files, of the labels
 # of the /etc overlay's image on a fake dump, of the file contexts a store
@@ -91,6 +96,9 @@ test-applier:
     python3 -I tests/relabel-run.py tools/relabel.py
     python3 -I tests/relabel-boot.py tools/relabel.py
     python3 -I tests/relabel-glob.py tools/relabel.py tools/setfiles-escape.sh
+    bash tests/pre-switch.sh tools/until-reboot.sh
+    python3 -I tests/setfiles-contract.py tools/relabel.py tests/relabel-run.py
+    bash tests/relabel-setup.sh tools/relabel-setup.sh tools/setfiles-escape.sh
     python3 -I tests/selinux-audit.py tools/selinux-audit.py
     python3 -I tests/policy-diff.py tools/policy-diff.py
     python3 -I tests/selinux-why.py tools/selinux-why.py
