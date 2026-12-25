@@ -7,8 +7,8 @@ Each release has a section here. The git history has the details.
 ### Added
 
 - The first boot labels all files and now runs permissive by itself. The next boot enforces.
-  Machines that already run with SELinux see no change. `enforcing=1` in `boot.kernelParams`
-  skips it.
+  Machines that already run with SELinux see no change, and images with a read-only store
+  enforce from the first boot. `enforcing=1` in `boot.kernelParams` skips it.
 - A check after each boot and switch compares the domains of your services with those the build
   predicted. It logs each difference once.
 - Confined services can read the secrets of sops-nix and agenix. `secretReaders` says which

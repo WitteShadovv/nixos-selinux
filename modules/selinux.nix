@@ -45,6 +45,9 @@ let
 
   # A store image labelled when it was built: nothing labels the store here.
   labelStore = !cfg.store.readOnlyImage;
+  # The boot that labels the files for the first time runs permissive. Not on
+  # an image: it was labelled when it was built, and nobody reboots it once.
+  permissiveFirstBoot = cfg.mode == "enforcing" && labelStore;
 
   # what /sys/fs/selinux/enforce reads in the declared mode
   modeBit = if cfg.mode == "enforcing" then "1" else "0";
@@ -2209,7 +2212,7 @@ let
     exec ${pkgs.python3}/bin/python3 -I -u ${tool "relabel.py"} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
-      --state ${stateDir} ${lib.optionalString (cfg.mode == "enforcing") "--permissive-first-boot"} \
+      --state ${stateDir} ${lib.optionalString permissiveFirstBoot "--permissive-first-boot"} \
       ${
         lib.concatMapStringsSep " " (
           b:
@@ -2573,7 +2576,8 @@ in
 
         The mode applies from the next boot. With `enforcing`, the boot that labels
         the files for the first time still runs permissive, once
-        (`docs/first-boot.md`). A switch changes the running mode only if this value
+        (`docs/first-boot.md`). An image with a read-only store enforces from its
+        first boot. A switch changes the running mode only if this value
         differs from the previous generation's. After `setenforce 0` or a boot with
         `enforcing=0` the system stays permissive until the next boot.
 
@@ -4175,7 +4179,7 @@ in
           # policy, but not what is below a mount: /etc/selinux gets its labels
           # here. Elsewhere they are right already. (Not if the mount is still
           # there: the script ends with a umount that fails.)
-          systemd.services.selinux-first-boot = lib.mkIf (cfg.mode == "enforcing") {
+          systemd.services.selinux-first-boot = lib.mkIf permissiveFirstBoot {
             description = "SELinux: permissive first boot";
             wantedBy = [ "sysinit.target" ];
             before = [
@@ -4382,7 +4386,7 @@ in
             # the mode this generation declares: a switch compares it with the
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
-            ${lib.optionalString (cfg.mode == "enforcing") "ln -s ${firstBoot} $out/selinux/first-boot"}
+            ${lib.optionalString permissiveFirstBoot "ln -s ${firstBoot} $out/selinux/first-boot"}
             # what `selinux-why --report` names
             echo ${cfg.policy.flavor} > $out/selinux/flavor
             # what selinux-audit names as permissive in enforcing mode too

@@ -47,6 +47,8 @@ shows no denial and no SELinux error for sshd or your login. An sshd that
 - A first boot that can't write its notes to `/var/lib/selinux`, for example on a full disk,
   enforces.
 - If `/var/lib/selinux` isn't kept across reboots, every boot enforces.
+- An [image with a read-only store](configuration.md#image-based-systems) enforces from its
+  first boot. Its store got the labels when it was built.
 - To enforce from the very first boot, for example on a machine you set up unattended, add
   `enforcing=1` to `boot.kernelParams`. Remove it after the setup. It also wins over a later
   `mode = "permissive"`.
