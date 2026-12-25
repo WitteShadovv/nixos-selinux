@@ -179,8 +179,8 @@ with subtest("demo, __default__ = staff_u: sudo from services works"):
     )
     ctx = demo.succeed("cat /run/svc-id")
     assert ctx.startswith("system_u:"), ctx
-    demo.succeed(f"{run} -p User=svc /run/wrappers/bin/sudo -n true")
-    demo.succeed(f"{run} /run/wrappers/bin/sudo -n -u nobody true")
+    demo.succeed(f"{run} -p User=svc /run/wrappers/bin/sudo -n /run/current-system/sw/bin/true")
+    demo.succeed(f"{run} /run/wrappers/bin/sudo -n -u nobody /run/current-system/sw/bin/true")
     # admin's sudo still changes the role
     sudo_id_z(as_admin("sudo id -Z"))
 
