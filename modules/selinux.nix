@@ -132,6 +132,27 @@ let
   acmeDir = "/var/lib/acme";
   acmeLabels = config.security.acme.certs != { } && !labelledHere acmeDir && !(aliases ? ${acmeDir});
 
+  # Where sops-nix and agenix keep the decrypted secrets, when the
+  # configuration imports their modules and declares secrets (labelSecrets):
+  # the mount points, below which each generation has a directory. sops-nix has
+  # no option for its own. Its secrets for users (neededForUsers: password
+  # hashes, in /run/secrets-for-users.d) are not for services: left out.
+  secretDirs = lib.optionals cfg.labelSecrets (
+    lib.optional (
+      options ? sops.secrets
+      && lib.any (s: !(s.neededForUsers or false)) (lib.attrValues config.sops.secrets)
+    ) "/run/secrets.d"
+    ++ lib.optional (
+      options ? age.secretsMountPoint && lib.any (s: s.enable or true) (lib.attrValues config.age.secrets)
+    ) config.age.secretsMountPoint
+  );
+  # The units that install them where activation does not (with
+  # systemd-sysusers or userborn).
+  secretUnits = [
+    "sops-install-secrets"
+    "agenix-install-secrets"
+  ];
+
   # The mount of `mounts` deepest at or above `path`, or null; `at` names the
   # attribute with the mount point.
   deepestCovering =
@@ -2675,6 +2696,19 @@ in
       '';
     };
 
+    labelSecrets = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Label the secrets of sops-nix and agenix (`cert_t`) so that confined
+        services can read them. This happens when one of their modules is
+        imported and declares secrets. SELinux then lets every domain that may
+        read `cert_t` read all of these secrets, which is most of them. The
+        owner and mode of each file still decide. Set it to `false` to label
+        them yourself.
+      '';
+    };
+
     pathAliases = mkOption {
       type = types.attrsOf absolutePath;
       default = { };
@@ -3654,6 +3688,27 @@ in
         # systemd creates and removes the directory: a lookup alias only.
         (lib.mkIf config.services.haproxy.enable {
           security.selinux.fileAliases."/run/haproxy" = "/run";
+        })
+        # sops-nix's and agenix' secrets as /etc/pki/tls/private (docs/recipes.md,
+        # "Secrets"). An alias of the user's own for the directory wins.
+        # Mounted by activation, a new mount gets its label at boot from systemd
+        # (relabel-extra.d) and on a switch from tmpfiles; mounted by a unit,
+        # right after that unit has run. What is created in it later inherits
+        # the type. (The drop-in of a unit that does not exist does nothing.)
+        (lib.mkIf (secretDirs != [ ]) {
+          security.selinux.fileAliases = lib.genAttrs (lib.filter (d: !(cfg.pathAliases ? ${d})) secretDirs) (
+            _: lib.mkDefault "/etc/pki/tls/private"
+          );
+          systemd.tmpfiles.rules = map (d: "Z ${d} - - - -") secretDirs;
+          systemd.packages = map (
+            name:
+            pkgs.writeTextDir "etc/systemd/system/${name}.service.d/selinux-secrets.conf" ''
+              [Service]
+              ExecStartPost=-+${config.systemd.package}/bin/systemd-tmpfiles --create ${
+                lib.concatMapStringsSep " " (d: "--prefix=${d}") secretDirs
+              }
+            ''
+          ) secretUnits;
         })
         # NixOS' /etc overlay: the image with labels (etcMetadataImage above).
         (lib.mkIf etcOverlay.enable {

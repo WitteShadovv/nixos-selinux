@@ -100,26 +100,37 @@ shows the service's type (`postgresql_db_t`).
 
 ## Secrets
 
-**What you see:** a daemon cannot open a password file or a TLS key from sops-nix,
-agenix or `/var/lib/secrets`: `could not open file ...: Permission denied`.
+sops-nix and agenix need no setup. When the configuration declares secrets with one of
+them, the module labels their folder (`/run/secrets.d`, `age.secretsMountPoint`) as
+`/etc/pki/tls/private`. Its type `cert_t` is one that confined services may read.
 
-**Why:** sops-nix and agenix keep secrets on a ramfs below `/run/secrets.d` and
-`/run/agenix.d`, whose files get a generic type (`tmpfs_t` or `initrc_state_t`, by
-who writes them). `/var/lib/secrets` is `var_lib_t`. Most confined daemons
-(PostgreSQL, MariaDB, Redis, sshd, postfix and others) may read none of these. nginx
-(`httpd_t`) may read `var_lib_t`, but not the other two. All of them may read `cert_t`,
-the type of `/etc/pki`.
+**The trade-off:** SELinux then lets every domain that may read `cert_t` read all of
+these secrets. That is most confined domains, among them nginx, the databases and
+confined logins. The owner and mode of each file still decide, as they do without
+SELinux. A web server that an attacker controls as root gets past those too. Keep
+secrets mode `0400` or `0440` and owned by the service.
 
-**Fix:** label the secrets directory as `/etc/pki/tls/private` (`cert_t`). For a ramfs,
-also let tmpfiles restore the labels after the secrets are written. It runs at boot,
-before the daemons start, and at each switch.
+To turn this off:
 
 ```nix
-# sops-nix (for agenix: /run/agenix.d)
-security.selinux.fileAliases."/run/secrets.d" = "/etc/pki/tls/private";
-systemd.tmpfiles.rules = [ "Z /run/secrets.d - - - -" ];
+security.selinux.labelSecrets = false;
+```
 
-# secrets on disk
+- The password hashes of sops-nix (`neededForUsers`) are left out. agenix keeps all
+  secrets in one folder, so password hashes there get the label too.
+- A secret that agenix copies elsewhere (`symlink = false` with a `path`) keeps the
+  label of that place.
+
+**Secrets you put on disk yourself**
+
+**What you see:** a daemon cannot open a password file or a TLS key in
+`/var/lib/secrets`: `could not open file ...: Permission denied`.
+
+**Why:** the folder is `var_lib_t`, which most confined daemons may not read.
+
+**Fix:** label it the same way. The same trade-off applies.
+
+```nix
 security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
 ```
 
@@ -128,15 +139,11 @@ security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
   already: `sudo restorecon -R /var/lib/secrets`.
 - New files in a `cert_t` directory are `cert_t` too, so a new generation of secrets
   works before the next relabel.
-- The trade-off: over 100 confined domains may read `cert_t`. The file modes still
-  decide who reads which secret, as they do without SELinux. Keep secrets mode `0400`
-  or `0440` and owned by the service.
 - A secret that systemd reads for the daemon (`EnvironmentFile=`) needs none of this:
   systemd itself is not confined. systemd's `LoadCredential=` is not tested.
 
-The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`: a
-secret on a ramfs is refused, then read once tmpfiles relabelled it; one in
-`/var/lib/secrets` is read.
+The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`, for
+agenix, for a folder set up as sops-nix does it and for `/var/lib/secrets`.
 
 **Check:** `ls -Z /run/secrets/` (through the link) shows `cert_t`.
 

@@ -52,6 +52,43 @@ rec {
     };
   };
 
+  # The secrets modules the tests use. Pinned here and not inputs of the flake,
+  # which every user of the module would have to lock.
+  sopsModule =
+    fetchTarball {
+      url = "https://github.com/Mic92/sops-nix/archive/031cadb3ecf121a36c6808fd920bc7475e4215e7.tar.gz";
+      sha256 = "sha256-aE8NIdGrZ/b9c6htSyYU7kl9tEXyLayCduCYMewX1Yw="; # pragma: allowlist secret
+    }
+    + "/modules/sops";
+  agenixModule =
+    fetchTarball {
+      url = "https://github.com/ryantm/agenix/archive/60b6a60f2503f93d131b74c2f7f8600dc6ffbb28.tar.gz";
+      sha256 = "sha256-yPlK2RCDORlzdflKxIudPZ1fspEGTvHxrdUl54R1mOk="; # pragma: allowlist secret
+    }
+    + "/modules/age.nix";
+
+  # agenix with a secret every user may read (the policy decides who does) and
+  # its key in the store: a test machine's.
+  agenixProbe =
+    { pkgs, ... }:
+    let
+      secret = pkgs.runCommand "agenix-probe" { nativeBuildInputs = [ pkgs.age ]; } ''
+        mkdir $out
+        age-keygen -o $out/key
+        echo agenix-probe | age -r "$(age-keygen -y $out/key)" -o $out/probe.age
+      '';
+    in
+    {
+      imports = [ agenixModule ];
+      age = {
+        identityPaths = [ "${secret}/key" ];
+        secrets.probe = {
+          file = "${secret}/probe.age";
+          mode = "0444";
+        };
+      };
+    };
+
   mkLab = mkLabPart "";
 
   # PART: one part of the enforcing test (tests/lab.py: checks), "" for all.
@@ -971,6 +1008,8 @@ rec {
   etcOverlayCommon =
     { lib, ... }:
     {
+      # with userborn, a unit installs agenix' secrets, not activation
+      imports = [ agenixProbe ];
       system.etc.overlay.enable = true;
       services.userborn.enable = true;
       time.timeZone = "UTC";
@@ -1206,42 +1245,48 @@ rec {
     mkLab name (
       { lib, pkgs, ... }:
       {
-        security.selinux.mode = "enforcing";
-        virtualisation = {
-          podman.enable = true;
-          docker.enable = true;
-          libvirtd = {
-            enable = true;
-            # the host's architecture only, as a guest without KVM needs
-            qemu.package = pkgs.qemu_test;
+        imports = [ agenixProbe ];
+        # What of sops-nix the module looks at; tests/lab.py does what it does
+        # on a switch. checks.state-labels evaluates its own module.
+        options.sops.secrets = lib.mkOption {
+          type = lib.types.attrsOf lib.types.anything;
+          default = { };
+        };
+        config = {
+          sops.secrets.tls-key = { };
+          security.selinux.mode = "enforcing";
+          virtualisation = {
+            podman.enable = true;
+            docker.enable = true;
+            libvirtd = {
+              enable = true;
+              # the host's architecture only, as a guest without KVM needs
+              qemu.package = pkgs.qemu_test;
+            };
+            memorySize = lib.mkForce 2560;
+            # docs/recipes.md, "Container volumes": a directory of its own,
+            # labelled for every container, needs no :z
+            oci-containers.containers.shared = {
+              image = "probe:latest";
+              imageFile = probeImage;
+              volumes = [ "/srv/shared-vol:/v" ];
+              cmd = [
+                "sh"
+                "-c"
+                "echo ok > /v/oci && exec sleep 100000"
+              ];
+              extraOptions = [ "--network=none" ];
+            };
           };
-          memorySize = lib.mkForce 2560;
-          # docs/recipes.md, "Container volumes": a directory of its own,
-          # labelled for every container, needs no :z
-          oci-containers.containers.shared = {
-            image = "probe:latest";
-            imageFile = probeImage;
-            volumes = [ "/srv/shared-vol:/v" ];
-            cmd = [
-              "sh"
-              "-c"
-              "echo ok > /v/oci && exec sleep 100000"
-            ];
-            extraOptions = [ "--network=none" ];
+          environment.etc."containers-probe.tar".source = probeImage;
+          security.selinux = {
+            pathAliases = {
+              "/srv/shared-vol" = "/srv/containers";
+              # docs/recipes.md, "Secrets": a secrets directory on disk
+              "/var/lib/secrets" = "/etc/pki/tls/private";
+            };
           };
         };
-        environment.etc."containers-probe.tar".source = probeImage;
-        security.selinux = {
-          pathAliases = {
-            "/srv/shared-vol" = "/srv/containers";
-            # docs/recipes.md, "Secrets": a secrets directory on disk
-            "/var/lib/secrets" = "/etc/pki/tls/private";
-          };
-          # and one on a ramfs (sops-nix, agenix), relabelled by tmpfiles
-          # at boot and at each switch
-          fileAliases."/run/secrets.d" = "/etc/pki/tls/private";
-        };
-        systemd.tmpfiles.rules = [ "Z /run/secrets.d - - - -" ];
       }
     );
 

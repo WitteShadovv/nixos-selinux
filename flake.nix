@@ -1244,17 +1244,47 @@
               touch $out
             '';
           # Labels the module gives state that Fedora's policy does not know:
-          # Nix's database and NixOS' ACME directory. Who may write or read
-          # them is checked against the linked policy.
+          # Nix's database, NixOS' ACME directory, the secrets of sops-nix and
+          # agenix (their own modules). Who may write or read them is checked
+          # against the linked policy, and when the last two apply at all.
           state-labels =
             let
+              sops = {
+                imports = [ tests.sopsModule ];
+                sops = {
+                  validateSopsFiles = false;
+                  defaultSopsFile = "/nonexistent";
+                };
+              };
+              age.imports = [ tests.agenixModule ];
+              sopsSecret = {
+                imports = [ sops ];
+                sops.secrets.tls-key = { };
+              };
+              ageSecret = {
+                imports = [ age ];
+                age.identityPaths = [ "/nonexistent" ];
+                age.secrets.password.file = "/nonexistent";
+              };
+              selinux = modules: ((minimal system).extendModules { inherit modules; }).config.security.selinux;
+              # the secret directories a configuration has labelled
+              labelled =
+                modules:
+                lib.attrNames (lib.filterAttrs (_: to: to == "/etc/pki/tls/private") (selinux modules).fileAliases);
+              off.security.selinux.labelSecrets = false;
               acme.security.acme = {
                 acceptTerms = true;
                 defaults.email = "hostmaster@example.org";
                 certs."example.org".webroot = "/var/lib/acme/acme-challenge";
               };
               all = (minimal system).extendModules {
-                modules = [ acme ];
+                modules = [
+                  sopsSecret
+                  ageSecret
+                  acme
+                  # units install the secrets, not activation
+                  { services.userborn.enable = true; }
+                ];
               };
               files = c: "${c.policy.package}/etc/selinux/targeted/contexts/files/file_contexts";
               python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
@@ -1283,6 +1313,43 @@
                 print(*sorted(str(t) for t in found if not t.ispermissive), sep="\n")
               '';
             in
+            assert labelled [ ] == [ ];
+            # imported, with nothing declared, or only users' password hashes
+            assert
+              labelled [
+                sops
+                age
+              ] == [ ];
+            assert
+              labelled [
+                sops
+                { sops.secrets.hash.neededForUsers = true; }
+              ] == [ ];
+            assert labelled [ sopsSecret ] == [ "/run/secrets.d" ];
+            assert labelled [ ageSecret ] == [ "/run/agenix.d" ];
+            # agenix' own option, and the switch that turns it off
+            assert
+              labelled [
+                ageSecret
+                { age.secretsMountPoint = "/run/other.d"; }
+              ] == [ "/run/other.d" ];
+            assert
+              labelled [
+                sopsSecret
+                ageSecret
+                off
+              ] == [ ];
+            # an alias of the user's own wins
+            assert
+              (selinux [
+                ageSecret
+                { security.selinux.fileAliases."/run/agenix.d" = "/etc/ssh"; }
+              ]).fileAliases."/run/agenix.d" == "/etc/ssh";
+            assert
+              labelled [
+                ageSecret
+                { security.selinux.pathAliases."/run/agenix.d" = "/etc/ssh"; }
+              ] == [ ];
             pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.bin ]; } ''
               set -eu
               is() { # file contexts, path, type
@@ -1299,9 +1366,23 @@
               for f in .lego/accounts/x/y.key .lego/example.org/x/example.org.key .minica/key.pem; do
                 is $fc /var/lib/acme/$f certmonger_var_lib_t
               done
-              # nothing for ACME without a certificate
+              for f in /run/secrets.d /run/secrets.d/1/tls-key /run/agenix.d/1/password; do is $fc $f cert_t; done
+              is $fc /run/secrets-for-users.d/1/hash var_run_t
+              # none of it without ACME and secrets
               fc=${files (minimal system).config.security.selinux}
               is $fc /var/lib/acme/example.org/key.pem var_lib_t
+              is $fc /run/secrets.d/1/tls-key var_run_t
+
+              # systemd relabels /run at boot; the rest is tmpfiles', also
+              # right after the units that install the secrets
+              for d in /run/secrets.d /run/agenix.d; do
+                grep -qxF "Z $d - - - -" ${all.config.environment.etc."tmpfiles.d".source}/00-nixos.conf
+              done
+              for u in sops-install-secrets agenix-install-secrets; do
+                test -e ${all.config.environment.etc."systemd/system".source}/$u.service
+                grep -F -- '--create --prefix=/run/secrets.d --prefix=/run/agenix.d' \
+                  ${all.config.environment.etc."systemd/system".source}/$u.service.d/selinux-secrets.conf
+              done
 
               p=$(echo ${all.config.security.selinux.policy.package}/etc/selinux/targeted/policy/policy.*)
               who() { ${python}/bin/python3 -I ${access} "$p" "$@"; }

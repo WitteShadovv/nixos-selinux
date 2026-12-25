@@ -88,7 +88,7 @@ setools:
 | `~/public_html` | `httpd_user_content_t` | only with the boolean `httpd_enable_homedirs` (or `httpd_unified`), both off by default |
 | PostgreSQL's data (`/var/lib/postgresql`) | `postgresql_db_t` | no: no rule allows it |
 | `/var/lib/<a service Fedora does not know>` | `var_lib_t` | **yes**, as far as the file modes allow |
-| certificates and keys in `/etc/pki` and from ACME, and secrets you [label like them](recipes.md#secrets) | `cert_t` | **yes**, as far as the file modes allow |
+| certificates and keys in `/etc/pki` and from ACME, and [secrets of sops-nix and agenix](recipes.md#secrets) | `cert_t` | **yes**, as far as the file modes allow |
 
 `httpd_t` holds the `dac_override` capability: as root it may skip the Unix
 permissions. It still cannot read the files marked "no", because no SELinux rule allows
