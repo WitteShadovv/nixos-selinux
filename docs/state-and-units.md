@@ -30,6 +30,7 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `.relabel-attempts`, `.relabelling` | a full relabel is under way or failed. Counts the tries |
 | `.relabel-immutable` | a file whose immutable flag the relabel lifted for the moment, so the next run can set it again |
 | `applied` | a copy of the file contexts the last pass applied. The next boot or switch compares with it and relabels only what changed |
+| `first-boot` | the first labelling has begun (`started`) or its permissive boot has run (`used`). [That happens once](first-boot.md#it-enforces-from-the-second-boot-on) |
 | `relabel-late-force` | the full relabel was asked for with `-F`, for `selinux-relabel-mounts` |
 | `relabelled-mounts` | the file systems the full relabel walked. One mounted later for the first time is walked once |
 | `relabel-late-roots` | what the initrd's pass could not reach, for `selinux-relabel-mounts` |
@@ -42,6 +43,7 @@ The store's labels have records of their own, in `/nix/var/nix/selinux`:
 | File | What |
 |---|---|
 | `applied` | the store paths whose files carry labels other than the default, so a later run can reset them |
+| `first-boot` | a copy of `/var/lib/selinux/first-boot`. The two have to agree |
 | `applied.redo` | store paths with a file that could not be labelled. The next run (boot, switch or `selinux-relabel-store`) walks them again |
 
 ## Units
@@ -51,6 +53,7 @@ The store's labels have records of their own, in `/nix/var/nix/selinux`:
 | `selinux-label` (initrd) | every boot | labels the store of the system being booted |
 | `selinux-relabel` (initrd) | every boot | the full relabel when one is due, else only what changed. It does not stop the boot. What it misses shows up as denials |
 | `selinux-store-suid` (initrd) | every boot | mounts the store without `nosuid`, so programs enter their domains |
+| `selinux-first-boot` | the boot of the first labelling, with `mode = "enforcing"` | makes that boot permissive. If it fails, the boot enforces |
 | `selinux-relabel-mounts` | every boot | labels file systems mounted after the initrd. Fails at every boot after the relabel gave up (`relabel-gave-up`) |
 | `selinux-record-boot` | boots with SELinux | adds the boot to `boots` |
 | `selinux-autorelabel-mark` | boots without SELinux | asks for a full relabel at the next boot with SELinux |
