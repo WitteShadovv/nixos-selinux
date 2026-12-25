@@ -1251,10 +1251,17 @@
             let
               sops = {
                 imports = [ tests.sopsModule ];
-                sops = {
-                  validateSopsFiles = false;
-                  defaultSopsFile = "/nonexistent";
-                };
+                sops =
+                  let
+                    # not the real one: its Go program would be compiled
+                    package = pkgs.writeShellScriptBin "sops-install-secrets" "exit 0";
+                  in
+                  {
+                    inherit package;
+                    validationPackage = package;
+                    validateSopsFiles = false;
+                    defaultSopsFile = "/nonexistent";
+                  };
               };
               age.imports = [ tests.agenixModule ];
               sopsSecret = {
@@ -1417,6 +1424,11 @@
                   modules = [
                     {
                       security = {
+                        acme = {
+                          acceptTerms = true;
+                          defaults.email = "hostmaster@example.org";
+                          certs."example.org".webroot = "/var/lib/acme/acme-challenge";
+                        };
                         auditd.enable = true;
                         selinux = {
                           policy.nnpTransitions = "all";
@@ -1435,11 +1447,6 @@
                         avahi.enable = true;
                         colord.enable = true;
                       };
-                      security.acme = {
-                        acceptTerms = true;
-                        defaults.email = "hostmaster@example.org";
-                        certs."example.org".webroot = "/var/lib/acme/acme-challenge";
-                      };
                     }
                   ];
                 }).config;
@@ -1452,6 +1459,8 @@
                 }).config;
             in
             pkgs.runCommand "selinux-neverallow" { } ''
+              # (CI builds this check: it stands for state-labels as well)
+              test -e ${inputs.self.checks.${system}.state-labels}
               ${checkNeverallow (minimal system).config}
               ${checkNeverallow allRules}
               ${lib.optionalString (system == "x86_64-linux")
