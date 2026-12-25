@@ -147,6 +147,8 @@ rec {
         logins.alice or (logins.__default__ or "unconfined_u")
       }"
       QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
+      # the demo VM's break-in command (a compromised nginx)
+      BREAK_IN = "${../examples/break-in.sh}"
       DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
       # images for the VM's empty disks, in order (mkRelabelMounts)
       EXTRA_DISKS = [${
@@ -198,9 +200,41 @@ rec {
   # not skip a switch, and a mode set at run time survives a failed switch
   # (load_policy fails) that would not have changed the mode, while one that
   # had to change it leaves that to the next switch.
+  # After it, on a second node, the demo VM (examples/demo-vm.nix,
+  # tests/demo-vm.py): what its motd promises, run as its admin; and, in its
+  # specialisation default-staff, __default__ = "staff_u" with sudo run by
+  # services (here because the CI matrix of VM tests is fixed; the two VMs run
+  # one after the other).
   nixosEnter = pkgs.testers.runNixOSTest {
     name = "selinux-nixos-enter";
     globalTimeout = 7200;
+    nodes.demo = {
+      imports = [
+        module
+        ../examples/demo-vm.nix
+      ];
+      specialisation.default-staff.configuration = {
+        security.selinux.logins.__default__ = "staff_u";
+        # a system user allowed sudo without a password, as a deploy
+        # service might be
+        users.users.svc = {
+          isSystemUser = true;
+          group = "svc";
+        };
+        users.groups.svc = { };
+        security.sudo.extraRules = [
+          {
+            users = [ "svc" ];
+            commands = [
+              {
+                command = "ALL";
+                options = [ "NOPASSWD" ];
+              }
+            ];
+          }
+        ];
+      };
+    };
     nodes.machine =
       { lib, pkgs, ... }:
       {
@@ -327,6 +361,13 @@ rec {
         machine.succeed("test ! -e /run/selinux-mode-unapplied")
         activate(host)
         assert not problems, problems
+        machine.shutdown()
+
+        DEMO_IMAGE = "${mkRootImage nodes.demo.system.build.toplevel}"
+        DEMO_DISK = "${nodes.demo.virtualisation.diskImage}"
+        DEMO_MOTD = ${builtins.toJSON nodes.demo.users.motd}
+        QEMU = "${pkgs.qemu_test}/bin/qemu-img"
+        ${builtins.readFile ./demo-vm.py}
       '';
   };
 

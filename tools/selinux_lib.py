@@ -376,7 +376,7 @@ def changed_roots(old, new):
 
 # --- /proc/self/mountinfo ----------------------------------------------------------
 
-Mountinfo = collections.namedtuple("Mountinfo", "dev root path fstype source")
+Mountinfo = collections.namedtuple("Mountinfo", "dev root path fstype source options")
 
 
 def _unescape(field):
@@ -404,8 +404,8 @@ def parse_mountinfo(text):
     out = []
     for f in mountinfo_fields(text):
         sep = f.index("-", 6)
-        rest = f[sep + 1 : sep + 3] + ["", ""]
-        out.append(Mountinfo(*map(_unescape, (f[2], f[3], f[4], rest[0], rest[1]))))
+        rest = f[sep + 1 : sep + 4] + ["", "", ""]
+        out.append(Mountinfo(*map(_unescape, (f[2], f[3], f[4], *rest[:3]))))
     return out
 
 
