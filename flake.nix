@@ -1373,7 +1373,9 @@
             pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.bin ]; } ''
               set -eu
               is() { # file contexts, path, type
-                t=$(selabel_lookup -b file -f "$1" -k "$2" | sed -n 's/^Default context: *//p' | cut -d: -f3)
+                # (32768: a regular file. Without it Fedora's rule for symlinks
+                # in /etc would match too.)
+                t=$(selabel_lookup -b file -f "$1" -t 32768 -k "$2" | sed -n 's/^Default context: *//p' | cut -d: -f3)
                 [ "$t" = "$3" ] || { echo "$2: $t, not $3" >&2; exit 1; }
               }
               fc=${files all.config.security.selinux}
@@ -1425,7 +1427,10 @@
                 grep -qx $d cert
                 if grep -q "^$d\b" account; then echo "$d may read the ACME account key" >&2; exit 1; fi
               done
-              for t in cert_t certmonger_var_lib_t; do who $t dir add_name | grep -qx init_t; done
+              for t in cert_t certmonger_var_lib_t; do
+                who $t dir add_name > adders
+                grep -qx init_t adders
+              done
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
