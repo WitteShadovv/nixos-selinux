@@ -1871,6 +1871,7 @@
                 ];
               in
               (confined { nix.settings.allowed-users = own; }).nix.settings.allowed-users == own
+              && (confined { nix.settings.allowed-users = lib.mkDefault own; }).nix.settings.allowed-users == own
               && allowedBy { } == [ "*" ]
               && allowedBy { nix.settings.allowed-users = [ "@wheel" ]; } == [ "@wheel" ]
               # (a login that is not declared can be mapped too)

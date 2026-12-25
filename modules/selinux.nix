@@ -3323,14 +3323,17 @@ in
         }
         (lib.mkIf (!cfg.nixForConfinedLogins && config.nix.enable) {
           # The daemon only knows lists of who may connect, so everyone else
-          # is named. A default: merged with a list of the owner's it would
-          # let in whom that list leaves out. The assertion below catches an
-          # entry that lets a confined login in. Only where a mapping confines
+          # is named. In place of the option's own default only (so weaker
+          # than mkDefault): merged with a list of the owner's it would let in
+          # whom that list leaves out. The assertion below catches an entry
+          # that lets a confined login in. Only where a mapping confines
           # someone, declared in users.users or not.
           nix.settings.allowed-users =
             lib.mkIf (lib.any (u: u != "unconfined_u") (lib.attrValues (removeAttrs cfg.logins [ "root" ])))
               (
-                lib.mkDefault (lib.filter (name: !lib.elem name confinedLogins) (lib.attrNames config.users.users))
+                lib.mkOverride 1400 (
+                  lib.filter (name: !lib.elem name confinedLogins) (lib.attrNames config.users.users)
+                )
               );
           assertions = map (name: {
             assertion =
