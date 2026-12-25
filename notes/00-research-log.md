@@ -3861,3 +3861,15 @@ Reviews by LLM agents with a security focus found these; the list was in
 - An `allowed-users` or `trusted-users` line in `nix.extraOptions` let confined logins
   into the unconfined Nix daemon without a warning (d40ae19; §58). The policy did not
   refuse them the daemon either; `nix.conf` did, unless configured otherwise (30b9e7c).
+- A standard directory bind mounted a second time took the generic label of the second
+  place. With `/home` at `/export/home` all homes were `usr_t`, which every domain may
+  read, so only the mode bits kept a confined service out of `~/.ssh`. The policy build now
+  picks the path the policy knows best (`pkgs/selinux-policy/bind-subs.py`). An affected
+  machine needs one full relabel after the update: `sudo touch /var/lib/selinux/autorelabel`
+  and a reboot.
+- With `nixForConfinedLogins = false`, the default, the module added every declared user to
+  a `nix.settings.allowed-users` list the owner had set. The owner's list is now used as it
+  is.
+- Any user could hold the store labeller's lock (`/nix/var/nix/selinux` was 0755) and so
+  stop every `nixos-rebuild switch`. The directory is now 0700, and a wait ends after 30
+  minutes with a message.
