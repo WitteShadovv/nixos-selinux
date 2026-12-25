@@ -2133,7 +2133,7 @@ let
   # this after the relabel, whether that worked or not: exit status 0 if this
   # boot is to be permissive (tools/relabel.py --first-boot).
   firstBoot = pkgs.writeShellScript "selinux-first-boot" ''
-    exec ${relabel} --first-boot
+    exec ${relabel} --first-boot "$@"
   '';
   # Enables selinux-first-boot.service for that boot, and says afterwards that
   # it ran. Both below a directory whose writers can start any unit anyway: a
@@ -4433,7 +4433,7 @@ in
                 # SELinux (selinux=0) does not use that up.
                 if [ -L "/sysroot$closure/selinux/first-boot" ] \
                   && [[ $(< /proc/filesystems) == *selinuxfs* ]] \
-                  && chroot /sysroot "$closure/selinux/first-boot"; then
+                  && chroot /sysroot "$closure/selinux/first-boot" --cmdline="$cmdline"; then
                   mkdir -p ${dirOf firstBootWants}
                   ln -sfn /etc/systemd/system/selinux-first-boot.service ${firstBootWants}
                 fi

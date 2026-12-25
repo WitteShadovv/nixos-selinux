@@ -1005,7 +1005,7 @@ def main():
         action="store_true",
         help="after --boot: exit 0 if this boot is to be permissive (once per machine)",
     )
-    ap.add_argument("--cmdline", default="", help="--boot: the kernel command line")
+    ap.add_argument("--cmdline", default="", help="--boot, --first-boot: the kernel command line")
     ap.add_argument(
         "--boots-fd",
         type=int,
@@ -1330,6 +1330,12 @@ def note(path):
         return "used"
 
 
+def mode_given(args):
+    """Whether enforcing= on the kernel command line decides, as libselinux
+    reads it: the word in any place, whatever its value"""
+    return re.search(r"(^|\s)enforcing=", args.cmdline) is not None
+
+
 def first_labelling(args, mounts):
     """Before a full pass: note in FIRST that this machine's first labelling
     begins, if it is that: no file system has a label yet (looked at before
@@ -1338,8 +1344,8 @@ def first_labelling(args, mounts):
     that was cut off stays: that boot never came up."""
     state = os.path.join(args.state, FIRST)
     copy = os.path.join(STORE_STATE, FIRST)
-    if re.search(r"(^|\s)enforcing=", args.cmdline):
-        return  # the boot menu decides
+    if mode_given(args):
+        return
     if note(state) is not None:
         return  # begun before, or used: permissive_once() looks at it
     on = max(
@@ -1387,7 +1393,7 @@ def permissive_once(args):
     was given up, with a new count): that one enforces."""
     state = os.path.join(args.state, FIRST)
     copy = os.path.join(STORE_STATE, FIRST)
-    if note(state) != "started":
+    if mode_given(args) or note(state) != "started":
         return 1
     came_up = os.path.lexists(os.path.join(args.state, "boots"))
     if came_up or (os.path.isdir(STORE_STATE) and note(copy) != "started"):

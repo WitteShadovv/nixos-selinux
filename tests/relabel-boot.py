@@ -204,11 +204,12 @@ with tempfile.TemporaryDirectory() as tmp:
     copy = os.path.join(store_state, "first-boot")
     first = "--permissive-first-boot"
 
-    def permissive(state, setfiles=fake):
+    def permissive(state, cmdline="quiet"):
         """--first-boot, as the initrd runs it after --boot"""
         r = subprocess.run(
             [sys.executable, "-I", wrapped, relabel_py, "--file-contexts", fc]
-            + ["--setfiles", setfiles, "--state", state, first, "--first-boot"],
+            + ["--setfiles", fake, "--state", state, first, "--first-boot"]
+            + ["--cmdline", cmdline],
             capture_output=True,
             text=True,
         )
@@ -346,10 +347,22 @@ with tempfile.TemporaryDirectory() as tmp:
         own = mountinfo + f"3 2 8:3 / /sysroot{state} rw shared:2 - {fs}\n"
         out = boot(state, extra=[first], mounts=own)[2]
         assert "is not kept across boots" in out and not permissive(state)[0], (name, out)
-    # the mode given at the boot menu decides; a permissive configuration
-    # (no --permissive-first-boot) notes nothing
-    state = fresh("cmdline")
-    assert boot(state, "quiet enforcing=1", extra=[first])[0] and not permissive(state)[0]
+    # the mode given at the boot menu decides, also when a first labelling
+    # that was cut off left its notes. It uses nothing up
+    for word in ("enforcing=1", "enforcing=0"):
+        state = fresh("cmdline-" + word)
+        cmdline = f"quiet {word}"
+        assert boot(state, cmdline, extra=[first])[0] and not permissive(state, cmdline)[0]
+        assert not os.path.exists(os.path.join(state, "first-boot"))
+        state = fresh("cmdline-cut-off-" + word)
+        boot(state, extra=[first], setfiles=dying, code=-9)
+        assert boot(state, cmdline, extra=[first])[0] and not permissive(state, cmdline)[0], word
+        assert permissive(state)[0], word
+    # (only the word itself, as libselinux reads it)
+    state = fresh("cmdline-other")
+    other_word = "androidboot.enforcing=1 noenforcing=1"
+    assert boot(state, other_word, extra=[first])[0] and permissive(state, other_word)[0]
+    # a permissive configuration (no --permissive-first-boot) notes nothing
     state = fresh("permissive")
     assert boot(state)[0] and not os.path.exists(os.path.join(state, "first-boot"))
     # a note that cannot be used up: enforcing, now and later
