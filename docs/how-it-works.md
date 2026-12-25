@@ -125,14 +125,36 @@ An example: [examples/impermanence.nix](../examples/impermanence.nix).
 - What a switch writes into a persisted directory below `/etc` (NetworkManager's dispatcher
   scripts in `/etc/NetworkManager`) is labelled after activation, as the rest of `/etc` is,
   and again on every boot, once those directories are mounted.
-- All paths of a bind mount get the same labels (`file_contexts.subs`). A persisted
-  directory gets those of its mount point. That also holds for a tmpfiles
-  `z /persistent/home/<user> ...` rule and for `restorecon -R /persistent`.
-- A standard directory that you mount a second time keeps its own labels. With `/home`
-  bound to `/export/home`, both are labelled as `/home`.
+- A persisted directory gets the labels of its mount point, also when something labels it
+  at its source. Examples are a tmpfiles `z /persistent/home/<user> ...` rule and
+  `restorecon -R /persistent`.
 
 If you upgrade from a version before 2026-12-21, a persisted home or a file below `/etc` can
 have a wrong label. One `nixos-rebuild switch` and a reboot fix it.
+
+## Files that are mounted twice
+
+A bind mount shows the same files at two paths, and a file has only one label. The module
+picks one of the paths and labels the files as it would label them there
+(`file_contexts.subs`):
+
+1. Homes stay homes. With `/home` bound to `/export/home` or to `/var/ftp`, the files keep
+   the labels of `/home`. This covers `/home`, `/root` and the homes of declared users.
+2. Otherwise the path that the policy knows best wins. `/persist/var/log` bound to
+   `/var/log` gets the labels of `/var/log`. So does `/var/log` bound to `/srv/logs`.
+3. If the policy knows both equally well, the mount point wins. With two such mount points
+   neither wins, and each path keeps the label that belongs to it.
+
+This works for `bind` and `rbind` in `fileSystems` and `systemd.mounts`. It also works for a
+disk or subvolume that you mount at two places. `pathAliases` overrides it.
+
+The module only knows paths as the configuration writes them. It does not know these mounts:
+
+- A mount whose source is a symbolic link. Write the real path instead.
+- A mount made by hand or by a script.
+
+The relabel recognises homes there too and leaves their labels alone. Do not run `restorecon`
+on the second path. It would give the files the labels of that path.
 
 ## The `/etc` overlay and nixos-init
 

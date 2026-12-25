@@ -150,6 +150,11 @@ let
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
 
+  # A mount's options, one by one, written as a list or as mount(8) takes them,
+  # and whether they make it a bind mount.
+  mountOptions = options: lib.splitString "," (lib.concatStringsSep "," (lib.toList options));
+  isBind = options: lib.any (o: o == "bind" || o == "rbind") (mountOptions options);
+
   # File systems that keep labels across a reboot, of the kinds the one-off
   # relabel walks (the same list as LABELLED in tools/relabel.py).
   labelledFsTypes = [
@@ -1255,6 +1260,11 @@ let
     }) loginGroupNames;
     extraSubs = lib.concatStrings (lib.mapAttrsToList (from: to: "${from} ${to}\n") aliases);
     bindMounts = aliasedBinds;
+    # (only those that a mount can show, so that another user makes no other
+    # policy elsewhere)
+    userHomes = lib.filter (
+      home: lib.any (b: lib.any (path: covers path home || covers home path) (lib.take 2 b)) aliasedBinds
+    ) userHomes;
     # NixOS declaring "/etc/<x> lives in <state path>" (environment.etc with a
     # source outside the store, e.g. cups' /etc/cups -> /var/lib/cups): the state
     # path holds what upstream keeps in /etc/<x>. The policy build keeps the
@@ -1849,9 +1859,7 @@ let
           fs = deepestCovering "mountPoint" (lib.attrValues config.fileSystems) path;
           source = toString fs.device;
         in
-        if
-          fs != null && depth < 4 && lib.elem "bind" fs.options && lib.hasPrefix "/" source && source != path
-        then
+        if fs != null && depth < 4 && isBind fs.options && lib.hasPrefix "/" source && source != path then
           on (depth + 1) (source + lib.removePrefix fs.mountPoint path)
         else
           fs;
@@ -2117,8 +2125,9 @@ let
 
   # Bind mounts of directories and files: from fileSystems, and from
   # systemd.mounts, where impermanence declares them (some in both). `later`:
-  # made only after the initrd. A directory bound onto itself (to make it a
-  # mount point of its own) shows nothing new and is left out.
+  # made only after the initrd. `recursive`: with what is mounted below the
+  # source. A directory bound onto itself (to make it a mount point of its own)
+  # shows nothing new and is left out.
   bindMounts =
     let
       norm = p: if p == "/" then p else lib.removeSuffix "/" p;
@@ -2126,18 +2135,15 @@ let
         what = fs.device;
         where = fs.mountPoint;
         later = !utils.fsNeededForBoot fs;
-      }) (lib.filter (fs: lib.elem "bind" fs.options) (lib.attrValues config.fileSystems));
-      fromUnits =
-        map
-          (m: {
-            inherit (m) what where;
-            later = true;
-          })
-          (
-            lib.filter (
-              m: lib.elem "bind" (lib.splitString "," (toString (m.options or "")))
-            ) config.systemd.mounts
-          );
+        recursive = lib.elem "rbind" (mountOptions fs.options);
+      }) (lib.filter (fs: isBind fs.options) (lib.attrValues config.fileSystems));
+      # (`options` ends up in mountConfig.Options, which can be set by itself)
+      unitOptions = m: m.mountConfig.Options or "";
+      fromUnits = map (m: {
+        inherit (m) what where;
+        later = true;
+        recursive = lib.elem "rbind" (mountOptions (unitOptions m));
+      }) (lib.filter (m: isBind (unitOptions m)) config.systemd.mounts);
     in
     lib.filter (b: b.what != b.where) (
       map (
@@ -2167,10 +2173,11 @@ let
   # (file_contexts.subs) gave the home default_t. Which path is the alias of
   # the other depends on what the policy says of them: the source of a
   # persisted directory, the mount point of a standard directory shown a second
-  # time (/home at /export/home, whose label would let every domain read the
-  # homes). So the policy build decides (pkgs/selinux-policy/bind-subs.py). Not
-  # the store or what holds it, on either side: its labels are the module's
-  # own, and `/` bound a second time would make every path an alias.
+  # time. Homes stay homes wherever they are shown (/home at /export/home, whose
+  # label would let every domain read them). So the policy build decides
+  # (pkgs/selinux-policy/bind-subs.py). Not the store or what holds it, on
+  # either side: its labels are the module's own, and `/` bound a second time
+  # would make every path an alias.
   aliasedBinds =
     let
       store = builtins.storeDir;
@@ -2180,8 +2187,55 @@ let
       map (b: [
         b.what
         b.where
-      ]) (lib.filter (b: !(holdsStore b.what || holdsStore b.where)) bindMounts)
+        b.recursive
+      ]) (lib.filter (b: !(holdsStore b.what || holdsStore b.where)) (bindMounts ++ sameFileSystem))
     );
+  # A disk or a subvolume mounted at two places shows the same files too: the
+  # first place and each other one, like a bind mount.
+  sameFileSystem =
+    let
+      # (what the mount shows of the disk)
+      part =
+        o:
+        lib.optional (lib.any (p: lib.hasPrefix p o) [
+          "subvol="
+          "subvolid="
+          "X-mount.subdir="
+        ]) (lib.replaceStrings [ "=/" ] [ "=" ] o);
+      key =
+        fs:
+        lib.concatStringsSep "," (
+          [ (toString fs.device) ] ++ lib.sort lib.lessThan (lib.concatMap part (mountOptions fs.options))
+        );
+      onDisk =
+        fs:
+        lib.elem fs.fsType ([ "auto" ] ++ labelledFsTypes)
+        && fs.device != null
+        && !isBind fs.options
+        && !covers fs.mountPoint builtins.storeDir;
+      places = lib.mapAttrsToList (_: map (fs: noSlash fs.mountPoint)) (
+        lib.groupBy key (lib.filter onDisk (lib.attrValues config.fileSystems))
+      );
+    in
+    lib.concatMap (
+      at:
+      map (where: {
+        what = lib.head at;
+        inherit where;
+        recursive = false;
+      }) (lib.tail at)
+    ) places;
+  # Where users who log in have their homes: these keep the label of a home
+  # wherever else a mount shows them.
+  userHomes = lib.unique (
+    lib.filter (home: home != "/" && home != "/var/empty") (
+      map (u: noSlash u.home) (
+        lib.attrValues (
+          lib.filterAttrs (n: u: n == "root" || u.isNormalUser || cfg.logins ? ${n}) config.users.users
+        )
+      )
+    )
+  );
   # Where the module's state directory is while the initrd runs: the source
   # of the bind mount that will cover it, if there is one (impermanence
   # persisting /var/lib/selinux). The initrd reads and writes the record of
@@ -3889,7 +3943,7 @@ in
                     fs:
                     covers fs.mountPoint "/var/lib/selinux"
                     && fs.mountPoint != "/"
-                    && !lib.elem "bind" fs.options
+                    && !isBind fs.options
                     && !utils.fsNeededForBoot fs
                   ) (lib.attrValues config.fileSystems)
                 )

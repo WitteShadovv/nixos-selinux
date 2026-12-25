@@ -1,13 +1,16 @@
 """Aliases for bind mounts, as lines of file_contexts.subs.
 
-Usage: bind-subs.py FILE_CONTEXTS BINDS NOT_AT
+Usage: bind-subs.py FILE_CONTEXTS MOUNTS NOT_AT
 
-BINDS is a JSON list of [source, mount point]. All paths of a bind mount show
-the same files, so a lookup by any of them must give the same label. This prints
-"<path> <the path it is labelled as>" for every path but the one the policy
-knows best: the mount point of a persisted directory (/persist/home -> /home),
-the source of a standard directory shown a second time somewhere else
-(/export/home -> /home).
+MOUNTS is JSON: {"binds": [[source, mount point, with the mounts below it]],
+"homes": [the declared users' home directories]}. All paths of a bind mount
+show the same files, so a lookup by any of them must give the same label. This
+prints "<path> <the path it is labelled as>" for every path but one:
+- the home, where users' homes are shown (/export/home -> /home, whatever the
+  policy says of the other place), so that no service reads them;
+- else the path the policy knows best: the mount point of a persisted directory
+  (/persist/var/log -> /var/log), the source of a standard directory shown a
+  second time (/srv/logs -> /var/log).
 
 file_contexts.subs beside FILE_CONTEXTS holds the aliases that are there already
 (pathAliases, and those the policy build derives). They win: they are followed,
@@ -38,6 +41,7 @@ GENERIC = {
     "var_spool_t",
 }
 HOME = "user_home_dir_t"
+HOME_ROOT = "home_root_t"
 # what file_contexts.subs cannot hold (`*` is a wildcard to newer versions of
 # libselinux)
 UNNAMEABLE = re.compile(r"[\s*]")
@@ -52,6 +56,12 @@ def sibling(path):
     return os.path.join(os.path.dirname(path), "no0such0name")
 
 
+def upwards(path):
+    """path and the directories above it, but /"""
+    parts = path.split("/")[1:]
+    return ["/" + "/".join(parts[:n]) for n in range(len(parts), 0, -1)]
+
+
 def nameable(path):
     """path as file_contexts.subs can have it on the right"""
     return UNNAMEABLE.sub("_", path)
@@ -60,10 +70,11 @@ def nameable(path):
 class Policy:
     """What the file contexts say of paths. A path is looked up as a directory
     and as a file: whether a bind mount shows one or the other is not known
-    here."""
+    here. homes: the declared home directories."""
 
     def __init__(self, file_contexts):
         self.file_contexts = file_contexts
+        self.homes = []
         self.specs = []
         for name in (file_contexts, file_contexts + ".homedirs", file_contexts + ".local"):
             if os.path.exists(name):
@@ -92,13 +103,31 @@ class Policy:
         self.look_up([path])
         return self.found[path]
 
+    def holds_home(self, path):
+        """whether it is a declared home or has one below it"""
+        return any(under(home, path) for home in self.homes)
+
+    def is_home(self, path):
+        """whether the policy takes it for a home, or for the directory of all"""
+        return self.types(path)[0] in (HOME, HOME_ROOT)
+
+    def nobodys(self, path):
+        """whether it is in a home of the policy's (/home/<name>) that no
+        declared user has: that of a user the configuration does not know, or
+        any directory of a big disk mounted at /home"""
+        return any(self.types(p)[0] == HOME for p in upwards(path)) and not any(
+            under(path, home) and self.types(home)[0] != HOME_ROOT for home in self.homes
+        )
+
     def level(self, path):
-        """0: the policy does not know it, 1: which part of the system it is in,
-        2: what it holds"""
+        """0: the policy does not know it, 1: it may be a home (nobodys), 2:
+        which part of the system it is in, 3: what it holds"""
+        if self.nobodys(path):
+            return 1
         directory, file = self.types(path)
         # (a type for just any file there says nothing of this one)
         types = {directory, file if file != self.types(sibling(path))[1] else directory}
-        return max(0 if t in UNKNOWN else 1 if t in GENERIC else 2 for t in types)
+        return max(0 if t in UNKNOWN else 2 if t in GENERIC else 3 for t in types)
 
     def names_below(self, path):
         """whether the policy names something below it"""
@@ -107,8 +136,7 @@ class Policy:
 
     def stands_out(self, path):
         """whether the policy means this path, not all paths next to it"""
-        types = self.types(path)
-        return HOME in types or types != self.types(sibling(path)) or self.names_below(path)
+        return self.types(path) != self.types(sibling(path)) or self.names_below(path)
 
     def rank(self, path):
         return self.stands_out(path), self.level(path), self.names_below(path)
@@ -116,7 +144,9 @@ class Policy:
 
 class Binds:
     def __init__(self, binds):
-        self.source = {target: source for source, target in binds}
+        self.source = {target: source for source, target, _ in binds}
+        # those that show what is mounted below their source too (rbind)
+        self.recursive = {target for _, target, recursive in binds if recursive}
         # The mounts that hide their own source (/home/disk/home at /home): there
         # only the two paths themselves are names of the same directory. Names
         # found below them would go on for ever.
@@ -137,33 +167,54 @@ class Binds:
             source = self.source[at] + source[len(at) :]
         return True
 
+    def through(self, name, target):
+        """The path that shows what is at name by way of the mount at target,
+        or None. A bind mount shows its source, but what is mounted below that
+        only if it is recursive."""
+        source, at = self.source[target], self.holding(name)
+        if target in self.hiding:
+            return {source: target, target: source}.get(name)
+        if target == at:
+            other = source + name[len(target) :]
+            on = self.holding(other)
+            return other if on == self.holding(source) or self.shows(target, on) else None
+        if under(name, source) and (self.holding(source) == at or self.shows(target, at)):
+            other = target + name[len(source) :]
+            return other if self.holding(other) == target else None
+        return None
+
+    def shows(self, target, mount):
+        """whether the mount at target shows another one that is below its
+        source (never itself)"""
+        return (
+            target in self.recursive
+            and mount is not None
+            and under(mount, self.source[target])
+            and not under(mount, target)
+        )
+
     def names(self, path):
-        """All paths that show what is at path, itself first. A bind mount shows
-        its source, but not what is mounted below that."""
+        """All paths that show what is at path, itself first."""
         found = [path]
+        # by way of each mount once: two that show each other's source would
+        # go on for ever
+        used = {path: frozenset()}
         for name in found:
-            at = self.holding(name)
-            for target, source in self.source.items():
-                if target in self.hiding:
-                    other = {source: target, target: source}.get(name)
-                elif target == at:
-                    other = source + name[len(target) :]
-                    if self.holding(other) != self.holding(source):
-                        other = None
-                elif under(name, source) and self.holding(source) == at:
-                    other = target + name[len(source) :]
-                    if self.holding(other) != target:
-                        other = None
-                else:
-                    other = None
-                if other is not None and other not in found:
+            for target in self.source:
+                other = None if target in used[name] else self.through(name, target)
+                if other is not None and other not in used:
                     found.append(other)
+                    used[other] = used[name] | {target}
         return found
 
 
 def best(names, binds, policy):
     """The one of names whose labels their files get. None if the policy knows
     several mount points equally well."""
+    # users' homes are labelled as homes, whatever the policy knows the other
+    # path for: a service that may read /var/ftp may not read them there
+    if any(map(policy.holds_home, names)):
+        names = [n for n in names if policy.holds_home(n) or policy.is_home(n)]
     # not <prefix><name>, a persisted directory or a view of a standard one (an
     # export, a chroot)
     names = [
@@ -191,11 +242,13 @@ def follow(path, aliases):
     return aliases[alias].rstrip("/") + path[len(alias) :] or "/"
 
 
-def bind_aliases(binds, declared, policy):
+def bind_aliases(binds, declared, policy, homes=()):
     """({path: the path it is labelled as}, [mount points not to label at]) for
-    binds, [(source, mount point)]. declared: {path: path}."""
+    binds, [(source, mount point, recursive)]. declared: {path: path}. homes:
+    the declared home directories, besides /home and /root."""
+    policy.homes = ["/home", "/root", *homes]
     mounts = Binds(binds)
-    paths = sorted({p for b in binds for p in b}, key=lambda p: (len(p), p))
+    paths = sorted({p for b in binds for p in b[:2]}, key=lambda p: (len(p), p))
     classes, seen = [], set()
     # (an alias inside a mount, /var/lib/cups with all of /var persisted, is
     # one for every path of that directory)
@@ -203,7 +256,9 @@ def bind_aliases(binds, declared, policy):
         if path not in seen:
             classes.append(mounts.names(path))
             seen.update(classes[-1])
-    policy.look_up(f(p) for c in classes for p in c for f in (str, sibling, nameable))
+    every = [p for c in classes for p in c]
+    policy.look_up(p for path in every for p in (*upwards(path), sibling(path), nameable(path)))
+    policy.look_up(policy.homes)
 
     wanted = {}
     for names in classes:
@@ -230,13 +285,13 @@ def bind_aliases(binds, declared, policy):
 
 
 def main():
-    file_contexts, binds_file, not_at_file = sys.argv[1:]
+    file_contexts, mounts_file, not_at_file = sys.argv[1:]
     with open(file_contexts + ".subs") as f:
         lines = [line.split() for line in f]
     declared = {f[0]: f[1] for f in lines if len(f) >= 2}
-    with open(binds_file) as f:
-        binds = [tuple(b) for b in json.load(f)]
-    found, not_at = bind_aliases(binds, declared, Policy(file_contexts))
+    with open(mounts_file) as f:
+        mounts = json.load(f)
+    found, not_at = bind_aliases(mounts["binds"], declared, Policy(file_contexts), mounts["homes"])
     for path, original in sorted(found.items()):
         print(path, original)
     with open(not_at_file, "w") as f:

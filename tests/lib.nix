@@ -531,8 +531,10 @@ rec {
             fsType = "ext4";
           };
         }
-        # standard directories shown a second time (an export): their files
-        # keep their labels, also where the mount point has a blank
+        # directories shown a second time (an export): their files keep their
+        # labels, also where the mount point has a blank, and a home where the
+        # policy knows the place for something else. And a service's directory
+        # on the disk with the homes: labelled as the service's
         //
           lib.mapAttrs
             (_: device: {
@@ -542,9 +544,19 @@ rec {
             })
             {
               "/export/home" = "/home";
-              "/export/my homes" = "/home";
-              "/export/log" = "/var/log";
+              "/export/my alice" = "/home/alice";
+              "/var/ftp" = "/root";
+              "/var/lib/media" = "/home/media";
             };
+        systemd.mounts = [
+          {
+            what = "/var/log";
+            where = "/export/log";
+            type = "none";
+            mountConfig.Options = "rbind";
+            wantedBy = [ "local-fs.target" ];
+          }
+        ];
         environment.systemPackages = [ pkgs.btrfs-progs ];
         # a live switch (NixOS tests leave switch-to-configuration out)
         system.switch.enable = true;

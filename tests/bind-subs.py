@@ -3,10 +3,15 @@ labelled as, with a few lines of Fedora's policy:
 python3 -I tests/bind-subs.py pkgs/selinux-policy/bind-subs.py   (just test-applier)"""
 
 import importlib.util
+import random
 import re
+import resource
 import sys
 
 sys.dont_write_bytecode = True
+# a search that does not end shall fail, not fill the memory or run on
+resource.setrlimit(resource.RLIMIT_AS, (512 << 20, 512 << 20))
+resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
 spec = importlib.util.spec_from_file_location("bind_subs", sys.argv[1])
 bind_subs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bind_subs)
@@ -29,11 +34,16 @@ SPECS = r"""
 /etc/NetworkManager(/.*)?	NetworkManager_etc_t
 /var/log(/.*)?	var_log_t
 /var/log/audit(/.*)?	auditd_log_t
+/var/cache(/.*)?	var_t
+/var/cache/cups(/.*)?	cupsd_rw_etc_t
 /var/lib(/.*)?	var_lib_t
+/var/lib/private/systemd(/.*)?	init_var_lib_t
+/var/lib/samba(/.*)?	samba_var_t
 /var/lib/postgres(ql)?(/.*)?	postgresql_db_t
 /var/lib/containers(/.*)?	container_var_lib_t
 /var/named/chroot/etc(/.*)?	etc_t
 /var/www(/.*)?	httpd_sys_content_t
+/var/www/html/wp-content(/.*)?	httpd_sys_rw_content_t
 /var/ftp(/.*)?	public_content_t
 /home	-d	home_root_t
 /home/[^/]+	-d	user_home_dir_t
@@ -50,6 +60,8 @@ class Policy(bind_subs.Policy):
 
     def look_up(self, paths):
         for path in paths:
+            if path in self.found:
+                continue
             types = []
             for mode in ("-d", "--"):
                 fields = [line.split("\t") for line in self.specs]
@@ -58,8 +70,12 @@ class Policy(bind_subs.Policy):
             self.found[path] = tuple(types)
 
 
-def check(what, binds, want, declared=None, not_at=(), more=()):
-    got = bind_subs.bind_aliases(binds, declared or {}, Policy(more))
+HOMES = ["/home/alice", "/home/carol"]
+
+
+def check(what, binds, want, declared=None, not_at=(), more=(), homes=HOMES):
+    binds = [(*b, False)[:3] for b in binds]
+    got = bind_subs.bind_aliases(binds, declared or {}, Policy(more), homes)
     assert got == (want, list(not_at)), f"{what}:\n  got  {got}\n  want {(want, list(not_at))}"
     print("ok  ", what)
 
@@ -102,6 +118,85 @@ for source, target in (
     ("/opt", "/export/opt"),
 ):
     check(f"shown elsewhere: {source} at {target}", [(source, target)], {target: source})
+
+# homes keep their labels at a standard directory too
+for source, target in (
+    ("/home", "/var/ftp"),
+    ("/home", "/var/www/html"),
+    ("/home", "/var/lib/samba"),
+    ("/home/alice", "/var/www"),
+    ("/home/alice", "/srv/www"),
+    ("/root", "/var/ftp"),
+):
+    check(f"homes: {source} at {target}", [(source, target)], {target: source})
+# ... and one that is not below /home the label it has there
+DATA = ["/data/home/alice"]
+for source, target in (
+    ("/data/home", "/export/home"),
+    ("/data/home/alice", "/export/alice"),
+    ("/data/home/alice", "/var/www/html"),
+    ("/data", "/var/ftp"),
+):
+    check(f"homes: {source} at {target}", [(source, target)], {target: source}, homes=DATA)
+check(
+    "homes: declared as the homes of the system",
+    [("/data/home", "/export/home")],
+    {"/export/home": "/home"},
+    {"/data/home": "/home"},
+    homes=DATA,
+)
+check(
+    "homes: mounted at /home",
+    [("/data/home", "/home")],
+    {"/data/home": "/home"},
+    homes=DATA,
+)
+check(
+    "homes: one mounted below /home",
+    [("/data/home/alice", "/home/alice")],
+    {"/data/home/alice": "/home/alice"},
+    homes=DATA,
+)
+
+# what is below /home but no user's home: a big disk mounted there. The system
+# directory wins ...
+for source, target in (
+    ("/home/log", "/var/log"),
+    ("/home/private", "/var/lib/private"),
+    ("/home/cache", "/var/cache"),
+    ("/home/acme", "/var/lib/acme"),
+    ("/home/jellyfin", "/var/lib/jellyfin"),
+    ("/home/data/foo", "/var/lib/foo"),
+    ("/home/web", "/var/www/web"),
+):
+    check(f"disk at /home: {source} at {target}", [(source, target)], {source: target})
+# ... but not over what the policy names in a home, and nothing it does not know
+# wins over a home: the user may be one that is not declared
+for source, target in (
+    ("/home/bob", "/srv/bob"),
+    ("/home/bob", "/export/bob"),
+    ("/home/bob/.ssh", "/var/lib/backup"),
+):
+    check(f"unknown user: {source} at {target}", [(source, target)], {target: source})
+
+# with what is mounted below it (rbind)
+check("rbind: exported", [("/home", "/export/home", True)], {"/export/home": "/home"})
+check("rbind: persisted", [("/persist/home", "/home", True)], {"/persist/home": "/home"})
+check(
+    "rbind: a mount below shows there too",
+    [("/home", "/export/home", True), ("/var/lib/postgresql", "/home/alice/pg", False)],
+    {
+        "/export/home": "/home",
+        "/home/alice/pg": "/var/lib/postgresql",
+        "/export/home/alice/pg": "/var/lib/postgresql",
+    },
+)
+check(
+    "... and with bind not",
+    [("/home", "/export/home"), ("/var/lib/postgresql", "/home/alice/pg")],
+    {"/export/home": "/home", "/home/alice/pg": "/var/lib/postgresql"},
+)
+check("rbind: a directory below itself", [("/home", "/home/all", True)], {"/home/all": "/home"})
 
 # several mounts, also of what another one shows
 check(
@@ -151,6 +246,11 @@ check(
     "a mount over its own source, exported",
     [("/home/disk/home", "/home"), ("/home", "/export/home")],
     {"/home/disk/home": "/home", "/export/home": "/home"},
+)
+check(
+    "a circle, with rbind",
+    [("/a", "/b/a", True), ("/b", "/a/b", True)],
+    {p: "/b/a" for p in ("/a", "/b/a", "/a/b/a")} | {p: "/a/b" for p in ("/b", "/a/b", "/b/a/b")},
 )
 
 # what file_contexts.subs cannot name
@@ -220,4 +320,25 @@ check(
     {"/home/nas": "/srv/nas"},
     more=["/srv/nas(/.*)?\tsamba_share_t"],
 )
+
+# Any mounts at all: the search ends, no alias goes to another one (libselinux
+# follows one only), and where one of the two paths of a mount has an alias both
+# are labelled alike
+random.seed(1224)
+NAMES = ["/home", "/home/alice", "/home/log", "/persist", "/var/log", "/export", "/data", "/srv/a"]
+policy = Policy()
+for _ in range(3000):
+    binds = []
+    for _ in range(random.randint(1, 5)):
+        source, target = (random.choice(NAMES) + random.choice(["", "/x", "/home"]) for _ in "ab")
+        if source != target and target not in [t for _, t, _ in binds]:
+            binds.append((source, target, random.random() < 0.5))
+    found, not_at = bind_subs.bind_aliases(binds, {}, policy, HOMES)
+    assert not not_at, (binds, not_at)
+    for original in found.values():
+        assert bind_subs.follow(original, found) == original, (binds, found)
+    for source, target, _ in binds:
+        ends = {bind_subs.follow(p, found) for p in (source, target)}
+        assert len(ends) == 1 or not {source, target} & found.keys(), (binds, found)
+print("ok   3000 random sets of mounts")
 print("OK")

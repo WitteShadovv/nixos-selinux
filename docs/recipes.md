@@ -88,9 +88,18 @@ security.selinux.pathAliases."/data/pg" = "/var/lib/postgresql";
 The right-hand sides come from Fedora's file contexts. The VM tests cover the default
 paths, not these moves.
 
-Bind mounts need nothing. A persisted directory gets the labels of its mount point. A
-standard directory that you mount a second time somewhere else keeps its own. Set
-`pathAliases` if you want it the other way round.
+Bind mounts need nothing. A persisted directory gets the labels of its mount point. Homes and
+standard directories that you mount a second time keep their own. A directory on a big
+`/home` disk, such as `/home/log` bound to `/var/log`, gets the labels of `/var/log`. See
+[Files that are mounted twice](how-it-works.md#files-that-are-mounted-twice).
+
+An alias for one path of a bind mount changes the labels at both paths, because the files
+are the same. With `/home/alice` bound to `/srv/share`, an alias for `/srv/share` also changes
+the labels of Alice's home.
+
+The module takes only declared users' directories for homes. If Bob is not in `users.users`
+and you bind `/home/bob` to `/var/www/bob`, web servers can read it. An alias keeps it a home:
+`pathAliases."/var/www/bob" = "/home/bob"`.
 
 Files that exist already keep their old label until you relabel them:
 `sudo restorecon -R /data/pg`.

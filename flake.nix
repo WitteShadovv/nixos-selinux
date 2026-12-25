@@ -1058,22 +1058,49 @@
                       environment.etc.cups.source = "/var/lib/cups";
                       security.selinux.pathAliases."/var/lib/cups/www" = "/var/www";
                     }
-                    # bind mounts: a persisted directory, and a standard one
-                    # that is shown a second time
+                    # bind mounts: persisted directories, standard ones shown a
+                    # second time, homes at places with labels of their own; and
+                    # disks mounted twice
                     {
+                      users.users.oscar.isNormalUser = true;
+                      users.users.peggy = {
+                        isNormalUser = true;
+                        home = "/data/home/peggy";
+                      };
                       fileSystems =
-                        lib.mapAttrs
-                          (_: device: {
-                            inherit device;
+                        let
+                          bind = options: device: {
+                            inherit device options;
                             fsType = "none";
-                            options = [ "bind" ];
-                          })
-                          {
-                            "/var/lib/later" = "/persist/var/lib/later";
-                            "/var/lib/cups" = "/persist/var/lib/cups";
-                            "/export/home" = "/home";
-                            "/export/my homes" = "/home";
                           };
+                          disk = fsType: options: {
+                            device = "/dev/disk/by-label/${fsType}";
+                            inherit fsType options;
+                          };
+                        in
+                        lib.mapAttrs (_: bind [ "bind" ]) {
+                          "/var/lib/later" = "/persist/var/lib/later";
+                          "/var/lib/cups" = "/persist/var/lib/cups";
+                          "/export/home" = "/home";
+                          "/export/users" = "/data/home";
+                          "/export/my pg" = "/var/lib/postgresql";
+                          "/var/ftp" = "/home/oscar";
+                        }
+                        // {
+                          "/var/log" = bind [ "rbind" ] "/home/log";
+                          "/export/mysql" = disk "ext4" [ "defaults" ];
+                          "/var/lib/mysql" = disk "ext4" [ "noatime" ];
+                          "/export/samba" = disk "btrfs" [ "subvol=/samba" ];
+                          "/var/lib/samba" = disk "btrfs" [ "noatime,subvol=samba" ];
+                          "/export/other" = disk "btrfs" [ "subvol=other" ];
+                        };
+                      systemd.mounts = [
+                        {
+                          what = "/root";
+                          where = "/srv/www";
+                          mountConfig.Options = "nosuid,rbind";
+                        }
+                      ];
                     }
                     # a .cil module whose store path starts with a digit, which
                     # no module's name may
@@ -1255,16 +1282,27 @@
               /var/lib/cups /etc/cups
               /var/lib/cups/www /var/www
               EOF
-              # the labels of a bind mount are those of the path the policy knows
-              grep -xF '/persist/var/lib/later /var/lib/later' $fc/file_contexts.subs
-              grep -xF '/export/home /home' $fc/file_contexts.subs
-              # ... and of an alias of that one
-              grep -xF '/persist/var/lib/cups /etc/cups' $fc/file_contexts.subs
-              grep -xF '/persist/var/lib/cups/www /var/www' $fc/file_contexts.subs
-              if grep -E '^/home |^/export/my' $fc/file_contexts.subs; then exit 1; fi
-              ${lib.getBin pkgs.libselinux}/bin/matchpathcon -f $fc/file_contexts /home/x/.ssh/id /export/home/x/.ssh/id > keys
-              [ "$(grep -c :ssh_home_t: keys)" = 2 ]
-              grep -xF '["/export/my homes"]' ${policy}/relabel-not-at
+              # the labels of a bind mount are those of a home, or of the path the
+              # policy knows, or of an alias of that one
+              grep -E '^/(data|export|home|persist|root|srv|var/(ftp|log|lib/(mysql|samba)))' \
+                $fc/file_contexts.subs > subs
+              diff subs - <<'EOF'
+              /export/home /home
+              /export/home/log /var/log
+              /export/mysql /var/lib/mysql
+              /export/samba /var/lib/samba
+              /export/users /data/home
+              /home/log /var/log
+              /persist/var/lib/cups /etc/cups
+              /persist/var/lib/cups/www /var/www
+              /persist/var/lib/later /var/lib/later
+              /srv/www /root
+              /var/ftp /home/oscar
+              EOF
+              grep -xF '["/export/my pg"]' ${policy}/relabel-not-at
+              ${lib.getBin pkgs.libselinux}/bin/matchpathcon -f $fc/file_contexts \
+                {/home/oscar,/export/home/oscar,/var/ftp}/.ssh/id > keys
+              [ "$(grep -c :ssh_home_t: keys)" = 3 ]
               # the version that the oldest kernels in nixpkgs load (6.12 and
               # 6.6 know none newer)
               [ "''${p##*.}" = 33 ]

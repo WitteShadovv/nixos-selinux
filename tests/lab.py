@@ -3524,19 +3524,24 @@ def relabel_mounts_checks():
     def shown_twice():
         # (the types by name: matchpathcon would repeat a wrong alias)
         for paths, t in (
-            (("/home", "/export/home", "/export/my homes"), "home_root_t"),
-            (("/home/alice", "/export/home/alice"), "user_home_dir_t"),
+            (("/home", "/export/home"), "home_root_t"),
+            (("/home/alice", "/export/home/alice", "/export/my alice"), "user_home_dir_t"),
             (("/home/alice/.ssh/authorized_keys", "/export/home/alice/.ssh"), "ssh_home_t"),
+            (("/root", "/var/ftp", "/var/ftp/alice-key"), "admin_home_t"),
             (("/var/log", "/var/log/journal", "/export/log"), "var_log_t"),
+            (("/var/lib/media", "/home/media"), "var_lib_t"),
         ):
             for path in paths:
                 out = machine.succeed(f"stat -c %C '{path}'").strip()
                 assert out.split(":")[2] == t, (path, out)
         # a lookup by the other path changes nothing
-        out = machine.succeed("restorecon -n -v -R /home /export/home /var/log /export/log 2>&1")
+        out = machine.succeed(
+            "restorecon -n -v -R /home /export/home /root /var/ftp /var/lib/media"
+            " /var/log /export/log 2>&1"
+        )
         assert "Would relabel" not in out, out
 
-    with subtest("standard directories bind mounted a second time keep their labels"):
+    with subtest("homes and standard directories mounted a second time keep their labels"):
         print(machine.succeed("cat /etc/selinux/targeted/contexts/files/file_contexts.subs"))
         shown_twice()
 

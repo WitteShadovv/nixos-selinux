@@ -55,11 +55,13 @@
   booleans ? { },
   # Extra lines for contexts/files/file_contexts.subs (local path equivalences).
   extraSubs ? "",
-  # Bind mounts, [ [ <source> <mount point> ] ]. All paths of one get the labels
-  # of the path the policy knows best, through file_contexts.subs; extraSubs win
-  # (bind-subs.py). $out/relabel-not-at: the mount points that cannot be written
-  # there.
+  # Bind mounts, [ [ <source> <mount point> <whether what is mounted below the
+  # source shows there too> ] ]. All paths of one get the labels of one of them,
+  # through file_contexts.subs; extraSubs win (bind-subs.py). $out/relabel-not-at:
+  # the mount points that cannot be written there.
   bindMounts ? [ ],
+  # The home directories of declared users, whose files stay a home's there.
+  userHomes ? [ ],
   # Candidate equivalences ("<state path> <FHS path>" per line), each written to
   # file_contexts.subs only if upstream labels the state path generically and the
   # FHS path specifically: the distribution keeps there what upstream keeps here.
@@ -568,7 +570,14 @@ let
         setfiles -c $out/etc/selinux/${name}/policy/policy.* $fc/file_contexts.local
         # the aliases of bind mounts, now that all other lines are there
         python3 -I ${./bind-subs.py} $fc/file_contexts \
-          ${writeText "bind-mounts.json" (builtins.toJSON bindMounts)} $out/relabel-not-at >> subs
+          ${
+            writeText "bind-mounts.json" (
+              builtins.toJSON {
+                binds = bindMounts;
+                homes = userHomes;
+              }
+            )
+          } $out/relabel-not-at >> subs
         LC_ALL=C sort subs > $fc/file_contexts.subs
         mkdir -p $out/etc/selinux/${name}/logins
         ${lib.concatStrings (
