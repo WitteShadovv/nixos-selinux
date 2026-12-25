@@ -245,7 +245,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print("ok   a run whose escaped directory is gone has gone through; unreadable has not")
 
     types = """
-import importlib.util, os, sys
+import importlib.util, os, re, sys
 relabel_py, setfiles, d = sys.argv[1:]
 spec = importlib.util.spec_from_file_location("relabel", relabel_py)
 relabel = importlib.util.module_from_spec(spec)
@@ -270,7 +270,9 @@ start = {
 }
 os.makedirs(d + "/fc")
 with open(d + "/fc/file_contexts", "w") as f:
-    f.write(f"{d}/tree(/.*)?\\t{DEFAULT}\\n{d}/tree/opt/daemon\\t--\\t{EXEC}\\n")
+    # (escaped: the directory's name can have a dot, as in `nix develop`)
+    tree = re.escape(d + "/tree")
+    f.write(f"{tree}(/.*)?\\t{DEFAULT}\\n{tree}/opt/daemon\\t--\\t{EXEC}\\n")
 for name in start:
     os.makedirs(os.path.dirname(f"{d}/tree/{name}"), exist_ok=True)
     open(f"{d}/tree/{name}", "w").close()
