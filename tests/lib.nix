@@ -67,8 +67,8 @@ rec {
     }
     + "/modules/age.nix";
 
-  # agenix with a secret every user may read (the policy decides who does) and
-  # its key in the store: a test machine's.
+  # agenix with a secret of its default owner and mode (root, 0400) and its key
+  # in the store: a test machine's.
   agenixProbe =
     { pkgs, ... }:
     let
@@ -82,10 +82,7 @@ rec {
       imports = [ agenixModule ];
       age = {
         identityPaths = [ "${secret}/key" ];
-        secrets.probe = {
-          file = "${secret}/probe.age";
-          mode = "0444";
-        };
+        secrets.probe.file = "${secret}/probe.age";
       };
     };
 

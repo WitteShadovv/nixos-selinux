@@ -4418,18 +4418,29 @@ def container_checks():
 
     with subtest("secrets: a confined daemon reads those of agenix, sops-nix and on disk"):
         # httpd_t may read var_lib_t, postgresql_t not: both are refused what
-        # a ramfs gives, and read cert_t (docs/recipes.md, "Secrets").
+        # a ramfs gives, and read cert_t (docs/recipes.md, "Secrets"). setkey_t
+        # may not. Each runs as the secret's owner, who alone may read it by
+        # its mode (0400): what is refused is refused by SELinux.
         daemons = ("httpd_t", "postgresql_t")
+        other = "setkey_t"
 
-        def readable(*paths):
-            for path in paths:
-                assert label(f"$(readlink -f {path})").split(":")[2] == "cert_t", path
-                for domain in daemons:
-                    w = audit_window()
-                    assert run(domain, "read", path) == 0, (domain, path)
-                    w.clean()
+        def readable(path, user=None):
+            assert machine.succeed(f"stat -Lc '%a %U' {path}").strip() == f"400 {user or 'root'}"
+            assert label(f"$(readlink -f {path})").split(":")[2] == "cert_t", path
+            for domain in daemons:
+                w = audit_window()
+                assert run(domain, "read", path, user) == 0, (domain, path)
+                w.clean()
+            # (not always logged: the policy has a dontaudit rule for some types)
+            w = audit_window()
+            assert run(other, "read", path, user) == 13, path
+            w.may(
+                expect(other, "cert_t", "dir", "search"),
+                expect(other, "cert_t", "file", "read open"),
+            )
 
-        with stand_ins("/tmp/secret-probe", *daemons) as run:
+        with stand_ins("/tmp/secret-probe", *daemons, other) as run:
+            assert run(other, "read", "/run/current-system/nixos-version") == 0
             # agenix' own module installed this one in the initrd, before the
             # policy was loaded (tests/lib.nix)
             assert machine.succeed("cat /run/agenix/probe").strip() == "agenix-probe"
@@ -4440,14 +4451,15 @@ def container_checks():
                 "mkdir -p /run/secrets.d"
                 " && mount -t ramfs -o nodev,nosuid,mode=0751 none /run/secrets.d"
                 " && mkdir /run/secrets.d/1 && echo key > /run/secrets.d/1/tls-key"
-                " && chmod 644 /run/secrets.d/1/tls-key && ln -sfn /run/secrets.d/1 /run/secrets"
+                " && chown sshd:sshd /run/secrets.d/1/tls-key"
+                " && chmod 400 /run/secrets.d/1/tls-key && ln -sfn /run/secrets.d/1 /run/secrets"
             )
             try:
                 before = label("/run/secrets.d/1/tls-key").split(":")[2]
                 print(f"a secret on the ramfs, as created: {before}")
                 for domain in daemons:
                     w = audit_window()
-                    assert run(domain, "read", "/run/secrets/tls-key") == 13, domain
+                    assert run(domain, "read", "/run/secrets/tls-key", "sshd") == 13, domain
                     w.expect(expect(domain, before, "file", "read open", name="tls-key"))
                 # what a switch does (sysinit-reactivation.target)
                 machine.succeed("systemctl restart systemd-tmpfiles-resetup.service")
@@ -4455,8 +4467,12 @@ def container_checks():
                 machine.succeed("mkdir /run/secrets.d/2 && echo key > /run/secrets.d/2/tls-key")
                 assert label("/run/secrets.d/2/tls-key").split(":")[2] == "cert_t"
                 # and a secret on disk, below the alias pathAliases created
-                machine.succeed("echo pw > /var/lib/secrets/db-password")
-                readable("/run/secrets/tls-key", "/var/lib/secrets/db-password")
+                machine.succeed(
+                    "echo pw > /var/lib/secrets/db-password"
+                    " && chmod 400 /var/lib/secrets/db-password"
+                )
+                readable("/run/secrets/tls-key", "sshd")
+                readable("/var/lib/secrets/db-password")
             finally:
                 machine.succeed(
                     "rm -rf /run/secrets /var/lib/secrets/db-password"
@@ -4758,7 +4774,6 @@ def upgrade_state(what, system, since, relabels):
         assert ("relabel: pending" in out) == pending, out
 
     with subtest(f"{what}: the Nix database's label"):
-        # nothing but the change of the file contexts relabels it
         for f in ("db", "db/db.sqlite"):
             want = machine.succeed(f"matchpathcon -n /nix/var/nix/{f}").strip()
             assert label(f"/nix/var/nix/{f}") == want, (f, label(f"/nix/var/nix/{f}"), want)
@@ -4799,6 +4814,18 @@ def upgrade_checks():
     switch --rollback, reboot, and the upgrade once more. Each system reads
     the records of the relabel the other one wrote: none of them relabels all
     file systems again, or fails at boot."""
+
+    def relabelled():
+        """The switch relabelled the Nix database because its file context
+        changed (tools/relabel.py --since). Its label does not show that:
+        the new system's tmpfiles line sets it as well, later."""
+        said = [
+            x
+            for x in machine.succeed("journalctl -b -o cat").splitlines()
+            if "file contexts changed: relabelling " in x
+        ]
+        assert any("/nix/var/nix/db" in x.split() for x in said), said
+
     since = 0
     core_setup()
     machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
@@ -4808,6 +4835,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --set {NEW_SYSTEM}")
     switch(NEW_SYSTEM)
+    relabelled()
     upgrade_state("upgraded (switch)", NEW_SYSTEM, since, True)
 
     since = audit_offset()
@@ -4817,6 +4845,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --rollback")
     switch(OLD_SYSTEM)
+    relabelled()
     upgrade_state("rolled back (switch)", OLD_SYSTEM, since, False)
 
     since = audit_offset()
@@ -4826,6 +4855,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --switch-generation 2")
     switch(NEW_SYSTEM)
+    relabelled()
     boot_system(NEW_SYSTEM)
     upgrade_state("upgraded again, rebooted", NEW_SYSTEM, since, False)
 
