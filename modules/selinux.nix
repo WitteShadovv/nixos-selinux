@@ -208,8 +208,9 @@ let
     state=/var/lib/selinux
     booted=/run/booted-system
     check=/run/selinux-self-check
-    # (made by selinux-first-boot.service)
-    first=${firstBootDone}
+    # (made in the initrd)
+    first=${firstBootCover}
+    unlabelled=${labelFailed}
     enforce=
     [ -r $sys/enforce ] && read -r enforce < $sys/enforce
     if [ -e $state/relabel-pending ] || [ -e $state/relabel-gave-up ] \
@@ -249,9 +250,9 @@ let
       else
         echo "WARNING: SELinux is configured but not active. See: systemctl status selinux-inactive" >&2
       fi
-    elif [ "$enforce" = 0 ] && [ ${modeBit} = 1 ] && [ -L $first ]; then
+    elif [ "$enforce" = 0 ] && [ ${modeBit} = 1 ] && [ -e $first ]; then
       echo "Note: SELinux is not enforcing yet. This boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on." >&2
-      if [ -x $state ] && { [ ! -e $state/.relabelled ] || [ -e $state/relabel-gave-up ]; }; then
+      if [ -e $unlabelled ] || { [ -x $state ] && { [ ! -e $state/.relabelled ] || [ -e $state/relabel-gave-up ]; }; }; then
         echo "WARNING: labelling the files failed. The next boot enforces all the same, which can keep you from logging in. Before you reboot: sudo journalctl -b -u selinux-relabel -u selinux-relabel-mounts" >&2
       fi
     elif [ "$enforce" != ${modeBit} ]; then
@@ -2130,17 +2131,17 @@ let
   '';
 
   # The boot of the first labelling runs permissive, once. The initrd runs
-  # this after the relabel, whether that worked or not: exit status 0 if this
-  # boot is to be permissive (tools/relabel.py --first-boot).
+  # this after the relabel, whether that worked or not: it makes this boot
+  # permissive if it is that one (tools/relabel.py --first-boot).
   firstBoot = pkgs.writeShellScript "selinux-first-boot" ''
     exec ${relabel} --first-boot "$@"
   '';
-  # Enables selinux-first-boot.service for that boot, and says afterwards that
-  # it ran. Both below a directory whose writers can start any unit anyway: a
-  # marker file elsewhere in /run would let a confined daemon that can write
-  # there turn enforcing off at the next switch.
-  firstBootWants = "/run/systemd/system/sysinit.target.wants/selinux-first-boot.service";
-  firstBootDone = "/run/systemd/system/selinux-first-boot.done";
+  # What it mounts over /etc/selinux for that boot (COVER in tools/relabel.py).
+  # Stays until the reboot: the notices tell by it which boot this is.
+  firstBootCover = "/run/selinux-first-boot";
+  # There while the initrd labels the store, and after that if it failed
+  # (LABEL_FAILED in tools/relabel.py).
+  labelFailed = "/run/selinux-label-failed";
 
   # Bind mounts of directories and files: from fileSystems, and from
   # systemd.mounts, where impermanence declares them (some in both). `later`:
@@ -3958,10 +3959,14 @@ in
         {
           # The boot of the first labelling runs permissive, as Fedora's
           # selinux-autorelabel makes its own boot: what the pass missed is
-          # logged, and locks nobody out. Wanted by nothing here: the initrd
-          # enables it for that one boot (firstBootWants).
+          # logged, and locks nobody out. The initrd has mounted a configuration
+          # that says so over /etc/selinux, from /run (tools/relabel.py
+          # cover_config), and PID 1 has loaded the policy with it. Taken away
+          # again before anything else reads it. Should that fail: the mount
+          # is gone at the next boot, as /run is.
           systemd.services.selinux-first-boot = lib.mkIf (cfg.mode == "enforcing") {
-            description = "SELinux: permissive for the boot that labels the files for the first time";
+            description = "SELinux: permissive first boot";
+            wantedBy = [ "sysinit.target" ];
             before = [
               "local-fs-pre.target"
               "shutdown.target"
@@ -3976,30 +3981,18 @@ in
             conflicts = [ "shutdown.target" ];
             unitConfig = {
               DefaultDependencies = false;
-              ConditionSecurity = "selinux";
-              # for a daemon that may start units this is no way to turn
-              # enforcing off
-              RefuseManualStart = true;
+              ConditionPathExists = firstBootCover;
+              ConditionPathIsMountPoint = "/etc/selinux";
             };
             serviceConfig = {
               Type = "oneshot";
-              # (a live switch starts sysinit.target again)
               RemainAfterExit = true;
               StandardOutput = "journal+console";
             };
             restartIfChanged = false;
-            # (/run outlives `systemctl soft-reboot`, which starts sysinit.target
-            # again: not permissive a second time. Used up first: if that
-            # fails, the boot enforces.)
             script = ''
-              mv ${firstBootWants} ${firstBootDone}
-              enforce=/sys/fs/selinux/enforce
-              if echo 0 > $enforce; then
-                echo "<4>SELinux is not enforcing yet: this boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on."
-              else
-                rm -f ${firstBootDone}
-                echo "<4>SELinux: this first boot was to be permissive, but the mode could not be set (the boolean secure_mode_policyload refuses it). It enforces."
-              fi
+              echo "<4>SELinux is not enforcing yet: this boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on."
+              ${pkgs.util-linux}/bin/umount -l /etc/selinux
             '';
           };
         }
@@ -4304,7 +4297,13 @@ in
                 fi
                 # Before anything of the store runs, so a change to two tiers may
                 # lower what one tier labelled as installed software.
-                chroot /sysroot "$closure/selinux/apply-labels" "$closure" ${lib.optionalString twoTier "--allow-lower"}
+                : > ${labelFailed} || true # skip-ok: only a notice needs it
+                if chroot /sysroot "$closure/selinux/apply-labels" "$closure" ${lib.optionalString twoTier "--allow-lower"}; then
+                  rm -f ${labelFailed}
+                else
+                  echo "SELinux: labelling the store failed. Programs without a label may not start while SELinux enforces. If this boot gets stuck: add enforcing=0 to the kernel command line in the boot menu" >&2
+                  exit 1
+                fi
               '';
             };
 
@@ -4429,13 +4428,11 @@ in
                     -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true # skip-ok: relabel prints and keeps its failures (selinux-why status)
 
                 # The first labelling of a machine: this boot, once, is
-                # permissive (selinux-first-boot.service). A kernel without
-                # SELinux (selinux=0) does not use that up.
+                # permissive. Last, and before PID 1 loads the policy. A kernel
+                # without SELinux (selinux=0) does not use that up.
                 if [ -L "/sysroot$closure/selinux/first-boot" ] \
-                  && [[ $(< /proc/filesystems) == *selinuxfs* ]] \
-                  && chroot /sysroot "$closure/selinux/first-boot" --cmdline="$cmdline"; then
-                  mkdir -p ${dirOf firstBootWants}
-                  ln -sfn /etc/systemd/system/selinux-first-boot.service ${firstBootWants}
+                  && [[ $(< /proc/filesystems) == *selinuxfs* ]]; then
+                  chroot /sysroot "$closure/selinux/first-boot" --cmdline="$cmdline" || true # skip-ok: any other boot, which enforces
                 fi
               '';
             };

@@ -167,13 +167,15 @@ def first_boot():
         status, out = machine.execute("selinux-audit")
         assert status == 1 and "reboot to turn enforcing on" in out, out
         wait_running()
-        # used up: neither a switch, a restart by hand nor a soft reboot makes
-        # an enforcing system permissive with it
-        machine.succeed(
-            "test ! -L /run/systemd/system/sysinit.target.wants/selinux-first-boot.service"
-        )
+        # permissive from the policy load on: nothing was refused before the
+        # unit above ran
+        machine.fail("journalctl -b -o cat --grep 'avc: .*denied.* permissive=0'")
+        # the configuration that said so is gone again, and neither a switch
+        # nor a restart by hand makes an enforcing system permissive with it
+        machine.fail("mountpoint -q /etc/selinux")
+        machine.succeed("grep -qx SELINUX=enforcing /etc/selinux/config")
         machine.succeed("setenforce 1")
-        machine.fail("systemctl restart selinux-first-boot.service")
+        machine.succeed("systemctl restart selinux-first-boot.service")
         machine.succeed("systemctl daemon-reload && systemctl start sysinit.target")
         assert machine.succeed("getenforce").strip() == "Enforcing"
         machine.succeed("setenforce 0")
@@ -3547,6 +3549,11 @@ def impermanence_checks():
     with subtest("the trigger in /var/lib/selinux asks for a full pass on a tmpfs root"):
         # what the relabel notices name: the persisted directory keeps it
         machine.succeed("touch /var/lib/selinux/autorelabel")
+        # a container's volume, where the store's file system is the one that
+        # is kept (docs/recipes.md, "Container volumes")
+        volume = "system_u:object_r:container_file_t:s0:c1,c2"
+        machine.succeed("mkdir -p /nix/persist/app && touch /nix/persist/app/f")
+        machine.succeed(f"chcon {volume} /nix/persist/app/f")
         machine.shutdown()
         boot()
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -3559,6 +3566,7 @@ def impermanence_checks():
             "test -e /var/lib/selinux/.relabelled",
         )
         wait_running()
+        assert label("/nix/persist/app/f") == volume, label("/nix/persist/app/f")
 
     with subtest("nothing outside the store is without a label"):
         unlabeled_scan()

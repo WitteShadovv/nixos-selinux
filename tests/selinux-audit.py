@@ -539,9 +539,7 @@ def mode_case(running, configured, domains=None, first=False):
             ) as f:
                 f.write(domains)
         if first:
-            done = os.path.join(root, mod.FIRST_BOOT.lstrip("/"))
-            os.makedirs(os.path.dirname(done))
-            os.symlink("/etc/systemd/system/selinux-first-boot.service", done)
+            os.makedirs(os.path.join(root, mod.FIRST_BOOT.lstrip("/")))
         status, out, err = run(root, err=True)
         jstatus, jout, jerr = run(root, "--json", err=True)
         assert json.loads(jout) == [], jout

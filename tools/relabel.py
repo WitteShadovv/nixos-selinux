@@ -105,8 +105,8 @@ cannot be relabelled: no pass walks it.
 With --permissive-first-boot (the wrapper gives it when the configuration
 says enforcing), --boot notes when it starts to label a machine that never
 had labels (first_labelling), and --first-boot, which the initrd runs after
-it, however it ended, uses that note up and exits 0: the initrd then makes
-this one boot permissive (selinux-first-boot.service). A machine that ran
+it, however it ended, uses that note up and makes this one boot permissive
+(permissive_once, cover_config). A machine that ran
 with SELinux before has labels on its file systems, which nothing can remove
 while SELinux is on, so neither a deleted state directory nor a trigger file
 nor a pass that fails brings it back to permissive.
@@ -177,6 +177,12 @@ LATE_FORCE = "relabel-late-force"
 # store's labels, which a machine keeps when it empties / at every boot.
 FIRST = "first-boot"
 STORE_STATE = "/nix/var/nix/selinux"
+# that boot's /etc/selinux (cover_config)
+ETC_SELINUX = "/etc/selinux"
+COVER = "/run/selinux-first-boot"
+MS_BIND = 0x1000
+# there when the initrd could not label the store (selinux-label)
+LABEL_FAILED = "/run/selinux-label-failed"
 # where no file keeps a customizable type (system_paths)
 SYSTEM = (
     "/bin",
@@ -1386,11 +1392,11 @@ def first_labelling(args, mounts):
 
 
 def permissive_once(args):
-    """--first-boot: exit status 0 if this boot is to be permissive: the
-    first labelling has begun (both notes say so), and no boot came up since.
-    The note is used up first, on disk; if that fails, the boot enforces.
-    Where the labelling failed, the next boot tries it again (also when it
-    was given up, with a new count): that one enforces."""
+    """--first-boot: exit status 0 if this boot is permissive now: the first
+    labelling has begun (both notes say so), and no boot came up since. The
+    note is used up first, on disk. If that or the cover (cover_config) fails,
+    the boot enforces. Where the labelling failed, the next boot tries it
+    again (also when it was given up, with a new count): that one enforces."""
     state = os.path.join(args.state, FIRST)
     copy = os.path.join(STORE_STATE, FIRST)
     if mode_given(args) or note(state) != "started":
@@ -1413,24 +1419,74 @@ def permissive_once(args):
         except OSError as e:
             # (the note in the state directory is the one that counts)
             print(shown(f"SELinux: {copy}: {e}"))
-    print("SELinux: the first labelling: this boot is permissive, the next one enforces")
+    label_state(args)
     gave_up = os.path.exists(os.path.join(args.state, "relabel-gave-up"))
-    if gave_up or not os.path.exists(os.path.join(args.state, ".relabelled")):
-        if gave_up:
-            # (with -F, if that was asked for: the trigger itself is used up)
-            force = os.path.exists(os.path.join(args.state, LATE_FORCE))
-            try:
-                write(os.path.join(args.state, "autorelabel"), "-F\n" if force else "")
-            except OSError as e:
-                print(f"SELinux: cannot ask for the labelling again: {e}")
+    if gave_up:
+        # (with -F, if that was asked for: the trigger itself is used up)
+        force = os.path.exists(os.path.join(args.state, LATE_FORCE))
+        try:
+            write(os.path.join(args.state, "autorelabel"), "-F\n" if force else "")
+        except OSError as e:
+            print(f"SELinux: cannot ask for the labelling again: {e}")
+    try:
+        cover_config()
+    except OSError as e:
+        print(
+            shown(f"SELinux: cannot make this boot permissive, so this boot enforces: {e}.")
+            + f" {NO_LOGIN}"
+        )
+        return 1
+    print("SELinux: the first labelling: this boot is permissive, the next one enforces")
+    failed = gave_up or not os.path.exists(os.path.join(args.state, ".relabelled"))
+    if failed or os.path.exists(LABEL_FAILED):
         print(
             "SELinux: the labelling failed. The next boot tries it again and enforces, also when"
             " it fails again. Files without labels can then keep you from logging in. Before you"
             " reboot, fix what the lines above name, or set security.selinux.mode ="
             f' "permissive". {NO_LOGIN}.'
         )
-    label_state(args)
     return 0
+
+
+def cover_config():
+    """Make PID 1 load the policy permissive: it takes the mode from
+    /etc/selinux/config of the root it switches to (selinux_init_load_policy),
+    so nothing of the new root has to run for it, which without labels in the
+    store could not. A copy of that directory that says permissive is mounted
+    over it from /run, so both are gone at the next boot whatever happens.
+    selinux-first-boot.service takes it away again early in this boot. The
+    whole directory: config leads into the store, which other mounts may still
+    cover. OSError, and nothing covered, if anything is not as expected:
+    without its policy, PID 1 would go on without SELinux."""
+    run = os.path.dirname(COVER)
+    if os.stat(run).st_dev == os.stat("/").st_dev:
+        raise OSError(f"{run} is not mounted")
+    config = os.path.join(ETC_SELINUX, "config")
+    with open(config) as f:
+        text, n = re.subn(r"(?m)^SELINUX=enforcing$", "SELINUX=permissive", f.read())
+    kind = re.search(r"(?m)^SELINUXTYPE=([\w-]+)$", text)
+    if n != 1 or not kind:
+        raise OSError(f"{config} has no SELINUX=enforcing or no SELINUXTYPE=")
+    new = os.path.join(COVER, "etc")
+    shutil.rmtree(COVER, ignore_errors=True)
+    try:
+        # (links only: what they lead to stays where it is)
+        shutil.copytree(ETC_SELINUX, new, symlinks=True, ignore=lambda *_: ["config"])
+        with open(os.path.join(new, "config"), "w") as f:
+            f.write(text)
+        for path in (COVER, new):
+            os.chmod(path, 0o755)
+        os.chmod(os.path.join(new, "config"), 0o644)
+        policy = os.path.join(new, kind.group(1), "policy")
+        if not any(x.startswith("policy.") for x in os.listdir(policy)):
+            raise OSError(f"no policy in {policy}")
+        mount = ctypes.CDLL(None, use_errno=True).mount
+        if mount(os.fsencode(new), os.fsencode(ETC_SELINUX), None, MS_BIND, None) != 0:
+            e = ctypes.get_errno()
+            raise OSError(e, os.strerror(e), ETC_SELINUX)
+    except (OSError, shutil.Error) as e:
+        shutil.rmtree(COVER, ignore_errors=True)
+        raise OSError(str(e)) from e
 
 
 def has_label(path):

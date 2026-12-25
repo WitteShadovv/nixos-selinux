@@ -96,7 +96,7 @@ RUNNING = "/sys/fs/selinux/booleans"
 ENFORCE = "/sys/fs/selinux/enforce"
 MODE = "/run/current-system/selinux/mode"
 # there on the boot that labelled the files for the first time
-FIRST_BOOT = "/run/systemd/system/selinux-first-boot.done"
+FIRST_BOOT = "/run/selinux-first-boot"
 PERMISSIVE_DOMAINS = "/run/current-system/selinux/permissive-domains"
 LOGGED = "denials are logged, not refused"
 

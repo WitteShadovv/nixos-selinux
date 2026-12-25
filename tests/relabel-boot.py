@@ -76,6 +76,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # where the test has them (a home "has a label" when its name says so)
     wrapped = os.path.join(tmp, "wrapped.py")
     pid_file = os.path.join(tmp, "pid")
+    covered, no_cover = os.path.join(tmp, "covered"), os.path.join(tmp, "no-cover")
+    label_failed = os.path.join(tmp, "label-failed")
     # for a setfiles that kills relabel.py. Never without the comparison:
     # several run at once, and when relabel.py is dead the parent of the others
     # is whoever takes orphans, such as the "systemd --user" of your session
@@ -93,6 +95,13 @@ with tempfile.TemporaryDirectory() as tmp:
             f"relabel.STORE_STATE = {store_state!r}\n"
             f"listed = lambda: open({labels!r}).read().split()\n"
             "relabel.labelled_mount = lambda m: m.path in listed()\n"
+            # (mounts nothing: the real one runs in a namespace, below)
+            "def cover_config():\n"
+            f"    if os.path.exists({no_cover!r}):\n"
+            "        raise OSError('no cover')\n"
+            f"    open({covered!r}, 'w').close()\n"
+            "relabel.cover_config = cover_config\n"
+            f"relabel.LABEL_FAILED = {label_failed!r}\n"
             "relabel.has_label = lambda p: p.endswith('labelled')\n"
             "sys.exit(relabel.main())\n"
         )
@@ -205,7 +214,10 @@ with tempfile.TemporaryDirectory() as tmp:
     first = "--permissive-first-boot"
 
     def permissive(state, cmdline="quiet"):
-        """--first-boot, as the initrd runs it after --boot"""
+        """--first-boot, as the initrd runs it after --boot: whether this boot
+        is permissive, which needs the cover, and what it says"""
+        if os.path.exists(covered):
+            os.unlink(covered)
         r = subprocess.run(
             [sys.executable, "-I", wrapped, relabel_py, "--file-contexts", fc]
             + ["--setfiles", fake, "--state", state, first, "--first-boot"]
@@ -214,6 +226,7 @@ with tempfile.TemporaryDirectory() as tmp:
             text=True,
         )
         assert r.returncode in (0, 1) and not r.stderr, (r.returncode, r.stdout, r.stderr)
+        assert os.path.exists(covered) == (r.returncode == 0), r.stdout
         return r.returncode == 0, r.stdout
 
     def fresh(name, labelled=(), has_copy=False):
@@ -258,6 +271,10 @@ with tempfile.TemporaryDirectory() as tmp:
     ok, out = permissive(state)
     assert ok and "this boot is permissive, the next one enforces" in out, out
     assert "failed" not in out, out
+    # (both notes are used up)
+    for path in (os.path.join(state, "first-boot"), copy):
+        with open(path) as f:
+            assert f.read() == "used\n", path
     # not twice, whatever asks for a full pass
     came_up(state)
     for trigger in (None, autorelabel, f"{state}/autorelabel"):
@@ -291,6 +308,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 os.unlink(path)
         put(note, "started\n")
         assert not permissive(state)[0] and not os.path.exists(note), (copy_says, boots_file)
+    # cut off between using up the two notes: this one says "used" already
+    put(copy, "started\n")
+    put(note, "used\n")
+    os.unlink(os.path.join(state, "boots"))
+    assert not permissive(state)[0] and not permissive(state)[0]
     print("ok   one permissive boot for the first labelling, never again")
 
     # cut off (a power failure): that boot never came up, the next one is it
@@ -347,6 +369,14 @@ with tempfile.TemporaryDirectory() as tmp:
         own = mountinfo + f"3 2 8:3 / /sysroot{state} rw shared:2 - {fs}\n"
         out = boot(state, extra=[first], mounts=own)[2]
         assert "is not kept across boots" in out and not permissive(state)[0], (name, out)
+    # an enforcing machine whose files came back without labels (a backup):
+    # each of its records tells
+    for name in ("boots", "applied", "relabel-gave-up"):
+        state = fresh("restored-" + name)
+        put(os.path.join(state, name), "x\n")
+        put(autorelabel)
+        out = boot(state, extra=[first])[2]
+        assert f"{state}/{name}" in out and not permissive(state)[0], (name, out)
     # the mode given at the boot menu decides, also when a first labelling
     # that was cut off left its notes. It uses nothing up
     for word in ("enforcing=1", "enforcing=0"):
@@ -370,6 +400,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert boot(state, extra=[first])[0]
     os.makedirs(os.path.join(state, "first-boot.tmp"))
     assert not permissive(state)[0] and not permissive(state)[0]
+    # the cover cannot be made: enforcing, and the note is used up
+    state = fresh("no-cover")
+    assert boot(state, extra=[first])[0]
+    put(no_cover)
+    ok, out = permissive(state)
+    assert not ok and "this boot enforces" in out and "enforcing=0" in out, out
+    os.unlink(no_cover)
+    assert not permissive(state)[0]
+    # the store could not be labelled (selinux-label): said with its way out
+    state = fresh("store-failed")
+    assert boot(state, extra=[first])[0]
+    put(label_failed)
+    ok, out = permissive(state)
+    assert ok and "labelling failed" in out and "enforcing=0" in out, out
+    os.unlink(label_failed)
     print("ok   ... not on a machine that had labels, nor where the note would be lost")
 
     # -F asked for, and given up: the next boot tries again with -F
@@ -391,6 +436,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     open(labels, "w").close()
     state = os.path.join(tmp, "s1")
+
     # the journal's last boot: one with SELinux, one without
     with open(os.path.join(state, "boots"), "w") as f:
         f.write("aaaa\n bbbb \n")
@@ -700,6 +746,108 @@ with tempfile.TemporaryDirectory() as tmp:
         sys.exit("FAIL a bind mount: no user namespaces here, and CI has them")
     else:
         print("SKIPPED a bind mount (no user namespaces here)")
+
+    # The cover of /etc/selinux that makes the boot permissive, for real: in a
+    # namespace, chrooted to a root as the initrd has it (no /proc, /etc/selinux
+    # links into the store), and read as PID 1 reads it, by the real libselinux
+    # where LIBSELINUX names it (the dev shell does).
+    cover = (
+        "import ctypes, importlib.util, os, sys\n"
+        "lib = os.environ.get('LIBSELINUX')\n"
+        "lib = lib and ctypes.CDLL(lib)\n"
+        "spec = importlib.util.spec_from_file_location('relabel', sys.argv[1])\n"
+        "r = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(r)\n"
+        "umount2 = ctypes.CDLL(None, use_errno=True).umount2\n"
+        "os.chroot(sys.argv[2])\n"
+        "os.chdir('/')\n"
+        "conf = '/etc/selinux/config'\n"
+        "def mode():\n"
+        "    text = open(conf).read()\n"
+        "    said = {'SELINUX=enforcing': 1, 'SELINUX=permissive': 0}[text.split('\\n')[1]]\n"
+        "    assert 'SELINUXTYPE=targeted\\n' in text, text\n"
+        "    if lib:\n"
+        "        n = ctypes.c_int(-9)\n"
+        "        assert lib.selinux_getenforcemode(ctypes.byref(n)) == 0 and n.value == said, n\n"
+        "    return said\n"
+        "def refused(why):\n"
+        "    try:\n"
+        "        r.cover_config()\n"
+        "    except OSError as e:\n"
+        "        assert why in str(e), e\n"
+        "    else:\n"
+        "        sys.exit('covered: ' + why)\n"
+        "    assert mode() == 1 and not os.path.exists('/run/selinux-first-boot'), why\n"
+        "assert mode() == 1\n"
+        "store = open('/store/config').read()\n"
+        "r.cover_config()\n"
+        "assert mode() == 0\n"
+        # everything else is there as before, and the store untouched
+        "assert sorted(os.listdir('/etc/selinux')) == ['config', 'semanage.conf', 'targeted']\n"
+        "assert open('/etc/selinux/targeted/policy/policy.35').read() == 'policy'\n"
+        "assert os.readlink('/etc/selinux/semanage.conf') == '/etc/static/selinux/semanage.conf'\n"
+        "assert open('/store/config').read() == store\n"
+        "assert os.stat(conf).st_mode & 0o777 == 0o644\n"
+        "assert os.stat('/etc/selinux').st_mode & 5 == 5\n"
+        # what selinux-first-boot.service does
+        "assert umount2(b'/etc/selinux', 2) == 0\n"
+        "assert mode() == 1 and umount2(b'/etc/selinux', 2) != 0\n"
+        # a second time (the initrd's /run is new at each boot; what is left of
+        # another does not matter)
+        "open('/run/selinux-first-boot/etc/other', 'w').close()\n"
+        "r.cover_config()\n"
+        "assert mode() == 0 and not os.path.exists('/etc/selinux/other')\n"
+        "assert umount2(b'/etc/selinux', 2) == 0\n"
+        # not with a policy that is not there: PID 1 would go on without any
+        "os.rename('/store/policy/policy', '/store/policy/gone')\n"
+        "refused('policy')\n"
+        "os.rename('/store/policy/gone', '/store/policy/policy')\n"
+        "os.rename('/store/policy/policy/policy.35', '/store/p')\n"
+        "refused('no policy')\n"
+        "os.rename('/store/p', '/store/policy/policy/policy.35')\n"
+        # nor with a configuration it does not understand
+        "os.rename('/store/config', '/store/config.0')\n"
+        "open('/store/config', 'w').write('#\\nSELINUXTYPE=targeted\\n')\n"
+        "conf = '/store/config.0'\n"
+        "lib = None\n"
+        "refused('SELINUX=')\n"
+        "os.rename('/store/config.0', '/store/config')\n"
+        # nor on the disk: /run is not mounted, and would keep it
+        "conf = '/etc/selinux/config'\n"
+        "assert umount2(b'/run', 2) == 0\n"
+        "refused('/run')\n"
+        "assert os.listdir('/run') == []\n"
+    )
+    d = os.path.join(tmp, "c")
+    for x in ("etc/selinux", "static/selinux", "store/policy/policy", "run"):
+        os.makedirs(os.path.join(d, x))
+    os.chmod(d, 0o755)
+    os.symlink("/static", os.path.join(d, "etc", "static"))
+    for name, target in (("config", "config"), ("semanage.conf", "s"), ("targeted", "policy")):
+        os.symlink("/store/" + target, os.path.join(d, "static/selinux", name))
+        os.symlink("/etc/static/selinux/" + name, os.path.join(d, "etc/selinux", name))
+    put(os.path.join(d, "store/s"))
+    put(os.path.join(d, "store/config"), "#\nSELINUX=enforcing\nSELINUXTYPE=targeted\n")
+    put(os.path.join(d, "store/policy/policy/policy.35"), "policy")
+    if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0:
+        r = subprocess.run(
+            ["unshare", "-Urm", "sh", "-c"]
+            + ['mount -t tmpfs none "$0/run" && exec "$@"', d]
+            + [sys.executable, "-I", "-c", cover, relabel_py, d],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        asked = (
+            "libselinux" if os.environ.get("LIBSELINUX") else "SKIPPED libselinux, only the file"
+        )
+        print(f"ok   the permissive boot's configuration, over /etc/selinux ({asked})")
+    elif os.environ.get("CI") == "true":
+        sys.exit(
+            "FAIL the permissive boot's configuration: no user namespaces here, and CI has them"
+        )
+    else:
+        print("SKIPPED the permissive boot's configuration (no user namespaces here)")
 
     # The first boot as nixos-init has it: a root with the store and the
     # machine's own directories, and neither /dev nor /proc (nothing was
