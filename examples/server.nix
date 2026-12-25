@@ -5,7 +5,7 @@
 # add `./server.nix` to `modules`, next to
 # `nixos-selinux.nixosModules.default`. With the template's selinux.nix,
 # `enable` and `mode` are set there too: when you enforce, delete `mode` in
-# both. The application itself is yours; here it listens on 127.0.0.1:3000.
+# both. The application itself is yours. Here it listens on 127.0.0.1:3000.
 #
 # On a remote machine, boot permissive once before you enforce (see
 # desktop-permissive.nix), log in over ssh once, and check that sshd had no

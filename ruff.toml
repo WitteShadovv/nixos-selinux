@@ -17,3 +17,4 @@ select = [
 "tests/lab.py" = ["F821"]
 # the same for the demo (`demo`, DEMO_MOTD, ...)
 "tests/demo-vm.py" = ["F821"]
+"tests/first-boot.py" = ["F821"]

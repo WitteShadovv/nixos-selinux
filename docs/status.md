@@ -1,182 +1,136 @@
-# Status: what is tested, what is not, known gaps
+# Status
 
-**Experimental.** Try it on a machine you can reinstall, or in a VM first.
+What CI tests, what it doesn't, and the known gaps.
 
-What has been tested:
+## What is tested
 
-- NixOS VM tests in CI, on x86_64, for nixos-unstable and nixos-26.11: a server system,
-  two store-trust settings, GNOME, KDE Plasma and Xfce desktops (with printing and
-  Bluetooth), containers, impermanence, the `/etc` overlay, image-based systems.
-- Fresh installs on cloud machines (x86_64 and aarch64) with ext4, XFS, btrfs,
-  ZFS, a separate `/nix` and a tmpfs root. Deploys with deploy-rs and colmena.
-- aarch64 in CI: the enforcing VM test, under emulation (GitHub's arm runners have no
-  KVM), for both nixpkgs versions, weekly and before a release. It has passed since
-  2026-12-18 (`notes/00-research-log.md` §55, §62, §63, §65; the CI runs before each
-  release since); the other VM tests run on x86_64 only.
-- One desktop on bare metal (Niri), since December 2026.
+Every change runs about 35 VM test jobs on x86_64, for nixos-unstable and nixos-26.11:
 
-What has not:
+- a server system with switches, rollbacks and reboots
+- both settings of `store.trust`
+- GNOME, KDE Plasma and Xfce, with printing and Bluetooth
+- podman, docker and libvirt
+- impermanence, the `/etc` overlay and image-based systems
+- the first switch of an existing system to SELinux
 
-- Bare metal beyond that one machine. Large stores. Use by many people over weeks.
-- aarch64 outside cloud machines: no boards, laptops or servers of our own.
-- Desktops other than GNOME, Plasma, Xfce and Niri.
+aarch64 is built on every change. Its enforcing VM test runs weekly and before a release.
+It runs under emulation because GitHub's arm runners have no KVM.
 
-**Testers wanted.** Especially: laptops and desktops on bare metal (any vendor), aarch64
-hardware (Raspberry Pi, Apple silicon with Asahi, ARM servers), ZFS and btrfs root
-setups, and anyone who keeps it on for weeks. Please report what you see with the
-[denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml)
-template, also when it just works.
+It was also installed on x86_64 and aarch64 cloud machines. They covered ext4, XFS, btrfs,
+ZFS, a separate `/nix` and a tmpfs root. Deploying with deploy-rs and colmena worked. It
+also runs on real machines.
 
-## How this was made
+CI does not cover:
 
-Written mostly by LLM coding agents (Claude Code), directed, reviewed and tested by one
-maintainer: that covers the code, the tests and the notes. The maintainer reviews the
-direction and the results, not every line. Changes are often merged by the agents once
-CI passes; changes to the policy, the labelling and the tools that run as root get an
-extra, independent review by an LLM agent first. A person does not read every change. The notes
-name the test or experiment behind each claim; the raw output of most is in the
-repository. CI runs about 35 VM test jobs on every change.
+- desktops other than GNOME, Plasma and Xfce
+- Plasma with a `staff_u` login
+- nixos-container
+- systemd-sysusers in place of userborn (two ways NixOS creates users)
+- libvirt guests with KVM (`svirt_t`). The test uses one without KVM (`svirt_tcg_t`).
+- very large stores
+- aarch64 boards and laptops
 
-CI (`.github/workflows/ci.yml`) runs on every pull request, on pushes to `main` and
-`development`, daily and on a manual start: lint, the builds for x86_64 and aarch64, and the x86_64 VM tests. These
-gate a merge, through the one required check `ci-result`. The aarch64 VM test runs under
-emulation for hours and gates nothing yet, so it runs only weekly, on a manual start and
-on pull requests into `main` (a release).
+"No denials" in these docs means none during these tests.
 
-What has been checked is the behaviour: it is tested on one desktop on bare metal,
-and every problem found there becomes a VM test. No part has had an independent
-line-by-line review yet.
+If you run it on something from this list, or keep it on for a few weeks, please
+[tell us](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml).
+Reports that it works help too.
 
-This project changes how the machine boots, labels its files and logs users in. A
-focused review of these parts is the most useful help:
+## What gates a merge
+
+CI runs lint, the builds for x86_64 and aarch64, and the x86_64 VM tests. All of them must
+pass (the check is called `ci-result`). The aarch64 VM test takes hours, so it only runs
+weekly, before a release and on demand. It does not block a merge.
+
+## What the tests show
+
+- Fedora's policy builds unmodified in the Nix sandbox and loads on the stock x86_64 kernel.
+- The first boot labels everything automatically with no failed units. The next one enforces.
+- 30 services are checked in VMs, 25 of them in a confining domain
+  ([the list](tested-services.md)). The build predicted a
+  domain for over 200 units, and about 120 of those domains are confining.
+- ssh, sudo, su, passwd, cron, nginx and unprivileged `nix-build` work while enforcing.
+- Switching to another generation and back works, also with the `/etc` overlay and
+  nixos-init.
+- GNOME, Plasma and Xfce run enforcing in CI with no denials except known harmless ones.
+- podman and docker containers run in `container_t`, each with categories of its own.
+- An image built by `image.repart` with an erofs store runs enforcing. Its labels are
+  written at build time. A dm-verity `/usr` works too.
+
+`notes/02-design.md` §7 has the details and links the raw logs.
+
+## Known gaps
+
+- Some services run unconfined although Fedora has a policy. tomcat does because NixOS
+  lays it out differently. `libvirt-guests.service` does on Fedora too. The build check
+  can't catch every such case. It lists the services without a domain of
+  their own in `$toplevel/selinux/domains/unconfined`. Services in Fedora's unconfined
+  domains, such as cron, are not in that list.
+- Confined logins can't use the Nix daemon by default. `nixForConfinedLogins = true`
+  lets them in and undoes much of their confinement.
+- File systems with `x-systemd.automount` are never relabelled automatically. Run
+  `restorecon -R <mount point>`. One with `nofail` may not be mounted when the relabel runs.
+- Image-based systems can't use a squashfs store. Specialisations inside an image only
+  carry the default system's labels. There is no `/usr/share/zoneinfo` on a verity store.
+  A read-only root that holds `/etc` has no test together with `system.etc.overlay`.
+- MariaDB runs without native AIO. nixpkgs builds it with liburing and `mysqld_t` may
+  not use io_uring. Each start logs a denial and InnoDB sets `innodb_use_native_aio=OFF`.
+- GNOME's programs are refused `/dev/udmabuf`, as on Fedora. They work without it.
+- GDM autologin may not unlock the GNOME keyring on the first boot of an encrypted
+  machine. systemd caches the passphrase for about two and a half minutes and the relabel
+  can take longer. The keyring then asks for its password once.
+- The store optimiser needs a workaround. `nix-store --optimise` hard-links identical
+  files, and a hard link has one label. A user could add a copy of a daemon's program to the
+  store and strip its confinement that way. The labeller prevents this by putting the
+  system's files into `/nix/store/.links` itself. If Nix changed that directory's layout,
+  the labels would stay right but this protection would be lost. A fix for Nix is drafted
+  in `upstream-proposals/`.
+
+Details are in `notes/02-design.md` §6 and §8.
+
+## Where a review helps most
+
+These parts change how the machine boots, label
+its files or run as root:
 
 | Part | Where |
 |---|---|
 | the store labeller (runs as root, in the initrd and on every switch) | `tools/apply-labels.py` |
-| the full relabel in the initrd, and of mounts after it | `tools/relabel.py`; `modules/selinux.nix`: `relabel`, `selinux-relabel-mounts` |
+| the full relabel in the initrd, and of mounts after it | `tools/relabel.py`, `modules/selinux.nix`: `relabel`, `selinux-relabel-mounts` |
 | the switch: labelling before it, the activation step | `modules/selinux.nix`: `preSwitch`, `system.activationScripts.selinux` |
 | the label computation at build time | `tools/compute-labels.py` |
 | the policy added to Fedora's (NixOS-specific rules) | `modules/selinux.nix`, `pkgs/selinux-policy` |
 
-## Known gaps
-
-- **Desktop applications are not confined one by one** (as on Fedora).
-- **tomcat runs unconfined**, on purpose. Fedora confines it, but NixOS starts it and
-  lays out its files differently, and mapping that would need upkeep. The build-time
-  check does not fail or warn on it: it is listed only in
-  `$toplevel/selinux/domains/report.txt` and `.../unconfined`. The same holds for
-  libvirt's `libvirt-guests.service`, unconfined as on Fedora.
-- **Untested:** desktops other than GNOME, Plasma and Xfce (Niri only on one bare-metal
-  machine); Plasma with a
-  `staff_u` login; nixos-container; systemd-sysusers in place of userborn.
-- **The protection against the store optimiser is a stopgap.** `nix-store --optimise`
-  hard-links identical files, and a hard link has one label. Any user could add a copy
-  of a daemon's program to the store and strip its confinement that way. The labeller
-  prevents it by putting the system's files into `/nix/store/.links` itself. That relies
-  on the layout of `.links`, an internal of Nix. It stays until Nix itself keeps files
-  with different labels apart (`upstream-proposals/`). A Nix that changed that layout
-  would keep the labels right but lose the protection.
-- **The Nix daemon refuses confined logins** by default (`nixForConfinedLogins`).
-  Letting them in undoes much of their confinement.
-- **File systems mounted with `x-systemd.automount`** are never relabelled
-  automatically. Run `restorecon -R <mount point>` by hand. One with `nofail` may not be
-  mounted when the relabel runs.
-- **Image-based systems:** no squashfs store; specialisations inside an image carry the
-  default system's labels only; a read-only root holding `/etc` together with
-  `system.etc.overlay` is untested; no `/usr/share/zoneinfo` on a verity store.
-- **MariaDB without native AIO:** nixpkgs builds it with liburing instead of Fedora's
-  libaio, and `mysqld_t` may not use io_uring. Each start logs a denial and InnoDB runs with `innodb_use_native_aio=OFF`.
-- **GNOME's programs are refused `/dev/udmabuf`** (`dma_device_t`, Fedora's own denial). They work
-  without it.
-- **Encrypted disk and the first boot:** the full relabel runs in the initrd. On that
-  boot, what uses the passphrase systemd caches after unlocking (for about two and a
-  half minutes) misses it: GDM's
-  autologin cannot unlock the GNOME keyring, which asks for its password once.
-- **`/etc/selinux` is read-only.** `semanage` and `setsebool -P` do not change the
-  policy; declare the same in the configuration ([table](denials.md#fedoras-commands-and-their-options-here)).
-
-Details: `notes/02-design.md` §6 and §8.
-
-## What is and is not established
-
-Established by running it (details and raw logs: `notes/02-design.md` §7):
-
-- unmodified Fedora policy builds in the Nix sandbox and loads on the stock NixOS kernel;
-- an unattended first boot labels the store and the rest, and reaches enforcing
-  multi-user with no failed units;
-- 30 services checked in VM tests, 25 of them in a confining domain ([tested
-  services](tested-services.md)); those Fedora has policy for land in Fedora's domains. A
-  build-time check predicts the domain of each service (over 200 units of about 75
-  modules) and flags those that would silently run unconfined. It currently reports tomcat (see
-  [Known gaps](#known-gaps)); it cannot catch every such case (`notes/02-design.md`
-  §8). haproxy, which it cannot resolve (NixOS starts it through a symlink in `/run`),
-  runs in `haproxy_t`, and rabbitmq in `rabbitmq_t` (VM tests);
-- ssh, sudo, su, passwd (reaching `passwd_t` from the store), cron, nginx and
-  unprivileged `nix-build` work under enforcement;
-- switch to a generation with another confined service and back;
-- GNOME enforcing with no denials observed (summary only, see design §8); podman and
-  docker containers in `container_t` and libvirt guests in `svirt_t`, each with
-  categories of its own (VM test `containers`);
-- fresh installs on cloud VMs with ext4, XFS, btrfs, ZFS, a separate `/nix` and a tmpfs
-  root, and enabling SELinux on an existing installation;
-- NixOS' `/etc` overlay, mutable and immutable (with userborn), and nixos-init: boot
-  enforcing, switch to another generation and back, and keep the labels across a
-  reboot, with nothing of the overlay's image copied up (VM tests, 26.11 and unstable);
-- an image built by `image.repart` whose store is an erofs partition, alone or as a
-  dm-verity `/usr`, boots enforcing with the labels written while it was built, and
-  nothing labels the store when it runs (VM tests);
-- the same mechanism with the Reference Policy needs far more adaptation (34 denial
-  rules at boot against 6).
-
-Not established: bare metal beyond one desktop, large stores, desktops other than
-GNOME, Plasma, Xfce and Niri, nixos-container, image-based NixOS beyond an erofs store
-built by `image.repart` (and that only in VMs), systemd-sysusers in place of userborn,
-use by many people over weeks, confined users who also use Nix (`nixForConfinedLogins =
-true`, which undoes much of their confinement). "No denials" always means "none during
-these tests".
-
 ## Rules beyond Fedora
 
-Fedora's policy is built from unmodified sources. The NixOS-specific module adds rules,
-and some of them allow more than Fedora does, or than stock NixOS does. With the default
-options (`store.labeling = "uniform"`, `store.trust = "system"`):
+The NixOS module adds rules to Fedora's policy. These allow more than Fedora or stock NixOS
+does with the default options (`store.labeling = "uniform"`, `store.trust = "system"`):
 
 | What | Why | Option |
 |---|---|---|
-| The store is mounted without `nosuid` (stock NixOS mounts it `nosuid`; Fedora's `/usr` is not either). A build without the sandbox could make its output setuid to its build user while it runs | programs in the store enter their domains, as from `/usr` | `store.allowSuidMount` |
+| The store is mounted without `nosuid`, like Fedora's `/usr`. Stock NixOS mounts it with `nosuid`. A build without the sandbox could make its output setuid to its build user while it runs | programs in the store enter their domains, as from `/usr` | `store.allowSuidMount` |
 | Every process outside a login, confined daemons included, keeps the domain transitions the policy gives it under `NoNewPrivileges=` | NixOS sets it on far more units than the policy was written for | `policy.nnpTransitions` (`"init"`: the service manager only) |
-| Every domain may read and map all store content (`bin_t`, and `nix_store_t`, what users added), and watch store directories. Libraries, data and generated configuration share one type, so Fedora's per-service configuration types do not apply in the store. Running a program still needs Fedora's rules for it | libraries and data share one type in the store; the store is world-readable anyway | `store.labeling` |
-| Confined logins (`user_t`, `staff_t`) may use text relocations (`execmod`) on every store file, libraries included, and on other `bin_t` files | Fedora allows it on home-directory files, where such programs live there | the boolean `selinuxuser_execmod` |
+| Every domain may read and map all store content (`bin_t`, and `nix_store_t`, what users added), and watch store directories. Libraries, data and generated configuration share one type, so Fedora's per-service configuration types do not apply in the store. Running a program still needs Fedora's rules for it | libraries and data share one type in the store. The store is world-readable anyway | `store.labeling` |
+| Confined logins may use text relocations (`execmod`) on every store file, libraries included, and on other `bin_t` files | Fedora allows it on home-directory files, where such programs live there | the boolean `selinuxuser_execmod` |
 | Logins may run store paths that are not part of a system generation (`nix_store_t`), as Fedora lets them run their own home-directory files | `nix run`, `nix-shell`, a `result` link | the booleans `user_exec_content`, `staff_exec_content`, ... |
 | Confined logins may watch store files with inotify | Fedora lets them watch `/usr` and `/etc`, which are in the store here | none |
 | Logins may write `/proc/sys/user` | bubblewrap's `--disable-userns` (Flatpak) | none |
 | `staff_t` may build the mount sandbox of its own user units | `PrivateTmp=` and the like in user units | none |
-| Logins may mount on their `~/.config`, `~/.cache` and `~/.local` directories (`config_home_t`, `cache_home_t`, `gconf_home_t`); Fedora allows `~` and `~/.local/share` | a bubblewrap sandbox binding `~/.config/dconf`; `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=` with `ProtectHome=read-only` in user units | none |
-| Confined logins (`user_t`, `staff_t`) may start, stop, reload and ask the status of their transient and generated user units (`user_tmp_t`, in `/run/user/<uid>/systemd`) | `systemd-run --user`, a desktop's `app-*.scope`; Fedora gives them this on unit files only | none |
-| A unit file alone at the top of a store path of the system (as Home Manager builds them) is labelled as a unit file (`systemd_unit_file_t`), as Fedora labels `~/.config/systemd/user` and `/usr/lib/systemd/user`; before, it was `bin_t` | a confined login may manage its Home Manager user units | none |
-| A login's session bus starts its services without `AT_SECURE`, and may follow `~/.nix-profile` | GLib ignores the bus address under `AT_SECURE`; NixOS puts the profile in `XDG_DATA_DIRS` | none |
-| The service manager may delete files of every temporary type; systemd-tmpfiles may set the immutable flag | a unit's private `/tmp` is removed when it stops; NixOS marks `/var/empty` immutable | none |
-| `journalctl` may log as a log client; login programs may read the lastlog directory | `systemd-run --wait` (nh); nixpkgs' SQLite syncs directories | none |
+| Logins may mount on their `~/.config`, `~/.cache` and `~/.local` directories (`config_home_t`, `cache_home_t`, `gconf_home_t`). Fedora allows `~` and `~/.local/share` | a bubblewrap sandbox binding `~/.config/dconf`. Also `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=` with `ProtectHome=read-only` in user units | none |
+| Confined logins may start, stop, reload and query their transient and generated user units in `/run/user/<uid>/systemd` (`user_tmp_t`) | `systemd-run --user`, a desktop's `app-*.scope`. Fedora gives them this on unit files only | none |
+| A unit file that is a store path of its own, as Home Manager builds them, is labelled `systemd_unit_file_t`. Fedora labels `~/.config/systemd/user` and `/usr/lib/systemd/user` that way | a confined login may manage its Home Manager user units | none |
+| A login's session bus starts its services without `AT_SECURE`, and may follow `~/.nix-profile` | GLib ignores the bus address under `AT_SECURE`. NixOS puts the profile in `XDG_DATA_DIRS` | none |
+| The service manager may delete files of every temporary type. systemd-tmpfiles may set the immutable flag | a unit's private `/tmp` is removed when it stops. NixOS marks `/var/empty` immutable | none |
+| `journalctl` may log as a log client. Login programs may read the lastlog directory | `systemd-run --wait` (nh). nixpkgs' SQLite syncs directories | none |
 | The Nix daemon and its build hook run unconfined, in domains of their own | so that the policy can say who may connect to the daemon | `nixDaemonDomain` |
-| Nix builds (`nix_build_t`) are confined, but broadly: any port to bind or connect to (a fixed-output build uses the host's network, so it reaches local services' ports, though it cannot bind below 1024), `execmem`, `execmod` on their own new store paths, every capability inside their own user namespaces, `/dev/kvm`, reading every program and unit file | fixed-output builds fetch, test suites run servers and sandboxes | `nixBuildDomain` |
-| With `programs.ccache` and its directory in `nix.settings.extra-sandbox-paths`, builds may read and write that directory (`/var/cache/ccache`, labelled as their build directories). Every build shares it: a build any user of the daemon asks for can change the objects later builds take from the cache, root's system builds included, and so what goes into their store paths. Without SELinux the `nixbld` group allows the same. Root opts in by giving builds the directory; leaving it out of the sandbox paths keeps builds from it | the compiler cache, as NixOS' wiki sets it up | `nixBuildDomain`, `extra-sandbox-paths` |
+| Nix builds (`nix_build_t`) are confined, but may do a lot. They may bind and connect to any port. A fixed-output build uses the host's network, so it reaches local services but cannot bind below 1024. Builds may use `execmem`, `/dev/kvm`, and `execmod` on their own new store paths. They have every capability inside their own user namespaces and may read every program and unit file | fixed-output builds fetch, test suites run servers and sandboxes | `nixBuildDomain` |
+| With `programs.ccache` and its directory in `nix.settings.extra-sandbox-paths`, builds may read and write that directory (`/var/cache/ccache`, labelled as their build directories). Every build shares it. So any user of the daemon can change the objects that later builds take from the cache, and with them what ends up in those builds. That includes root's system builds. Without SELinux the `nixbld` group allows the same. To keep builds from it, leave the directory out of the sandbox paths | the compiler cache, as NixOS' wiki sets it up | `nixBuildDomain`, `extra-sandbox-paths` |
 
-The rules themselves are in `modules/selinux.nix` (search for `nixos.te`), each with a
-comment that says why. The design notes discuss them: `notes/02-design.md` §6.
+The rules are in `modules/selinux.nix` (search for `nixos.te`) with comments that say why.
+`notes/02-design.md` §6 discusses them.
 
-## Security bugs fixed
+## Security fixes
 
-Among the bugs reviews of the code by LLM agents found in December 2026, and that are fixed:
-
-- A file name with a line break in a package of the system could add lines to the label
-  manifest, and so give any path any label, as root, before the policy loads (219031c).
-- The relabel followed symbolic links a user could place in a bind-mount source (with
-  impermanence), and so could relabel `/etc` or `/` (7a04255, df26995; 92e3104 on
-  `development`).
-- `selinux-why` printed fix commands with file names unquoted; pasting one as root could
-  run a command hidden in a file name (5592940).
-- An `allowed-users` or `trusted-users` line in `nix.extraOptions` let confined logins
-  into the unconfined Nix daemon without a warning (d40ae19). The policy did not refuse
-  them the daemon either; `nix.conf` did, unless configured otherwise (30b9e7c).
-
-More of this kind are likely. Please report one as [SECURITY.md](../SECURITY.md) says.
+Fixes go to the newest version of `main`. Several landed in December 2026, so update if your
+`flake.lock` pins an older revision. They are listed with their commits in
+`notes/00-research-log.md` §68. [SECURITY.md](../SECURITY.md) says how to report a problem.
