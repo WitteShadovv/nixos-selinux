@@ -108,8 +108,8 @@ confined services may read.
 **The trade-off:** SELinux then lets every domain that may read `cert_t` read all of these
 secrets. That is most confined domains, among them nginx, the databases and confined
 logins. The owner and mode of each file still decide who reads it, as they do without
-SELinux. nginx's domain may skip them when it runs as root. Keep secrets mode `0400` or
-`0440` and owned by the service.
+SELinux. Some domains may skip them when they run as root, nginx's among them. Keep
+secrets mode `0400` or `0440` and owned by the service.
 
 To turn this off:
 
