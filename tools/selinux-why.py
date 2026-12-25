@@ -167,6 +167,8 @@ MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
 AUDITD_PID = "/run/audit/auditd.pid"
 KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-denials.txt")
 SELINUXFS = "/sys/fs/selinux"
+# there on the boot that labelled the files for the first time
+FIRST_BOOT = "/run/selinux-first-boot"
 PROC_STAT = "/proc/stat"
 FILE_CLASSES = {
     "file",
@@ -186,7 +188,7 @@ SEARCH_LIMIT = 2_000_000
 SHOW_ALIKE = 20
 
 VERDICT_POLICY = (
-    "no label or boolean allows this; the policy denies it on purpose"
+    "no label or boolean allows this. The policy denies it on purpose"
     " (or needs a policy change, which this module does not make)"
 )
 
@@ -455,7 +457,7 @@ def locate(d, files):
         if d["ino"] is None:
             # nothing to compare with: only a path the record states itself
             if p in (d["path"], d["name"]):
-                return p, "named in the record; it has no inode number to compare"
+                return p, "named in the record, which has no inode number to compare"
             continue
         if str(ino) == d["ino"]:
             if not files.elsewhere(p, d["dev"]):
@@ -1067,7 +1069,7 @@ class Files:
                 bad = [f"cannot read the label manifest: {e}"]
                 self.no_manifest = True
             for b in bad:
-                print(f"warning: {shown(b)}; ignored", file=sys.stderr)
+                print(f"warning: {shown(b)}, ignored", file=sys.stderr)
         return self._manifest.get(path)
 
     def mount_table(self):
@@ -1238,7 +1240,7 @@ def read_known(path):
         words = spec.split()
         extra = dict(w.split("=", 1) for w in words[4:] if "=" in w)
         if not sep or len(words) < 4 or len(extra) != len(words) - 4:
-            print(f"warning: {shown(path)}:{n}: not a known denial; ignored", file=sys.stderr)
+            print(f"warning: {shown(path)}:{n}: not a known denial, ignored", file=sys.stderr)
             continue
         # the class and the permissions are always named; a comm=, name= or
         # path= only narrows a line that names both types too: a process sets
@@ -1246,7 +1248,7 @@ def read_known(path):
         if "*" in words[2:4] or (extra and "*" in words[:2]):
             print(
                 f"warning: {shown(path)}:{n}: a known denial names its class and permissions,"
-                " and both types when it names a field; ignored",
+                " and both types when it names a field. Ignored",
                 file=sys.stderr,
             )
             continue
@@ -1333,7 +1335,7 @@ def merge_gone(groups):
             continue
         names = [str(g["path"] or g["name"]) for g in (first, *others[:2])]
         first["path_note"] = (
-            f"{len(others) + 1} files, such as {', '.join(names)}; the first: {first['path_note']}"
+            f"{len(others) + 1} files, such as {', '.join(names)}. The first: {first['path_note']}"
         )
         for g in others:
             first["count"] += g["count"]
@@ -1484,9 +1486,9 @@ def render(r, first_port=True):
     """first_port: no denial printed before this one named a port to label"""
     r = safe(r)
     if r["verdict"] == ["selinux-error"]:
-        last = f"last at {r['last']}; " if r["last"] else ""
+        last = f"last at {r['last']}, " if r["last"] else ""
         return (
-            f"SELinux error {r['count']}x ({r['type']}): {last}not a denial; the policy refused"
+            f"SELinux error {r['count']}x ({r['type']}): {last}not a denial. The policy refused"
             " a context or a transition. As logged, not checked here:\n"
             f"  {r['record']}"
         )
@@ -1534,7 +1536,7 @@ def render(r, first_port=True):
         ref = "the label manifest gives" if "manifest" in lab else "the file contexts give"
         want = lab.get("manifest", lab.get("expected"))
         if lab.get("changed_since"):
-            lines.append(f"  label: {cur} now; it was {lab['changed_since']} at the denial")
+            lines.append(f"  label: {cur} now, was {lab['changed_since']} at the denial")
         if lab.get("relabel_to"):
             how = ""
             if lab.get("customizable"):
@@ -1550,26 +1552,26 @@ def render(r, first_port=True):
                     else f"     the policy denies this access to {type_of(lab['relabel_to'])} too"
                 )
         elif lab.get("unread"):
-            lines.append(f"  label: {cur}; the {lab['unread']} could not be read: not compared")
+            lines.append(f"  label: {cur} (the {lab['unread']} could not be read: not compared)")
         elif lab.get("mount"):
             lines.append(
-                f"  label: {cur}; its file system ({lab['mount']}) keeps no labels of its own, or"
-                " is mounted with one for all: the mount gives it, and only its options can"
+                f"  label: {cur}. Its file system ({lab['mount']}) keeps no labels of its own, or"
+                " is mounted with one for all. The mount gives it, and only its options can"
                 " change it (context=)"
             )
         elif want:
             lines.append(f"  label: {cur}, what {ref} it")
         elif "manifest" in lab:
             lines.append(
-                f"  label: {cur}; a store path the label manifest does not list (it carries"
-                " the store's default label; not checked here)"
+                f"  label: {cur}; a store path the label manifest does not list. It carries"
+                " the store's default label (not checked here)"
             )
         else:
             lines.append(f"  label: {cur}; the file contexts give it no label")
     if r.get("missing_types"):
         lines.append(
-            f"  {', '.join(r['missing_types'])}: not a type of the loaded policy;"
-            " the policy was not consulted"
+            f"  {', '.join(r['missing_types'])}: not a type of the loaded policy,"
+            " so the policy was not consulted"
         )
         lines.append(
             "  => run selinux-why where it was logged, or give that system's policy (--policy)"
@@ -1587,7 +1589,7 @@ def render(r, first_port=True):
             " the denial was not for a missing allow rule (a constraint, an ioctl command"
             " filter, or a boolean or policy that has changed since)"
         )
-        lines.append("  => nothing to change now; if it comes back, report it (denial report)")
+        lines.append("  => nothing to change now. If it comes back, report it (denial report)")
         return "\n".join(lines)
     if "volume" in r["verdict"]:
         lines += [
@@ -1630,7 +1632,7 @@ def render(r, first_port=True):
     if "store" in r["verdict"]:
         lines.append(
             "  => the program belongs to no system that was activated (nix build, nix profile,"
-            " nix copy): only logins may run those. Add it to the configuration; for a service,"
+            " nix copy): only logins may run those. Add it to the configuration. For a service,"
             " ExecStart= with its package is enough"
         )
     aliases = r.get("path_aliases")
@@ -1689,8 +1691,8 @@ def render(r, first_port=True):
                         f" {a['target']} ({a['types']} types), not only {r['target']}"
                     )
         lines.append(
-            "     until the next boot, or a switch that changes its value or default;"
-            f" to keep it: {keep}"
+            "     until the next boot, or a switch that changes its value or default."
+            f" To keep it: {keep}"
         )
     if "booleans" in r and not r["booleans"]:
         lines.append("  booleans: none would allow this")
@@ -1699,18 +1701,18 @@ def render(r, first_port=True):
     if "policy" in r["verdict"] and not r.get("alias_too_wide"):
         lines.append(f"  => {VERDICT_POLICY}")
     elif "no-boolean" in r["verdict"]:
-        lines.append("  => no boolean allows this; the file's label was not checked")
+        lines.append("  => no boolean allows this. The file's label was not checked")
     if not r.get("stopgap") and ("policy" in r["verdict"] or "no-boolean" in r["verdict"]):
         lines.append(
-            "  => logged, not refused: nothing breaks now; report it if the service needs this"
+            "  => logged, not refused: nothing breaks now. Report it if the service needs this"
         )
     if r.get("instead"):
         lines.append(f"  => {r['instead']}")
     if r.get("stopgap"):
         lines.append(f"  => stopgap: {r['stopgap']}")
         lines.append(
-            f"     only {r['source']} is then refused nothing (what it does is still logged);"
-            " the rest stays enforcing"
+            f"     only {r['source']} is then refused nothing (what it does is still logged)."
+            " The rest stays enforcing"
         )
     return "\n".join(lines)
 
@@ -1813,28 +1815,36 @@ def status(root="/", boot=True, every=False):
     else:
         mode = "enforcing" if enforce == "1" else "permissive"
         line = f"SELinux: {mode}"
-        if want and want != mode:
-            back = "1 enforces again" if want == "enforcing" else "0 makes it so"
+        first = os.path.lexists(os.path.join(root, FIRST_BOOT.lstrip("/")))
+        if first and (mode, want) == ("permissive", "enforcing"):
             line += (
-                f" (the configuration says {want}: sudo setenforce {back}; to stay so:"
-                f' security.selinux.mode = "{mode}";)'
+                " on this boot, which labelled the files for the first time. The next boot enforces"
+            )
+        elif want and want != mode:
+            back = int(want == "enforcing")
+            line += (
+                f" (the configuration says {want}. To go back: sudo setenforce {back}."
+                f' To keep it: security.selinux.mode = "{mode}";)'
             )
         out.append(line)
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-pending")):
         out.append(
-            "relabel: pending for paths too broad to relabel on a switch;"
-            " to apply: sudo touch /var/lib/selinux/autorelabel and reboot"
+            "relabel: pending for paths too broad to relabel on a switch."
+            " To apply: sudo touch /var/lib/selinux/autorelabel and reboot"
         )
-    if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-gave-up")):
+    state = os.path.join(root, "var/lib/selinux")
+    # (asked for already: the next boot does it)
+    asked = os.path.exists(os.path.join(state, "autorelabel"))
+    if os.path.exists(os.path.join(state, "relabel-gave-up")) and not asked:
         out.append(
-            "relabel: failed and not tried again (files may lack labels);"
-            " to retry: sudo touch /var/lib/selinux/autorelabel and reboot"
+            "relabel: failed and not tried again (files may lack labels)."
+            " To retry: sudo touch /var/lib/selinux/autorelabel and reboot"
         )
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-failures")):
         # the wording of the login notice (modules/selinux.nix)
         out.append(
-            "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
-            " they show up as denials. Once they are fixed, a full relabel clears the list:"
+            "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures)."
+            " They show up as denials. Once they are fixed, a full relabel clears the list:"
             " sudo touch /var/lib/selinux/autorelabel and reboot"
         )
     if boot:
@@ -1855,9 +1865,9 @@ def status(root="/", boot=True, every=False):
             continue
         on = now.split()[0] == "1"
         out.append(
-            f"boolean {name} is {onoff(on)}, the configuration says {onoff(value == '1')};"
-            f" back to that: sudo setsebool {name} {onoff(value == '1')};"
-            f" to keep it: security.selinux.booleans.{name} = {str(on).lower()};"
+            f"boolean {name} is {onoff(on)}, the configuration says {onoff(value == '1')}."
+            f" To go back: sudo setsebool {name} {onoff(value == '1')}."
+            f" To keep it: security.selinux.booleans.{name} = {str(on).lower()};"
         )
     if unread:
         out.append(
@@ -2026,7 +2036,7 @@ def report(results, head, include_paths=False, root="/", notes=()):
     runs = [len(m) for m in re.findall(r"`+", text)]
     fence = "`" * max([3] + [n + 1 for n in runs])
     note = (
-        "Paths outside /nix/store are shown; check them before you post."
+        "Paths outside /nix/store are shown. Check them before you post."
         if include_paths
         else "Paths but those of this system's programs, file names, host and account names, and"
         " commands that are no program of this system are left out"
@@ -2072,7 +2082,7 @@ def service_domain(unit, root="/"):
     if runs:
         dom, pid = runs[0]
         others = sorted({d for d, _ in runs} - {dom})
-        also = f"; others of its processes as {', '.join(others)}" if others else ""
+        also = f", others of its processes as {', '.join(others)}" if others else ""
         return dom, f"runs as {dom} (pid {pid}){also}"
     try:
         with open(os.path.join(root, REPORT.lstrip("/"))) as f:
@@ -2081,9 +2091,9 @@ def service_domain(unit, root="/"):
         pred = known.get(unit) or known.get(re.sub("@.*", "@.service", unit))
     except (OSError, ValueError, AttributeError):
         pred = None
-    how = f"pid {unread} runs, its domain cannot be read" if unread else "not running"
+    how = f"pid {unread} runs, but its domain cannot be read" if unread else "not running"
     if isinstance(pred, dict) and isinstance(pred.get("domain"), str):
-        return pred["domain"], f"{how}; the build predicts {pred['domain']}"
+        return pred["domain"], f"{how}, the build predicts {pred['domain']}"
     return None, f"{how}, and the build's domain report does not list it"
 
 
@@ -2184,7 +2194,7 @@ def service(unit, policy, files, root="/"):
         return r
     unconfined = policy.members("unconfined_domain_type") or ()
     if domain in selinux_lib.UNCONFINED or domain in unconfined or domain == "unresolved":
-        r["note"] = "not confined: SELinux restricts it little or not at all; nothing to widen"
+        r["note"] = "not confined: SELinux restricts it little or not at all. Nothing to widen"
         return r
     if policy.permissive(domain):
         r["note"] = f"{domain} is a permissive domain: what it does is logged, never refused"
@@ -2206,7 +2216,7 @@ def render_service(r):
         return "\n".join(lines)
     d = r["domain"]
     ports = r["ports"]
-    lines.append(f"  ports {d} may bind (by port type; a port has one type):")
+    lines.append(f"  ports {d} may bind (by port type, and a port has one type):")
     for p in ports[:SHOW]:
         nums = ", ".join(p["ports"][:6]) + (", ..." if len(p["ports"]) > 6 else "")
         what = nums or ("/".join(p["protocols"]) + ": no port has this type")
@@ -2424,7 +2434,7 @@ examples:
 exit status:
   0  the analysis was printed (denials or not)
   1  it could not run: the audit log is not readable (run it with sudo), ausearch
-     failed, or --service found no domain for the unit; or (part of) the input
+     failed, --service found no domain for the unit, or (part of) the input
      is not audit records (stderr says which)
   2  a wrong option
 """
@@ -2459,7 +2469,7 @@ def main():
         "--service",
         metavar="UNIT",
         help="what the unit's domain may do (ports, files, booleans) and the Nix line"
-        " that widens each; reads no audit log",
+        " that widens each. Reads no audit log",
     )
     ap.add_argument("--policy", help="a binary policy (default: the one the kernel has loaded)")
     ap.add_argument("--ausearch", default="ausearch", help=argparse.SUPPRESS)

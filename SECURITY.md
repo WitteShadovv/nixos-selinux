@@ -2,55 +2,68 @@
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub: on the repository page, open **Security**, then
-**Report a vulnerability**. Please do not open a public issue or pull request for it.
-The fix is developed in the private advisory, which is published once the fix is on
-`main`.
+Report it privately through GitHub. On the repository page, open **Security** and then
+**Report a vulnerability**. Please don't open a public issue or pull request for it. The fix
+is made in the private advisory, which is published once the fix is on `main`.
 
-Fixes go to the head of `main`. There are no older releases to patch.
+Only the newest version and `main` get security fixes. Older versions are not patched, so
+update to the newest one.
 
 In scope:
 
-- a rule, label or transition this project adds that gives a domain more than it should,
-  including the rules that allow more than Fedora does
-  ([docs/status.md](docs/status.md#rules-beyond-fedora)) and the Nix daemon's and
-  builds' domains;
-- a way to make the module run with less SELinux than it declares without a warning
-  (unlabelled or mislabelled files, a policy not loaded, a step that fails open);
-- the tools that run as root: the store labeller, the relabel, the switch steps;
-- the CI workflows and the binary cache: anything that lets someone other than CI
-  upload to the cache or change what reaches `main`.
+- a rule, label or transition from this project that gives a domain more than it should.
+  This includes the [rules that allow more than Fedora does](docs/status.md#rules-beyond-fedora)
+  and the domains of the Nix daemon and its builds.
+- a way to make the module run with less SELinux than it declares, without a warning.
+  Examples are wrong labels, a policy that isn't loaded or a step that fails open.
+- the tools that run as root, such as the store labeller, the relabel and the switch steps
+- the CI workflows and the binary cache, if someone other than CI could upload to the cache
+  or change what reaches `main`
 
-Out of scope: bugs in Fedora's policy itself (report them to Fedora's
-selinux-policy project), in nixpkgs or in the kernel, unless this project makes them
-worse.
+Out of scope are bugs in Fedora's policy, nixpkgs or the kernel, unless this project makes
+them worse. Report policy bugs to Fedora's selinux-policy project.
 
 ## What you trust when you use this
 
-- **nixpkgs.** Your own nixpkgs, through `inputs.nixos-selinux.inputs.nixpkgs.follows`.
-- **Fedora's policy sources.** Fedora's selinux-policy, container-selinux and the
-  policy modules of Fedora's packages are built unmodified. Each is pinned in `flake.lock`
-  by revision and hash: a release tag of the project where it has one, else the head of a
-  branch (Fedora's rawhide dist-git, usbguard's master). They move only through a weekly
-  workflow that opens a pull request with what changes on machines, and a person merges
-  it. Of the flake inputs, Dependabot updates nixpkgs only (and, outside the flake, the
-  pinned GitHub Actions and pre-commit hooks).
-- **This repository.** The module, its added rules and the root tools, as they are on the
-  revision your `flake.lock` pins. Branch rules on `main` require a pull request and a
-  passing CI run; the owner, as admin, can override them.
-- **The binary cache, if you add it.** Nix accepts any store path signed with its key,
-  not only this project's, and cannot limit a key to some paths: you trust the cache for
-  everything it serves, including the SELinux rebuilds of systemd, PAM, OpenSSH, coreutils,
-  sudo and D-Bus, which run as root. Cachix holds the signing key; only this repository's CI has
-  the token that uploads, and the workflows hand it only to CI runs on `main` and
-  `development` that are not pull requests. Anyone who can push a branch here can still
-  change a workflow, so the token is only as safe as write access to this repository.
-  Code on `development` is often merged by an LLM coding agent on green CI, without a
-  person reading every line (see the README), and CI on `development` uploads to the
-  cache. The cache only has
-  what CI built for the nixpkgs revisions it tested. It is optional: without it your
-  machine builds these packages itself (systemd 10-30 minutes, the aarch64 kernel about
-  an hour) and trusts only cache.nixos.org. To use it only for the first install, pass
-  the options on the command line (README, "Try it", step 3) and leave them out of
-  `nix.settings`.
-- **The maintainer.** One person maintains this project and can change all of the above.
+### nixpkgs
+
+The module uses your own nixpkgs if you set `inputs.nixos-selinux.inputs.nixpkgs.follows`.
+
+### Fedora's policy sources
+
+Fedora's selinux-policy, container-selinux and the policy modules of Fedora's packages are
+built unmodified. `flake.lock` pins each one by revision and hash. That is a release tag
+where the project has one. Otherwise it is the head of a branch (Fedora's rawhide dist-git,
+or usbguard's master).
+
+They only move through a weekly workflow. It opens a pull request that shows what changes on
+machines, and a person merges it. Dependabot updates nixpkgs, the GitHub Actions and the
+pre-commit hooks, but not these inputs.
+
+### This repository
+
+You run the module, its added rules and the root tools at the revision your `flake.lock`
+pins. Changes are merged when CI passes, which means lint, the builds and the x86_64 VM
+tests. Not every line is reviewed by a person. On `main` a branch rule requires a pull
+request and a passing CI run. The owner is an admin and can override it.
+
+### The binary cache, if you add it
+
+Nix accepts any store path signed with the cache's key. You can't limit a key to some paths.
+So you trust the cache for everything it serves. That includes the rebuilt systemd, PAM,
+OpenSSH, coreutils, sudo and D-Bus, which run as root.
+
+Cachix holds the signing key. Only this repository's CI has the upload token. The workflows
+use it for CI runs on `main` and `development` that are not pull requests. Someone who can
+push a branch here could change a workflow, so the token is only as safe as write access to
+this repository.
+
+The cache is optional. It only has what CI built for the nixpkgs revisions it tested. Without
+it your machine builds these packages itself and trusts only cache.nixos.org. systemd takes
+10 to 30 minutes and the aarch64 kernel about an hour. To use the cache for the first install
+only, pass it on the command line
+([install guide](docs/install.md#3-rebuild-and-reboot)) and leave it out of `nix.settings`.
+
+### The maintainer
+
+One person maintains this project and can change all of the above.

@@ -198,7 +198,7 @@ results = check(
         f"file: {PROBE}",
         "label: system_u:object_r:etc_t:s0, what the file contexts give it",
         "booleans: none would allow this",
-        "=> no label or boolean allows this; the policy denies it on purpose",
+        "=> no label or boolean allows this. The policy denies it on purpose",
         'stopgap: security.selinux.permissiveDomains = [ "user_t" ];',
     ],
     [["policy"]],
@@ -261,7 +261,7 @@ check(
     [avc(211, "add_name", "user_t", "etc_t", "dir", 'name="new" dev="vda"')],
     FakeFiles({"/etc": (3, "etc_t", "etc_t")}),
     FakePolicy([]),
-    ["the record names only the entry new", "the file's label was not checked"],
+    ["the record names only the entry new", "The file's label was not checked"],
     [["no-boolean"]],
 )
 
@@ -331,7 +331,7 @@ check(
     [avc(240, "read", "user_t", "shadow_t", "file", 'path="/etc/motd" ino=8')],
     FakeFiles({"/etc/motd": (8, "etc_t", "etc_t")}),
     FakePolicy([]),
-    ["label: system_u:object_r:etc_t:s0 now; it was system_u:object_r:shadow_t:s0 at the denial"],
+    ["label: system_u:object_r:etc_t:s0 now, was system_u:object_r:shadow_t:s0 at the denial"],
     [["policy"]],
 )
 
@@ -412,7 +412,7 @@ check(
     [
         "file: cannot resolve the path; no file with inode 1234 named gone on dev=vda:"
         " it is gone, or was renamed",
-        "=> no boolean allows this; the file's label was not checked",
+        "=> no boolean allows this. The file's label was not checked",
     ],
     [["no-boolean"]],
 )
@@ -1327,9 +1327,9 @@ errs = why.selinux_errors(
 assert [e["count"] for e in errs] == [2], errs
 # with the time of the last: an old error is told from a new one
 at = time.strftime("%Y-%m-%d %H:%M", time.localtime(1765539000))
-assert f"SELinux error 2x (USER_SELINUX_ERR): last at {at}; not a" in why.render(errs[0]), errs
+assert f"SELinux error 2x (USER_SELINUX_ERR): last at {at}, not a" in why.render(errs[0]), errs
 for stamp, want in (
-    ("12/22/2026 07:00:00.100:9", "last at 12/22/2026 07:00:00; "),
+    ("12/22/2026 07:00:00.100:9", "last at 12/22/2026 07:00:00, "),
     (f"{'9' * 30}.1:9", "): not a denial"),
 ):
     (e,) = why.selinux_errors([user_err2.replace("1765530000.100:910", stamp)])
@@ -1492,8 +1492,8 @@ with tempfile.TemporaryDirectory() as root:
     assert "audit log: read (this boot's denials)" in head, head
     assert "audit log: read (every boot's denials)" in why.status(root, every=True)
     assert (
-        "boolean a is on, the configuration says off; back to that: sudo setsebool a off;"
-        " to keep it: security.selinux.booleans.a = true;" in head
+        "boolean a is on, the configuration says off. To go back: sudo setsebool a off."
+        " To keep it: security.selinux.booleans.a = true;" in head
     ), head
     assert any(x.startswith("boolean c is off") and "c = false;" in x for x in head), head
     assert not any(x.startswith("boolean b ") for x in head), head
@@ -1522,17 +1522,35 @@ with tempfile.TemporaryDirectory() as root:
     put("var/lib/selinux/relabel-gave-up", "")
     head = why.status(root)
     assert head[0] == (
-        "SELinux: permissive (the configuration says enforcing: sudo setenforce 1 enforces"
-        ' again; to stay so: security.selinux.mode = "permissive";)'
+        "SELinux: permissive (the configuration says enforcing. To go back: sudo setenforce 1."
+        ' To keep it: security.selinux.mode = "permissive";)'
     ), head
     assert any(x.startswith("relabel: pending") for x in head), head
     assert any(x.startswith("relabel: failed") for x in head), head
     assert not any("relabel-failures" in x for x in head), head
+    # the boot that labelled the files for the first time: no advice to stay
+    # permissive, and none of it once the machine enforces
+    first = os.path.join(root, "run/selinux-first-boot")
+    os.makedirs(first)
+    head = why.status(root)
+    assert head[0] == (
+        "SELinux: permissive on this boot, which labelled the files for the first time."
+        " The next boot enforces"
+    ), head
+    put("sys/fs/selinux/enforce", "1")
+    assert why.status(root)[0] == "SELinux: enforcing", why.status(root)
+    put("sys/fs/selinux/enforce", "0")
+    os.rmdir(first)
+    # given up, but asked for again (by hand, or by that boot): not "not
+    # tried again"
+    put("var/lib/selinux/autorelabel", "")
+    assert not any(x.startswith("relabel: failed") for x in why.status(root)), why.status(root)
+    os.unlink(os.path.join(root, "var/lib/selinux/autorelabel"))
     put("var/lib/selinux/relabel-failures", "/srv/x\n")
     head = why.status(root)
     assert (
-        "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
-        " they show up as denials. Once they are fixed, a full relabel clears the list:"
+        "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures)."
+        " They show up as denials. Once they are fixed, a full relabel clears the list:"
         " sudo touch /var/lib/selinux/autorelabel and reboot" in head
     ), head
 print(
@@ -1728,7 +1746,7 @@ with tempfile.TemporaryDirectory() as root:
     assert "ldap_port_t" not in [p["type"] for p in r["ports"]], r
 
     r = why.service("stopped.service", web, web_files, root)
-    assert r["domain"] == "httpd_t" and r["how"] == "not running; the build predicts httpd_t", r
+    assert r["domain"] == "httpd_t" and r["how"] == "not running, the build predicts httpd_t", r
     # a dot in the name; an instance the build knows as its template only;
     # processes of the unit in another domain
     fake_root(
@@ -1743,9 +1761,9 @@ with tempfile.TemporaryDirectory() as root:
     r = why.service("phpfpm-cloud.example.org", web, web_files, root)
     assert r["domain"] == "httpd_t" and r["how"] == "runs as httpd_t (pid 51)", r
     r = why.service("job@7", web, web_files, root)
-    assert r["how"] == "not running; the build predicts httpd_t", r
+    assert r["how"] == "not running, the build predicts httpd_t", r
     r = why.service("mixed", web, web_files, root)
-    assert r["how"] == "runs as httpd_t (pid 52); others of its processes as httpd_script_t", r
+    assert r["how"] == "runs as httpd_t (pid 52), others of its processes as httpd_script_t", r
     r = why.service("gone", web, web_files, root)
     assert r["domain"] is None and "ports" not in r, r
     assert "does not list it" in why.render_service(r), r
@@ -1760,7 +1778,7 @@ with tempfile.TemporaryDirectory() as root:
     os.remove(cur)
     os.mkdir(cur)
     r = why.service("hidden", web, web_files, root)
-    assert r["how"] == "pid 43 runs, its domain cannot be read; the build predicts httpd_t", r
+    assert r["how"] == "pid 43 runs, but its domain cannot be read, the build predicts httpd_t", r
 print("ok   --service: domain from the process or the prediction, ports, files, booleans")
 
 # --- --report: a block for the issue, without private paths and names -----------
@@ -1830,7 +1848,7 @@ for w in (
 ):
     assert w in text, f"{w} not in\n{text}"
 text = why.report(results, head, include_paths=True)
-assert SECRET in text and "check them before you post" in text, text
+assert SECRET in text and "Check them before you post" in text, text
 assert lines[2].endswith("text") and text.splitlines()[-3] == text.splitlines()[2][:-4], text
 assert why.report([], ["SELinux: permissive"]).count("no denials") == 1
 # a line with backticks (a hostile file name with --include-paths) cannot close the fence
@@ -2158,7 +2176,7 @@ with contextlib.redirect_stderr(io.StringIO()) as err:
         [
             "the file contexts could not be read: not compared",
             "the label manifest could not be read: not compared",
-            "the file's label was not checked",
+            "The file's label was not checked",
         ],
         [["no-boolean"], ["no-boolean"]],
     )
@@ -2230,8 +2248,8 @@ print("ok   many names: the policy is asked once, the text shows the first and c
 
 # restorecon cannot set a label where the mount gives it (vfat, NFS, context=)
 for path, t, dev, want, verdict in (
-    ("/boot/loader/x", "dosfs_t", "disk2", "its file system (vfat) keeps no labels", ["policy"]),
-    ("/net/x", "nfs_t", "0:41", "its file system (nfs4) keeps no labels", ["policy"]),
+    ("/boot/loader/x", "dosfs_t", "disk2", "Its file system (vfat) keeps no labels", ["policy"]),
+    ("/net/x", "nfs_t", "0:41", "Its file system (nfs4) keeps no labels", ["policy"]),
     ("/data/x", "tmp_t", "disk1", "run restorecon -v /data/x", ["relabel"]),
 ):
     results = check(
@@ -2349,5 +2367,8 @@ if LIBSELINUX:
         assert got == [ctx("var_t"), ctx("user_home_t"), ctx("tmp_t"), None], got
         assert files.customizable("httpd_user_content_t") and not files.customizable("var_t")
     print("ok   the file contexts' label: restorecon's lookup, .local and customizable_types")
+elif os.environ.get("CI") == "true":
+    # CI runs this in the dev shell, which sets it: there a skip is a failure
+    sys.exit("FAIL the real file contexts lookup: LIBSELINUX is not set (the dev shell sets it)")
 else:
-    print("skip the real file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")
+    print("SKIPPED the real file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")

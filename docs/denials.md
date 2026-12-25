@@ -1,9 +1,8 @@
 # When something is denied
 
 If anything says `Permission denied` and the file permissions look right, run
-`sudo selinux-why`. [docs/recipes.md](recipes.md) has fixes for the common cases:
-reverse proxies, moved data, secrets, container volumes, backups, SSH keys, and what
-to do when nobody can log in. It also says what has been tested with which setup.
+`sudo selinux-why`. The [recipes](recipes.md) have fixes for the common cases, and for when nobody
+can log in. They also say which setups are tested.
 
 ```sh
 sudo selinux-why --report                  # this boot's denials as a block for a denial report
@@ -18,51 +17,60 @@ ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (see Recovery)
 ```
 
-`selinux-why` groups identical denials. For each, it prints only what it checked:
+`selinux-why` groups identical denials and only prints what it checked:
 
-- the file's label against the one the file contexts (in the store: the label manifest)
-  give it, with the `restorecon` that would fix it;
-- for a file the file contexts give a generic type (`default_t`, `var_t`, ...), as data
-  moved to `/data/pg` or `/srv/site` has: up to 3 `pathAliases` lines that label its
-  directory like a path whose type the domain may use, e.g.
-  `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`;
-- for a service on a port no service has (nginx on 8888): a ready `ports` line with a
-  port type the domain may bind, e.g. `{ port = 8888; type = "http_port_t"; }`;
-- the booleans that would allow exactly that access, with their values now, the narrowest
-  first. A boolean whose rule is for a group of domains (`nis_enabled` lets every
-  name-lookup daemon bind any unreserved port) or for a group of types
-  (`httpd_can_network_connect` lets the web server connect to every port, where
-  `httpd_can_network_relay` names the proxy and cache ports) is marked broad, with what
-  else it allows;
-- otherwise, that no label or boolean allows it;
-- last, the stopgap for that domain alone: `security.selinux.permissiveDomains`.
+- Whether the file has the label it should have. If not, you get the `restorecon` that fixes
+  it.
+- For data you moved, up to 3 `pathAliases` lines that label its directory like a path whose
+  type the domain may use. An example is
+  `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`. This applies to files with a
+  generic type such as `default_t` or `var_t`.
+- For a port that belongs to no service, a `ports` line with a type the domain may bind. For
+  nginx on 8888 that is `{ port = 8888; type = "http_port_t"; }`.
+- The booleans that would allow the access, with their current values and the narrowest first.
+  A boolean that covers a group of domains or types is marked broad, with what else it allows.
+  `nis_enabled` is one. It lets every name-lookup daemon bind any unreserved port.
+  `httpd_can_network_connect` is another and lets the web server connect to every port. The
+  narrower `httpd_can_network_relay` covers the proxy and cache ports.
+- If no label or boolean allows the access, it says so.
+- As a stopgap, the `security.selinux.permissiveDomains` line for that domain alone.
 
-Denials reviewed as harmless (`tools/known-denials.txt`) are marked "known and harmless"
-and come first, in two lines each.
-Each other denial ends with a next step, and a last line counts them by fix. Reading this boot's
-log, a header first shows the mode, a pending or failed relabel, and booleans set at run
-time, with the Nix line that keeps each. `selinux-audit` prints one line when all is fine.
-When SELinux runs permissive, or `permissiveDomains` names domains, a line after it says
-so: there denials are logged, not refused. Permissive while the configuration says
-enforcing (`setenforce 0`) makes it exit 1.
+Each denial ends with a next step. The last line counts the denials by fix. Denials reviewed
+as harmless (`tools/known-denials.txt`) are marked "known and harmless" and come first, in two
+lines each. If it can't check something, it says that too.
 
-It also prints the SELinux errors that are not denials (`SELINUX_ERR`,
-`USER_SELINUX_ERR`), as they were logged. The policy refused a context or a transition:
-an invalid context, a `logins` entry with a role its SELinux user may not have, a bad
-`SELinuxContext=`, or a refused bounded transition. A login or a service then fails with
-no denial in the log. Without `sudo` it cannot read the audit log: it says so, whether
-your login is confined, and exits with an error.
+Without `sudo` it can't read the audit log. It says so, tells you if your login is confined,
+and exits with an error.
 
-A denial that systemd or D-Bus logs has room for about 1 KB. A long command line can
-fill it and push out the contexts, or put the caller's own text in their place. Such a
-record is printed as logged, as "a record cut off", and counted as unresolved. In
-`ausearch -i` output, such a record with a command line or path is always shown that
-way, since `-i` rewrites what the caller wrote. Give it `ausearch --raw` output to read
-the records as they were logged.
+For this boot's log, a header shows the mode, a pending or failed relabel and booleans set at
+run time, with the Nix line that keeps each.
 
-It reads `ausearch` output or `audit.log` lines too (`selinux-why FILE`, or `-` for
-stdin); `--json` prints the same as JSON. It makes no guesses: what it cannot check, it
-says it could not check.
+`selinux-audit` prints one line when all is fine. A line after it says if SELinux runs
+permissive or if `permissiveDomains` names domains, because denials there are only logged. It
+exits with 1 if SELinux is permissive while the configuration says enforcing, for example
+after `setenforce 0`.
+
+### SELinux errors that are not denials
+
+`selinux-why` also prints `SELINUX_ERR` and `USER_SELINUX_ERR` records as they were logged.
+They mean the policy refused a context or a transition. A login or a service then fails with
+no denial in the log. Causes are an invalid context, a `logins` entry with a role its SELinux
+user may not have, a bad `SELinuxContext=` or a refused bounded transition.
+
+### Records that are cut off
+
+A denial that systemd or D-Bus logs has room for about 1 KB. A long command line can push out
+the contexts or put the caller's own text in their place. `selinux-why` prints such a record
+as "a record cut off" and counts it as unresolved. In `ausearch -i` output it does this for
+every such record with a command line or path, since `-i` rewrites what the caller wrote. Use
+`ausearch --raw` output to read the records as they were logged.
+
+### Other input
+
+`selinux-why FILE` reads `ausearch` output or `audit.log` lines, and `-` reads stdin. `--json`
+prints the same as JSON.
+
+### Hidden denials and workarounds
 
 Denials hidden by the policy's `dontaudit` rules are not logged at all.
 `security.selinux.policy.disableDontaudit = true` shows them. The enforcing tests switch
@@ -120,11 +128,10 @@ sudo sepolicy interface -l                 # the interfaces audit2allow -R can c
 - Also as usual: `getsebool -a`, `seinfo --portcon 2222`, `seinfo --permissive`,
   `sestatus -v`, `restorecon -n -v <path>`.
 - `restorecon` and `matchpathcon` work outside the store only. `/nix/store` is
-  `<<none>>` in the file contexts: its labels come from the label manifest each
+  `<<none>>` in the file contexts. Its labels come from the label manifest each
   generation carries.
-- `sudo selinux-relabel-store` applies the running generation's manifest again. With two
-  tiers, `sudo selinux-relabel-store /run/current-system --deep` also checks every entry
-  of the system's paths, not only their top-level label.
+- `sudo selinux-relabel-store` applies the running generation's manifest again and checks
+  every file of the system's paths.
 
 Not available here:
 

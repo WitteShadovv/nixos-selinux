@@ -446,13 +446,6 @@ def parse_unit(files, spec=None):
     return execs
 
 
-def program_of(cmdline):
-    # strip systemd's special prefixes: @ - : + ! !!, and quotes
-    cmd = cmdline.lstrip("@-:+!")
-    words = cmd.split()
-    return words[0].strip("'\"") if words else None
-
-
 class NameLookup:
     """Where would upstream have put a program of this name? Looks the name up
     in the places distributions install daemons, in the policy's own
@@ -508,6 +501,14 @@ def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=(), forced=Non
     return steps
 
 
+def command_chain(pol, labels, line, sw, unit_path, forced):
+    """chain() of an Exec*= line. With systemd's prefix `|` PID 1 executes a
+    shell, which starts the program from the shell's domain."""
+    prog, shell = selinux_lib.exec_program(line)
+    start = pol.exec_("init_t", "shell_exec_t")[0] if shell else "init_t"
+    return chain(pol, labels, start, prog or "", sw, unit_path=unit_path, forced=forced)
+
+
 def predict(
     pol, labels, units_dir, sw=None, names=None, ignore=(), login_units=None, user_contexts=None
 ):
@@ -535,13 +536,12 @@ def predict(
         execs = parse_unit(files, specifiers(name))
         if not execs.get("ExecStart"):
             continue
-        main_prog = program_of(execs["ExecStart"][0])
         upath = execs.pop("PATH", [])
         # A unit that runs as a login (the module's loginContextUnits): its
         # commands enter the domain the policy gives that login from init_t.
         seuser = login_units.get(name)
         forced = login_domain(user_contexts, seuser) if seuser else None
-        steps = chain(pol, labels, "init_t", main_prog, sw, unit_path=upath, forced=forced)
+        steps = command_chain(pol, labels, execs["ExecStart"][0], sw, upath, forced)
         # the daemon domain: the last confined domain reached, else the first
         # step's; a login's own domain, whatever it runs
         confined = [s for s in steps if s[0] not in UNCONFINED]
@@ -560,8 +560,7 @@ def predict(
             if key == "ExecStart":
                 continue
             for line in lines:
-                p = program_of(line)
-                st = chain(pol, labels, "init_t", p, sw, unit_path=upath, forced=forced)
+                st = command_chain(pol, labels, line, sw, upath, forced)
                 problems += [f"{key}: {x}" for x in st[0][1]]
         results[name] = {
             "program": steps[0][2],
@@ -621,8 +620,8 @@ def predict(
         if len(warnings) == before:
             if domain == "unresolved":
                 warnings.append(
-                    f"UNRESOLVED {name}: {steps[0][2]} not found at build time;"
-                    " its domain is unknown"
+                    f"UNRESOLVED {name}: {steps[0][2]} not found at build time,"
+                    " so its domain is unknown"
                 )
             elif domain in UNCONFINED and not seuser:
                 base = name[: -len(".service")].partition("@")[0]
@@ -700,7 +699,7 @@ def main():
     by_domain = collections.Counter(r["domain"] for r in results.values())
     with open(args.report, "w") as f:
         f.write(
-            f"# {len(results)} services (template units by the instances the system names);"
+            f"# {len(results)} services (template units by the instances the system names),"
             " predicted domains:\n"
         )
         for d, n in by_domain.most_common():

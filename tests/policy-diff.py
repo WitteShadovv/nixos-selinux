@@ -3,6 +3,7 @@ python3 -I tests/policy-diff.py tools/policy-diff.py   (just test-applier)"""
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,7 +70,7 @@ with tempfile.TemporaryDirectory() as top:
     check(
         "spec counts",
         got,
-        ["**File contexts**: 2 specs added, 1 removed, 1 changed; 0 aliases added, 0 removed."],
+        ["**File contexts**: 2 specs added, 1 removed, 1 changed. 0 aliases added, 0 removed."],
     )
     # relabel.changed_roots: the changed spec's directory and its alias, the
     # added and removed programs; /var/lib is too broad, /etc/foo unchanged
@@ -216,6 +217,35 @@ with tempfile.TemporaryDirectory() as top:
         ["old_t", "same_t"],
     )
     check("types", got, ["**Types**: 1 added, 1 removed."])
+
+    # the lists of types: the newest version of the policy is the one read
+    policy = {p: os.path.join(p, "etc", "selinux", "targeted", "policy") for p in (old, new)}
+    for pkg, names in ((old, "kept_t\ngone_t\nalso_gone_t\n"), (new, "kept_t\nnew_t\n")):
+        with open(os.path.join(policy[pkg], "policy.30"), "w") as f:
+            f.write("old_version_t\n")
+        with open(os.path.join(policy[pkg], "policy.33"), "w") as f:
+            f.write(names)
+    got = policy_diff.report(old, new)
+    check(
+        "types added and removed",
+        got,
+        ["**Types**: 1 added, 2 removed.", "Added: `new_t`", "Removed: `also_gone_t`, `gone_t`"],
+        ["kept_t", "old_version_t"],
+    )
+    got = policy_diff.report(old, new, limit=1)
+    check("types cut at the limit", got, ["Removed: `also_gone_t` and 1 more"])
+    check("the same types", policy_diff.report(new, new), ["**Types**: 0 added, 0 removed."])
+    # a policy on one side only: no type summary
+    os.rename(policy[old], policy[old] + "-away")
+    check(
+        "types: a policy on one side only",
+        policy_diff.report(old, new),
+        ["**Types**, and which domains are refused nothing: not compared"],
+        ["**Types**:"],
+    )
+    # (the checks below are of packages without a compiled policy)
+    shutil.rmtree(policy[old] + "-away")
+    shutil.rmtree(policy[new])
     del sys.modules["setools"]
 
     got = policy_diff.report(old, new, limit=1)
