@@ -1383,8 +1383,12 @@ rec {
             defaults = {
               server = "https://acme.test:14000/dir";
               email = "hostmaster@example.test";
-              # each start of the renewal unit renews
-              validMinDays = 9999;
+              # each start of the renewal unit renews (validMinDays set here does
+              # not reach the certificates)
+              extraLegoRenewFlags = [
+                "--renew-force"
+                "--ari-disable"
+              ];
               # and one that fails tries again at once, not after 15 minutes
               renewIntervalFailed = "5s";
             };
