@@ -1455,7 +1455,7 @@ def checks_core():
                 assert ("relabel-gave-up" in out) == shown, (user, out)
                 assert ("listed in /var/lib/selinux/relabel-failures" in out) == shown, (user, out)
                 # what the full pass it asks for resets
-                assert ("container volume labels (:z/:Z)" in out) == shown, (user, out)
+                assert ("resets labels set by hand" in out) == shown, (user, out)
                 assert "/.autorelabel" not in out, (user, out)
                 assert "not active" not in out, (user, out)
             # not without a terminal (`ssh host command`, scripts)
@@ -2571,10 +2571,15 @@ def checks_switches():
     with subtest("switching applies the mode the generation declares"):
         stc = "/run/current-system/specialisation/permissive/bin/switch-to-configuration test"
         launcher = "/run/current-system/sw/bin/env " if TWO_TIER else ""
+        # (each switch starts the self-check's minute again)
+        timer = "systemctl show -P InvocationID selinux-self-check.timer"
+        before = machine.succeed(timer)
         machine.succeed(f"{rebuild} {launcher}{stc}")
         assert machine.succeed("getenforce").strip() == "Permissive"
+        after = machine.succeed(timer)
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert len({before, after, machine.succeed(timer)}) == 3, (before, after)
 
     with subtest("a system without /usr/bin (environment.usrbinenv = null) switches"):
         # Twice there, so that the second finds /usr/bin gone, and back, where
@@ -2732,6 +2737,60 @@ def checks_switches():
         machine.succeed(
             "grep -q '\"getty@tty1.service\"' /run/current-system/selinux/domains/report.json"
         )
+
+    with subtest("selinux-self-check says once which service runs elsewhere, and fails nothing"):
+
+        def self_check():
+            """What it has logged on cron since the boot, after another run"""
+            machine.succeed("systemctl start --wait selinux-self-check.service")
+            machine.succeed("journalctl --sync")
+            log = machine.succeed("journalctl -b -o cat -u selinux-self-check")
+            return [x for x in log.splitlines() if x.startswith("SELinux: ") and "cron" in x]
+
+        def restart_cron(*first):
+            # (its pid file has the type of the domain that wrote it)
+            machine.succeed(
+                "systemctl stop cron && rm -f /run/cron.pid /run/crond.pid",
+                *first,
+                "systemctl daemon-reload && systemctl start cron",
+            )
+
+        def notice(user):
+            return "domain the build expected. To see which: sudo selinux-audit" in machine.succeed(
+                f"script -qec 'su - {user} -c true' /dev/null"
+            )
+
+        machine.succeed("systemctl is-active selinux-self-check.timer")
+        # (only the runs below)
+        machine.succeed("systemctl stop selinux-self-check.timer")
+        machine.wait_until_fails("systemctl is-active selinux-self-check.service")
+        got = self_check()
+        assert got == [] and not notice("alice"), got
+        # cron's program without its label, as a copy of it has none
+        dropin = "/run/systemd/system/cron.service.d"
+        machine.succeed(
+            "mkdir -p /usr/local/bin && cp /proc/$(systemctl show -P MainPID cron)/exe"
+            " /usr/local/bin/probe-daemon && chcon -t bin_t /usr/local/bin/probe-daemon"
+        )
+        restart_cron(
+            f"mkdir -p {dropin} && printf '[Service]\\nExecStart=\\nExecStart="
+            f"/usr/local/bin/probe-daemon -n\\n' > {dropin}/probe.conf"
+        )
+        said = [
+            "SELinux: cron.service: runs in unconfined_service_t, expected in crond_t."
+            " For more: sudo selinux-audit"
+        ]
+        got = self_check()
+        assert got == said, got
+        assert notice("alice") and not notice("bob")
+        got = self_check()
+        assert got == said, got  # not logged again
+        assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+        restart_cron(f"rm -r {dropin} /usr/local/bin/probe-daemon")
+        got = self_check()
+        assert got == [*said, "SELinux: cron.service runs as expected again"], got
+        assert not notice("alice")
+        machine.succeed("systemctl start selinux-self-check.timer")
 
     with subtest("what timers start runs, and is denied nothing"):
         exercised = exercise_timers()

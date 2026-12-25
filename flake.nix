@@ -815,7 +815,8 @@
                   script=$(grep -o '/nix/store/[^ ;]*-selinux-login-notice' $1 | head -1)
                   sed -e "s|^sys=.*|sys=$T/sys|" -e "s|^state=.*|state=$T/state|" \
                     -e "s|^booted=.*|booted=$T/booted|" \
-                    -e "s|^first=.*|first=$T/first|" $script > $2-notice
+                    -e "s|^first=.*|first=$T/first|" \
+                    -e "s|^check=.*|check=$T/check|" $script > $2-notice
                   chmod +x $2-notice
                   grep -m1 -F "$script" $1 | sed "s|$script|$PWD/$2-notice|" > $2.sh
                   babelfish < $2.sh > $2.fish
@@ -842,8 +843,15 @@
                   expect_not "WARNING"
                   run e $shell bob users
                   expect_not "SELinux"
+                  # selinux-self-check found something: to administrators
+                  rm $T/state/relabel-pending; touch $T/check
+                  run e $shell alice "users wheel"
+                  expect "To see which: sudo selinux-audit"
+                  run e $shell bob users
+                  expect_not "SELinux"
+                  rm $T/check
                   # the configured mode is not the one that runs
-                  echo 0 > $T/sys/enforce; rm $T/state/relabel-pending
+                  echo 0 > $T/sys/enforce
                   run e $shell bob users
                   expect "Note: SELinux runs permissive, the configuration says enforcing"
                   # the boot that labelled the files for the first time: to

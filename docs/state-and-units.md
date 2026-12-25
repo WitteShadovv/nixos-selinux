@@ -35,6 +35,7 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `relabelled-mounts` | the file systems the full relabel walked. One mounted later for the first time is walked once |
 | `relabel-late-roots` | what the initrd's pass could not reach, for `selinux-relabel-mounts` |
 | `boots` | the last 100 boots that ran with SELinux. A boot without SELinux (for example a generation from before you turned it on) leaves files without labels, so the next boot with SELinux relabels everything |
+| `self-check` | what `selinux-self-check` has logged and is still so. It logs each finding once |
 | `boot-without` | the last boot without SELinux that a full relabel was asked for, so that each such boot asks only once |
 | `targeted/` (the policy's name) | the policy store's locks and a link to the running generation's policy |
 
@@ -58,6 +59,7 @@ The store's labels have records of their own, in `/nix/var/nix/selinux`:
 | `selinux-record-boot` | boots with SELinux | adds the boot to `boots` |
 | `selinux-autorelabel-mark` | boots without SELinux | asks for a full relabel at the next boot with SELinux |
 | `selinux-store-suid` | every boot | fails if the store is `nosuid` after all: programs in it would not enter their domains |
+| `selinux-self-check` | a minute after each boot and switch | nothing: it never fails. It compares the domains of the running services with those the build predicted. A difference goes to its log once, and administrators' terminals mention it until it is gone. `sudo selinux-audit` shows the details. `checks.ignoreUnits` lists units it leaves out. With `checks.domains = "off"` it doesn't exist |
 | `selinux-inactive` | boots without SELinux | fails when SELinux is configured but the kernel runs without it (see [Recovery](recovery.md#selinux-is-configured-but-not-active)) |
 
 A switch started by `nixos-rebuild` runs as the unit

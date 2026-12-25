@@ -198,7 +198,7 @@ let
   # notices and the permissive reminder go to root and to administrators
   # (adminRules), who use sudo and seldom open a root shell. The trigger they
   # name is the one a tmpfs root keeps (/.autorelabel is lost at shutdown).
-  # checks.login-notice (flake.nix) runs it on a fake tree (the 3 paths below).
+  # checks.login-notice (flake.nix) runs it on a fake tree (the paths below).
   noticeHook = ''
     if [ -t 2 ] && [ -z "''${__SELINUX_NOTICE_DONE:-}" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
   '';
@@ -207,12 +207,13 @@ let
     sys=/sys/fs/selinux
     state=/var/lib/selinux
     booted=/run/booted-system
+    check=/run/selinux-self-check
     # (made by selinux-first-boot.service)
     first=${firstBootDone}
     enforce=
     [ -r $sys/enforce ] && read -r enforce < $sys/enforce
     if [ -e $state/relabel-pending ] || [ -e $state/relabel-gave-up ] \
-      || [ -e $state/relabel-failures ] \
+      || [ -e $state/relabel-failures ] || [ -e $check ] \
       || { [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; }; then
       admin=
       case " $(id -un 2>/dev/null) " in
@@ -231,6 +232,9 @@ let
         fi
         if [ -e $state/relabel-failures ]; then
           echo "Note: the SELinux relabel could not label some files (listed in /var/lib/selinux/relabel-failures). They show up as denials. Once they are fixed, a full relabel clears the list: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+        fi
+        if [ -e $check ]; then
+          echo "Note: some services do not run in the SELinux domain the build expected. To see which: sudo selinux-audit" >&2
         fi
         # permissive as configured
         if [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; then
@@ -3021,7 +3025,9 @@ in
         example = [ "firewall.service" ];
         description = ''
           Units to leave out of {option}`security.selinux.checks.domains`. They still
-          run unconfined, or are refused, at run time.
+          run unconfined, or are refused, at run time. The check after each boot and
+          switch (`selinux-self-check`) doesn't report them either. `foo@.service`
+          stands for every instance.
         '';
       };
     };
@@ -4052,6 +4058,34 @@ in
             '';
           };
         }
+        # After each boot and each switch: does each service run in the domain
+        # the build predicted? A notice (journal and administrators' terminals),
+        # never a failed unit (tools/selinux-audit.py: self_check).
+        (lib.mkIf (cfg.checks.domains != "off") {
+          systemd.timers.selinux-self-check = {
+            wantedBy = [ "timers.target" ];
+            unitConfig.ConditionSecurity = "selinux";
+            # after the timer starts: at boot, and at each switch
+            # (activationScripts.selinux)
+            timerConfig.OnActiveSec = "1min";
+          };
+          systemd.services.selinux-self-check = {
+            description = "Compare the SELinux domains of services with those the build predicted";
+            unitConfig.ConditionSecurity = "selinux";
+            serviceConfig = {
+              # Not oneshot: it waits for the boot to finish, which a start job
+              # under way would hold up.
+              Type = "exec";
+              ExecStart = "-${pkgs.writeShellScript "selinux-self-check" ''
+                exec ${auditTool}/bin/selinux-audit --self-check ${
+                  lib.concatMapStringsSep " " (u: "--accept ${lib.escapeShellArg u}") cfg.checks.ignoreUnits
+                }
+              ''}";
+              Nice = 19;
+              IOSchedulingClass = "idle";
+            };
+          };
+        })
         {
           # policyDoc's policy.xml, where selinuxPython looks for it
           environment.pathsToLink = [ "/share/selinux" ];
@@ -4561,6 +4595,12 @@ in
                     ${setfiles} -F -q "$_selinux_fc" /etc /bin "''${_selinux_etc_mounts[@]}" || true # skip-ok: the switch fails just below either way
                     _selinux_failed=1
                   fi
+                  ${lib.optionalString (cfg.checks.domains != "off") ''
+                    # selinux-self-check.service, a minute from now and not before
+                    # this switch is done. (A generation without it yet: the
+                    # switch starts the timer.)
+                    ${config.systemd.package}/bin/systemctl --no-block restart selinux-self-check.timer 2>/dev/null || true # skip-ok: a notice only
+                  ''}
                   # (a plain failing command: activation's ERR trap marks the snippet
                   # failed; a condition would not)
                   if [ -n "$_selinux_failed" ]; then

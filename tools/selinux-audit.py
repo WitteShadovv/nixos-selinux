@@ -64,19 +64,25 @@ build could not predict: they were not compared (stderr with --json; exit
 status 0). --json prints the same as a list of
 objects. --root takes /proc, /sys and the report from below another
 directory (tests/selinux-audit.py).
+
+--self-check is selinux-self-check.service: the same after each boot and each
+switch, only services and programs that are not where the build expected them,
+and each finding once in the journal (self_check below).
 """
 
 import argparse
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 
 # the shared helpers (selinux_lib.py, next to this file); no bytecode cache,
 # which would be written into the tool's store path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from selinux_lib import STORE, UNCONFINED, domain_of, shown, units  # noqa: E402
+from selinux_lib import STORE, UNCONFINED, domain_of, shown, units, write_state  # noqa: E402
 
 REPORT = "/run/current-system/selinux/domains/report.json"
 CGROUP = "/sys/fs/cgroup"
@@ -342,6 +348,109 @@ def mode(root, notes):
     return lines, failed
 
 
+# --- the self-check ---------------------------------------------------------
+
+SWITCH_LOCK = "/run/nixos/switch-to-configuration.lock"
+WAIT = 900  # seconds at most, for the boot and for a switch to finish
+UNCHECKED = "it could not look at everything"
+
+
+def systemctl(*args, timeout=30):
+    try:
+        r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=timeout)
+        return r.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(shown(f"<5>selinux-self-check: systemctl {args[0]}: {e}"))
+        return ""
+
+
+def switching(root):
+    """Whether a switch-to-configuration runs, which holds SWITCH_LOCK. Read
+    from /proc/locks: a switch that finds its lock taken, even for a moment,
+    fails."""
+    try:
+        st = os.stat(os.path.join(root, SWITCH_LOCK.lstrip("/")))
+        with open(os.path.join(root, "proc/locks")) as f:
+            locks = f.read().split()
+    except OSError:
+        return False  # skip-ok: no switch since the boot
+    return f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}" in locks
+
+
+def is_accepted(unit, accept):
+    """whether unit, or the template it is an instance of, is in accept"""
+    return unit in accept or re.sub(r"@.*(?=\.service$)", "@", unit) in accept
+
+
+def misplaced(root, report, accept):
+    """What does not run where the build expected it: ({line}, {service
+    that runs as it should}). Only a service none of whose processes is in the
+    predicted domain, and a program in kernel_t: helpers in other domains
+    beside the daemon are usual (a cron job). And only one that is active: a
+    start script runs elsewhere. The lines name no pid and no store path, or
+    the same finding would be another one after the next update."""
+    notes, lines, wrong = [], set(), set()
+    findings, noexe, _ = audit(root, report, notes)
+    procs = units(os.path.join(root, CGROUP.lstrip("/")), [])
+    for f in findings:
+        if f["kind"] == "MISMATCH":
+            unit = f["unit"]
+            wrong.add(unit)
+            if not is_accepted(unit, accept) and systemctl(
+                "show", "-P", "ActiveState", "--", unit
+            ) in ("active", "reloading"):
+                lines.add(f"{unit}: runs in {f['domain']}, expected in {f['predicted']}")
+        elif f["kind"] == "KERNEL":
+            unit = next((u for u, pids in procs.items() if f["pid"] in pids), None)
+            if unit is None or not is_accepted(unit, accept):
+                name = os.path.basename(f["exe"].removesuffix(" (deleted)"))
+                lines.add(
+                    f"nothing confines {name}" + (f" ({unit})" if unit else "") + ", in kernel_t"
+                )
+    if notes or noexe:
+        lines.add(UNCHECKED)
+    return lines, set(procs) - wrong
+
+
+def self_check(args, report):
+    """What misplaced() finds goes to the journal, each finding once: the file
+    args.said keeps those logged until they are gone. A service that does not
+    run now stays in it, or one that runs at every other boot would be logged
+    at every other boot. args.notice is there while there is a finding, for the
+    notice on terminals (loginNotice in modules/selinux.nix). Always exit
+    status 0: a notice, no failure."""
+    systemctl("is-system-running", "--wait", timeout=WAIT)
+    end = time.monotonic() + WAIT
+    while switching(args.root) and time.monotonic() < end:
+        time.sleep(5)
+    now, right = misplaced(args.root, report, args.accept)
+    if now:
+        # (one caught between systemd's own process and its program)
+        time.sleep(args.again)
+        later, right = misplaced(args.root, report, args.accept)
+        now &= later
+    said = set((read_optional(args.said) or "").splitlines())
+    for x in sorted(now - said):
+        if x == UNCHECKED:
+            print(f"<5>SELinux: the self-check: {x}. For more: sudo selinux-audit")
+        else:
+            print(shown(f"<4>SELinux: {x}. For more: sudo selinux-audit"))
+    keep, predicted = set(now), read_report(report, [])
+    for x in sorted(said - now):
+        unit = x.split(": ")[0]
+        if unit in right and unit in predicted:
+            print(shown(f"<6>SELinux: {unit} runs as expected again"))
+        elif unit in predicted and not is_accepted(unit, args.accept):
+            keep.add(x)
+    if keep != said:
+        write_state(args.said, "".join(f"{x}\n" for x in sorted(keep)))
+    if now - {UNCHECKED}:
+        write_state(args.notice, "".join(f"{x}\n" for x in sorted(now - {UNCHECKED})))
+    elif os.path.exists(args.notice):
+        os.unlink(args.notice)
+    return 0
+
+
 def line(f):
     if f["kind"] == "MISMATCH":
         return (
@@ -395,6 +504,11 @@ def main():
     ap.add_argument("--json", action="store_true", help="print a JSON list of the findings")
     ap.add_argument("--root", default="/", help=argparse.SUPPRESS)
     ap.add_argument("--report", default=None, help=f"the prediction (default: {REPORT})")
+    ap.add_argument("--self-check", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--said", default="/var/lib/selinux/self-check", help=argparse.SUPPRESS)
+    ap.add_argument("--notice", default="/run/selinux-self-check", help=argparse.SUPPRESS)
+    ap.add_argument("--accept", action="append", default=[], help=argparse.SUPPRESS)
+    ap.add_argument("--again", type=float, default=10, help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     if not os.path.isdir(os.path.join(args.root, "sys/fs/selinux")):
@@ -404,6 +518,8 @@ def main():
         )
         return 1
     report = args.report or os.path.join(args.root, REPORT.lstrip("/"))
+    if args.self_check:
+        return self_check(args, report)
     notes = []
     findings, unreadable, unpredicted = audit(args.root, report, notes)
     findings += booleans(args.root, notes)

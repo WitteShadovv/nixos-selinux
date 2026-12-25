@@ -588,3 +588,143 @@ with tempfile.TemporaryDirectory() as root:
     assert (status, out) == (1, ""), (status, out, err)
     assert "running mode" in err, err
 print("ok   the running mode cannot be read: says so, not all fine, exits 1")
+
+# --self-check (selinux-self-check.service): what it logs, once for each
+# finding, and the file in /run a login notice looks for. A fake systemctl
+# answers: it says "active" for every unit but those named in $INACTIVE.
+SYSTEMCTL = """#!/bin/sh
+case "$1" in
+  show) case " $INACTIVE " in *" $5 "*) echo activating ;; *) echo active ;; esac ;;
+  is-system-running) echo "$*" >> "$CALLS"; echo running ;;
+esac
+"""
+
+
+def self_check(tmp, procs, prediction, others=(), accept=(), inactive="", change=None):
+    """One run on a new tree, with the state directory (tmp/state) and the
+    notice of the runs before: (journal lines, whether the notice is there)"""
+    root = tempfile.mkdtemp(dir=tmp)
+    fake(root, procs, prediction, others)
+    if change:
+        change(root)
+    os.makedirs(os.path.join(tmp, "state"), exist_ok=True)
+    os.makedirs(os.path.join(tmp, "bin"), exist_ok=True)
+    ctl = os.path.join(tmp, "bin", "systemctl")
+    write(ctl, SYSTEMCTL)
+    os.chmod(ctl, 0o755)
+    notice = os.path.join(tmp, "notice")
+    r = subprocess.run(
+        [sys.executable, "-I", TOOL, "--root", root, "--self-check", "--again", "0"]
+        + ["--said", os.path.join(tmp, "state", "self-check"), "--notice", notice]
+        + [x for u in accept for x in ("--accept", u)],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.path.join(tmp, "bin") + ":" + os.environ["PATH"],
+            "INACTIVE": inactive,
+            "CALLS": os.path.join(tmp, "calls"),
+        },
+    )
+    assert r.returncode == 0 and r.stderr == "", (r.returncode, r.stderr)
+    return r.stdout.splitlines(), os.path.exists(notice)
+
+
+GOOD = {"nginx.service": [(10, "httpd_t", NGINX)], "sshd.service": [(20, "sshd_t", SSHD)]}
+LOST = {**GOOD, "nginx.service": [(10, "unconfined_service_t", NGINX)]}
+WANT = {"nginx.service": "httpd_t", "sshd.service": "sshd_t"}
+NGINX_LOST = (
+    "<4>SELinux: nginx.service: runs in unconfined_service_t, expected in httpd_t."
+    " For more: sudo selinux-audit"
+)
+with tempfile.TemporaryDirectory() as tmp:
+    assert self_check(tmp, GOOD, WANT) == ([], False)
+    assert os.listdir(os.path.join(tmp, "state")) == []
+    with open(os.path.join(tmp, "calls")) as f:
+        assert f.read() == "is-system-running --wait\n"
+    print("ok   self-check: waits for the boot, says nothing where all is as predicted")
+
+    assert self_check(tmp, LOST, WANT) == ([NGINX_LOST], True)
+    # the same at the next boot, with another pid and store path
+    again = {**LOST, "nginx.service": [(99, "unconfined_service_t", NGINX.replace("aaaa", "eeee"))]}
+    assert self_check(tmp, again, WANT) == ([], True)
+    # not running at this boot: no notice, and at the one after not said again
+    assert self_check(tmp, {"sshd.service": GOOD["sshd.service"]}, WANT) == ([], False)
+    assert self_check(tmp, LOST, WANT) == ([], True)
+    print("ok   self-check: a finding is logged once, the notice stays while it lasts")
+
+    said, notice = self_check(tmp, GOOD, WANT)
+    assert said == ["<6>SELinux: nginx.service runs as expected again"] and not notice, said
+    assert self_check(tmp, GOOD, WANT) == ([], False)
+    assert self_check(tmp, LOST, WANT) == ([NGINX_LOST], True)
+    # gone from the configuration: forgotten
+    assert self_check(tmp, {}, {"sshd.service": "sshd_t"}) == ([], False)
+    assert open(os.path.join(tmp, "state", "self-check")).read() == ""
+    print("ok   self-check: once it is right again it says so, and a relapse too")
+
+with tempfile.TemporaryDirectory() as tmp:
+    assert self_check(tmp, LOST, WANT, accept=["nginx.service"]) == ([], False)
+    inst = {"web@a.service": [(10, "unconfined_service_t", NGINX)]}
+    want = {"web@a.service": "httpd_t"}
+    assert self_check(tmp, inst, want, accept=["web@.service"]) == ([], False)
+    assert len(self_check(tmp, inst, want, accept=["web@b.service", "web.service"])[0]) == 1
+    # accepted later: forgotten without a word
+    assert self_check(tmp, inst, want, accept=["web@a.service"]) == ([], False)
+    print("ok   self-check: accepted units, and instances of accepted templates, are quiet")
+
+    # what a start script or systemd's own process does before the program runs
+    assert self_check(tmp, LOST, WANT, inactive="nginx.service") == ([], False)
+    # helpers beside the daemon, services no policy covers and units without a
+    # prediction are for selinux-audit, not for a notice
+    usual = {
+        "cron.service": [(30, "crond_t", "/c"), (31, "unconfined_t", "/job")],
+        "foo.service": [(40, "unconfined_service_t", "/f")],
+        "run-u1.service": [(50, "unconfined_service_t", "/t")],
+        "old.service": [(60, "initrc_t", "/o")],
+    }
+    want = {
+        "cron.service": "crond_t",
+        "foo.service": "unconfined_service_t",
+        "old.service": "unresolved",
+    }
+    assert self_check(tmp, usual, want) == ([], False)
+    print("ok   self-check: starting units, helpers and expected unconfined ones are quiet")
+
+    # a program in the kernel's domain, with the unit it belongs to
+    mdmon = {"mdmon@md0.service": [(70, "kernel_t", "/nix/store/x-mdadm/bin/mdmon")]}
+    said, notice = self_check(tmp, mdmon, {}, others=[(2, "kernel_t", None)])
+    assert (
+        len(said) == 1 and notice and "confines mdmon (mdmon@md0.service), in kernel_t" in said[0]
+    ), said
+    assert self_check(tmp, mdmon, {}) == ([], True)
+    assert self_check(tmp, mdmon, {}, accept=["mdmon@.service"]) == ([], False)
+    print("ok   self-check: a program in kernel_t is named with its unit")
+
+with tempfile.TemporaryDirectory() as tmp:
+    # a check it could not make: said once, no notice (nothing was found)
+    def no_report(root):
+        os.remove(os.path.join(root, "run/current-system/selinux/domains/report.json"))
+
+    said, notice = self_check(tmp, GOOD, WANT, change=no_report)
+    assert len(said) == 1 and "could not look at everything" in said[0] and not notice, said
+    assert self_check(tmp, GOOD, WANT, change=no_report) == ([], False)
+    assert self_check(tmp, GOOD, WANT) == ([], False)
+    assert len(self_check(tmp, GOOD, WANT, change=no_report)[0]) == 1
+    print("ok   self-check: a check that could not be made is said once")
+
+with tempfile.TemporaryDirectory() as root:
+    # a switch holds the lock (/proc/locks tells; a waiter for another does not)
+    lock = os.path.join(root, mod.SWITCH_LOCK.lstrip("/"))
+    os.makedirs(os.path.dirname(lock))
+    os.makedirs(os.path.join(root, "proc"))
+    locks = os.path.join(root, "proc", "locks")
+    write(locks, "")
+    assert not mod.switching(root)
+    write(lock, "")
+    st = os.stat(lock)
+    dev = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}"
+    write(locks, f"1: FLOCK  ADVISORY  WRITE 812 {dev}:{st.st_ino + 1} 0 EOF\n")
+    assert not mod.switching(root)
+    with open(locks, "a") as f:
+        f.write(f"2: FLOCK  ADVISORY  WRITE 813 {dev}:{st.st_ino} 0 EOF\n")
+    assert mod.switching(root)
+    print("ok   self-check: sees a switch that runs, without taking its lock")
