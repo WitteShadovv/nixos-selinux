@@ -399,6 +399,17 @@ with tempfile.TemporaryDirectory() as tmp:
         own = mountinfo + f"3 2 8:3 / /sysroot{state} rw shared:2 - {fs}\n"
         out = boot(state, extra=[first], mounts=own)[2]
         assert "is not kept across boots" in out and not permissive(state)[0], (name, out)
+    # (kept, but its disk is at a second place too, where the homes are: that
+    # is where its files are labelled)
+    state = fresh("second-place")
+    data = os.path.join(tree, "data")
+    both = mountinfo + "".join(
+        f"{i} 2 8:3 / /sysroot{at} rw shared:2 - ext4 /dev/z rw\n"
+        for i, at in enumerate((state, data), 3)
+    )
+    out = boot(state, extra=[first, f"--user-home={data}/home/alice"], mounts=both)[2]
+    assert f"{state}: shows files that are labelled at another path" in out, out
+    assert "is not kept" not in out and permissive(state)[0], out
     # an enforcing machine whose files came back without labels (a backup):
     # each of its records tells
     for name in ("boots", "applied", "relabel-gave-up"):

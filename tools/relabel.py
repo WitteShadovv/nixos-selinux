@@ -1435,7 +1435,7 @@ def first_labelling(args, mounts):
         key=lambda m: len(m.path),
         default=None,
     )
-    if on is None or on.fstype not in LABELLED or on.fixed:
+    if on is None or on.fstype not in LABELLED or on.fixed not in (False, ELSEWHERE):
         print(f"SELinux: {args.state} is not kept across boots, so this boot enforces")
         return
     # (the store's directory can be mounted at a second place too, as
