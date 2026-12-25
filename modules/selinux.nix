@@ -127,6 +127,11 @@ let
     path: !isStorePath path && path != "/run/binfmt" && path != nixBuildCache && !labelledHere path
   ) nixSandboxPaths;
 
+  # NixOS' ACME module keeps its certificates here. Paths the configuration
+  # labels or aliases itself are left to it.
+  acmeDir = "/var/lib/acme";
+  acmeLabels = config.security.acme.certs != { } && !labelledHere acmeDir && !(aliases ? ${acmeDir});
+
   # The mount of `mounts` deepest at or above `path`, or null; `at` names the
   # attribute with the mount point.
   deepestCovering =
@@ -600,6 +605,16 @@ let
       /usr/bin/nix-daemon	--	gen_context(system_u:object_r:nix_daemon_exec_t,s0)
     ''}
     /nix/var/log(/.*)?		gen_context(system_u:object_r:var_log_t,s0)
+    ${lib.optionalString acmeLabels ''
+      # NixOS' ACME module: the type Fedora gives /etc/letsencrypt/live and
+      # /var/lib/letsencrypt. What only the client uses gets the type of
+      # certmonger's state, which few domains may read: the account keys and
+      # the client's own copies of the certificates' keys (.lego), and the key
+      # of the authority for the first, self-signed certificates (.minica).
+      ${acmeDir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)
+      ${acmeDir}/\.lego(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+      ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+    ''}
     ${lib.optionalString nixBuildDomain ''
       # Builds' directories (build-dir): what the build makes, like the
       # sandbox's chroot in the store, is born with a new store path's type.
@@ -3773,6 +3788,18 @@ in
               	type auditd_log_t;
               ')
               allow init_t auditd_log_t:dir { create getattr setattr };
+            '')
+            (lib.mkIf acmeLabels ''
+              # The ACME units have systemd create their directories in
+              # /var/lib/acme (StateDirectory=), and give the account keys to
+              # the group of the certificate at hand (certificates of several
+              # groups share an account). Fedora lets it create such
+              # directories, but not add them to one of these types.
+              gen_require(`
+              	type cert_t, certmonger_var_lib_t;
+              ')
+              allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
+              allow init_t certmonger_var_lib_t:file setattr;
             '')
             (lib.mkIf (config.networking.networkmanager.enable && config.networking.resolvconf.enable) (
               ''

@@ -1252,6 +1252,9 @@ rec {
     config.Cmd = [ "/bin/sh" ];
   };
 
+  # nixpkgs' certificates for a test ACME server named acme.test
+  acmeServer = "${nixpkgs}/nixos/tests/common/acme/server";
+
   # The services Fedora confines with a policy module of the package's own
   # (policy.packageModules; MariaDB is in mkEnforcing),
   # each doing what it is there for. tests/lab.py: package_module_checks.
@@ -1260,8 +1263,81 @@ rec {
     mkLab name (
       { lib, pkgs, ... }:
       {
-        security.selinux.mode = "enforcing";
+        security = {
+          selinux.mode = "enforcing";
+          # NixOS' ACME module against a CA in the same machine, which checks
+          # http://<name>/.well-known through nginx, as Let's Encrypt does. Two
+          # certificates of one account for different groups.
+          acme = {
+            acceptTerms = true;
+            defaults = {
+              server = "https://acme.test:14000/dir";
+              email = "hostmaster@example.test";
+              # each start of the renewal unit renews
+              validMinDays = 9999;
+            };
+            # (nginx declares web.test, below)
+            certs."mail.test" = {
+              group = "postfix";
+              webroot = "/var/lib/acme/acme-challenge";
+            };
+          };
+          pki.certificateFiles = [ "${acmeServer}/ca.cert.pem" ];
+        };
+        networking.hosts."127.0.0.1" = [
+          "acme.test"
+          "web.test"
+          "mail.test"
+        ];
+        systemd.services.pebble = {
+          wantedBy = [ "multi-user.target" ];
+          before = [ "acme-setup.service" ];
+          environment = {
+            PEBBLE_VA_NOSLEEP = "1";
+            PEBBLE_WFE_NONCEREJECT = "0";
+          };
+          serviceConfig = {
+            DynamicUser = true;
+            ExecStart = "${pkgs.pebble}/bin/pebble -config ${
+              pkgs.writeText "pebble.json" (
+                builtins.toJSON {
+                  pebble = {
+                    listenAddress = "127.0.0.1:14000";
+                    managementListenAddress = "127.0.0.1:15000";
+                    certificate = "${acmeServer}/acme.test.cert.pem";
+                    privateKey = "${acmeServer}/acme.test.key.pem";
+                    httpPort = 80;
+                    tlsPort = 443;
+                  };
+                }
+              )
+            }";
+          };
+        };
+        # three confined daemons that serve the certificates
+        users.users.redis-tls.extraGroups = [ "nginx" ];
         services = {
+          nginx.virtualHosts."web.test" = {
+            serverAliases = [ "mail.test" ];
+            enableACME = true;
+            addSSL = true;
+            locations."/".return = "200 ok";
+          };
+          redis.servers.tls = {
+            enable = true;
+            port = 0;
+            settings = {
+              tls-port = 6379;
+              tls-cert-file = "/var/lib/acme/web.test/fullchain.pem";
+              tls-key-file = "/var/lib/acme/web.test/key.pem";
+              tls-ca-cert-file = "/etc/ssl/certs/ca-certificates.crt";
+              tls-auth-clients = "no";
+            };
+          };
+          postfix = {
+            enable = true;
+            settings.main.smtpd_tls_chain_files = [ "/var/lib/acme/mail.test/full.pem" ];
+          };
           # the sshd jail, banning through the firewall (nixos-fw)
           fail2ban.enable = true;
           grafana = {
@@ -1278,7 +1354,10 @@ rec {
         };
         # What services.flatpak installs, without the desktop portal it
         # insists on (a GTK closure, for a system helper started over D-Bus)
-        environment.systemPackages = [ pkgs.flatpak ];
+        environment.systemPackages = [
+          pkgs.flatpak
+          pkgs.openssl
+        ];
         services.dbus.packages = [ pkgs.flatpak ];
         systemd.packages = [ pkgs.flatpak ];
         virtualisation.memorySize = lib.mkForce 2048;

@@ -1244,11 +1244,18 @@
               touch $out
             '';
           # Labels the module gives state that Fedora's policy does not know:
-          # Nix's database. Who may write it is checked against the linked
-          # policy.
+          # Nix's database and NixOS' ACME directory. Who may write or read
+          # them is checked against the linked policy.
           state-labels =
             let
-              c = (minimal system).config.security.selinux;
+              acme.security.acme = {
+                acceptTerms = true;
+                defaults.email = "hostmaster@example.org";
+                certs."example.org".webroot = "/var/lib/acme/acme-challenge";
+              };
+              all = (minimal system).extendModules {
+                modules = [ acme ];
+              };
               files = c: "${c.policy.package}/etc/selinux/targeted/contexts/files/file_contexts";
               python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
               access = pkgs.writeText "access.py" ''
@@ -1282,12 +1289,21 @@
                 t=$(selabel_lookup -b file -f "$1" -k "$2" | sed -n 's/^Default context: *//p' | cut -d: -f3)
                 [ "$t" = "$3" ] || { echo "$2: $t, not $3" >&2; exit 1; }
               }
-              fc=${files c}
+              fc=${files all.config.security.selinux}
               for f in db db/db.sqlite db/db.sqlite-wal; do is $fc /nix/var/nix/$f nix_db_t; done
               is $fc /nix/var/nix/dbx var_lib_t
               is $fc /nix/var/nix/gc.lock var_lib_t
+              for f in "" /example.org/key.pem /acme-challenge/.well-known/acme-challenge/token; do
+                is $fc /var/lib/acme$f cert_t
+              done
+              for f in .lego/accounts/x/y.key .lego/example.org/x/example.org.key .minica/key.pem; do
+                is $fc /var/lib/acme/$f certmonger_var_lib_t
+              done
+              # nothing for ACME without a certificate
+              fc=${files (minimal system).config.security.selinux}
+              is $fc /var/lib/acme/example.org/key.pem var_lib_t
 
-              p=$(echo ${c.policy.package}/etc/selinux/targeted/policy/policy.*)
+              p=$(echo ${all.config.security.selinux.policy.package}/etc/selinux/targeted/policy/policy.*)
               who() { ${python}/bin/python3 -I ${access} "$p" "$@"; }
               # nobody else writes Nix's database: the kernel's own threads and
               # tmpfiles, which may write every file but passwords
@@ -1295,6 +1311,15 @@
                 who nix_db_t $a > writers
                 printf 'kernel_t\nsystemd_tmpfiles_t\n' | diff - writers
               done
+              # the certificates, and what only the ACME client uses
+              who cert_t file read > cert
+              who certmonger_var_lib_t file read > account
+              echo "cert_t: $(wc -l < cert) confined domains may read it, certmonger_var_lib_t: $(wc -l < account)"
+              for d in httpd_t postfix_smtpd_t postgresql_t mysqld_t redis_t; do
+                grep -qx $d cert
+                if grep -qx $d account; then echo "$d may read the ACME account key" >&2; exit 1; fi
+              done
+              for t in cert_t certmonger_var_lib_t; do who $t dir add_name | grep -qx init_t; done
               touch $out
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
@@ -1328,6 +1353,11 @@
                       services = {
                         avahi.enable = true;
                         colord.enable = true;
+                      };
+                      security.acme = {
+                        acceptTerms = true;
+                        defaults.email = "hostmaster@example.org";
+                        certs."example.org".webroot = "/var/lib/acme/acme-challenge";
                       };
                     }
                   ];

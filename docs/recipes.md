@@ -11,6 +11,7 @@ keeps one service working while the rest enforces; every denial is still logged.
 
 Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Data in another place](#data-in-another-place) · [Secrets](#secrets) ·
+[Certificates from ACME](#certificates-from-acme) ·
 [Container volumes](#container-volumes) · [Backups with rsync](#backups-with-rsync) ·
 [SSH keys in another place](#ssh-keys-in-another-place) ·
 [A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
@@ -138,6 +139,19 @@ secret on a ramfs is refused, then read once tmpfiles relabelled it; one in
 `/var/lib/secrets` is read.
 
 **Check:** `ls -Z /run/secrets/` (through the link) shows `cert_t`.
+
+## Certificates from ACME
+
+Certificates from `security.acme` need no setup. When a certificate is declared,
+`/var/lib/acme` gets `cert_t`, the type Fedora gives Let's Encrypt's certificates.
+Postfix, PostgreSQL, MariaDB, Redis and most other confined services may then read them,
+as far as the file modes allow.
+
+The account keys in `/var/lib/acme/.lego` get `certmonger_var_lib_t`, which none of these
+services may read. A line of your own for `/var/lib/acme` in `pathAliases`, `fileAliases`
+or `policy.extraFileContexts` turns both labels off.
+
+**Check:** `sudo ls -Z /var/lib/acme/<name>` shows `cert_t`.
 
 ## Container volumes
 

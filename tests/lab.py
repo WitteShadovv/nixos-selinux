@@ -4534,6 +4534,75 @@ def package_module_checks():
         )
         assert ours == fedora, (ours, fedora)
 
+    with subtest(
+        "ACME: confined daemons serve the certificate, the account key stays with the client"
+    ):
+        acme = "/var/lib/acme"
+
+        def acme_labels():
+            machine.succeed(f"test -s {acme}/web.test/key.pem")
+            for path in machine.succeed(f"find {acme}").split():
+                private = path.startswith((f"{acme}/.lego", f"{acme}/.minica"))
+                want = "certmonger_var_lib_t" if private else "cert_t"
+                assert label(path).split(":")[2] == want, (path, label(path))
+
+        def serial():
+            return machine.succeed(
+                f"openssl x509 -noout -serial -in {acme}/web.test/cert.pem"
+            ).strip()
+
+        def served(port, *args):
+            return machine.wait_until_succeeds(
+                f"openssl s_client -connect 127.0.0.1:{port} -servername web.test"
+                f" {' '.join(args)} </dev/null 2>/dev/null | openssl x509 -noout -serial",
+                timeout=120,
+            ).strip()
+
+        # two certificates of one account, for different groups: systemd hands
+        # the account's files to the other group each time (StateDirectory=)
+        for cert in ("web.test", "mail.test"):
+            machine.wait_until_succeeds(f"test -e {acme}/{cert}/acme-success", timeout=300)
+        machine.wait_until_succeeds(
+            "! systemctl list-jobs --no-legend | grep -q acme-order-renew", timeout=300
+        )
+        print(explain(denials(**KNOWN)))
+        acme_labels()
+        first = serial()
+        # nginx, redis and postfix read the key themselves
+        for unit, domain in {"redis-tls": "redis_t", "nginx": "httpd_t"}.items():
+            machine.succeed(f"systemctl restart {unit}.service")
+            wait_unit_context(unit, domain)
+        assert served(443) == first
+        assert served(6379) == first
+        machine.succeed("systemctl restart postfix.service")
+        assert (
+            served(25, "-starttls smtp")
+            == machine.succeed(f"openssl x509 -noout -serial -in {acme}/mail.test/cert.pem").strip()
+        )
+        # a renewal, once per group: a new certificate, labelled as the first
+        for cert in ("mail.test", "web.test"):
+            machine.succeed(f"systemctl start acme-order-renew-{cert}.service")
+        assert serial() != first
+        acme_labels()
+        machine.wait_until_succeeds("systemctl is-active nginx.service")
+        assert served(443) == serial()
+        # PostgreSQL and MariaDB may read it too; the account key none may
+        account = machine.succeed(f"find {acme}/.lego/accounts -name '*.key'").split()[0]
+        daemons = {"postgresql_t": "postgresql_exec_t", "mysqld_t": "mysqld_exec_t"}
+        with stand_ins("/tmp/acme-probe", daemons) as run:
+            for domain in daemons:
+                w = audit_window()
+                assert run(domain, "read", f"{acme}/web.test/key.pem", user="acme") == 0, domain
+                w.clean()
+                w = audit_window()
+                assert run(domain, "read", account, user="acme") == 13, domain
+                # postgresql_t may not enter the directory, mysqld_t not read the file
+                tclass, perms = {
+                    "postgresql_t": ("dir", "search"),
+                    "mysqld_t": ("file", "read open"),
+                }[domain]
+                w.expect(expect(domain, "certmonger_var_lib_t", tclass, perms))
+
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
             f"{root} busctl call org.freedesktop.Flatpak.SystemHelper"
