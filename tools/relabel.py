@@ -2036,23 +2036,23 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         print(shown(f"relabelling {path}" + "".join(f" -e {e}" for e in excludes)))
         runs += [(walk, d, ex, force) for d, ex in parts]
     changed = load(roots_file, dict)
+    prepared, left_out = [], []
     if changed is not None:
         initrd = {x for x in changed.get("mounts", ()) if isinstance(x, str)}
 
         def missed(m):
             return m.path != "/" and tree_key(m) not in initrd and not new(m)
 
-        skipped = []
-        held = plan(mounts, binds=binds, subvols=subvols, keep=missed, skipped=skipped)
+        held = plan(mounts, binds=binds, subvols=subvols, keep=missed, skipped=left_out)
         prepared = [w for w in (prepare(w, problems) for w in held) if w is not None]
         roots = [x for x in changed.get("roots", ()) if isinstance(x, str)]
-        for walk, d, excludes in since_runs(prepared, roots, skipped):
+        for walk, d, excludes in since_runs(prepared, roots, left_out):
             path, _, _, source = walk
             if reachable(source + d[len(path) :] if source else d):
                 print(shown(f"file contexts changed: relabelling {d}"))
                 runs.append((walk, d, excludes, False))
     if runs and not force:
-        runs = forced(runs, walks, system_paths(args), skipped)
+        runs = forced(runs, walks + prepared, system_paths(args), skipped + left_out)
     if not runs and not problems:
         went_through = True
     else:

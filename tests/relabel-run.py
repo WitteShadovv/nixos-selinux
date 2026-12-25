@@ -715,6 +715,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert go("--since") == []
     assert late() == [f"-U {home}/x"], late
     assert late() == []
+    # a program with an entrypoint type: with -F, whether the contexts name it
+    # alone or it lies below what they name; here in the initrd, there --late
+    for top in (tree, home):
+        for name in ("prog", "d/prog"):
+            os.makedirs(os.path.dirname(os.path.join(top, name)), exist_ok=True)
+            open(os.path.join(top, name), "w").close()
+        with open(fc, "a") as f:
+            f.write(f"{re.escape(top)}/prog\t--\tsystem_u:object_r:p_exec_t:s0\n")
+            f.write(f"{re.escape(top)}/d(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+            f.write(f"{re.escape(top)}/d/prog\t--\tsystem_u:object_r:p_exec_t:s0\n")
+    for top, relabels in ((tree, lambda: go("--since")), (home, late)):
+        relabels()
+        with open(walked) as f:
+            got = f.read().split("\n")
+        for want in (f"-F {top}/prog", f"-U {top}/d", f"-F {top}/d/prog"):
+            assert want in got, (want, got)
+    for top in (tree, home):
+        os.unlink(os.path.join(top, "prog"))
+        shutil.rmtree(os.path.join(top, "d"))
     # a walk that fails: once all the same, and root's logins say so until a
     # full pass goes through
     os.unlink(os.path.join(state, ".relabelled"))
