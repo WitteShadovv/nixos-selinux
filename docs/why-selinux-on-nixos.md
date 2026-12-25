@@ -61,7 +61,8 @@ they read? This is what the policy says:
 | `~/public_html` | `httpd_user_content_t` | only with the boolean `httpd_enable_homedirs` (or `httpd_unified`), both off by default |
 | PostgreSQL's data (`/var/lib/postgresql`) | `postgresql_db_t` | no: no rule allows it |
 | `/var/lib/<a service Fedora does not know>` | `var_lib_t` | **yes**, as far as the file modes allow |
-| certificates and keys in `/etc/pki` and from ACME, and [secrets of sops-nix and agenix](recipes.md#secrets) | `cert_t` | **yes**, as far as the file modes allow |
+| certificates and keys in `/etc/pki` and from ACME | `cert_t` | **yes**, as far as the file modes allow |
+| [secrets of sops-nix and agenix](recipes.md#secrets) | `nixos_secret_t` | **yes**, as far as the file modes allow, unless you leave it out of `secretReaders` |
 
 `httpd_t` has the `dac_override` capability, so as root it may skip Unix permissions. It
 still can't read the files marked "no". It can read the ones marked "yes", and SELinux
@@ -97,8 +98,9 @@ module sets no sandbox.
 
 The VM test `enforcing` checks part of the table. It runs a program as root in `httpd_t`.
 That program is refused `/etc/shadow`, an sshd host key and files in `/root`, in a user's
-home and in its `~/.ssh`. The test doesn't exploit nginx itself. The VM test `containers`
-covers the `cert_t` row. The other rows come from the policy only.
+home and in its `~/.ssh`. The test doesn't exploit nginx itself. The VM test
+`package-modules` covers the `cert_t` row and `containers` the `nixos_secret_t` row. The
+other rows come from the policy only.
 
 ## Where it stops
 

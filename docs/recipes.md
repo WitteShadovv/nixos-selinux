@@ -101,19 +101,43 @@ shows the service's type (`postgresql_db_t`).
 ## Secrets
 
 sops-nix and agenix need no setup. When your configuration declares secrets with one of
-them, the module labels their folder as `/etc/pki/tls/private`. That is `/run/secrets.d`
-for sops-nix and `age.secretsMountPoint` for agenix. Files there are `cert_t`, a type that
-confined services may read.
+them, the module labels their folder `nixos_secret_t`. That is `/run/secrets.d` for
+sops-nix and `age.secretsMountPoint` for agenix. Confined services may read files with this
+label. Confined logins, virtual machines, containers, desktop programs and Nix builds may
+not.
 
-**The trade-off:** SELinux then lets about 610 confined domains read all of these secrets.
-Among them are nginx, the databases, confined logins and virtual machines. The owner and
-mode of each file still decide who reads it, as they do without SELinux.
+**The trade-off:** SELinux then lets about 470 confined domains read all of these secrets,
+nginx and the databases among them. The owner and mode of each file still decide who reads
+it, as they do without SELinux.
 
 sops-nix and agenix give a secret to root with mode `0400` unless you say otherwise. Every
-service in one of these domains that runs as root can read such a secret. That includes
-QEMU, which NixOS runs as root by default. Give each secret to the user of its service.
+service in one of these domains that runs as root can read such a secret. Give each secret
+to the user of its service.
 
-To turn this off:
+On a server you can name the domains that need secrets:
+
+```nix
+security.selinux.secretReaders = [ "httpd_t" "postgresql_t" ];
+```
+
+`ps -eZ` shows the domain of each service. systemd and services that are not confined can
+always read the secrets. So can about nine system tools that may read nearly every file,
+among them systemd-tmpfiles, AIDE, Bacula and Snapper.
+
+To add a domain, keep the default list. The programs that log you in are not in it. Add them
+if `pam_u2f` reads its `authfile` from a secret:
+
+```nix
+{ options, ... }:
+{
+  security.selinux.secretReaders = options.security.selinux.secretReaders.default ++ [
+    "xdm_t" # the display manager
+    "local_login_t" # the text console
+  ];
+}
+```
+
+To turn the label off:
 
 ```nix
 security.selinux.labelSecrets = false;
@@ -127,6 +151,8 @@ secrets.
   for one secret in it works too ([example](#container-volumes)). With userborn or
   systemd-sysusers, sops-nix can restart a service before such a secret has its label, so
   restart the service once more after the switch.
+- A confined login cannot read a secret, even one of its own. Label that secret
+  `user_home_t` with such a line.
 - The password hashes of sops-nix (`neededForUsers`) are left out. agenix keeps all
   secrets in one folder, so password hashes there get the label too.
 - A secret that agenix copies elsewhere (`symlink = false` with a `path`) keeps the
@@ -142,23 +168,25 @@ secrets.
 **Fix:** label it the same way. The same trade-off applies.
 
 ```nix
-security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
+security.selinux.policy.extraFileContexts = ''
+  /var/lib/secrets(/.*)? gen_context(system_u:object_r:nixos_secret_t,s0)
+'';
 ```
 
-- `fileAliases` only changes the label lookup. `pathAliases` also creates the
-  directory (see [below](#pathaliases-creates-directories)). Secrets that are on disk
-  already: `sudo restorecon -R /var/lib/secrets`.
-- New files in a `cert_t` directory are `cert_t` too, so a new generation of secrets
-  works before the next relabel.
+- The next switch labels the folder and what is in it. If you create the folder later, run
+  `sudo restorecon -R /var/lib/secrets` once.
+- New files take the label of their folder, so a new generation of secrets works before
+  the next relabel.
 - A secret that systemd reads for the daemon (`EnvironmentFile=`) needs none of this:
   systemd may read `/var/lib` and `/run`. The tests do not cover systemd's
   `LoadCredential=`.
 
 The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`. Both read a
 secret of agenix, one from a folder set up as sops-nix does it and one in
-`/var/lib/secrets`. A domain that may not read `cert_t` is refused all three.
+`/var/lib/secrets`. A domain outside the list is refused all three. QEMU and a container are
+refused too.
 
-**Check:** `ls -Z /run/secrets/` (through the link) shows `cert_t`.
+**Check:** `ls -Z /run/secrets/` (through the link) shows `nixos_secret_t`.
 
 ## Certificates from ACME
 

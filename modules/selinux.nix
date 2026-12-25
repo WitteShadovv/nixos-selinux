@@ -148,6 +148,8 @@ let
   );
   # Those the module labels: not one the configuration labels or aliases itself.
   labelledSecretDirs = lib.filter (dir: !labelledHere dir && !(aliases ? ${dir})) secretDirs;
+  # Who may read them: systemd, for its units, whatever the list says.
+  secretReaders = [ "init_t" ] ++ cfg.secretReaders;
   # The units that install them where activation does not (with
   # systemd-sysusers or userborn).
   secretUnits = [
@@ -640,11 +642,10 @@ let
       ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
     ''}
     ${lib.optionalString (labelledSecretDirs != [ ]) ''
-      # The secrets of sops-nix and agenix (labelSecrets), as those in
-      # /etc/pki/tls/private. File contexts and not an alias for that directory,
-      # so that a line of the user's own for a file in it holds.
+      # The secrets of sops-nix and agenix (labelSecrets). File contexts and not
+      # an alias, so that a line of the user's own for a file in it holds.
       ${lib.concatMapStringsSep "\n" (
-        dir: "${lib.escapeRegex dir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)"
+        dir: "${lib.escapeRegex dir}(/.*)?	gen_context(system_u:object_r:nixos_secret_t,s0)"
       ) labelledSecretDirs}
     ''}
     ${lib.optionalString nixBuildDomain ''
@@ -782,6 +783,30 @@ let
       # (ReadWritePaths=, BindPaths=, as nixpkgs' harmonia has it): a security
       # file is left out of the rule for those.
       allow init_t nix_db_t:{ dir file } mounton;
+
+      ########################################
+      # The secrets of sops-nix and agenix (labelSecrets), read by the domains
+      # in secretReaders. Not Fedora's cert_t, which about 610 confined domains
+      # may read, confined logins and virtual machines among them. A security
+      # file, so that rules and booleans for every ordinary file leave it out.
+      type nixos_secret_t;
+      files_security_file(nixos_secret_t)
+      # systemd reads them for a unit (EnvironmentFile=, LoadCredential=) and
+      # mounts them in its sandbox (BindReadOnlyPaths=).
+      allow init_t nixos_secret_t:{ dir file } mounton;
+      # Passing through the directory is for everyone, as its mode allows: a
+      # secret in it with a label of its own is open to who may read that.
+      allow domain nixos_secret_t:dir search_dir_perms;
+      gen_require(`
+      	${
+         lib.concatMapStringsSep "\n\t" (
+           name: "${if lib.hasSuffix "_t" name then "type" else "attribute"} ${name};"
+         ) secretReaders
+       }
+      ')
+      allow { ${toString secretReaders} } nixos_secret_t:dir list_dir_perms;
+      allow { ${toString secretReaders} } nixos_secret_t:file { read_file_perms map };
+      allow { ${toString secretReaders} } nixos_secret_t:lnk_file read_lnk_file_perms;
     ''
     + lib.optionalString twoTier ''
 
@@ -2703,10 +2728,46 @@ in
       type = types.bool;
       default = true;
       description = ''
-        Label the secrets of sops-nix and agenix (`cert_t`) so that confined
-        services can read them. SELinux then lets about 610 confined domains
+        Label the secrets of sops-nix and agenix (`nixos_secret_t`) so that
+        confined services can read them. The domains in `secretReaders` may then
         read all of these secrets, as far as the owner and mode of each file
         allow. Turning it off takes effect at the next boot.
+      '';
+    };
+
+    secretReaders = mkOption {
+      type = types.listOf (types.strMatching "[A-Za-z][A-Za-z0-9_]*");
+      default = [
+        # what systemd starts as a daemon
+        "daemon"
+        # and what such a daemon starts, or a unit, to do its work: Postfix's
+        # and Dovecot's own processes, sshd's, CGI scripts, swanctl, openconnect
+        "postfix_domain"
+        "dovecot_domain"
+      ]
+      # (in the Reference Policy sshd's sessions are sshd_t)
+      ++ lib.optional isFedora "sshd_session_t"
+      ++ [
+        "httpd_sys_script_t"
+        "ipsec_mgmt_t"
+        "vpnc_t"
+        # sendmail and msmtp, as services call them
+        "sendmail_t"
+        "system_mail_t"
+        "logrotate_mail_t"
+        "logwatch_mail_t"
+      ];
+      defaultText = lib.literalMD "the group `daemon` and the programs daemons start for their work";
+      example = [
+        "httpd_t"
+        "postgresql_t"
+      ];
+      description = ''
+        The confined domains that may read the secrets of sops-nix and agenix. A
+        name that ends in `_t` is a domain, any other a group of domains (an
+        attribute of the policy). A list of your own replaces this one. systemd,
+        services that are not confined and a few system tools that may read
+        nearly every file can always read them.
       '';
     };
 
@@ -3662,6 +3723,28 @@ in
               }
             ''
           ) secretUnits;
+          # The alias from the recipe before nixos_secret_t still wins.
+          warnings =
+            lib.concatMap
+              (
+                option:
+                map
+                  (
+                    dir:
+                    "security.selinux.${option}.\"${dir}\" is from an old recipe. It gives your secrets the label cert_t, which about 610 confined domains may read, confined logins and virtual machines among them. Remove this line. The module then labels the directory itself (docs/recipes.md, \"Secrets\")."
+                  )
+                  (
+                    lib.attrNames (
+                      lib.filterAttrs (
+                        dir: to: lib.elem (noSlash dir) secretDirs && noSlash to == "/etc/pki/tls/private"
+                      ) cfg.${option}
+                    )
+                  )
+              )
+              [
+                "fileAliases"
+                "pathAliases"
+              ];
         })
         # NixOS' /etc overlay: the image with labels (etcMetadataImage above).
         (lib.mkIf etcOverlay.enable {

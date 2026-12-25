@@ -3706,7 +3706,7 @@ def etc_overlay_state(mutable, system="/run/current-system"):
     label_audit("/etc /var/lib/nixos" + (" /.rw-etc" if mutable else ""))
     # agenix' secrets, which a unit installs here (userborn), not activation
     secret = label("$(readlink -f /run/agenix/probe)")
-    assert secret.split(":")[2] == "cert_t", secret
+    assert secret.split(":")[2] == "nixos_secret_t", secret
     # nothing tried to relabel the image (read-only: systemd logs every entry
     # it fails to fix after loading the policy)
     relabel_failures()
@@ -4419,29 +4419,46 @@ def container_checks():
 
     with subtest("secrets: a confined daemon reads those of agenix, sops-nix and on disk"):
         # httpd_t may read var_lib_t, postgresql_t not: both are refused what
-        # a ramfs gives, and read cert_t (docs/recipes.md, "Secrets"). setkey_t
-        # may not. Each runs as the secret's owner, who alone may read it by
-        # its mode (0400): what is refused is refused by SELinux.
+        # a ramfs gives, and read nixos_secret_t (docs/recipes.md, "Secrets").
+        # setkey_t may not, nor may a guest's QEMU, which NixOS runs as root.
+        # Each runs as the secret's owner, who alone may read it by its mode
+        # (0400): what is refused is refused by SELinux.
         daemons = ("httpd_t", "postgresql_t")
         other = "setkey_t"
+        work = "/tmp/secret-probe"
+
+        def as_guest(path):
+            # from a unit of root's: the test's shell may not enter svirt_t
+            return machine.execute(
+                "systemd-run --wait --collect --quiet -E SHELL=/bin/sh -E HOME=/"
+                " -p StandardInput=null -p StandardOutput=null -p StandardError=null"
+                " /run/current-system/sw/bin/runcon system_u:system_r:svirt_t:s0"
+                f" {work}/qemu {work}/qemu.read {path}"
+            )[0]
 
         def readable(path, user=None):
             assert machine.succeed(f"stat -Lc '%a %U' {path}").strip() == f"400 {user or 'root'}"
-            assert label(f"$(readlink -f {path})").split(":")[2] == "cert_t", path
+            assert label(f"$(readlink -f {path})").split(":")[2] == "nixos_secret_t", path
             for domain in daemons:
                 w = audit_window()
                 assert run(domain, "read", path, user) == 0, (domain, path)
                 w.clean()
-            # (not always logged: the policy has a dontaudit rule for some types)
             w = audit_window()
             assert run(other, "read", path, user) == 13, path
-            w.may(
-                expect(other, "cert_t", "dir", "search"),
-                expect(other, "cert_t", "file", "read open"),
-            )
+            w.expect(expect(other, "nixos_secret_t", "file", "read open"))
+            if not user:
+                w = audit_window()
+                assert as_guest(path) == 13, path
+                w.expect(expect("svirt_t", "nixos_secret_t", "file", "read open"))
 
-        with stand_ins("/tmp/secret-probe", *daemons, other) as run:
-            assert run(other, "read", "/run/current-system/nixos-version") == 0
+        with stand_ins(work, *daemons, other) as run:
+            machine.succeed(
+                f"cp {work}/{other} {work}/qemu && cp {work}/{other}.read {work}/qemu.read"
+                f" && chcon -t qemu_exec_t {work}/qemu {work}/qemu.read"
+            )
+            store_file = "/run/current-system/nixos-version"
+            assert run(other, "read", store_file) == 0
+            assert as_guest(store_file) == 0
             # agenix' own module installed this one in the initrd, before the
             # policy was loaded (tests/lib.nix)
             assert machine.succeed("cat /run/agenix/probe").strip() == "agenix-probe"
@@ -4467,8 +4484,8 @@ def container_checks():
                 machine.succeed("systemctl restart systemd-tmpfiles-resetup.service")
                 # the next generation inherits the label from the ramfs' root
                 machine.succeed("mkdir /run/secrets.d/2 && echo key > /run/secrets.d/2/tls-key")
-                assert label("/run/secrets.d/2/tls-key").split(":")[2] == "cert_t"
-                # and a secret on disk, below the alias pathAliases created
+                assert label("/run/secrets.d/2/tls-key").split(":")[2] == "nixos_secret_t"
+                # and a secret on disk, in a directory with that label
                 machine.succeed(
                     "echo pw > /var/lib/secrets/db-password"
                     " && chmod 400 /var/lib/secrets/db-password"
@@ -4480,7 +4497,7 @@ def container_checks():
                 assert allowed(volume.format("/run/secrets/app-password")).strip() == "pw"
                 refused(
                     volume.format("/run/agenix/probe"),
-                    expect("container_t", "cert_t", "file", "read open", name="probe"),
+                    expect("container_t", "nixos_secret_t", "file", "read open", name="probe"),
                 )
             finally:
                 machine.succeed(

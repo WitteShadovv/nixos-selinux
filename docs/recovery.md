@@ -41,7 +41,8 @@ be set) still does what it can. It says what failed and exits non-zero, so
 ## After a live rollback to an older release
 
 An older release leaves the labels in `/run` as they are. After a rollback with `switch`,
-the secrets of sops-nix and agenix keep the label of the newer release. Reboot, or reset it:
+the secrets of sops-nix and agenix keep the label of the newer release. The older policy does
+not know it, so confined services can't read them. Reboot, or reset the label:
 
 ```sh
 sudo restorecon -RF /run/secrets.d   # sops-nix

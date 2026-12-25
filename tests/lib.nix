@@ -1277,16 +1277,15 @@ rec {
           };
           environment.etc."containers-probe.tar".source = probeImage;
           security.selinux = {
-            pathAliases = {
-              "/srv/shared-vol" = "/srv/containers";
-              # docs/recipes.md, "Secrets": a secrets directory on disk
-              "/var/lib/secrets" = "/etc/pki/tls/private";
-            };
-            # "Container volumes": a label of its own for a container's secret
+            pathAliases."/srv/shared-vol" = "/srv/containers";
+            # docs/recipes.md: a label of its own for a container's secret
+            # ("Container volumes"), and a secrets directory on disk ("Secrets")
             policy.extraFileContexts = ''
               /run/secrets\.d/[0-9]+/app-password gen_context(system_u:object_r:container_file_t,s0)
+              /var/lib/secrets(/.*)? gen_context(system_u:object_r:nixos_secret_t,s0)
             '';
           };
+          systemd.tmpfiles.rules = [ "d /var/lib/secrets 0755 root root -" ];
         };
       }
     );

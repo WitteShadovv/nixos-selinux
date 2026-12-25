@@ -34,6 +34,9 @@ Details: `notes/02-design.md` §6.
   unconfined programs and the Nix daemon write it. Confined logins can't read or write it.
   Confined services can't write it. The exceptions are systemd-tmpfiles, and rsync if you
   turn on the boolean `rsync_full_access`.
+- **The secrets of sops-nix and agenix have a type of their own** (`nixos_secret_t`).
+  Services may read them. Confined logins, virtual machines, containers and builds may not
+  ([more](recipes.md#secrets)).
 
 ## What differs from NixOS without SELinux
 

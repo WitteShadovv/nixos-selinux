@@ -1281,7 +1281,10 @@
                   fc = (selinux modules).policy.package.extraModules.nixos.fc.text;
                 in
                 lib.filter
-                  (dir: lib.hasInfix "\n${lib.escapeRegex dir}(/.*)?\tgen_context(system_u:object_r:cert_t,s0)\n" fc)
+                  (
+                    dir:
+                    lib.hasInfix "\n${lib.escapeRegex dir}(/.*)?\tgen_context(system_u:object_r:nixos_secret_t,s0)\n" fc
+                  )
                   [
                     "/run/secrets.d"
                     "/run/agenix.d"
@@ -1402,6 +1405,30 @@
                 { policy.extraFileContexts = "/run/agenix.d(/.*)? gen_context(system_u:object_r:etc_t,s0)"; }
                 { policy.extraFileContexts = "/run/agenix\\.d(/.*)?	gen_context(system_u:object_r:etc_t,s0)"; }
               ];
+            # the alias of the old recipe gets a warning, others do not
+            assert
+              let
+                warned =
+                  aliases:
+                  lib.any (lib.hasInfix "Remove this line")
+                    ((minimal system).extendModules {
+                      modules = [
+                        ageSecret
+                        { security.selinux = aliases; }
+                      ];
+                    }).config.warnings;
+              in
+              warned { fileAliases."/run/agenix.d" = "/etc/pki/tls/private"; }
+              && warned { pathAliases."/run/agenix.d/" = "/etc/pki/tls/private/"; }
+              && !warned {
+                fileAliases."/run/agenix.d" = "/etc/ssh";
+                pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
+              };
+            # a list of the user's own replaces who may read them
+            assert lib.hasInfix "allow { init_t postgresql_t } nixos_secret_t:file "
+              (selinux [
+                { security.selinux.secretReaders = [ "postgresql_t" ]; }
+              ]).policy.package.extraModules.nixos.te.text;
             pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.bin ]; } ''
               set -eu
               is() { # file contexts, path, type
@@ -1423,7 +1450,7 @@
               # (the last one also matches Fedora's rules for *cron* and *pid in /run)
               for f in /run/secrets.d /run/secrets.d/1/tls-key /run/agenix.d/1/password \
                 /run/secrets.d/1/borg-cron.pid; do
-                is $fc $f cert_t
+                is $fc $f nixos_secret_t
               done
               is $fc /run/secrets.d/1/web-key httpd_config_t
               is $fc /run/secrets-for-users.d/1/hash var_run_t
@@ -1476,6 +1503,26 @@
                 "certmonger_var_lib_t dir add_name" "certmonger_var_lib_t file setattr"; do
                 who $a > able
                 grep -qx init_t able
+              done
+              # the secrets: daemons, their helpers and systemd read them, not
+              # logins, guests, containers, desktop programs or builds
+              who nixos_secret_t file open read > secret
+              echo "nixos_secret_t: $(wc -l < secret) confined domains may read it"
+              for d in init_t httpd_t httpd_sys_script_t postgresql_t mysqld_t redis_t sshd_t postfix_smtpd_t \
+                dovecot_auth_t ipsec_mgmt_t vpnc_t system_mail_t; do
+                grep -qx $d secret || { echo "$d may not read secrets" >&2; exit 1; }
+              done
+              for d in user_t staff_t guest_t xguest_t svirt_t svirt_tcg_t container_t nix_build_t mozilla_t \
+                chrome_sandbox_t thumb_t setkey_t; do
+                if grep "^$d\b" secret; then echo "$d may read secrets" >&2; exit 1; fi
+              done
+              for a in "dir add_name" "file open write" "file open append" "file unlink"; do
+                who nixos_secret_t $a > writers
+                printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
+              done
+              for c in dir file; do
+                who nixos_secret_t $c mounton > mounters
+                grep -qx init_t mounters
               done
               touch $out
             '';
