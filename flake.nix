@@ -1420,7 +1420,11 @@
               for f in .lego/accounts/x/y.key .lego/example.org/x/example.org.key .minica/key.pem; do
                 is $fc /var/lib/acme/$f certmonger_var_lib_t
               done
-              for f in /run/secrets.d /run/secrets.d/1/tls-key /run/agenix.d/1/password; do is $fc $f cert_t; done
+              # (the last one also matches Fedora's rules for *cron* and *pid in /run)
+              for f in /run/secrets.d /run/secrets.d/1/tls-key /run/agenix.d/1/password \
+                /run/secrets.d/1/borg-cron.pid; do
+                is $fc $f cert_t
+              done
               is $fc /run/secrets.d/1/web-key httpd_config_t
               is $fc /run/secrets-for-users.d/1/hash var_run_t
               # none of it without ACME and secrets
