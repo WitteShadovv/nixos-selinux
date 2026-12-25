@@ -160,9 +160,13 @@ This works for `bind` and `rbind` in `fileSystems` and `systemd.mounts`. It also
 disk or subvolume that you mount at two places. `pathAliases` overrides it.
 
 A service's directory can also be a declared home or hold one. Say a user's home is
-`/data/www/site` and you bind `/data/www` to `/var/www`. The files are then labelled as a
-home and the web server can't read them. If the server should read them, add
+`/data/www/site` and you bind `/data/www` to `/var/www`. The files then keep the labels of
+`/data/www` and the web server can't read them. If the server should read them, add
 `pathAliases."/data/www" = "/var/www"`.
+
+A service's directory that you bind to a new place below `/home` gets the labels of a home
+too. With `/var/lib/jellyfin` at `/home/media`, for example, add
+`pathAliases."/home/media" = "/var/lib/jellyfin"`.
 
 The module only knows paths as the configuration writes them. It does not know these mounts:
 

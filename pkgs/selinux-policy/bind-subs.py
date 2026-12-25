@@ -215,9 +215,23 @@ class Binds:
         return found
 
 
+def is_view(name, binds, policy):
+    """whether name is below a mount point that is labelled as a directory of
+    the system mounted there (/var/lib at /home/state): only another view of
+    what is in it"""
+    at = binds.holding(name)
+    return (
+        at not in (None, name)
+        and not policy.holds_home(at)
+        and not policy.stands_out(at)
+        and any(policy.stands_out(p) for p in binds.behind(at))
+    )
+
+
 def best(names, binds, policy):
     """The one of names whose labels their files get. None if the policy knows
     several mount points equally well."""
+    names = [n for n in names if not is_view(n, binds, policy)] or names
     behind = {n: set(binds.behind(n)) for n in names}
     # users' homes are labelled as homes, whatever the policy knows the other
     # path for: a service that may read /var/ftp may not read them there

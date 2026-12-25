@@ -216,6 +216,19 @@ check(
     {"/home/bob/pg": "/var/lib/postgresql"},
 )
 # (a persisted one is still a source for the system directory)
+# /var/lib as a whole seen below /home too: what is persisted on its own is no
+# home there, only another view of /var/lib
+for state in ("/home/state", "/home/alice/state"):
+    check(
+        f"/var/lib at {state}, with a persisted directory",
+        [("/persist/var/lib/acme", "/var/lib/acme"), ("/var/lib", state, True)],
+        {"/persist/var/lib/acme": "/var/lib/acme", state: "/var/lib"},
+    )
+check(
+    "/srv/www at /home/web, with a site from elsewhere",
+    [("/srv/www", "/home/web"), ("/home/web/site", "/export/site")],
+    {"/home/web": "/srv/www", **{p: "/srv/www/site" for p in ("/home/web/site", "/export/site")}},
+)
 check(
     "disk at /home: /home/jellyfin persisted, at /var/lib/jellyfin",
     [("/persist/home/jellyfin", "/home/jellyfin"), ("/home/jellyfin", "/var/lib/jellyfin")],
