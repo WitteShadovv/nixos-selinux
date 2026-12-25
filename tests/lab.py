@@ -4887,6 +4887,111 @@ def package_module_checks():
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
 
+def service_checks():
+    """Daemons whose directories have another name on NixOS than on Fedora, or
+    are made by another program there (tests/lib.nix, mkServices): each in its
+    domain, doing its work, before and after a restart of all of them, and no
+    denials."""
+    with subtest("the boot: enforcing, no failed units"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.wait_until_succeeds("! systemctl is-system-running | grep -q starting", timeout=900)
+        failed = machine.succeed("systemctl --failed --no-legend")
+        assert not failed.strip(), failed + explain(denials(**KNOWN))
+
+    units = {
+        "postfix": "postfix_master_t",
+        "dovecot": "dovecot_t",
+        "redis-queue": "redis_t",
+        "openldap": "slapd_t",
+        "samba-smbd": "smbd_t",
+        "samba-nmbd": "nmbd_t",
+        "samba-winbindd": "winbind_t",
+        "squid": "squid_t",
+        "tor": "tor_t",
+        "nfsdcld": "rpcd_t",
+        "nfs-mountd": "nfsd_t",
+        "vsftpd": "ftpd_t",
+        "upsd": "nut_upsd_t",
+        "upsmon": "nut_upsmon_t",
+    }
+    root_dn = "-x -H ldap://localhost -D cn=root,dc=example -w selinux-test-only"
+
+    def at_work(n):
+        with subtest(f"round {n}: each daemon in its domain"):
+            for unit, domain in units.items():
+                machine.wait_for_unit(f"{unit}.service")
+                wait_unit_context(unit, domain)
+
+        with subtest(f"round {n}: a mail from sendmail over Postfix to Dovecot"):
+            machine.succeed(f"printf 'Subject: round {n}\\n\\nHello\\n' | sendmail dora@localhost")
+            machine.wait_until_succeeds(
+                f"grep -rq 'Subject: round {n}' /var/spool/mail/dora", timeout=60
+            )
+            out = machine.succeed(
+                f"curl -sS --max-time 60 'imap://dora:dora@localhost/INBOX;MAILINDEX={n}'"
+            )
+            assert f"Subject: round {n}" in out, out
+
+        with subtest(f"round {n}: OpenLDAP writes and finds an entry"):
+            if n == 1:
+                machine.succeed(
+                    "printf 'dn: dc=example\\nobjectClass: dcObject\\nobjectClass: organization\\n"
+                    "dc: example\\no: example\\n'"
+                    f" | ldapadd {root_dn}"
+                )
+            out = machine.succeed("ldapsearch -x -H ldap://localhost -b dc=example")
+            assert "dn: dc=example" in out, out
+
+        with subtest(f"round {n}: a Redis server with a name and a port keeps its data"):
+            if n == 1:
+                machine.succeed("redis-cli -p 6380 set kept yes")
+            assert "yes" in machine.succeed("redis-cli -p 6380 get kept")
+            machine.succeed("redis-cli -p 6380 save | grep -x OK")
+
+        with subtest(f"round {n}: Samba answers, and winbind"):
+            machine.wait_until_succeeds("smbclient -N -L localhost", timeout=60)
+            machine.wait_until_succeeds("wbinfo -p", timeout=60)
+
+        with subtest(f"round {n}: squid answers and writes its log"):
+            machine.succeed(
+                "curl -sS --max-time 60 -x http://localhost:3128 http://localhost/ -o /dev/null"
+            )
+            machine.succeed("test -s /var/log/squid/access.log")
+
+        with subtest(f"round {n}: NUT reads the UPS"):
+            machine.wait_until_succeeds(
+                "upsc dummy@localhost ups.status 2>/dev/null | grep -x OL", timeout=120
+            )
+
+        with subtest(f"round {n}: a file over NFS"):
+            machine.succeed("mkdir -p /mnt/nfs && mount -t nfs4 localhost:/ /mnt/nfs")
+            machine.succeed(f"echo {n} > /srv/export/round && grep -x {n} /mnt/nfs/round")
+            machine.succeed("umount /mnt/nfs")
+
+        with subtest(f"round {n}: a unit with a root directory of its own"):
+            assert machine.succeed("systemctl is-active boxed.service").strip() == "active"
+
+        with subtest(f"round {n}: no denials, no failed units"):
+            unexpected = denials(**KNOWN)
+            assert not unexpected, explain(unexpected)
+            assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+    at_work(1)
+    with subtest("all of them restarted"):
+        names = " ".join([*units, "postfix-setup", "upsdrv", "boxed"])
+        machine.succeed(f"systemctl restart {names}")
+    at_work(2)
+
+    with subtest("their directories have the labels the policy has for them"):
+        out = machine.succeed(
+            "restorecon -n -v -R /var/lib/postfix /var/spool/mail /run/dovecot2 /var/lib/dovecot"
+            " /var/lib/redis-queue /run/redis-queue /var/lib/openldap /run/samba /run/lock/samba"
+            " /var/lib/samba /var/log/squid /var/cache/squid /var/lib/nut /run/nut /var/lib/tor"
+            " /var/lib/nfs/nfsdcld"
+        )
+        assert not out.strip(), out
+
+
 PROFILE = "/nix/var/nix/profiles/system"
 # the one-off relabel of all file systems, as its log line starts (boot after boot)
 FULL_RELABEL = "relabelling all file systems"
@@ -5135,6 +5240,7 @@ SUITES = {
     "image": image_checks,
     "containers": container_checks,
     "package-modules": package_module_checks,
+    "services": service_checks,
     "upgrade": upgrade_checks,
 }
 if LAB:

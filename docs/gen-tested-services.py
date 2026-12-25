@@ -51,6 +51,7 @@ SUITE_TESTS = {
     "desktop_checks": ["desktop", "desktop-staff", "desktop-plasma", "desktop-xfce"],
     "image_checks": ["image-store", "image-store-verity"],
     "package_module_checks": ["package-modules"],
+    "service_checks": ["services"],
 }
 # Units of DAEMONS that only mkEnforcing's systems have (tests/lib.nix:
 # mkEnforcingPart); image_checks checks only the DAEMONS its system has.
@@ -73,6 +74,8 @@ TEST_LEGEND = {
     "desktop-plasma": "KDE Plasma 6 with SDDM",
     "desktop-xfce": "Xfce on X11 with LightDM",
     "package-modules": "services confined by Fedora's per-package policy modules",
+    "services": "mail, LDAP, Samba, NFS, NUT and other daemons whose directories NixOS names"
+    " differently",
 }
 
 # Known issues and the usual fix, by domain: from docs/status.md, "Known gaps"

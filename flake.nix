@@ -2438,6 +2438,8 @@
           containers = tests.mkContainers "containers";
           # Fedora's per-package policy modules, their services at work
           package-modules = tests.mkPackageModules "package-modules";
+          # daemons whose directories have other names on NixOS than on Fedora
+          services = tests.mkServices "services";
           # and Xfce on X11 with LightDM
           desktop-xfce = tests.mkXfce "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel

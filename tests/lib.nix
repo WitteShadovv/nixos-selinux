@@ -168,6 +168,8 @@ rec {
           "containers"
         else if nodes.machine.services.fail2ban.enable then
           "package-modules"
+        else if nodes.machine.services.openldap.enable then
+          "services"
         else if nodes.machine.services.xserver.desktopManager.xfce.enable then
           "xfce"
         else if store.readOnlyImage then
@@ -1482,6 +1484,126 @@ rec {
         ];
         services.dbus.packages = [ pkgs.flatpak ];
         virtualisation.memorySize = lib.mkForce 2048;
+      }
+    );
+
+  # Daemons whose directories have another name on NixOS than on Fedora, or are
+  # made by another program there, each at work from the first, enforcing boot
+  # on. tests/lab.py: service_checks.
+  mkServices =
+    name:
+    mkLab name (
+      {
+        config,
+        lib,
+        pkgs,
+        ...
+      }:
+      {
+        security.selinux = {
+          mode = "enforcing";
+          ports = [
+            {
+              port = 6380;
+              type = "redis_port_t";
+            }
+          ];
+        };
+        environment = {
+          etc = {
+            "openldap/root_password".text = "selinux-test-only";
+            "ups-password".text = "selinux-test-only";
+            "nut/dummy.dev".text = "ups.status: OL\nbattery.charge: 100\n";
+          };
+          systemPackages = [ pkgs.openldap ];
+        };
+        users.users.dora = {
+          isNormalUser = true;
+          initialPassword = "dora";
+        };
+        services = {
+          postfix.enable = true;
+          dovecot2 = {
+            enable = true;
+            enablePAM = true;
+            settings = {
+              dovecot_config_version = config.services.dovecot2.package.version;
+              dovecot_storage_version = config.services.dovecot2.package.version;
+              mail_driver = "mbox";
+              mail_path = "~/mail";
+              mail_inbox_path = "/var/spool/mail/%{user}";
+              protocols = [ "imap" ];
+            };
+          };
+          # a server with a name, on a port of its own
+          redis.servers.queue = {
+            enable = true;
+            port = 6380;
+          };
+          openldap = {
+            enable = true;
+            urlList = [ "ldap://" ];
+            settings.children = {
+              "cn=schema".includes = [ "${pkgs.openldap}/etc/schema/core.ldif" ];
+              "olcDatabase={1}mdb".attrs = {
+                objectClass = [
+                  "olcDatabaseConfig"
+                  "olcMdbConfig"
+                ];
+                olcDatabase = "{1}mdb";
+                olcDbDirectory = "/var/lib/openldap/ldap";
+                olcSuffix = "dc=example";
+                olcRootDN = "cn=root,dc=example";
+                olcRootPW.path = "/etc/openldap/root_password";
+              };
+            };
+          };
+          samba = {
+            enable = true;
+            nmbd.enable = true;
+            winbindd.enable = true;
+          };
+          squid.enable = true;
+          tor = {
+            enable = true;
+            client.enable = true;
+          };
+          nfs.server = {
+            enable = true;
+            exports = "/srv/export localhost(rw,fsid=0,no_subtree_check)";
+          };
+          vsftpd = {
+            enable = true;
+            localUsers = true;
+          };
+        };
+        # a UPS that is a file
+        power.ups = {
+          enable = true;
+          mode = "netserver";
+          ups.dummy = {
+            driver = "dummy-ups";
+            port = "dummy.dev";
+          };
+          users.admin = {
+            passwordFile = "/etc/ups-password";
+            upsmon = "primary";
+          };
+          upsmon.monitor.dummy = {
+            system = "dummy@localhost";
+            user = "admin";
+          };
+        };
+        systemd = {
+          tmpfiles.rules = [ "d /srv/export 0755 root root -" ];
+          # a unit with a root directory of its own, as Tor's
+          services.boxed = {
+            wantedBy = [ "multi-user.target" ];
+            confinement.enable = true;
+            serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+          };
+        };
+        virtualisation.memorySize = lib.mkForce 2560;
       }
     );
 

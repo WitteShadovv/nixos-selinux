@@ -30,6 +30,15 @@ Each release has a section here. The git history has the details.
 - A full relabel keeps the labels of container volumes and VM disks, as on Fedora. To reset
   them too, write `-F` into the file that asks for the relabel.
 
+### Fixed
+
+- Postfix, Samba, OpenLDAP, Tor and NUT (`power.ups`) didn't work while enforcing, and a
+  Redis server with a name of its own lost its label. NixOS keeps their files in other
+  places than Fedora. A new VM test covers them.
+- Dovecot, squid and the NFS server could not write some of their own files.
+- A service with `confinement.enable = true` or a `RootDirectory=` didn't start while
+  enforcing. systemd may now bind the journal's sockets into it.
+
 ### Security
 
 - About 190 confined domains could create files in the folder of Nix's database. The
