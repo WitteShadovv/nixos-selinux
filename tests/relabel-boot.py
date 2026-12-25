@@ -357,10 +357,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert boot(state, extra=[first])[0]
     os.makedirs(os.path.join(state, "first-boot.tmp"))
     assert not permissive(state)[0] and not permissive(state)[0]
-    open(labels, "w").close()
-    state = os.path.join(tmp, "s1")
     print("ok   ... not on a machine that had labels, nor where the note would be lost")
 
+    # -F asked for, and given up: the next boot tries again with -F
+    state = fresh("gave-up-with-F")
+    put(autorelabel, "-F")
+    for _ in range(3):
+        boot(state, extra=[first], setfiles=failing, code=1)
+    assert permissive(state)[0] and not os.path.exists(autorelabel)
+    assert f"F {tree}" in boot(state, extra=[first])[1]
+    # ... and a pass not asked for with -F leaves nothing of an earlier one
+    # behind, which failed
+    put(autorelabel, "-F")
+    boot(state, extra=[first], setfiles=failing, code=1)
+    assert os.path.exists(os.path.join(state, "relabel-late-force"))
+    put(autorelabel)
+    boot(state, extra=[first])
+    assert not os.path.exists(os.path.join(state, "relabel-late-force"))
+    print("ok   -F lasts until a full pass has gone through with it, and no longer")
+
+    open(labels, "w").close()
+    state = os.path.join(tmp, "s1")
     # the journal's last boot: one with SELinux, one without
     with open(os.path.join(state, "boots"), "w") as f:
         f.write("aaaa\n bbbb \n")

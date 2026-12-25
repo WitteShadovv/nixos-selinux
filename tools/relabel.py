@@ -1172,9 +1172,12 @@ def run(args):
             # walks it once it is not read-only, but never the root)
             problems.append(f"{path}: {why}")
     force = asked_force(args)
+    late_force = os.path.join(args.state, LATE_FORCE)
     if force:
         print("-F asked for: labels of container volumes and VM disks are reset too")
-        write(os.path.join(args.state, LATE_FORCE), "")
+        write(late_force, "")
+    elif os.path.exists(late_force):
+        os.unlink(late_force)  # (of a pass before this one, which failed)
     runs, prepared = [], []
     for walk in walks:
         walk = prepare(walk, problems)
@@ -1408,8 +1411,10 @@ def permissive_once(args):
     gave_up = os.path.exists(os.path.join(args.state, "relabel-gave-up"))
     if gave_up or not os.path.exists(os.path.join(args.state, ".relabelled")):
         if gave_up:
+            # (with -F, if that was asked for: the trigger itself is used up)
+            force = os.path.exists(os.path.join(args.state, LATE_FORCE))
             try:
-                write(os.path.join(args.state, "autorelabel"), "")
+                write(os.path.join(args.state, "autorelabel"), "-F\n" if force else "")
             except OSError as e:
                 print(f"SELinux: cannot ask for the labelling again: {e}")
         print(
