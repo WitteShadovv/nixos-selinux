@@ -38,6 +38,16 @@ A switch whose SELinux steps fail (the policy does not load, booleans or labels 
 be set) still does what it can. It says what failed and exits non-zero, so
 `nixos-rebuild` reports the failure.
 
+## After a live rollback to an older release
+
+An older release leaves the labels in `/run` as they are. After a rollback with `switch`,
+the secrets of sops-nix and agenix keep the label of the newer release. Reboot, or reset it:
+
+```sh
+sudo restorecon -RF /run/secrets.d   # sops-nix
+sudo restorecon -RF /run/agenix.d    # agenix
+```
+
 ## Upgrading from a version before 2026-12-16
 
 This applies with `store.trust = "system"` (the default). The first rebuild still runs

@@ -124,7 +124,9 @@ secrets.
 
 - A label of your own wins. A line for the folder in `pathAliases`, `fileAliases` or
   `policy.extraFileContexts` replaces the module's. A line in `policy.extraFileContexts`
-  for one secret in it works too ([example](#container-volumes)).
+  for one secret in it works too ([example](#container-volumes)). With userborn or
+  systemd-sysusers, sops-nix can restart a service before such a secret has its label, so
+  restart the service once more after the switch.
 - The password hashes of sops-nix (`neededForUsers`) are left out. agenix keeps all
   secrets in one folder, so password hashes there get the label too.
 - A secret that agenix copies elsewhere (`symlink = false` with a `path`) keeps the
