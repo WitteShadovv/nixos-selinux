@@ -105,7 +105,9 @@ What stays closed:
   is unconfined. Through it she would get more than `user_t` may do. The build fails if
   `nix.settings` or `nix.extraOptions` lets her in after all (`allowed-users`,
   `trusted-users`). Other ways to set those (an `include`d file, `NIX_CONFIG`) are not
-  checked. Her `sudo` keeps Nix.
+  checked. Her `sudo` keeps Nix. If you set `nix.settings.allowed-users` yourself, name
+  every user who needs Nix. Your list replaces the module's. To add someone to the module's
+  list, use `nix.settings.extra-allowed-users`.
 - `nixForConfinedLogins = true` lets her use the daemon and undoes much of her confinement.
   She needs it for a profile of her own (`nix-env`, `nix profile`), and so for Home Manager,
   which activates through that profile (the VM test `desktop-staff` sets it).

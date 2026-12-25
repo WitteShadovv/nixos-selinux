@@ -136,13 +136,47 @@ An example: [examples/impermanence.nix](../examples/impermanence.nix).
 - What a switch writes into a persisted directory below `/etc` (NetworkManager's dispatcher
   scripts in `/etc/NetworkManager`) is labelled after activation, as the rest of `/etc` is,
   and again on every boot, once those directories are mounted.
-- The source of every bind mount is an alias of its mount point
-  (`file_contexts.subs`). Whatever labels it by the source's path gives it the label of
-  the place it is used: a tmpfiles `z /persistent/home/<user> ...` rule, or a
+- A persisted directory gets the labels of its mount point, also when something labels it
+  at its source. Examples are a tmpfiles `z /persistent/home/<user> ...` rule and
   `restorecon -R /persistent`.
 
 If you upgrade from a version before 2026-12-21, a persisted home or a file below `/etc` can
 have a wrong label. One `nixos-rebuild switch` and a reboot fix it.
+
+## Files that are mounted twice
+
+A bind mount shows the same files at two paths, and a file has only one label. The module
+picks one of the paths and labels the files as it would label them there
+(`file_contexts.subs`):
+
+1. Homes stay homes. With `/home` bound to `/export/home` or to `/var/ftp`, the files keep
+   the labels of `/home`. This covers `/home`, `/root` and the homes of declared users.
+2. Otherwise the path that the policy knows best wins. `/persist/var/log` bound to
+   `/var/log` gets the labels of `/var/log`. So does `/var/log` bound to `/srv/logs`.
+3. If the policy knows both equally well, the mount point wins. With two such mount points
+   neither wins, and each path keeps the label that belongs to it.
+
+This works for `bind` and `rbind` in `fileSystems` and `systemd.mounts`. It also works for a
+disk or subvolume that you mount at two places. `pathAliases` overrides it.
+
+A service's directory can also be a declared home or hold one. Say a user's home is
+`/data/www/site` and you bind `/data/www` to `/var/www`. The files then keep the labels of
+`/data/www` and the web server can't read them. If the server should read them, add
+`pathAliases."/data/www" = "/var/www"`.
+
+Some services have no type of their own for their directory in the policy, such as Jellyfin.
+If you bind such a directory to a new place below `/home`, it gets the labels of a home too.
+With `/var/lib/jellyfin` at `/home/media`, for example, add
+`pathAliases."/home/media" = "/var/lib/jellyfin"`.
+
+The module only knows paths as the configuration writes them. It does not know these mounts:
+
+- A mount whose source is a symbolic link. Write the real path instead.
+- A mount made by hand or by a script.
+
+The relabel recognises the homes of declared users there too and leaves their labels alone.
+Other files can get the labels of the second path. So can homes if you run `restorecon` on
+that path.
 
 ## The `/etc` overlay and nixos-init
 

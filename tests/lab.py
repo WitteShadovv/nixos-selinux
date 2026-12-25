@@ -2631,6 +2631,14 @@ def checks_switches():
             assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         assert label(probe) == BORN, label(probe)
         machine.fail(f"grep -F {probe} /nix/var/nix/selinux/applied")
+        # the labeller's records and its lock are root's alone: another user who
+        # held it would stop every switch
+        assert machine.succeed("stat -c %a:%u /nix/var/nix/selinux").strip() == "700:0"
+        machine.succeed("flock -n /nix/var/nix/selinux true")
+        out = machine.fail(
+            "setpriv --reuid=nobody --clear-groups flock -n /nix/var/nix/selinux true 2>&1"
+        )
+        assert "Permission denied" in out, out
         machine.succeed(f"{rebuild} {stc}")
         # the switch: activation loads gen2's policy, then labels
         assert "selinux_lab_new_exec_t" in loaded_types()
@@ -3736,11 +3744,36 @@ def relabel_mounts_checks():
         assert "/srv/snap: a read-only subvolume" in log, log
         machine.fail("test -e /var/lib/selinux/relabel-failures")
         late = machine.succeed("journalctl -b -o cat -u selinux-relabel-mounts")
-        assert sorted(walked(late)) == ["/data", "/data/vol", "/home"], late
+        assert sorted(walked(late)) == ["/data", "/data/vol", "/home", "/var/lib/media"], late
+
+    def shown_twice():
+        # (the types by name: matchpathcon would repeat a wrong alias)
+        for paths, t in (
+            (("/home", "/export/home"), "home_root_t"),
+            (("/home/alice", "/export/home/alice", "/export/my alice"), "user_home_dir_t"),
+            (("/home/alice/.ssh/authorized_keys", "/export/home/alice/.ssh"), "ssh_home_t"),
+            (("/root", "/var/ftp", "/var/ftp/alice-key"), "admin_home_t"),
+            (("/var/log", "/var/log/journal", "/export/log"), "var_log_t"),
+            (("/var/lib/media", "/var/lib/media/file", "/home/media"), "var_lib_t"),
+        ):
+            for path in paths:
+                out = machine.succeed(f"stat -c %C '{path}'").strip()
+                assert out.split(":")[2] == t, (path, out)
+        # a lookup by the other path changes nothing
+        out = machine.succeed(
+            "restorecon -n -v -R /home /export/home /root /var/ftp /var/lib/media"
+            " /var/log /export/log 2>&1"
+        )
+        assert "Would relabel" not in out, out
+
+    with subtest("homes and standard directories mounted a second time keep their labels"):
+        print(machine.succeed("cat /etc/selinux/targeted/contexts/files/file_contexts.subs"))
+        shown_twice()
 
     with subtest("the next boot relabels none of it again"):
         machine.shutdown()
         boot()
+        shown_twice()
         log = relabel_log()
         assert "relabelling all file systems" not in log and not walked(log), log
         assert not wrong(), wrong()
@@ -3761,6 +3794,15 @@ def relabel_mounts_checks():
         machine.succeed("umount /srv/hand && rmdir /srv/hand && rm /root/hand.img")
         assert ":tmp_t:" in got, got
         assert after == before, (before, after)
+
+    with subtest("homes mounted a second time by hand keep their labels"):
+        # (the configuration has no alias for this path)
+        machine.succeed("mkdir /srv/hand && mount --bind /home/alice /srv/hand")
+        machine.succeed("systemctl restart selinux-relabel-mounts")
+        late = machine.succeed("journalctl -b -o cat -u selinux-relabel-mounts")
+        machine.succeed("umount /srv/hand && rmdir /srv/hand")
+        assert "/srv/hand: shows files that are labelled at another path" in late, late
+        shown_twice()
 
     with subtest("a full pass asked for (/.autorelabel) relabels them again, not a snapshot"):
         machine.succeed(
