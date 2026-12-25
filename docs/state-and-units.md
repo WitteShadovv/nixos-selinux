@@ -37,7 +37,10 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `targeted/` (the policy's name) | the policy store's locks and a link to the running generation's policy |
 
 The store's labels have records of their own, in `/nix/var/nix/selinux`. Only root can
-open this directory. It is also the labeller's lock, so two runs never overlap.
+open this directory. It is also the labeller's lock, so two runs never overlap. A run waits up
+to 30 minutes for the lock and says so. `sudo lslocks` shows the process that holds it. In
+versions before this one any user could hold it. Such a process keeps the lock after the
+update until you end it or reboot.
 
 | File | What |
 |---|---|
