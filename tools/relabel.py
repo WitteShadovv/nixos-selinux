@@ -1362,10 +1362,16 @@ def first_labelling(args, mounts):
     if on is None or on.fstype not in LABELLED or on.fixed:
         print(f"SELinux: {args.state} is not kept across boots, so this boot enforces")
         return
+    # (the store's directory can be mounted at a second place too, as
+    # /persist/nix/store with impermanence)
+    stores = [(m.dev, m.root) for m in mounts if m.path == "/nix/store"]
     before = [
         m.path
         for m in mounts
-        if m.fstype in LABELLED and not under(m.path, "/nix/store") and labelled_mount(m)
+        if m.fstype in LABELLED
+        and not under(m.path, "/nix/store")
+        and not any(m.dev == dev and under(m.root, root) for dev, root in stores)
+        and labelled_mount(m)
     ]
     names = [os.path.join(args.state, x) for x in ("boots", "applied", "relabel-gave-up")]
     before += [x for x in names if os.path.lexists(x)]

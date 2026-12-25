@@ -370,6 +370,16 @@ with tempfile.TemporaryDirectory() as tmp:
     state = fresh("emptied", labelled=[other])
     out = boot(state, extra=[first], mounts=disks)[2]
     assert other in out and not permissive(state)[0], out
+    # ... but not the store's directory at a second place (/persist/nix/store),
+    # which its own labeller labelled just before. Another directory of that
+    # disk does count
+    for root, permits in (("/nix/store", True), ("/nix/store-old", False)):
+        twice = mountinfo + "4 2 8:4 /nix/store /sysroot/nix/store rw shared:3 - ext4 /dev/z rw\n"
+        twice += f"5 2 8:4 {root} /sysroot{other} rw shared:3 - ext4 /dev/z rw\n"
+        state = fresh("store-twice-" + os.path.basename(root), labelled=[other])
+        out = boot(state, extra=[first], mounts=twice)[2]
+        assert (other in out.partition("labelled before")[2]) != permits, (root, out)
+        assert permissive(state)[0] == permits, (root, out)
     state = fresh("emptied-too", has_copy=True)
     assert boot(state, extra=[first])[0] and not permissive(state)[0]
     # one without labels, put into a machine that enforced
