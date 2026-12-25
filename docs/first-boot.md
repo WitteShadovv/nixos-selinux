@@ -31,8 +31,8 @@ can't lock you out. Reboot once and the system enforces.
 - It happens once. A machine whose files have labels already always enforces. That includes a
   boot with a full relabel, the boot after one without SELinux, and a lost
   `/var/lib/selinux`. A second disk that another SELinux system has labelled counts too.
-- If the first labelling fails, the terminals say so. The next boot tries it again and
-  enforces. Look at `sudo journalctl -b -u selinux-relabel` before you reboot.
+- If the first labelling fails, the terminals say so. The next boot enforces all the same.
+  Look at `sudo journalctl -b -u selinux-relabel -u selinux-relabel-mounts` before you reboot.
 - If `/var/lib/selinux` isn't kept across reboots, every boot enforces.
 - To enforce from the very first boot, for example on a machine you set up unattended, add
   `enforcing=1` to `boot.kernelParams`.

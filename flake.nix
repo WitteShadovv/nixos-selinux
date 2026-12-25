@@ -857,6 +857,16 @@
                   rm $T/state/.relabelled
                   run e $shell bob users
                   expect "WARNING: labelling the files failed."
+                  # given up: said once, and not that nothing tries it again
+                  # where the next boot does (autorelabel)
+                  touch $T/state/.relabelled $T/state/relabel-gave-up $T/state/autorelabel
+                  run e $shell alice "users wheel"
+                  expect "WARNING: labelling the files failed."
+                  expect_not "is not tried again"
+                  rm $T/state/autorelabel
+                  run e $shell alice "users wheel"
+                  expect "is not tried again"
+                  rm $T/state/relabel-gave-up
                   # no longer once it enforces, nor where permissive is configured
                   echo 1 > $T/sys/enforce
                   run e $shell bob users

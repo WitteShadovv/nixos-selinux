@@ -225,7 +225,8 @@ let
         if [ -e $state/relabel-pending ]; then
           echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon). Container volumes (:z, :Z) keep theirs." >&2
         fi
-        if [ -e $state/relabel-gave-up ]; then
+        # (asked for already: the next boot does it)
+        if [ -e $state/relabel-gave-up ] && [ ! -e $state/autorelabel ]; then
           echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up). Files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
         fi
         if [ -e $state/relabel-failures ]; then
@@ -247,7 +248,7 @@ let
     elif [ "$enforce" = 0 ] && [ ${modeBit} = 1 ] && [ -L $first ]; then
       echo "Note: SELinux is not enforcing yet. This boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on." >&2
       if [ -x $state ] && { [ ! -e $state/.relabelled ] || [ -e $state/relabel-gave-up ]; }; then
-        echo "WARNING: labelling the files failed. The next boot tries it again and enforces, which can keep you from logging in. Before you reboot: sudo journalctl -b -u selinux-relabel -u selinux-relabel-mounts" >&2
+        echo "WARNING: labelling the files failed. The next boot enforces all the same, which can keep you from logging in. Before you reboot: sudo journalctl -b -u selinux-relabel -u selinux-relabel-mounts" >&2
       fi
     elif [ "$enforce" != ${modeBit} ]; then
       if [ "$enforce" = 1 ]; then now=enforcing; else now=permissive; fi
