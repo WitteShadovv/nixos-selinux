@@ -1,7 +1,7 @@
 # The first boot when something goes wrong in it (tests/lib.nix, firstBoot).
 # ROOT_IMAGE, QEMU_IMG and DISK_NAME are prepended there. Each scenario begins
 # with a new disk. test.break=... on the kernel command line breaks the initrd
-# of that one boot (test-break.service in tests/lib.nix):
+# of that one boot (cover in tests/lib.nix):
 #   label   labelling the store fails before it has labelled anything
 #   relabel setfiles fails on every file
 #   hang    setfiles never ends (the power is cut then)
