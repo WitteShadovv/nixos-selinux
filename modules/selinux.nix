@@ -588,6 +588,9 @@ let
     # they name, so they get Fedora's type for /var/lib/selinux, which only
     # root's admin and policy tools write. Many daemons may write var_lib_t.
     /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
+    # Nix's database says which store paths are valid and what refers to them
+    # (see nix_db_t in the policy text).
+    /nix/var/nix/db(/.*)?		gen_context(system_u:object_r:nix_db_t,s0)
     /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
       if nixDomain then "nix_var_run_t" else "var_run_t"
     },s0)
@@ -714,6 +717,19 @@ let
       allow domain nix_store_t:dir list_dir_perms;
       allow domain nix_store_t:file { read_file_perms map };
       allow domain nix_store_t:lnk_file read_lnk_file_perms;
+
+      ########################################
+      # Nix's database (/nix/var/nix/db). In var_lib_t about 190 confined
+      # domains could create entries in it, and nfsd_t and rpcd_t write its
+      # files. No rule names this type: root's unconfined domains (the
+      # daemon, its hooks, services, unconfined_t, sysadm_t) have every file
+      # type. A confined login reaches the database through the daemon only.
+      # Not Fedora's rpm_var_lib_t: logins, containers and snmpd_t may read
+      # that, and Red Hat's tools write it. A security file, as
+      # semanage_store_t is, so that rules and booleans for every ordinary
+      # file (chronyc_t, samba_export_all_rw) leave it out.
+      type nix_db_t;
+      files_security_file(nix_db_t)
     ''
     + lib.optionalString twoTier ''
 
@@ -3879,6 +3895,12 @@ in
             # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
             # Created by tmpfiles it is labelled, and the logs inherit that.
             ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
+            # Nix's database: made by the first Nix that runs, or restored from
+            # a backup, it would keep the type of /nix/var
+            ++ lib.optionals config.nix.enable [
+              "d /nix/var/nix/db 0755 root root -"
+              "Z /nix/var/nix/db - - - -"
+            ]
             # A build-dir of its own choosing (nixpkgs creates the default
             # one): the daemon would create it with the type of what holds it,
             # and one made before nixBuildDomain keeps the type it has.

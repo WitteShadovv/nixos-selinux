@@ -609,6 +609,39 @@ def allowed(cmd):
     return out
 
 
+@contextmanager
+def stand_ins(work, daemons):
+    """Copies of bash labelled as daemons' programs ({domain: the type of its
+    program}), which run as the daemon would, below `work` (removed after).
+    Gives a function (domain, action, path, user=None): "read" or "append" on
+    `path` in that domain, as root or `user`; 0 when it worked, 13 when it
+    was refused (EACCES)."""
+    # `work` is tmp_t, which the domains may search (not initrc_tmp_t, what
+    # the test's shell creates there)
+    machine.succeed(f"mkdir -p {work} && chcon -t tmp_t {work}")
+    for action, redirect in {"read": "<", "append": ">>"}.items():
+        for domain, exec_type in daemons.items():
+            script = f"{work}/{domain}.{action}"
+            machine.succeed(
+                f'echo \'err=$( {{ : {redirect} "$1"; }} 2>&1 ) && exit 0;'
+                f' case $err in *"Permission denied"*) exit 13;; esac; exit 1\' > {script}'
+                f" && cp $(readlink -f /run/current-system/sw/bin/bash) {work}/{domain}"
+                f" && chcon -t {exec_type} {script} {work}/{domain}"
+            )
+
+    def run(domain, action, path, user=None):
+        switch_user = f"setpriv --reuid={user} --regid={user} --init-groups " if user else ""
+        return machine.execute(
+            f"{switch_user}runcon system_u:system_r:{domain}:s0 {work}/{domain}"
+            f" {work}/{domain}.{action} {path} </dev/null >/dev/null 2>&1"
+        )[0]
+
+    try:
+        yield run
+    finally:
+        machine.succeed(f"rm -rf {work}")
+
+
 def summary(lines):
     """Denials, one line per distinct kind: what the allowlists are made of."""
     kinds = set()
@@ -1590,6 +1623,44 @@ def checks_core():
             )
             if not had_ssh:
                 machine.succeed("rmdir /home/alice/.ssh")
+
+    with subtest("the Nix database: its own label, and no confined daemon creates anything in it"):
+        db = "/nix/var/nix/db"
+
+        def in_db():
+            files = machine.succeed(f"find {db}").split()
+            assert f"{db}/db.sqlite" in files, files
+            for f in files:
+                assert label(f) == "system_u:object_r:nix_db_t:s0", (f, label(f))
+
+        in_db()
+        # httpd_t (nginx, here as root) may create files in var_lib_t, the
+        # type of /nix/var/nix
+        with stand_ins("/tmp/db-probe", {"httpd_t": "httpd_exec_t"}) as run:
+            w = audit_window()
+            assert run("httpd_t", "append", "/nix/var/nix/db-probe") == 0
+            w.clean()
+            machine.succeed("rm /nix/var/nix/db-probe")
+            w = audit_window()
+            assert run("httpd_t", "append", f"{db}/db-probe") == 13
+            w.expect(expect("httpd_t", "nix_db_t", "dir", "search write add_name"))
+            machine.fail(f"test -e {db}/db-probe")
+            # (refused at the directory or at the file)
+            w = audit_window()
+            assert run("httpd_t", "append", f"{db}/db.sqlite") == 13
+            w.may(
+                expect("httpd_t", "nix_db_t", "dir", "search"),
+                expect("httpd_t", "nix_db_t", "file", "append open"),
+            )
+        # the daemon and root's own nix (a local store) write it: add, collect
+        for remote in ("", "NIX_REMOTE=daemon "):
+            path = allowed(
+                f"echo 'db-probe {remote}' > /tmp/db-file && {remote}nix-store --add /tmp/db-file"
+            ).strip()
+            allowed(f"{remote}nix-store --check-validity {path}")
+            allowed(f"{remote}nix-store --delete {path}")
+            machine.fail(f"nix-store --check-validity {path}")
+        in_db()
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
@@ -4542,6 +4613,15 @@ def upgrade_state(what, system, since, relabels):
         out = machine.succeed("selinux-why")
         print(out)
         assert ("relabel: pending" in out) == pending, out
+
+    with subtest(f"{what}: the Nix database's label"):
+        # nothing but the change of the file contexts relabels it
+        for f in ("db", "db/db.sqlite"):
+            want = machine.succeed(f"matchpathcon -n /nix/var/nix/{f}").strip()
+            assert label(f"/nix/var/nix/{f}") == want, (f, label(f"/nix/var/nix/{f}"), want)
+        if system == NEW_SYSTEM:
+            assert ":nix_db_t:" in label("/nix/var/nix/db/db.sqlite")
+        machine.succeed("nix-store --verify")
 
     with subtest(f"{what}: the login notice"):
         out = machine.succeed("script -qec 'su - alice -c true' /dev/null")

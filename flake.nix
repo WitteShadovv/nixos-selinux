@@ -1243,6 +1243,60 @@
               [ "''${p##*.}" = 33 ]
               touch $out
             '';
+          # Labels the module gives state that Fedora's policy does not know:
+          # Nix's database. Who may write it is checked against the linked
+          # policy.
+          state-labels =
+            let
+              c = (minimal system).config.security.selinux;
+              files = c: "${c.policy.package}/etc/selinux/targeted/contexts/files/file_contexts";
+              python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
+              access = pkgs.writeText "access.py" ''
+                # the domains with PERM on TYPE:CLASS (under any boolean), but
+                # those that have every file type and the permissive ones
+                import sys
+
+                import setools
+
+                policy = setools.SELinuxPolicy(sys.argv[1])
+                ftype, tclass, perm = sys.argv[2:]
+                target = policy.lookup_type(ftype)
+                names = {target, *target.attributes()}
+                found = {
+                    s
+                    for r in policy.terules()
+                    if r.ruletype == setools.TERuletype.allow
+                    and r.tclass == tclass
+                    and perm in r.perms
+                    and r.target in names
+                    for s in r.source.expand()
+                }
+                found &= set(policy.lookup_typeattr("domain").expand())
+                found -= set(policy.lookup_typeattr("files_unconfined_type").expand())
+                print(*sorted(str(t) for t in found if not t.ispermissive), sep="\n")
+              '';
+            in
+            pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.bin ]; } ''
+              set -eu
+              is() { # file contexts, path, type
+                t=$(selabel_lookup -b file -f "$1" -k "$2" | sed -n 's/^Default context: *//p' | cut -d: -f3)
+                [ "$t" = "$3" ] || { echo "$2: $t, not $3" >&2; exit 1; }
+              }
+              fc=${files c}
+              for f in db db/db.sqlite db/db.sqlite-wal; do is $fc /nix/var/nix/$f nix_db_t; done
+              is $fc /nix/var/nix/dbx var_lib_t
+              is $fc /nix/var/nix/gc.lock var_lib_t
+
+              p=$(echo ${c.policy.package}/etc/selinux/targeted/policy/policy.*)
+              who() { ${python}/bin/python3 -I ${access} "$p" "$@"; }
+              # nobody else writes Nix's database: the kernel's own threads and
+              # tmpfiles, which may write every file but passwords
+              for a in "dir add_name" "dir remove_name" "file write" "file append" "file unlink"; do
+                who nix_db_t $a > writers
+                printf 'kernel_t\nsystemd_tmpfiles_t\n' | diff - writers
+              done
+              touch $out
+            '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
           # extraRules, nnpTransitions = "all", allowSuidMount = false,
