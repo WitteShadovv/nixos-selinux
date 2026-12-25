@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
     wrapped = os.path.join(tmp, "wrapped.py")
     pid_file = os.path.join(tmp, "pid")
     covered, no_cover = os.path.join(tmp, "covered"), os.path.join(tmp, "no-cover")
-    label_failed = os.path.join(tmp, "label-failed")
+    label_failed, synced = os.path.join(tmp, "label-failed"), os.path.join(tmp, "synced")
     # for a setfiles that kills relabel.py. Never without the comparison:
     # several run at once, and when relabel.py is dead the parent of the others
     # is whoever takes orphans, such as the "systemd --user" of your session
@@ -102,6 +102,13 @@ with tempfile.TemporaryDirectory() as tmp:
             f"    open({covered!r}, 'w').close()\n"
             "relabel.cover_config = cover_config\n"
             f"relabel.LABEL_FAILED = {label_failed!r}\n"
+            # what is on disk before the tool goes on
+            "real_fsync = os.fsync\n"
+            "def fsync(fd):\n"
+            f"    with open({synced!r}, 'a') as f:\n"
+            "        f.write(os.readlink(f'/proc/self/fd/{fd}') + '\\n')\n"
+            "    real_fsync(fd)\n"
+            "os.fsync = fsync\n"
             "relabel.has_label = lambda p: p.endswith('labelled')\n"
             "sys.exit(relabel.main())\n"
         )
@@ -268,13 +275,19 @@ with tempfile.TemporaryDirectory() as tmp:
 
     state = fresh("new")
     assert boot(state, extra=[first])[0]
+    open(synced, "w").close()
     ok, out = permissive(state)
     assert ok and "this boot is permissive, the next one enforces" in out, out
     assert "failed" not in out, out
-    # (both notes are used up)
-    for path in (os.path.join(state, "first-boot"), copy):
+    # (both notes are used up, on disk: each file, then the directory its
+    # name is in)
+    notes = [os.path.join(state, "first-boot"), copy]
+    for path in notes:
         with open(path) as f:
             assert f.read() == "used\n", path
+    with open(synced) as f:
+        got = f.read().split("\n")[:-1]
+    assert got == [x for p in notes for x in (p + ".tmp", os.path.dirname(p))], got
     # not twice, whatever asks for a full pass
     came_up(state)
     for trigger in (None, autorelabel, f"{state}/autorelabel"):
@@ -752,7 +765,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # links into the store), and read as PID 1 reads it, by the real libselinux
     # where LIBSELINUX names it (the dev shell does).
     cover = (
-        "import ctypes, importlib.util, os, sys\n"
+        "import contextlib, ctypes, importlib.util, io, os, sys\n"
         "lib = os.environ.get('LIBSELINUX')\n"
         "lib = lib and ctypes.CDLL(lib)\n"
         "spec = importlib.util.spec_from_file_location('relabel', sys.argv[1])\n"
@@ -812,14 +825,32 @@ with tempfile.TemporaryDirectory() as tmp:
         "lib = None\n"
         "refused('SELINUX=')\n"
         "os.rename('/store/config.0', '/store/config')\n"
-        # nor on the disk: /run is not mounted, and would keep it
+        # the mount fails (nothing in /run can be bind mounted): the boot
+        # enforces, says so, and that was the one permissive boot
+        "mount = ctypes.CDLL(None, use_errno=True).mount\n"
+        "assert mount(None, b'/run', None, 0x20000, None) == 0\n"
         "conf = '/etc/selinux/config'\n"
+        "refused('/etc/selinux')\n"
+        "note = '/var/lib/selinux/first-boot'\n"
+        "open(note, 'w').write('started\\n')\n"
+        "sys.argv = ['relabel', '--file-contexts', '/none', '--setfiles', '/none']\n"
+        "sys.argv += ['--first-boot']\n"
+        "for says in ('SELinux: cannot make this boot permissive, so this boot enforces', ''):\n"
+        "    out = io.StringIO()\n"
+        "    with contextlib.redirect_stdout(out):\n"
+        "        assert r.main() == 1\n"
+        "    out = out.getvalue()\n"
+        "    assert out.startswith(says) and bool(out) == bool(says), out\n"
+        "    assert 'is permissive' not in out, out\n"
+        "    assert open(note).read() == 'used\\n' and mode() == 1\n"
+        "    assert not os.path.exists('/run/selinux-first-boot')\n"
+        # nor on the disk: /run is not mounted, and would keep it
         "assert umount2(b'/run', 2) == 0\n"
         "refused('/run')\n"
         "assert os.listdir('/run') == []\n"
     )
     d = os.path.join(tmp, "c")
-    for x in ("etc/selinux", "static/selinux", "store/policy/policy", "run"):
+    for x in ("etc/selinux", "static/selinux", "store/policy/policy", "run", "var/lib/selinux"):
         os.makedirs(os.path.join(d, x))
     os.chmod(d, 0o755)
     os.symlink("/static", os.path.join(d, "etc", "static"))

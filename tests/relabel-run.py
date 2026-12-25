@@ -64,6 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
             # -n -v (a dry run): the label differs, unless SAME
             "for last; do :; done\n"
             '[ -n "$WALKED" ] && echo "$last" >> "$WALKED"\n'
+            '[ -n "$WALKED" ] && echo "$1 $last" >> "$WALKED.how"\n'
             'case " $* " in *" -n "*) [ -n "$SAME" ] && exit 0\n'
             "  printf 'Would relabel %s from a_t to b_t\\n' \"$last\"; exit 0 ;; esac\n"
             'case "$FAKE" in\n'
@@ -599,6 +600,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert f"{tree}/new2: a btrfs subvolume made during the pass" in failures, (late, failures)
         assert f"{tree}/new1" not in failures, (late, failures)
         assert has(state, ".relabelled")
+        # a container's volume in it keeps its label (no -F)
+        with open(walked + ".how") as f:
+            how = f.read()
+        assert f"-U {tree}/new1\n" in how and "-F" not in how, (late, how)
+    # ... unless that pass was asked for with -F
+    os.unlink(walked + ".how")
+    os.makedirs(os.path.join(tmp, "s8f"))
+    with open(os.path.join(tmp, "s8f", "autorelabel"), "w") as f:
+        f.write("-F\n")
+    r = subprocess.run(
+        [sys.executable, "-I", wrapped, relabel_py, "appear", "--file-contexts", fc]
+        + ["--setfiles", fake, "--state", os.path.join(tmp, "s8f")],
+        input=mountinfo.replace("ext4", "btrfs"),
+        capture_output=True,
+        text=True,
+        env={"FAKE": "ok", "WALKED": walked, "PATH": os.environ["PATH"]},
+    )
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    with open(walked + ".how") as f:
+        how = f.read()
+    assert f"-F {tree}/new1\n" in how and "-U" not in how, how
     print("ok   a btrfs subvolume made during a pass is walked after it (also --late)")
 
     # ... not through a symbolic link a user put there (to /: /etc would be
