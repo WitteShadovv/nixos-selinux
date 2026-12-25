@@ -337,6 +337,96 @@ rec {
     '';
   };
 
+  # The first boot when labelling fails or is cut off (tests/first-boot.py).
+  # test-break.service stands in for what makes it fail: in the initrd, for
+  # the one boot that names it on the kernel command line, a program of the
+  # system is covered with one that fails or hangs. Taken away again before
+  # the system starts, which needs the real one (restorecon is setfiles).
+  firstBoot = pkgs.testers.runNixOSTest {
+    name = "selinux-first-boot";
+    globalTimeout = 7200;
+    nodes.machine =
+      { pkgs, ... }:
+      let
+        keys = import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs;
+        bash = pkgs.runtimeShell;
+      in
+      {
+        imports = [
+          module
+          ./test-system.nix
+          ./lab-vm.nix
+        ];
+        security.selinux.mode = "enforcing";
+        users.users.alice.openssh.authorizedKeys.keys = [ keys.snakeOilEd25519PublicKey ];
+        environment.etc."test-key" = {
+          source = keys.snakeOilEd25519PrivateKey;
+          mode = "0600";
+        };
+        boot.initrd.systemd.services.test-break = {
+          description = "Break the labelling, as the kernel command line says";
+          unitConfig = {
+            DefaultDependencies = false;
+            ConditionKernelCommandLine = "test.break";
+            RequiresMountsFor = "/sysroot/nix/store";
+          };
+          after = [
+            "initrd-find-nixos-closure.service"
+            "initrd-fs.target"
+          ];
+          before = [
+            "selinux-label.service"
+            "selinux-relabel.service"
+          ];
+          requiredBy = [ "selinux-label.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            read -r cmdline < /proc/cmdline
+            covered=/sysroot${pkgs.policycoreutils}/bin/setfiles
+            does='echo "Could not set context for /: No space left on device" >&2; exit 255'
+            case " $cmdline " in
+              *" test.break=label "*)
+                covered=/sysroot$(readlink "/sysroot$(readlink /nixos-closure)/selinux/apply-labels")
+                ;;
+              *" test.break=relabel "*) ;;
+              *" test.break=hang "*) does='exec ${pkgs.coreutils}/bin/sleep infinity' ;;
+              *) exit 1 ;;
+            esac
+            printf '#!${bash}\n%s\n' "$does" > /run/test-break
+            chmod 755 /run/test-break
+            mount --bind /run/test-break "$covered"
+            echo "$covered" > /run/test-break-covers
+          '';
+        };
+        boot.initrd.systemd.services.test-mend = {
+          description = "Take away what test-break.service put there";
+          unitConfig = {
+            DefaultDependencies = false;
+            ConditionPathExists = "/run/test-break-covers";
+          };
+          after = [ "selinux-relabel.service" ];
+          before = [ "initrd-switch-root.service" ];
+          requiredBy = [ "initrd-switch-root.service" ];
+          serviceConfig.Type = "oneshot";
+          script = ''
+            umount "$(< /run/test-break-covers)"
+            rm /run/test-break /run/test-break-covers
+          '';
+        };
+      };
+    testScript =
+      { nodes, ... }:
+      ''
+        ROOT_IMAGE = "${mkRootImage nodes.machine.system.build.toplevel}"
+        QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
+        DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
+        ${builtins.readFile ./first-boot.py}
+      '';
+  };
+
   # An upgrade from the previous release and the rollback to it
   # (tests/lab.py: upgrade_checks). The same small enforcing system twice:
   # machine with the module of the previous release (prevModule), new with

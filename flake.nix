@@ -2163,6 +2163,8 @@
           nixos-init = tests.mkNixosInit "nixos-init";
           # a live switch from a system without SELinux to one with it
           first-switch = tests.firstSwitch;
+          # the first boot when labelling fails or is cut off
+          first-boot = tests.firstBoot;
           # nixos-enter into another installation leaves the host's SELinux
           # alone. CI's list of VM jobs is kept by hand: this job also runs
           # upgrade-rollback, until that has a job of its own.
