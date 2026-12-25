@@ -596,7 +596,8 @@ let
       ];
 
   nixosFc = pkgs.writeText "nixos.fc" ''
-    # NixOS specific file contexts. Only upstream types are used.
+    # NixOS specific file contexts: upstream's types, and those of the policy
+    # text below (the store's, Nix's own).
 
     /nix			-d	gen_context(system_u:object_r:${storeType},s0)
     /nix/store		-d	gen_context(system_u:object_r:${newPathType},s0)
@@ -757,9 +758,9 @@ let
       ########################################
       # Nix's database (/nix/var/nix/db). In var_lib_t about 190 confined
       # domains could create entries in it, and nfsd_t and rpcd_t write its
-      # files. No rule names this type: root's unconfined domains (the
-      # daemon, its hooks, services, unconfined_t, sysadm_t) have every file
-      # type. A confined login reaches the database through the daemon only.
+      # files. Root's unconfined domains (the daemon, its hooks, services,
+      # unconfined_t, sysadm_t) have every file type and need no rule. A
+      # confined login reaches the database through the daemon only.
       # Not Fedora's rpm_var_lib_t: logins, containers and snmpd_t may read
       # that, and Red Hat's tools write it. A security file, as
       # semanage_store_t is, so that rules and booleans for every ordinary
@@ -767,6 +768,10 @@ let
       # every file but passwords still can: tmpfiles, rsync_full_access.
       type nix_db_t;
       files_security_file(nix_db_t)
+      # As with ordinary files, systemd may mount it in a unit's sandbox
+      # (ReadWritePaths=, BindPaths=, as nixpkgs' harmonia has it): a security
+      # file is left out of the rule for those.
+      allow init_t nix_db_t:{ dir file } mounton;
     ''
     + lib.optionalString twoTier ''
 

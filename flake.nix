@@ -1415,6 +1415,11 @@
                 who nix_db_t $a > writers
                 printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
               done
+              # systemd may mount it in a unit's sandbox (ReadWritePaths=)
+              for c in dir file; do
+                who nix_db_t $c mounton > mounters
+                grep -qx init_t mounters
+              done
               # and confined logins cannot read it
               who nix_db_t file open read > readers
               cat readers

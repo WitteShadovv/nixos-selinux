@@ -1708,6 +1708,20 @@ def checks_core():
                 expect("httpd_t", "nix_db_t", "dir", "search"),
                 expect("httpd_t", "nix_db_t", "file", "append open"),
             )
+        # a unit whose sandbox has it writable and all else read-only, as
+        # nixpkgs' harmonia: systemd mounts the directory, or a file of it
+        for path, works in {
+            db: f"touch {db}/db-probe && rm {db}/db-probe",
+            f"{db}/db.sqlite": f"test -w {db}/db.sqlite",
+        }.items():
+            w = audit_window()
+            machine.succeed(
+                "systemd-run --wait --collect --quiet -E PATH -p ProtectSystem=strict"
+                " -p ProtectHome=true -p PrivateTmp=true -p NoNewPrivileges=true"
+                f" -p CapabilityBoundingSet= -p ReadWritePaths={path}"
+                f" $(command -v bash) -c '{works} && ! touch /nix/var/nix/db-probe'"
+            )
+            w.clean()
         # the daemon and root's own nix (a local store) write it: add, collect
         for remote in ("", "NIX_REMOTE=daemon "):
             path = allowed(
