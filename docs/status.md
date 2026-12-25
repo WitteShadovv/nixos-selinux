@@ -46,7 +46,7 @@ weekly, before a release and on demand. It does not block a merge.
 
 - Fedora's policy builds unmodified in the Nix sandbox and loads on the stock x86_64 kernel.
 - The first boot labels everything automatically with no failed units. The next one enforces.
-- 30 services are checked in VMs, 25 of them in a confining domain
+- 45 services are checked in VMs, 40 of them in a confining domain
   ([the list](tested-services.md)). The build predicted a
   domain for over 200 units, and about 120 of those domains are confining.
 - ssh, sudo, su, passwd, cron, nginx and unprivileged `nix-build` work while enforcing.

@@ -12,7 +12,7 @@ SELinux for NixOS, using Fedora's targeted policy. It limits what a service can 
 someone breaks into it, even when the service runs as root.
 
 - nginx, sshd, PostgreSQL and many others run in the domains Fedora gives them. CI checks
-  [30 services](docs/tested-services.md) in VMs, and 25 of them run confined.
+  [45 services](docs/tested-services.md) in VMs, and 40 of them run confined.
 - Booleans, ports and login mappings are NixOS options.
 - `selinux-why` shows what was denied and, if there is one, the line of Nix that fixes it.
 - Permissive mode lets you look first. It logs denials and blocks nothing.
