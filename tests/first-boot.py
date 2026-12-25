@@ -66,11 +66,20 @@ def notice():
     return machine.succeed("script -qec 'su - alice -c true' /dev/null")
 
 
+def denials(permissive):
+    """What SELinux refused (0), or only logged (1), in the first boot of a
+    disk: all of auditd's log, for which the kernel keeps the early records."""
+    log = "/var/log/audit/audit.log*"
+    machine.succeed(f"grep -qh '^type=MAC_POLICY_LOAD ' {log}")
+    status, out = machine.execute(f"grep -ahE 'avc: +denied .* permissive={permissive}' {log}")
+    # (1: no such line, 2: an error)
+    assert status in (0, 1), (status, out)
+    return out.splitlines()
+
+
 def permissive_once(failed):
     """This boot is the permissive one, from the start, and says so."""
     assert mode() == "Permissive", mode()
-    # not enforcing for a moment either, before the unit that says so ran
-    machine.fail("journalctl -b -o cat --grep 'avc: .*denied.* permissive=0'")
     log = machine.succeed("journalctl -b -o cat -u selinux-first-boot")
     assert "this boot labelled the files for the first time" in log, log
     out = notice()
@@ -79,6 +88,8 @@ def permissive_once(failed):
     machine.fail("mountpoint -q /etc/selinux")
     machine.succeed("grep -qx SELINUX=enforcing /etc/selinux/config", f"test -d {MARK}")
     logins()
+    # not enforcing for a moment either, before the unit that says so ran
+    assert not denials(permissive=0), denials(permissive=0)
 
 
 def enforces():
@@ -112,10 +123,11 @@ with subtest("the store cannot be labelled: permissive, and logins work"):
     assert "the labelling failed" in log, log
     # (so that it is this case)
     init = machine.succeed("readlink -f /run/current-system/init").strip()
-    machine.fail(
-        f"getfattr -h --only-values -n security.selinux {init} 2>/dev/null | grep -av unlabeled_t"
-    )
+    label = machine.succeed(f"getfattr -h --only-values -n security.selinux {init}")
+    assert label.split(":")[2] == "unlabeled_t", label
     permissive_once(failed=True)
+    # (it would have been locked out)
+    assert denials(permissive=1), "no denials without labels?"
 
 with subtest("... the next boot labels it, and enforces"):
     next_boot()

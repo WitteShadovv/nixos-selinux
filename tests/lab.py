@@ -168,8 +168,10 @@ def first_boot():
         assert status == 1 and "reboot to turn enforcing on" in out, out
         wait_running()
         # permissive from the policy load on: nothing was refused before the
-        # unit above ran
-        machine.fail("journalctl -b -o cat --grep 'avc: .*denied.* permissive=0'")
+        # unit above ran. (The kernel keeps the early records for auditd.)
+        machine.succeed("grep -q '^type=MAC_POLICY_LOAD ' /var/log/audit/audit.log")
+        refusals = [r for _, r, avc in records() if avc["fields"].get("permissive") == "0"]
+        assert not refusals, refusals
         # the configuration that said so is gone again, and neither a switch
         # nor a restart by hand makes an enforcing system permissive with it
         machine.fail("mountpoint -q /etc/selinux")
