@@ -3928,7 +3928,7 @@ in
             # Nix's database: made by the first Nix that runs, or restored from
             # a backup, it would keep the type of /nix/var
             ++ lib.optionals config.nix.enable [
-              "d /nix/var/nix/db 0755 root root -"
+              "d /nix/var/nix/db 0755 ${config.nix.daemonUser} ${config.nix.daemonGroup} -"
               "Z /nix/var/nix/db - - - -"
             ]
             # A build-dir of its own choosing (nixpkgs creates the default

@@ -1333,6 +1333,18 @@
                         print(t, *sorted(enough or set().union(*needs)))
               '';
             in
+            # Nix's database belongs to the daemon's user
+            assert lib.elem "d /nix/var/nix/db 0755 nixd nixg -"
+              ((minimal system).extendModules {
+                modules = [
+                  {
+                    nix = {
+                      daemonUser = "nixd";
+                      daemonGroup = "nixg";
+                    };
+                  }
+                ];
+              }).config.systemd.tmpfiles.rules;
             assert labelled [ ] == [ ];
             # imported, with nothing declared, or only users' password hashes
             assert
