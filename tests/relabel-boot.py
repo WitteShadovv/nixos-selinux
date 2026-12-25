@@ -654,6 +654,39 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 0, r.stderr
     shown_src = src.replace("\n", "\\x0a")
     assert f"{target} (from {shown_src})" in r.stdout, r.stdout
+    # one made later from a symbolic link: the aliases know the link, not what
+    # it leads to. Homes are not labelled as the other place, all else is
+    os.symlink("home", os.path.join(tree, "homes"))
+    os.symlink("a", os.path.join(tree, "link-a"))
+    exports = {x: os.path.join(tree, "export", x) for x in ("homes", "link-a")}
+    linked = [x for k, v in exports.items() for x in ("--bind", os.path.join(tree, k), v)]
+    linked.append(f"--user-home={new_home}")
+
+    def planned(extra, mounts):
+        """the paths --plan names"""
+        cmd = [sys.executable, "-I", relabel_py, "--plan", "--file-contexts", fc]
+        cmd += ["--setfiles", fake, *extra]
+        r = subprocess.run(cmd, input=mounts, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return [x.split(" ")[0] for x in r.stdout.splitlines()]
+
+    walks = planned(linked, mountinfo)
+    assert exports["link-a"] in walks and exports["homes"] not in walks, walks
+    full, runs, out = boot(os.path.join(tmp, "s-linked"), extra=linked)
+    assert full and f"{exports['homes']}: shows files that are labelled at another" in out, out
+    assert not [x for x in runs if exports["homes"] in x and not x.startswith("F ")], runs
+    print("ok   homes mounted later from a symbolic link are left alone")
+    # a disk at two places, with the homes seen at the second: what is made
+    # from the first one later is walked where it will be, but for homes
+    persist, data, log, srv = (os.path.join(tree, x) for x in ("persist", "data", "log", "srv"))
+    both = mountinfo + "".join(
+        f"{i} 2 8:3 / /sysroot{at} rw shared:2 - ext4 /dev/z rw\n"
+        for i, at in enumerate((persist, data), 3)
+    )
+    binds = ["--bind", f"{persist}/log", log, "--bind", f"{persist}/home", srv]
+    walks = planned([*binds, f"--user-home={data}/home/alice"], both)
+    assert sorted(walks) == sorted([tree, data, log]), walks
+    print("ok   ... and what else a disk with homes holds is labelled where it is used")
     spec = importlib.util.spec_from_file_location("relabel", relabel_py)
     relabel = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(relabel)

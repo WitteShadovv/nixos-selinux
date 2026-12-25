@@ -457,9 +457,10 @@ def later_mounts(mounts, binds):
             continue
         rest = source[len(src.path) :] if src.path != "/" else source
         # (read-only too when the mount it is made from is: a bind mount
-        # keeps that)
+        # keeps that. ELSEWHERE is said of that mount's own path only)
+        fixed = src.fixed if src.fixed != ELSEWHERE else False
         later.append(
-            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=src.fixed)
+            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=fixed)
         )
     return later
 
@@ -1199,11 +1200,15 @@ def run(args):
     # (as bytes: a carriage return in a mount point's name ends no line)
     mounts = parse_mountinfo(sys.stdin.buffer.read().decode(errors="surrogateescape"), args.sysroot)
     contexts = read_contexts(os.path.dirname(args.file_contexts))
+    # (those made later too, by the real path of what they show: the aliases
+    # know a symbolic link as the configuration writes it)
+    later = later_mounts(mounts, [(os.path.realpath(source), target) for source, target in binds])
     leave_homes(
-        mounts,
+        mounts + later,
         args.user_home,
         [contexts["file_contexts.subs_dist"], contexts["file_contexts.subs"]],
     )
+    Mount.elsewhere |= {m.path for m in later if m.fixed == ELSEWHERE}
     if full and args.boot and args.permissive_first_boot:
         first_labelling(args, mounts)
     if not args.plan:
