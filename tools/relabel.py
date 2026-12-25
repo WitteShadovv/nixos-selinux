@@ -72,8 +72,7 @@ change of the file contexts touches, as Fedora's fixfiles -C does after a
 policy update. A copy of the contexts the last pass applied is kept in
 /var/lib/selinux/applied; the specs that differ name the directories to
 walk (the regex up to its first metacharacter), plus their aliases
-(file_contexts.subs), plus bind mounts that are new. Those runs keep
-customizable types (no -F), like fixfiles -C. A change that can match
+(file_contexts.subs), plus bind mounts that are new. A change that can match
 anywhere or below a whole tree such as /home, and the same specs in
 another order (the last of equal ones wins), are not walked at boot: it is
 noted in /var/lib/selinux/relabel-pending, and every login of root and
@@ -88,8 +87,29 @@ through yet, when one is asked for (autorelabel on the kernel command line,
 is not one with SELinux (once for each: boot-without); else what activation rewrites at every boot
 (--label), --since, and home directories that have no label yet (--home).
 
+Customizable types (the policy's contexts/customizable_types: container
+volumes given with :z or :Z, VM disks, ~/bin) are kept, as Fedora's
+autorelabel keeps them: setfiles runs with -U, which sets type, role and
+user but leaves such a file alone, not with -F. -F is used
+- for everything when the trigger asks for it as Fedora's does, with the word
+  -F in it (fixfiles -F onboot; echo -F > /.autorelabel, or in the state
+  directory's autorelabel);
+- always in the system's own directories (SYSTEM, and what --label names)
+  and on programs with an entrypoint type elsewhere (system_paths): there a
+  customizable type is a mistake or an attack, and a container or a user's
+  script could change what it is on.
+
 A file system mounted with context= shows one label for all its files and
 cannot be relabelled: no pass walks it.
+
+With --permissive-first-boot (the wrapper gives it when the configuration
+says enforcing), --boot notes when it starts to label a machine that never
+had labels (first_labelling), and --first-boot, which the initrd runs after
+it, however it ended, uses that note up and makes this one boot permissive
+(permissive_once, cover_config). A machine that ran
+with SELinux before has labels on its file systems, which nothing can remove
+while SELinux is on, so neither a deleted state directory nor a trigger file
+nor a pass that fails brings it back to permissive.
 
 With --late (the running system, after local-fs.target): the file systems
 the initrd did not mount (a /home partition not needed for boot, ZFS
@@ -150,6 +170,32 @@ ATTEMPTS = 3
 NO_LOGIN = "If nobody can log in: add enforcing=0 to the kernel command line in the boot menu"
 # the file whose immutable flag is lifted for the moment (in the state directory)
 IMMUTABLE = ".relabel-immutable"
+# a full pass that was asked for with -F: --late does its part so too
+LATE_FORCE = "relabel-late-force"
+# the one permissive boot: "started" when the first labelling began, "used"
+# once a boot was given it. A second copy lies next to the records of the
+# store's labels, which a machine keeps when it empties / at every boot.
+FIRST = "first-boot"
+STORE_STATE = "/nix/var/nix/selinux"
+# that boot's /etc/selinux (cover_config)
+ETC_SELINUX = "/etc/selinux"
+COVER = "/run/selinux-first-boot"
+MS_BIND = 0x1000
+# there when the initrd could not label the store (selinux-label)
+LABEL_FAILED = "/run/selinux-label-failed"
+# where no file keeps a customizable type (system_paths)
+SYSTEM = (
+    "/bin",
+    "/boot",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/nix/var",
+    "/sbin",
+    "/usr",
+    "/var/lib/nixos",
+    "/var/lib/selinux",
+)
 # seconds between progress lines of a long pass
 PROGRESS = 15
 # the split: how deep, how many runs (CPUs times RUNS_PER_CPU; a cap), and a
@@ -746,6 +792,63 @@ def since_runs(walks, roots, skipped=()):
     return runs
 
 
+def system_paths(args):
+    """Where a customizable type is never kept: SYSTEM, what every boot labels
+    (--label), the aliases of a directory in it (/persist/etc = /etc), and each
+    path outside it that the file contexts name as a program with an
+    entrypoint type (*_exec_t; exact paths only), if it is there."""
+    top = [*SYSTEM, *args.label]
+    texts = read_contexts(os.path.dirname(args.file_contexts))
+    subs = parse_subs(texts["file_contexts.subs"] + "\n" + texts["file_contexts.subs_dist"])
+    top += [a for a, b in subs if a != "/" and any(under(b, t) for t in top)]
+    found = set(top)
+    for name in ("file_contexts", "file_contexts.homedirs", "file_contexts.local"):
+        for (regex, _), context in parse_specs(texts[name]).items():
+            if not context.split(":")[2:3] or not context.split(":")[2].endswith("_exec_t"):
+                continue
+            path = spec_root(regex)
+            # (an exact path: what is left of the regex is the path itself)
+            if path is None or re.sub(r"\\(.)", r"\1", regex) != path:
+                continue
+            names = [path]
+            names += [join(a, path[len(b) :]) for a, b in subs if b != "/" and under(path, b)]
+            found |= {n for n in names if os.path.lexists(n)}
+    # the outermost only
+    return sorted(p for p in found if not any(o != p and under(p, o) for o in found))
+
+
+def forced(runs, walks, system, skipped=()):
+    """The runs (walk, directory, excludes, force) with -F on those in a
+    system path (system_paths), and a run of its own for each system path
+    that lies inside another run"""
+    out = [
+        (walk, d, excludes, force or any(under(d, s) for s in system))
+        for walk, d, excludes, force in runs
+    ]
+    done = {d for _, d, _, force in out if force}
+    for walk, d, excludes in since_runs(walks, system, skipped):
+        path, _, _, source = walk
+        # (only below a directory these runs walk)
+        inside = any(w[0] == path and under(d, top) for w, top, _, _ in runs)
+        if inside and d not in done and reachable(source + d[len(path) :] if source else d):
+            done.add(d)
+            out.append((walk, d, excludes, True))
+    return out
+
+
+def asked_force(args):
+    """Whether the trigger of a full pass has the word -F in it, as `fixfiles
+    -F onboot` writes it to /.autorelabel"""
+    for path in (AUTORELABEL, os.path.join(args.state, "autorelabel")):
+        try:
+            with open(path, errors="replace") as f:
+                if "-F" in f.read(4096).split():
+                    return True
+        except OSError:
+            pass  # skip-ok: not there, or not a file: it asks for nothing more
+    return False
+
+
 def linked(path):
     """Why path cannot be opened through no symbolic link but root's
     (open_nofollow), or None"""
@@ -816,10 +919,11 @@ def setfiles(args, fc, path, excludes, threads, detach=(), bind=None, force=True
     def cmd(excludes):
         # -A: no table of every file labelled (only good for warnings about
         # hard links with conflicting labels), which takes memory by the file.
-        # Without -F (force): customizable types stay, like fixfiles -C.
+        # Without -F (force): customizable types stay, like fixfiles without
+        # -F; -U: but the user and the role are set, not only the type.
         # -C: exit status 1 for files it could not label, 255 for a fatal
         # error (see through()).
-        c = [args.setfiles, *(["-F"] if force else []), "-C", "-q", "-A", "-T", str(threads)]
+        c = [args.setfiles, "-F" if force else "-U", "-C", "-q", "-A", "-T", str(threads)]
         c += ["-n", "-v"] if dry else []
         for e in excludes:
             c += ["-e", e]
@@ -897,7 +1001,17 @@ def main():
         action="store_true",
         help="at boot, in the initrd: a full pass if one is asked for or due, else --since",
     )
-    ap.add_argument("--cmdline", default="", help="--boot: the kernel command line")
+    ap.add_argument(
+        "--permissive-first-boot",
+        action="store_true",
+        help="--boot: note when the machine is labelled for the first time",
+    )
+    ap.add_argument(
+        "--first-boot",
+        action="store_true",
+        help="after --boot: exit 0 if this boot is to be permissive (once per machine)",
+    )
+    ap.add_argument("--cmdline", default="", help="--boot, --first-boot: the kernel command line")
     ap.add_argument(
         "--boots-fd",
         type=int,
@@ -918,6 +1032,8 @@ def main():
         help="--boot, unless a full pass: label PATH if it has no label yet (a new home)",
     )
     args = ap.parse_args()
+    if args.first_boot:
+        return permissive_once(args)
     # setfiles holds a descriptor per directory level of its walk, and a
     # user can nest directories two thousand deep: with too few, its walk
     # skips other files too (Too many open files)
@@ -1012,6 +1128,8 @@ def run(args):
     binds = [tuple(b) for b in args.bind]
     # (as bytes: a carriage return in a mount point's name ends no line)
     mounts = parse_mountinfo(sys.stdin.buffer.read().decode(errors="surrogateescape"), args.sysroot)
+    if full and args.boot and args.permissive_first_boot:
+        first_labelling(args, mounts)
     if not args.plan:
         restore_immutable(args)
     if full and attempts >= ATTEMPTS:
@@ -1059,7 +1177,14 @@ def run(args):
             # mount only here: no relabel would clear the list, and --late
             # walks it once it is not read-only, but never the root)
             problems.append(f"{path}: {why}")
-    runs = []
+    force = asked_force(args)
+    late_force = os.path.join(args.state, LATE_FORCE)
+    if force:
+        print("-F asked for: labels of container volumes and VM disks are reset too")
+        write(late_force, "")
+    elif os.path.exists(late_force):
+        os.unlink(late_force)  # (of a pass before this one, which failed)
+    runs, prepared = [], []
     for walk in walks:
         walk = prepare(walk, problems)
         if walk is None:
@@ -1074,9 +1199,14 @@ def run(args):
                 + (f", in {len(parts)} runs" if len(parts) > 1 else "")
             )
         )
-        runs += [(walk, d, ex, True) for d, ex in parts]
+        prepared.append(walk)
+        runs += [(walk, d, ex, force) for d, ex in parts]
+    if not force:
+        runs = forced(runs, prepared, system_paths(args), skipped)
     went_through = execute(args, runs, cpus, problems=problems)
-    went_through = appeared(args, mounts, binds, walks, cpus, problems) and went_through
+    went_through = (
+        appeared(args, mounts, binds, walks, cpus, problems, force=force) and went_through
+    )
     report(args, runs, cpus, went_through, attempts + 1, t0)
     if went_through:
         # the labels on disk before the record that says they are there
@@ -1182,6 +1312,187 @@ def boot_full(args):
             print(f"SELinux: cannot note that boot: {e}", file=sys.stderr)
         return True
     return False
+
+
+def labelled_mount(m):
+    """Whether the directory a mount shows carries a label. Yes also when
+    that cannot be told: only a clear no counts for a permissive boot."""
+    try:
+        os.getxattr(m.path, "security.selinux", follow_symlinks=False)
+    except OSError as e:
+        return e.errno not in (errno.ENODATA, errno.ENOENT)
+    return True
+
+
+def note(path):
+    """What a FIRST file says, or None when there is none; "used" when it
+    cannot be read"""
+    try:
+        with open(path, errors="replace") as f:
+            return f.read(64).strip()
+    except FileNotFoundError:
+        return None  # skip-ok: no note: None, as documented
+    except OSError:
+        return "used"
+
+
+def mode_given(args):
+    """Whether enforcing= on the kernel command line decides, as libselinux
+    reads it: the word in any place, whatever its value"""
+    return re.search(r"(^|\s)enforcing=", args.cmdline) is not None
+
+
+def first_labelling(args, mounts):
+    """Before a full pass: note in FIRST that this machine's first labelling
+    begins, if it is that: no file system has a label yet (looked at before
+    this pass sets any; not the store's, whose own labeller ran already), and
+    the state directory lies on one that keeps the note. The note of a pass
+    that was cut off stays: that boot never came up."""
+    state = os.path.join(args.state, FIRST)
+    copy = os.path.join(STORE_STATE, FIRST)
+    if mode_given(args):
+        return
+    if note(state) is not None:
+        return  # begun before, or used: permissive_once() looks at it
+    on = max(
+        (m for m in mounts if under(args.state, m.path)),
+        key=lambda m: len(m.path),
+        default=None,
+    )
+    if on is None or on.fstype not in LABELLED or on.fixed:
+        print(f"SELinux: {args.state} is not kept across boots, so this boot enforces")
+        return
+    # (the store's directory can be mounted at a second place too, as
+    # /persist/nix/store with impermanence)
+    stores = [(m.dev, m.root) for m in mounts if m.path == "/nix/store"]
+    before = [
+        m.path
+        for m in mounts
+        if m.fstype in LABELLED
+        and not under(m.path, "/nix/store")
+        and not any(m.dev == dev and under(m.root, root) for dev, root in stores)
+        and labelled_mount(m)
+    ]
+    names = [os.path.join(args.state, x) for x in ("boots", "applied", "relabel-gave-up")]
+    before += [x for x in names if os.path.lexists(x)]
+    # ("started": cut off between the two notes below)
+    if note(copy) not in (None, "started"):
+        before.append(copy)
+    if before:
+        print(
+            shown(
+                f"SELinux: this machine was labelled before ({', '.join(before)}):"
+                " this boot enforces"
+            )
+        )
+        return
+    try:
+        if os.path.isdir(STORE_STATE):
+            write(copy, "started\n", sync=True)
+        write(state, "started\n", sync=True)
+    except OSError as e:
+        print(
+            f"SELinux: cannot note the first labelling, so this boot enforces: {e}. {NO_LOGIN}",
+            file=sys.stderr,
+        )
+
+
+def permissive_once(args):
+    """--first-boot: exit status 0 if this boot is permissive now: the first
+    labelling has begun (both notes say so), and no boot came up since. The
+    note is used up first, on disk. If that or the cover (cover_config) fails,
+    the boot enforces. Where the labelling failed, the next boot tries it
+    again (also when it was given up, with a new count): that one enforces."""
+    state = os.path.join(args.state, FIRST)
+    copy = os.path.join(STORE_STATE, FIRST)
+    if mode_given(args) or note(state) != "started":
+        return 1
+    came_up = os.path.lexists(os.path.join(args.state, "boots"))
+    if came_up or (os.path.isdir(STORE_STATE) and note(copy) != "started"):
+        os.unlink(state)
+        return 1
+    try:
+        write(state, "used\n", sync=True)
+    except OSError as e:
+        print(f"SELinux: cannot note the permissive boot, so this boot enforces: {e}. {NO_LOGIN}")
+        os.unlink(state)
+        return 1
+    if os.path.lexists(copy):
+        try:
+            write(copy, "used\n", sync=True)
+            ctx = os.getxattr(STORE_STATE, "security.selinux")
+            os.setxattr(copy, "security.selinux", ctx)
+        except OSError as e:
+            # (the note in the state directory is the one that counts)
+            print(shown(f"SELinux: {copy}: {e}"))
+    label_state(args)
+    gave_up = os.path.exists(os.path.join(args.state, "relabel-gave-up"))
+    if gave_up:
+        # (with -F, if that was asked for: the trigger itself is used up)
+        force = os.path.exists(os.path.join(args.state, LATE_FORCE))
+        try:
+            write(os.path.join(args.state, "autorelabel"), "-F\n" if force else "")
+        except OSError as e:
+            print(f"SELinux: cannot ask for the labelling again: {e}")
+    try:
+        cover_config()
+    except OSError as e:
+        print(
+            shown(f"SELinux: cannot make this boot permissive, so this boot enforces: {e}.")
+            + f" {NO_LOGIN}"
+        )
+        return 1
+    print("SELinux: the first labelling: this boot is permissive, the next one enforces")
+    failed = gave_up or not os.path.exists(os.path.join(args.state, ".relabelled"))
+    if failed or os.path.exists(LABEL_FAILED):
+        print(
+            "SELinux: the labelling failed. The next boot tries it again and enforces, also when"
+            " it fails again. Files without labels can then keep you from logging in. Before you"
+            " reboot, fix what the lines above name, or set security.selinux.mode ="
+            f' "permissive". {NO_LOGIN}.'
+        )
+    return 0
+
+
+def cover_config():
+    """Make PID 1 load the policy permissive: it takes the mode from
+    /etc/selinux/config of the root it switches to (selinux_init_load_policy),
+    so nothing of the new root has to run for it, which without labels in the
+    store could not. A copy of that directory that says permissive is mounted
+    over it from /run, so both are gone at the next boot whatever happens.
+    selinux-first-boot.service takes it away again early in this boot. The
+    whole directory: config leads into the store, which other mounts may still
+    cover. OSError, and nothing covered, if anything is not as expected:
+    without its policy, PID 1 would go on without SELinux."""
+    run = os.path.dirname(COVER)
+    if os.stat(run).st_dev == os.stat("/").st_dev:
+        raise OSError(f"{run} is not mounted")
+    config = os.path.join(ETC_SELINUX, "config")
+    with open(config) as f:
+        text, n = re.subn(r"(?m)^SELINUX=enforcing$", "SELINUX=permissive", f.read())
+    kind = re.search(r"(?m)^SELINUXTYPE=([\w-]+)$", text)
+    if n != 1 or not kind:
+        raise OSError(f"{config} has no SELINUX=enforcing or no SELINUXTYPE=")
+    new = os.path.join(COVER, "etc")
+    shutil.rmtree(COVER, ignore_errors=True)
+    try:
+        # (links only: what they lead to stays where it is)
+        shutil.copytree(ETC_SELINUX, new, symlinks=True, ignore=lambda *_: ["config"])
+        with open(os.path.join(new, "config"), "w") as f:
+            f.write(text)
+        for path in (COVER, new):
+            os.chmod(path, 0o755)
+        os.chmod(os.path.join(new, "config"), 0o644)
+        policy = os.path.join(new, kind.group(1), "policy")
+        if not any(x.startswith("policy.") for x in os.listdir(policy)):
+            raise OSError(f"no policy in {policy}")
+        mount = ctypes.CDLL(None, use_errno=True).mount
+        if mount(os.fsencode(new), os.fsencode(ETC_SELINUX), None, MS_BIND, None) != 0:
+            e = ctypes.get_errno()
+            raise OSError(e, os.strerror(e), ETC_SELINUX)
+    except (OSError, shutil.Error) as e:
+        shutil.rmtree(COVER, ignore_errors=True)
+        raise OSError(str(e)) from e
 
 
 def has_label(path):
@@ -1493,7 +1804,7 @@ def execute(args, runs, cpus, full=True, problems=()):
     return went_through
 
 
-def appeared(args, mounts, binds, walks, cpus, problems, keep=None):
+def appeared(args, mounts, binds, walks, cpus, problems, keep=None, force=False):
     """After a full pass (or --late's): the btrfs subvolumes made while it
     ran (a user can make them in a home directory). setfiles stops at their
     device number, and the plan (walks) did not know them, so they are
@@ -1524,7 +1835,7 @@ def appeared(args, mounts, binds, walks, cpus, problems, keep=None):
                 continue
             path, excludes, _, source = walk
             print(shown(f"a btrfs subvolume made during the pass: relabelling {path}"))
-            runs += [(walk, d, ex, True) for d, ex in split(path, excludes, cpus, source)]
+            runs += [(walk, d, ex, force) for d, ex in split(path, excludes, cpus, source)]
         listed = [x for x in listed if x not in problems]
         if runs or listed:
             went_through = execute(args, runs, cpus, full=False, problems=listed) and went_through
@@ -1787,6 +2098,8 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
     skipped = []
     planned = plan(mounts, binds=binds, subvols=subvols, keep=new, skipped=skipped)
     walks = [w for w in (prepare(w, problems) for w in planned) if w is not None]
+    # (the full pass in the initrd was asked for with -F)
+    force = os.path.exists(os.path.join(args.state, LATE_FORCE))
     for path, why in skipped:
         print(shown(f"{path}: {why}"))
     runs = []
@@ -1794,33 +2107,39 @@ def late(args, mounts, binds, subvols, cpus, problems=None):
         path, excludes, _, source = walk
         parts = split(path, excludes, cpus, source)
         print(shown(f"relabelling {path}" + "".join(f" -e {e}" for e in excludes)))
-        runs += [(walk, d, ex, True) for d, ex in parts]
+        runs += [(walk, d, ex, force) for d, ex in parts]
     changed = load(roots_file, dict)
+    prepared, left_out = [], []
     if changed is not None:
         initrd = {x for x in changed.get("mounts", ()) if isinstance(x, str)}
 
         def missed(m):
             return m.path != "/" and tree_key(m) not in initrd and not new(m)
 
-        skipped = []
-        held = plan(mounts, binds=binds, subvols=subvols, keep=missed, skipped=skipped)
+        held = plan(mounts, binds=binds, subvols=subvols, keep=missed, skipped=left_out)
         prepared = [w for w in (prepare(w, problems) for w in held) if w is not None]
         roots = [x for x in changed.get("roots", ()) if isinstance(x, str)]
-        for walk, d, excludes in since_runs(prepared, roots, skipped):
+        for walk, d, excludes in since_runs(prepared, roots, left_out):
             path, _, _, source = walk
             if reachable(source + d[len(path) :] if source else d):
                 print(shown(f"file contexts changed: relabelling {d}"))
                 runs.append((walk, d, excludes, False))
+    if runs and not force:
+        runs = forced(runs, walks + prepared, system_paths(args), skipped + left_out)
     if not runs and not problems:
         went_through = True
     else:
         went_through = execute(args, runs, cpus, full=False, problems=problems)
-    went_through = appeared(args, mounts, binds, planned, cpus, problems, keep=new) and went_through
+    went_through = (
+        appeared(args, mounts, binds, planned, cpus, problems, keep=new, force=force)
+        and went_through
+    )
     # once, whether it went through or not (it is not repeated at every
     # boot); a full pass asked for (touch /var/lib/selinux/autorelabel) walks them again
     write(done_file, json.dumps(sorted(done | trees(mounts, binds)), indent=0) + "\n")
-    if os.path.exists(roots_file):
-        os.unlink(roots_file)
+    for used in (roots_file, os.path.join(args.state, LATE_FORCE)):
+        if os.path.exists(used):
+            os.unlink(used)
     if not went_through:
         msg = (
             "SELinux: relabelling the file systems mounted after the initrd ("
@@ -1904,7 +2223,9 @@ def since(args, walks, binds, cpus, mounts, skipped=(), problems=None):
         if source in new_sources:
             # never labelled where it is used: all of it
             print(shown(f"a new bind mount: relabelling {path} (from {source})"))
-            runs += [(walk, d, ex, True) for d, ex in split(path, excludes, cpus, source)]
+            runs += [(walk, d, ex, False) for d, ex in split(path, excludes, cpus, source)]
+    if runs:
+        runs = forced(runs, prepared, system_paths(args), skipped)
     went_through = execute(args, runs, cpus, full=False, problems=problems)
 
     if broad:

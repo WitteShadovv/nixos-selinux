@@ -8,7 +8,7 @@ option is under `security.selinux`. The full list with descriptions is in
 
 | Option | Default | What |
 |---|---|---|
-| `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing |
+| `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing. With `"enforcing"`, the [first boot](first-boot.md#it-enforces-from-the-second-boot-on) is permissive by itself, once |
 | `booleans` | `{ }` | Fedora's booleans, e.g. `{ httpd_can_network_connect = true; }` |
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
@@ -16,6 +16,8 @@ option is under `security.selinux`. The full list with descriptions is in
 | `nixForConfinedLogins` | `false` | let confined logins use the Nix daemon. Through it they could run anything unconfined, so it refuses them by default |
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`. They may use the store, their output and build directory, the sandbox's devices and the network. They can't reach home directories, other files, other processes or labels (`notes/02-design.md` §6). A sandbox path outside the store gets a warning. `programs.ccache` and `boot.binfmt.emulatedSystems` work |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
+| `labelSecrets` | `true` | let confined services read the secrets of sops-nix and agenix ([trade-off](recipes.md#secrets)) |
+| `secretReaders` | Fedora's daemons and their helpers | the confined domains that may read these secrets. A list of your own replaces it, e.g. `[ "httpd_t" "postgresql_t" ]` |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined although Fedora has a domain for its program, or would be refused. `"warn"` lists them on activation instead. `checks.ignoreUnits` accepts single units. It can't catch every case, and some it only reports (`report.txt`). Services without a domain of their own are listed in `$toplevel/selinux/domains/unconfined` |
 | `policy.packageModules` | Fedora's per-package modules | policy modules Fedora ships with the package they confine (MariaDB, fail2ban, ...). `{ cockpit = null; }` leaves one out |

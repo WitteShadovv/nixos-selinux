@@ -11,6 +11,7 @@ denials are still logged.
 
 Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Data in another place](#data-in-another-place) · [Secrets](#secrets) ·
+[Certificates from ACME](#certificates-from-acme) ·
 [Container volumes](#container-volumes) · [Backups with rsync](#backups-with-rsync) ·
 [SSH keys in another place](#ssh-keys-in-another-place) ·
 [A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
@@ -99,45 +100,109 @@ shows the service's type (`postgresql_db_t`).
 
 ## Secrets
 
-**What you see:** a daemon cannot open a password file or a TLS key from sops-nix, agenix or
-`/var/lib/secrets`. It logs `could not open file ...: Permission denied`.
+sops-nix and agenix need no setup. When your configuration declares secrets with one of
+them, the module labels their folder `nixos_secret_t`. That is `/run/secrets.d` for
+sops-nix and `age.secretsMountPoint` for agenix. Confined services may read files with this
+label. Confined logins, virtual machines, containers, desktop programs and Nix builds may
+not.
 
-**Why:** sops-nix and agenix keep secrets on a ramfs below `/run/secrets.d` and
-`/run/agenix.d`. Files there get a generic type, `tmpfs_t` or `initrc_state_t`.
-`/var/lib/secrets` is `var_lib_t`. Most confined daemons (PostgreSQL, MariaDB, Redis, sshd,
-postfix and others) may read none of these. nginx (`httpd_t`) may read `var_lib_t`, but not
-the other two. All of them may read `cert_t`, the type of `/etc/pki`.
+**The trade-off:** SELinux then lets about 470 confined domains read all of these secrets,
+nginx and the databases among them. The owner and mode of each file still decide who reads
+it, as they do without SELinux.
 
-**Fix:** label the secrets directory as `/etc/pki/tls/private` (`cert_t`). For a ramfs,
-also let tmpfiles restore the labels after the secrets are written. It runs at boot,
-before the daemons start, and at each switch.
+sops-nix and agenix give a secret to root with mode `0400` unless you say otherwise. Every
+service in one of these domains that runs as root can read such a secret. Give each secret
+to the user of its service.
+
+On a server you can name the domains that need secrets:
 
 ```nix
-# sops-nix (for agenix: /run/agenix.d)
-security.selinux.fileAliases."/run/secrets.d" = "/etc/pki/tls/private";
-systemd.tmpfiles.rules = [ "Z /run/secrets.d - - - -" ];
-
-# secrets on disk
-security.selinux.pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
+security.selinux.secretReaders = [ "httpd_t" "postgresql_t" ];
 ```
 
-- `fileAliases` only changes the label lookup. `pathAliases` also creates the
-  directory (see [below](#pathaliases-creates-directories)). Secrets that are on disk
-  already: `sudo restorecon -R /var/lib/secrets`.
-- New files in a `cert_t` directory are `cert_t` too, so a new generation of secrets
-  works before the next relabel.
-- The trade-off: over 100 confined domains may read `cert_t`. The file modes still
-  decide who reads which secret, as they do without SELinux. Keep secrets mode `0400`
-  or `0440` and owned by the service.
+`ps -eZ` shows the domain of each service. systemd and services that are not confined can
+always read the secrets. So can about nine system tools that may read nearly every file,
+among them systemd-tmpfiles, AIDE, Bacula and Snapper.
+
+To add a domain, keep the default list. The programs that log you in are not in it. Add them
+if `pam_u2f` reads its `authfile` from a secret:
+
+```nix
+{ options, ... }:
+{
+  security.selinux.secretReaders = options.security.selinux.secretReaders.default ++ [
+    "xdm_t" # the display manager
+    "local_login_t" # the text console
+  ];
+}
+```
+
+To turn the label off:
+
+```nix
+security.selinux.labelSecrets = false;
+```
+
+This takes effect at the next boot. Until then the folder keeps its label, also for new
+secrets.
+
+- A label of your own wins. A line for the folder in `pathAliases`, `fileAliases` or
+  `policy.extraFileContexts` replaces the module's. A line in `policy.extraFileContexts`
+  for one secret in it works too ([example](#container-volumes)). With userborn or
+  systemd-sysusers, sops-nix can restart a service before such a secret has its label, so
+  restart the service once more after the switch.
+- A confined login cannot read a secret, even one of its own. Label that secret
+  `user_home_t` with such a line.
+- The password hashes of sops-nix (`neededForUsers`) are left out. agenix keeps all
+  secrets in one folder, so password hashes there get the label too.
+- A secret that agenix copies elsewhere (`symlink = false` with a `path`) keeps the
+  label of that place.
+
+**Secrets you put on disk yourself**
+
+**What you see:** a daemon cannot open a password file or a TLS key in
+`/var/lib/secrets`. It logs `could not open file ...: Permission denied`.
+
+**Why:** the folder is `var_lib_t`, which most confined daemons may not read.
+
+**Fix:** label it the same way. The same trade-off applies.
+
+```nix
+security.selinux.policy.extraFileContexts = ''
+  /var/lib/secrets(/.*)? gen_context(system_u:object_r:nixos_secret_t,s0)
+'';
+```
+
+- The next switch labels the folder and what is in it. If you create the folder later, run
+  `sudo restorecon -R /var/lib/secrets` once.
+- New files take the label of their folder, so a new generation of secrets works before
+  the next relabel.
 - A secret that systemd reads for the daemon (`EnvironmentFile=`) needs none of this:
-  systemd itself is not confined. The tests do not cover systemd's
+  systemd may read `/var/lib` and `/run`. The tests do not cover systemd's
   `LoadCredential=`.
 
-The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`: a
-secret on a ramfs is refused at first and can be read once tmpfiles relabelled it. One in
-`/var/lib/secrets` can be read.
+The VM test `containers` checks this with `httpd_t` (nginx) and `postgresql_t`. Both read a
+secret of agenix, one from a folder set up as sops-nix does it and one in
+`/var/lib/secrets`. A domain outside the list is refused all three. QEMU and a container are
+refused too.
 
-**Check:** `ls -Z /run/secrets/` (through the link) shows `cert_t`.
+**Check:** `ls -Z /run/secrets/` (through the link) shows `nixos_secret_t`.
+
+## Certificates from ACME
+
+Certificates from `security.acme` need no setup. When a certificate is declared,
+`/var/lib/acme` gets `cert_t`, the type Fedora gives Let's Encrypt's certificates.
+PostgreSQL, MariaDB, Redis and most other confined services may then read them, as far as
+the file modes allow.
+
+The account keys in `/var/lib/acme/.lego` get `certmonger_var_lib_t`, which none of these
+services may read.
+
+A line of your own for `/var/lib/acme` itself turns both labels off. That is
+`/var/lib/acme` in `pathAliases` or `fileAliases`, or `/var/lib/acme(/.*)?` in
+`policy.extraFileContexts`. A line for one certificate or file in it changes only that one.
+
+**Check:** `sudo ls -Z /var/lib/acme/<name>` shows `cert_t`.
 
 ## Container volumes
 
@@ -158,10 +223,23 @@ virtualisation.oci-containers.containers.app.volumes = [ "/var/lib/app:/data:Z" 
 
 - Never use `:Z` or `:z` on your home, `/`, `/etc`, `/var/lib` or other system
   directories. It relabels the whole tree for containers, and the system then cannot
-  use it.
-- A full relabel (`/var/lib/selinux/autorelabel`, `/.autorelabel`) resets these labels.
-  podman puts a `:Z` label back at each `podman run`. docker does it only when the
+  use it. To undo it, ask for a full relabel [with `-F`](how-it-works.md#the-full-relabel).
+- A full relabel keeps these labels, unless it was asked for with
+  [`-F`](how-it-works.md#the-full-relabel). After that, podman puts a `:Z` label back at each `podman run`. docker does it only when the
   container is created.
+- A switch resets these labels on a secret of sops-nix or agenix. The container then
+  cannot open the secret until it restarts. Mount it without `:z` and label it in the
+  configuration instead. `environmentFiles` needs no label, because podman or docker
+  reads the file itself.
+
+  ```nix
+  security.selinux.policy.extraFileContexts = ''
+    /run/secrets\.d/[0-9]+/app-password gen_context(system_u:object_r:container_file_t,s0)
+  '';
+  ```
+
+  For agenix the path begins with `/run/agenix\.d/`. Every container may read a secret
+  with this label.
 - NFS and SMB shares need the booleans `virt_use_nfs` or `virt_use_samba`.
 
 **A directory of its own for containers**, with no `:z` on each volume: label it as

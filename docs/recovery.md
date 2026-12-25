@@ -38,6 +38,17 @@ A switch whose SELinux steps fail (the policy does not load, booleans or labels 
 be set) still does what it can. It says what failed and exits non-zero, so
 `nixos-rebuild` reports the failure.
 
+## After a live rollback to an older release
+
+An older release leaves the labels in `/run` as they are. After a rollback with `switch`,
+the secrets of sops-nix and agenix keep the label of the newer release. The older policy does
+not know it, so confined services can't read them. Reboot, or reset the label:
+
+```sh
+sudo restorecon -RF /run/secrets.d   # sops-nix
+sudo restorecon -RF /run/agenix.d    # agenix
+```
+
 ## Upgrading from a version before 2026-12-16
 
 This applies with `store.trust = "system"` (the default). The first rebuild still runs
@@ -125,7 +136,9 @@ What stays behind:
 - the flake input and the binary cache settings, until you remove them from your
   configuration.
 
-Turning it on again later relabels everything at the first boot, as the first time.
+Turning it on again later relabels everything at the first boot. That boot enforces if `mode`
+says so, because the [permissive first boot](first-boot.md#it-enforces-from-the-second-boot-on)
+happens only once. Set `mode = "permissive"` for the start.
 
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything

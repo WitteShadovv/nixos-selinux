@@ -52,6 +52,40 @@ rec {
     };
   };
 
+  # The secrets modules the tests use. Pinned here and not inputs of the flake,
+  # which every user of the module would have to lock.
+  sopsModule =
+    fetchTarball {
+      url = "https://github.com/Mic92/sops-nix/archive/031cadb3ecf121a36c6808fd920bc7475e4215e7.tar.gz";
+      sha256 = "sha256-aE8NIdGrZ/b9c6htSyYU7kl9tEXyLayCduCYMewX1Yw="; # pragma: allowlist secret
+    }
+    + "/modules/sops";
+  agenixModule =
+    fetchTarball {
+      url = "https://github.com/ryantm/agenix/archive/60b6a60f2503f93d131b74c2f7f8600dc6ffbb28.tar.gz";
+      sha256 = "sha256-yPlK2RCDORlzdflKxIudPZ1fspEGTvHxrdUl54R1mOk="; # pragma: allowlist secret
+    }
+    + "/modules/age.nix";
+
+  # agenix with a secret of its default owner and mode (root, 0400) and its key
+  # in the store: a test machine's.
+  agenixProbe =
+    { pkgs, ... }:
+    let
+      secret = pkgs.runCommand "agenix-probe" { nativeBuildInputs = [ pkgs.age ]; } ''
+        mkdir $out
+        age-keygen -o $out/key
+        echo agenix-probe | age -r "$(age-keygen -y $out/key)" -o $out/probe.age
+      '';
+    in
+    {
+      imports = [ agenixModule ];
+      age = {
+        identityPaths = [ "${secret}/key" ];
+        secrets.probe.file = "${secret}/probe.age";
+      };
+    };
+
   mkLab = mkLabPart "";
 
   # PART: one part of the enforcing test (tests/lab.py: checks), "" for all.
@@ -335,6 +369,71 @@ rec {
       assert "SELinux is configured and starts with the next boot: reboot to activate it" in out, out
       assert "WARNING" not in out, out
     '';
+  };
+
+  # The first boot when labelling fails or is cut off (tests/first-boot.py).
+  # What makes it fail is a program of the system that fails or hangs, on the
+  # one boot that names it on the kernel command line (cover).
+  firstBoot = pkgs.testers.runNixOSTest {
+    name = "selinux-first-boot";
+    globalTimeout = 7200;
+    nodes.machine =
+      { lib, pkgs, ... }:
+      let
+        keys = import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs;
+        # At the start of the script that runs it: PROGRAM (as the initrd sees
+        # it) is covered with one that does something else, until that script
+        # ends. The system itself needs the real one (restorecon is setfiles).
+        # Not in a unit before it: the store is mounted anew in between.
+        cover =
+          when: program: does:
+          lib.mkBefore ''
+            export PATH=/bin
+            read -r cmdline < /proc/cmdline
+            if [[ " $cmdline " == *" test.break=${when} "* ]]; then
+              closure=$(readlink /nixos-closure)
+              covered=${program}
+              printf '#!${pkgs.runtimeShell}\n%s\n' ${lib.escapeShellArg does} > /run/test-break
+              chmod 755 /run/test-break
+              mount --bind /run/test-break "$covered"
+              trap 'umount "$covered"; rm /run/test-break' EXIT
+            fi
+          '';
+        setfiles = "/sysroot${pkgs.policycoreutils}/bin/setfiles";
+        full = "echo 'Could not set context for /: No space left on device' >&2; exit 255";
+      in
+      {
+        imports = [
+          module
+          ./test-system.nix
+          ./lab-vm.nix
+        ];
+        security.selinux.mode = "enforcing";
+        users.users.alice.openssh.authorizedKeys.keys = [ keys.snakeOilEd25519PublicKey ];
+        environment.etc."test-key" = {
+          source = keys.snakeOilEd25519PrivateKey;
+          mode = "0600";
+        };
+        boot.initrd.systemd.services = {
+          selinux-label.script =
+            cover "label" ''"/sysroot$(readlink "/sysroot$closure/selinux/apply-labels")"''
+              full;
+          selinux-relabel.script = lib.mkMerge [
+            (cover "relabel" setfiles full)
+            # (sync: a power cut soon after activation leaves NixOS' own user
+            # files damaged, with SELinux or without)
+            (cover "hang" setfiles "${pkgs.coreutils}/bin/sync; exec ${pkgs.coreutils}/bin/sleep infinity")
+          ];
+        };
+      };
+    testScript =
+      { nodes, ... }:
+      ''
+        ROOT_IMAGE = "${mkRootImage nodes.machine.system.build.toplevel}"
+        QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
+        DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
+        ${builtins.readFile ./first-boot.py}
+      '';
   };
 
   # An upgrade from the previous release and the rollback to it
@@ -971,6 +1070,8 @@ rec {
   etcOverlayCommon =
     { lib, ... }:
     {
+      # with userborn, a unit installs agenix' secrets, not activation
+      imports = [ agenixProbe ];
       system.etc.overlay.enable = true;
       services.userborn.enable = true;
       time.timeZone = "UTC";
@@ -1206,42 +1307,51 @@ rec {
     mkLab name (
       { lib, pkgs, ... }:
       {
-        security.selinux.mode = "enforcing";
-        virtualisation = {
-          podman.enable = true;
-          docker.enable = true;
-          libvirtd = {
-            enable = true;
-            # the host's architecture only, as a guest without KVM needs
-            qemu.package = pkgs.qemu_test;
-          };
-          memorySize = lib.mkForce 2560;
-          # docs/recipes.md, "Container volumes": a directory of its own,
-          # labelled for every container, needs no :z
-          oci-containers.containers.shared = {
-            image = "probe:latest";
-            imageFile = probeImage;
-            volumes = [ "/srv/shared-vol:/v" ];
-            cmd = [
-              "sh"
-              "-c"
-              "echo ok > /v/oci && exec sleep 100000"
-            ];
-            extraOptions = [ "--network=none" ];
-          };
+        imports = [ agenixProbe ];
+        # What of sops-nix the module looks at; tests/lab.py does what it does
+        # on a switch. checks.state-labels evaluates its own module.
+        options.sops.secrets = lib.mkOption {
+          type = lib.types.attrsOf lib.types.anything;
+          default = { };
         };
-        environment.etc."containers-probe.tar".source = probeImage;
-        security.selinux = {
-          pathAliases = {
-            "/srv/shared-vol" = "/srv/containers";
-            # docs/recipes.md, "Secrets": a secrets directory on disk
-            "/var/lib/secrets" = "/etc/pki/tls/private";
+        config = {
+          sops.secrets.tls-key = { };
+          security.selinux.mode = "enforcing";
+          virtualisation = {
+            podman.enable = true;
+            docker.enable = true;
+            libvirtd = {
+              enable = true;
+              # the host's architecture only, as a guest without KVM needs
+              qemu.package = pkgs.qemu_test;
+            };
+            memorySize = lib.mkForce 2560;
+            # docs/recipes.md, "Container volumes": a directory of its own,
+            # labelled for every container, needs no :z
+            oci-containers.containers.shared = {
+              image = "probe:latest";
+              imageFile = probeImage;
+              volumes = [ "/srv/shared-vol:/v" ];
+              cmd = [
+                "sh"
+                "-c"
+                "echo ok > /v/oci && exec sleep 100000"
+              ];
+              extraOptions = [ "--network=none" ];
+            };
           };
-          # and one on a ramfs (sops-nix, agenix), relabelled by tmpfiles
-          # at boot and at each switch
-          fileAliases."/run/secrets.d" = "/etc/pki/tls/private";
+          environment.etc."containers-probe.tar".source = probeImage;
+          security.selinux = {
+            pathAliases."/srv/shared-vol" = "/srv/containers";
+            # docs/recipes.md: a label of its own for a container's secret
+            # ("Container volumes"), and a secrets directory on disk ("Secrets")
+            policy.extraFileContexts = ''
+              /run/secrets\.d/[0-9]+/app-password gen_context(system_u:object_r:container_file_t,s0)
+              /var/lib/secrets(/.*)? gen_context(system_u:object_r:nixos_secret_t,s0)
+            '';
+          };
+          systemd.tmpfiles.rules = [ "d /var/lib/secrets 0755 root root -" ];
         };
-        systemd.tmpfiles.rules = [ "Z /run/secrets.d - - - -" ];
       }
     );
 
@@ -1252,6 +1362,9 @@ rec {
     config.Cmd = [ "/bin/sh" ];
   };
 
+  # nixpkgs' certificates for a test ACME server named acme.test
+  acmeServer = "${nixpkgs}/nixos/tests/common/acme/server";
+
   # The services Fedora confines with a policy module of the package's own
   # (policy.packageModules; MariaDB is in mkEnforcing),
   # each doing what it is there for. tests/lab.py: package_module_checks.
@@ -1260,8 +1373,97 @@ rec {
     mkLab name (
       { lib, pkgs, ... }:
       {
-        security.selinux.mode = "enforcing";
+        security = {
+          selinux.mode = "enforcing";
+          # NixOS' ACME module against a CA in the same machine, which checks
+          # http://<name>/.well-known through nginx, as Let's Encrypt does. Two
+          # certificates of one account for different groups.
+          acme = {
+            acceptTerms = true;
+            defaults = {
+              server = "https://acme.test:14000/dir";
+              email = "hostmaster@example.test";
+              # each start of the renewal unit renews (validMinDays set here does
+              # not reach the certificates)
+              extraLegoRenewFlags = [
+                "--renew-force"
+                "--ari-disable"
+              ];
+              # and one that fails tries again at once, not after 15 minutes
+              renewIntervalFailed = "5s";
+            };
+            # (nginx declares web.test, below)
+            certs."mail.test" = {
+              group = "redis";
+              webroot = "/var/lib/acme/acme-challenge";
+            };
+          };
+          pki.certificateFiles = [ "${acmeServer}/ca.cert.pem" ];
+        };
+        networking.hosts."127.0.0.1" = [
+          "acme.test"
+          "web.test"
+          "mail.test"
+        ];
+        systemd = {
+          services = {
+            pebble = {
+              wantedBy = [ "multi-user.target" ];
+              before = [ "acme-setup.service" ];
+              environment = {
+                PEBBLE_VA_NOSLEEP = "1";
+                PEBBLE_WFE_NONCEREJECT = "0";
+              };
+              postStart = "until : < /dev/tcp/127.0.0.1/14000; do sleep 0.2; done 2> /dev/null";
+              serviceConfig = {
+                DynamicUser = true;
+                ExecStart = "${pkgs.pebble}/bin/pebble -config ${
+                  pkgs.writeText "pebble.json" (
+                    builtins.toJSON {
+                      pebble = {
+                        listenAddress = "127.0.0.1:14000";
+                        managementListenAddress = "127.0.0.1:15000";
+                        certificate = "${acmeServer}/acme.test.cert.pem";
+                        privateKey = "${acmeServer}/acme.test.key.pem";
+                        httpPort = 80;
+                        tlsPort = 443;
+                      };
+                    }
+                  )
+                }";
+              };
+            };
+            # The CA listens (postStart) and nginx answers before the first
+            # order. The nginx module sees to that for its own web.test only.
+            "acme-order-renew-mail.test".after = [ "nginx.service" ];
+            # redis starts with the placeholder certificate, as nginx does
+            redis = {
+              after = [ "acme-mail.test.service" ];
+              wants = [ "acme-mail.test.service" ];
+            };
+          };
+          # flatpak's system helper (below)
+          packages = [ pkgs.flatpak ];
+        };
+        # two confined daemons that serve the certificates
         services = {
+          nginx.virtualHosts."web.test" = {
+            serverAliases = [ "mail.test" ];
+            enableACME = true;
+            addSSL = true;
+            locations."/".return = "200 ok";
+          };
+          redis.servers."" = {
+            enable = true;
+            port = 0;
+            settings = {
+              tls-port = 6379;
+              tls-cert-file = "/var/lib/acme/mail.test/fullchain.pem";
+              tls-key-file = "/var/lib/acme/mail.test/key.pem";
+              tls-ca-cert-file = "/etc/ssl/certs/ca-certificates.crt";
+              tls-auth-clients = "no";
+            };
+          };
           # the sshd jail, banning through the firewall (nixos-fw)
           fail2ban.enable = true;
           grafana = {
@@ -1278,9 +1480,11 @@ rec {
         };
         # What services.flatpak installs, without the desktop portal it
         # insists on (a GTK closure, for a system helper started over D-Bus)
-        environment.systemPackages = [ pkgs.flatpak ];
+        environment.systemPackages = [
+          pkgs.flatpak
+          pkgs.openssl
+        ];
         services.dbus.packages = [ pkgs.flatpak ];
-        systemd.packages = [ pkgs.flatpak ];
         virtualisation.memorySize = lib.mkForce 2048;
       }
     );

@@ -30,6 +30,13 @@ Details: `notes/02-design.md` §6.
 - **Transitions under NoNewPrivileges are allowed for everything but login users**
   (`policy.nnpTransitions`). NixOS sets `NoNewPrivileges=` on far more units than the
   policy was written for. A sandboxed application of a user stays in its domain.
+- **Nix's database has a type of its own** (`/nix/var/nix/db`, `nix_db_t`). Root's
+  unconfined programs and the Nix daemon write it. Confined logins can't read or write it.
+  Confined services can't write it. The exceptions are systemd-tmpfiles, and rsync if you
+  turn on the boolean `rsync_full_access`.
+- **The secrets of sops-nix and agenix have a type of their own** (`nixos_secret_t`).
+  Services may read them. Confined logins, virtual machines, containers and builds may not
+  ([more](recipes.md#secrets)).
 
 ## What differs from NixOS without SELinux
 
@@ -67,8 +74,7 @@ It is merged by hand, after a look at the new rules.
   `/home`, `/var` and the like, or more than 50 directories) is not applied by itself.
   The switch says so, and [administrators' shells](state-and-units.md) warn (from
   `/var/lib/selinux/relabel-pending`), until `sudo touch /var/lib/selinux/autorelabel`
-  and a reboot apply it. That full relabel resets labels set by hand and the labels
-  podman or docker gave volumes (`:z`, `:Z`).
+  and a reboot apply it. That full relabel resets labels set by hand, see below.
 - `nixos-enter` and `nixos-install` leave the host's policy, booleans and mode alone.
   The installation they enter is labelled when it boots (VM test `nixos-enter`).
 - An upgrade from an earlier version of `main` and a rollback to it work. The VM test
@@ -91,10 +97,15 @@ The first boot with SELinux does the same pass.
 
 - It walks every file outside the store, once. Its cost depends on how many files there
   are, not on the store.
-- It sets every label to what the policy says, as `fixfiles -F onboot` does on Fedora.
-  A label set with `chcon` does not survive it, also not one of the types Fedora's
-  relabel keeps (`customizable_types`, such as `container_file_t`). Declare a label
-  that is to stay in `policy.extraFileContexts`.
+- It sets every label to what the policy says, as `fixfiles onboot` does on Fedora. A
+  type set with `chcon -t` does not survive it, a level set with `chcon -l` does. Declare a
+  label that is to stay in `policy.extraFileContexts`.
+- Like Fedora's, it keeps the types listed in the policy's `customizable_types`: container
+  volumes (`:z`, `:Z`), VM disks and `~/bin`. In system directories such as `/etc`,
+  `/usr`, `/nix/var` and `/var/lib/selinux` it resets these too. It also resets them on programs
+  that start a confined domain, if the policy names their exact path.
+- To reset them everywhere, put `-F` in the file that asks for the relabel, as
+  `fixfiles -F onboot` does: `echo -F | sudo tee /var/lib/selinux/autorelabel`.
 - It reaches every file system the initrd mounts, and the btrfs subvolumes in them that
   are not mount points. It leaves out read-only subvolumes, which cannot take labels.
   It also leaves out snapshots. Their files keep the labels of what they were taken of. Each

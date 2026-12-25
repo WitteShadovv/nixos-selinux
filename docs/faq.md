@@ -7,14 +7,15 @@ switch. [When something is denied](denials.md) has a
 `setsebool` without `-P` works until the next boot.
 
 **A label I set with `chcon` is gone. Why?**
-A full relabel sets every label to what the policy says, as `fixfiles -F` does on
-Fedora. It runs on the first boot, when you ask for one, and after a boot without
+A full relabel sets every type to what the policy says, as on Fedora. A level (`chcon -l`)
+stays. It runs on the first boot, when you ask for one, and after a boot without
 SELinux. Ordinary boots and switches relabel only what a policy update changed. To
 keep a label, declare it in `policy.extraFileContexts` or with `pathAliases`.
 See [The full relabel](how-it-works.md#the-full-relabel).
 
 **My container volume lost its label.**
-The same full relabel resets the labels podman and docker gave volumes (`:z`, `:Z`).
+A full relabel keeps the labels podman and docker gave volumes (`:z`, `:Z`). It resets them
+only if it was asked for with `-F` or if the volume is in a system directory such as `/etc`.
 podman puts a `:Z` label back at each `podman run`. docker does it only when the container
 is created. See [Container volumes](recipes.md#container-volumes).
 
