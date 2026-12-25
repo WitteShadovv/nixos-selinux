@@ -1821,6 +1821,24 @@
             assert lib.elem "alice" allowed && lib.elem "root" allowed;
             assert !(lib.elem "bob" allowed) && !(lib.elem "dave" allowed);
             assert !(lets { });
+            # the owner's own list stays as it is, and with nobody confined the
+            # setting is not touched
+            assert
+              let
+                allowedBy =
+                  extra: ((minimal system).extendModules { modules = [ extra ]; }).config.nix.settings.allowed-users;
+                own = [
+                  "root"
+                  "alice"
+                ];
+              in
+              (confined { nix.settings.allowed-users = own; }).nix.settings.allowed-users == own
+              && allowedBy { } == [ "*" ]
+              && allowedBy { nix.settings.allowed-users = [ "@wheel" ]; } == [ "@wheel" ]
+              # (a login that is not declared can be mapped too)
+              && !(lib.elem "*" (allowedBy {
+                security.selinux.logins.__default__ = "user_u";
+              }));
             # another setting letting a confined login in after all
             assert lets { nix.settings.allowed-users = [ "*" ]; };
             assert lets { nix.settings.trusted-users = [ "@wheel" ]; };

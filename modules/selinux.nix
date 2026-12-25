@@ -2774,11 +2774,12 @@ in
         is not confined and its builds may do more than a confined login, so with
         `true` such a user can get around their confinement.
 
-        With `false` the daemon refuses them. {option}`nix.settings.allowed-users`
-        is set to every other user declared in {option}`users.users`, so users that
-        are not declared there and `DynamicUser=` services are refused too.
-        Confined users can still run what is in the store. A confined administrator
-        upgrades as root, with `sudo nixos-rebuild switch` or
+        With `false` the daemon refuses them. When {option}`security.selinux.logins`
+        confines anyone, {option}`nix.settings.allowed-users` defaults to every other
+        user declared in {option}`users.users`. Users that are not declared there and
+        `DynamicUser=` services are then refused too. A list of your own replaces this
+        default. Confined users can still run what is in the store. A confined
+        administrator upgrades as root, with `sudo nixos-rebuild switch` or
         `sudo nh os switch -R`.
 
         With {option}`nixDaemonDomain` (the default) the policy also keeps the
@@ -3267,11 +3268,15 @@ in
         }
         (lib.mkIf (!cfg.nixForConfinedLogins && config.nix.enable) {
           # The daemon only knows lists of who may connect, so everyone else
-          # is named. Merged with what other modules add (nix-serve, hydra);
-          # the assertion below catches an entry that lets a confined login in.
-          nix.settings.allowed-users = lib.filter (name: !lib.elem name confinedLogins) (
-            lib.attrNames config.users.users
-          );
+          # is named. A default: merged with a list of the owner's it would
+          # let in whom that list leaves out. The assertion below catches an
+          # entry that lets a confined login in. Only where a mapping confines
+          # someone, declared in users.users or not.
+          nix.settings.allowed-users =
+            lib.mkIf (lib.any (u: u != "unconfined_u") (lib.attrValues (removeAttrs cfg.logins [ "root" ])))
+              (
+                lib.mkDefault (lib.filter (name: !lib.elem name confinedLogins) (lib.attrNames config.users.users))
+              );
           assertions = map (name: {
             assertion =
               let
