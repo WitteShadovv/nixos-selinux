@@ -607,8 +607,9 @@ def records(since=0):
     would then prove nothing."""
     audit_not_rotated()
     log = "/var/log/audit/audit.log"
-    # The test driver's shell sometimes loses part of a long output under load:
-    # one record then ends in the middle of another (seen as
+    # The test driver's shell is a virtio console, whose output QEMU drops
+    # (hw/char/virtio-console.c, flush_buf) while the driver is slow to read
+    # it: one record then ends in the middle of another (seen as
     # "tcontext=system_u:system_r:unconfpid=..."), while the log itself is
     # whole. The guest sends the checksum of what it read first; a read that
     # does not match it is done again. grep exits 1 when nothing matches, 2 on
@@ -2659,7 +2660,9 @@ def checks_switches():
         for _ in range(2):
             out = machine.succeed(f"{rebuild} {launcher}{stc} 2>&1")
             assert "relabelling /etc failed" not in out, out
-        machine.succeed("test ! -e /usr/bin")
+        # (nixpkgs after 2026-12-13 keeps sh there, and /bin is a link to it)
+        machine.succeed("test ! -e /usr/bin/env")
+        machine.succeed("test ! -e /usr/bin || test -e /usr/bin/sh")
         out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
         assert "relabelling /etc failed" not in out, out
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -2993,8 +2996,9 @@ def checks_switches():
         out = machine.succeed("semanage port -l -C")
         assert re.search(r"ssh_port_t\s+tcp\s+2222", out), out
         assert "tftpd_t" in machine.succeed("semanage permissive -l")
-        out = machine.succeed("semanage fcontext -l")
-        assert re.search(r"^/etc/shadow.*shadow_t", out, re.M), out[:2000]
+        # filtered in the guest: the whole list (thousands of lines) can lose a
+        # part on its way to the driver (see records())
+        machine.succeed("semanage fcontext -l | grep '^/etc/shadow.*:shadow_t:'")
         out = machine.succeed("sepolicy booleans -b httpd_can_network_connect_db")
         assert "databases" in out, out
         # what would change the store says what to declare instead
@@ -4764,14 +4768,11 @@ def package_module_checks():
         machine.succeed(f"{root} usbguard list-devices")
         out = machine.succeed("matchpathcon -n /var/lib/usbguard/rules.conf")
         assert ":usbguard_rules_t:" in out, out
-        # (nixpkgs has the daemon read rules.d as well since the end of 2026)
-        # labelled as Fedora's /etc/usbguard/rules.d; which type that is depends
-        # on the version of usbguard's module (older ones do not name it)
-        ours, fedora = (
-            machine.succeed(f"matchpathcon -n {p}").strip()
-            for p in ("/var/lib/usbguard/rules.d", "/etc/usbguard/rules.d")
-        )
-        assert ours == fedora, (ours, fedora)
+        # nixpkgs has the daemon read rules.d as well since the end of 2026.
+        # Asked for a directory: without a type, a path that does not exist
+        # matches the module's rule for links in /etc too, and gets etc_t
+        out = machine.succeed("matchpathcon -m dir -n /var/lib/usbguard/rules.d")
+        assert ":usbguard_rules_t:" in out, out
 
     with subtest(
         "ACME: confined daemons serve the certificate, the account key stays with the client"
