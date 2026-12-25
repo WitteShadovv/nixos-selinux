@@ -814,7 +814,8 @@
                 hook() {
                   script=$(grep -o '/nix/store/[^ ;]*-selinux-login-notice' $1 | head -1)
                   sed -e "s|^sys=.*|sys=$T/sys|" -e "s|^state=.*|state=$T/state|" \
-                    -e "s|^booted=.*|booted=$T/booted|" $script > $2-notice
+                    -e "s|^booted=.*|booted=$T/booted|" \
+                    -e "s|^first=.*|first=$T/first|" $script > $2-notice
                   chmod +x $2-notice
                   grep -m1 -F "$script" $1 | sed "s|$script|$PWD/$2-notice|" > $2.sh
                   babelfish < $2.sh > $2.fish
@@ -845,6 +846,25 @@
                   echo 0 > $T/sys/enforce; rm $T/state/relabel-pending
                   run e $shell bob users
                   expect "Note: SELinux runs permissive, the configuration says enforcing"
+                  # the boot that labelled the files for the first time: to
+                  # everyone, with a warning only where the labelling failed
+                  # (the state directory is root's: to others it says nothing)
+                  ln -s /none $T/first; touch $T/state/.relabelled
+                  run e $shell bob users
+                  expect "Reboot to turn enforcing on."
+                  expect_not "WARNING"
+                  expect_not "the configuration says"
+                  rm $T/state/.relabelled
+                  run e $shell bob users
+                  expect "WARNING: labelling the files failed."
+                  # no longer once it enforces, nor where permissive is configured
+                  echo 1 > $T/sys/enforce
+                  run e $shell bob users
+                  expect_not "SELinux"
+                  echo 0 > $T/sys/enforce
+                  run p $shell bob users
+                  expect_not "SELinux"
+                  rm $T/first
                   # permissive as configured: the reminder, to administrators
                   run p $shell root root
                   expect "Note: SELinux is permissive, as configured"

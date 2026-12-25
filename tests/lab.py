@@ -143,6 +143,52 @@ def boot():
     machine.wait_for_unit("multi-user.target", timeout=BOOT_TIMEOUT)
 
 
+# The suites that begin as a user's machine does: the boot that labels the
+# files for the first time is permissive by itself (first_boot). All others
+# enforce from the start.
+FIRST_BOOT = ("containers", "impermanence", "nixos-init")
+FIRST_BOOT_RAN = "this boot labelled the files for the first time"
+
+
+def first_boot():
+    """The boot that labelled the files for the first time runs permissive and
+    says so in the log, to every login and in selinux-audit. No failed unit.
+    The next boot enforces, and says nothing of it."""
+
+    def said():
+        journal = machine.succeed("journalctl -b -o cat -u selinux-first-boot")
+        return journal, machine.succeed("script -qec 'su - alice -c true' /dev/null")
+
+    with subtest("the boot of the first labelling is permissive, and says so"):
+        assert machine.succeed("getenforce").strip() == "Permissive"
+        journal, notice = said()
+        assert FIRST_BOOT_RAN in journal, journal
+        assert "Reboot to turn enforcing on." in notice and "WARNING" not in notice, notice
+        status, out = machine.execute("selinux-audit")
+        assert status == 1 and "reboot to turn enforcing on" in out, out
+        wait_running()
+        # used up: neither a switch, a restart by hand nor a soft reboot makes
+        # an enforcing system permissive with it
+        machine.succeed(
+            "test ! -L /run/systemd/system/sysinit.target.wants/selinux-first-boot.service"
+        )
+        machine.succeed("setenforce 1")
+        machine.fail("systemctl restart selinux-first-boot.service")
+        machine.succeed("systemctl daemon-reload && systemctl start sysinit.target")
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.succeed("setenforce 0")
+
+    with subtest("the next boot enforces"):
+        machine.shutdown()
+        boot()
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        journal, notice = said()
+        assert FIRST_BOOT_RAN not in journal, journal
+        assert "SELinux" not in notice, notice
+        log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
+        assert "relabelling all file systems" not in log, log
+
+
 def serve(lab):
     os.makedirs(lab + "/cmd", exist_ok=True)
     os.makedirs(lab + "/out", exist_ok=True)
@@ -3002,7 +3048,11 @@ def checks_boots():
         print(log)
 
     with subtest("autorelabel on the kernel command line relabels everything, for that boot"):
-        # as Fedora's selinux-autorelabel-generator takes it
+        # as Fedora's selinux-autorelabel-generator takes it. The module's own
+        # records are gone too: the labels tell that this is not the machine's
+        # first labelling, and the boot enforces
+        machine.succeed("find /var/lib/selinux -mindepth 1 -delete")
+        machine.succeed("rm -f /nix/var/nix/selinux/first-boot")
         machine.shutdown()
         os.environ["QEMU_KERNEL_PARAMS"] = "autorelabel"
         try:
@@ -3012,6 +3062,7 @@ def checks_boots():
         assert machine.succeed("getenforce").strip() == "Enforcing"
         relabel_log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "autorelabel on the kernel command line" in relabel_log, relabel_log
+        assert "this machine was labelled before" in relabel_log, relabel_log
         assert "relabelling all file systems" in relabel_log, relabel_log
         machine.shutdown()
         boot()
@@ -3268,7 +3319,7 @@ def impermanence_checks():
         return machine.succeed(f"matchpathcon -n {path}").strip()
 
     with subtest("the first boot relabels, and keeps the record where it survives"):
-        assert machine.succeed("getenforce").strip() == "Enforcing"
+        assert machine.succeed("getenforce").strip() == "Permissive"
         assert machine.succeed("findmnt -no FSTYPE /").strip() == "tmpfs"
         log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         print(log)
@@ -3291,6 +3342,8 @@ def impermanence_checks():
         script_dir = "system_u:object_r:NetworkManager_dispatcher_script_t:s0"
         assert label(d) == wanted(d) == script_dir, (label(d), wanted(d))
         wait_running()
+
+    first_boot()
 
     with subtest("a home bound out of the persistent volume has a home's label"):
         # carol's (tests/lib.nix): the label the policy has for /home/carol,
@@ -3765,6 +3818,7 @@ def nixos_init_checks():
     /etc overlay (tests/lib.nix, mkNixosInit): what nixos-init makes, and
     the store's mount, then everything the immutable overlay's test looks at,
     a switch and a reboot (another boot through nixos-init) included."""
+    first_boot()
     with subtest("nixos-init booted the system: the store without nosuid, its links labelled"):
         log = machine.succeed("journalctl -b -o cat -u initrd-switch-root.service")
         assert "Initializing NixOS" in log, log
@@ -4270,6 +4324,7 @@ def container_checks():
     """podman, docker and libvirt (tests/lib.nix, mkContainers): each
     container and guest in its own type with categories of its own, what it
     is given labelled for it, and what it is not given refused by SELinux."""
+    first_boot()
     with subtest("the boot: no denials, no failed units"):
         assert machine.succeed("getenforce").strip() == "Enforcing"
         machine.wait_until_succeeds("! systemctl is-system-running | grep -q starting", timeout=900)
@@ -4772,7 +4827,10 @@ def end_of_suite():
 
 
 prepare_disk()
+if DESKTOP not in FIRST_BOOT:
+    os.environ["QEMU_KERNEL_PARAMS"] = "enforcing=1"
 boot()
+os.environ.pop("QEMU_KERNEL_PARAMS", None)
 
 # (a table, not a branch: the driver's type check sees DESKTOP as a constant)
 SUITES = {
