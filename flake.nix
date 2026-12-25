@@ -1812,7 +1812,8 @@
               });
             # A PAM service that starts sessions without pam_selinux is named
             # while anyone is confined; security.selinux.pamServices adds it.
-            # run0 (with polkit) has it as login and sshd do.
+            # run0 (with polkit) and cockpit have it as login and sshd do,
+            # cockpit also when nobody is confined.
             assert
               let
                 pamWarnings =
@@ -1821,12 +1822,16 @@
                   services.cockpit.enable = true;
                   security.polkit.enable = true;
                 };
-                added = lib.recursiveUpdate cockpit { security.selinux.pamServices = [ "cockpit" ]; };
+                other.security.pam.services.other.startSession = true;
+                added = lib.recursiveUpdate other { security.selinux.pamServices = [ "other" ]; };
+                pamOf = config: service: lib.hasInfix "pam_selinux.so" config.security.pam.services.${service}.text;
               in
               pamWarnings { } == [ ]
-              && map (lib.hasInfix "PAM service cockpit ") (pamWarnings cockpit) == [ true ]
+              && map (lib.hasInfix "PAM service other ") (pamWarnings other) == [ true ]
               && pamWarnings added == [ ]
-              && lib.hasInfix "pam_selinux.so" (confined cockpit).security.pam.services.systemd-run0.text;
+              && pamWarnings cockpit == [ ]
+              && pamOf (confined cockpit) "systemd-run0"
+              && pamOf ((minimal system).extendModules { modules = [ cockpit ]; }).config "cockpit";
             # nixBuildDomain: a hook given as a path outside the store is named
             # (it would run confined, or not at all), one in the store is not;
             # a build-dir of its own is created and labelled by tmpfiles.

@@ -66,6 +66,22 @@ def pname(top):
     return m.group(1) if m else name
 
 
+_WORD = re.compile(r"""\s*((?:"[^"]*"|'[^']*'|[^\s"'])+)""")
+
+
+def exec_program(command):
+    """(program, whether a shell runs it) of an Exec*= line's value, as systemd
+    reads it: the first word, its quotes removed (nixpkgs' escapeSystemdExecArgs
+    quotes every word), then the prefixes, which may be inside the quotes. With
+    `|` the shell of User= starts the program (`sh -c`), or alone is the
+    program. The program is None if there is none."""
+    m = _WORD.match(command)
+    word = re.sub("[\"']", "", m.group(1)) if m else ""
+    program = word.lstrip("-@:+!|")
+    shell = "|" in word[: len(word) - len(program)]
+    return program or ("sh" if shell else None), shell
+
+
 def shown(s):
     """s with every character a terminal acts on or cannot show (a control or
     format character, a byte that is not UTF-8) as \\xNN: file and program

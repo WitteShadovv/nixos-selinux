@@ -106,6 +106,16 @@ option to fix.
 Boot a generation without SELinux. Or rebuild with `security.selinux.enable = false`
 (`nixos-rebuild boot`) and reboot.
 
+Do not use `nixos-rebuild switch` for it. The kernel enforces the loaded policy until you
+reboot, but the new system no longer has the module's rules. Services can then fail to
+start, the DHCP client among them. The next `nixos-rebuild switch` fails with `203/EXEC`
+(`Permission denied`). A live rollback to a generation without SELinux does the same. If you
+cannot reboot yet, stop enforcing:
+
+```sh
+echo 0 | sudo tee /sys/fs/selinux/enforce
+```
+
 What stays behind:
 
 - the labels, as `security.selinux` extended attributes on every file. A kernel without

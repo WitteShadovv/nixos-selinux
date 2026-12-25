@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import shutil
 import sys
 import tempfile
 
@@ -54,6 +55,7 @@ POLICY = FakePolicy(
         ("init_t", "bd_exec_t"): "bd_t",
         ("initrc_t", "cd_exec_t"): "cd_t",  # upstream starts cd_t only from a script
         ("init_t", "getty_exec_t"): "getty_t",
+        ("init_t", "shell_exec_t"): "initrc_t",
     },
     denied={("init_t", "bd_t", "process", "transition")},
 )
@@ -84,6 +86,14 @@ with tempfile.TemporaryDirectory() as top:
     unit("a.service", f"[Service]\nExecStart={ad} --foreground\n")
     unit("b.service", f"[Service]\nExecStart=-{bd}\n")
     unit("c.service", f"[Service]\nExecStart={cd}\n")
+    # as utils.escapeSystemdExecArgs writes it, and a prefix within the quotes
+    unit("q.service", f'[Service]\nExecStart="{ad}" "--foreground"\n')
+    unit("r.service", f'[Service]\nExecStart="-{ad}"\n')
+    # with | a shell starts the program, and alone it is the program
+    unit("s.service", f"[Service]\nExecStart=|{cd}\n")
+    unit("v.service", f'[Service]\nExecStart="-|{other}" x\n')
+    unit("x.service", "[Service]\nExecStart=|\n")
+    shutil.copy(other, os.path.join(os.path.dirname(ad), "sh"))
     unit("u.service", f"[Service]\nExecStart={S}/0000-missing/bin/x\n")
     unit("ignored.service", f"[Service]\nExecStart={cd}\n")
     # drop-ins: the last ExecStart= wins, an empty one resets
@@ -138,6 +148,11 @@ with tempfile.TemporaryDirectory() as top:
                 "p.service",
                 "u.service",
                 "w.service",
+                "q.service",
+                "r.service",
+                "s.service",
+                "v.service",
+                "x.service",
             ]
         ),
         repr(sorted(dom)),
@@ -146,6 +161,16 @@ with tempfile.TemporaryDirectory() as top:
         "domains: by the type transition of the program's type",
         dom["a.service"] == "ad_t" and dom["getty@tty1.service"] == "getty_t",
         repr(dom),
+    )
+    check(
+        "a program in quotes, or with any of systemd's prefixes",
+        [results[f"{u}.service"]["program"] for u in "bqrsv"] == [bd, ad, ad, cd, other],
+        repr({u: results[f"{u}.service"]["program"] for u in "bqrsv"}),
+    )
+    check(
+        "the prefix |: from the domain of the shell that starts it",
+        [dom[f"{u}.service"] for u in "csvx"] == ["init_t", "cd_t", "initrc_t", "initrc_t"],
+        repr({u: dom[f"{u}.service"] for u in "csvx"}),
     )
     check("a drop-in's ExecStart= wins", results["d.service"]["program"] == ad)
     check("a program without a path: looked up in the search path", dom["p.service"] == "ad_t")
@@ -216,10 +241,14 @@ with tempfile.TemporaryDirectory() as top:
             problems.splitlines() == pd.problems(warnings),
             problems,
         )
-        check("unconfined: none here (no unconfined_service_t, initrc_t)", unconfined == "")
+        check(
+            "unconfined: the services in unconfined_service_t or initrc_t",
+            [line.split()[0] for line in unconfined.splitlines()] == ["v.service", "x.service"],
+            unconfined,
+        )
         check(
             "the build log says how many run unconfined, and where",
-            "selinux: 0 service(s) run unconfined (unconfined_service_t, initrc_t):"
+            "selinux: 2 service(s) run unconfined (unconfined_service_t, initrc_t):"
             f" {out}/unconfined" in so.getvalue(),
             so.getvalue(),
         )

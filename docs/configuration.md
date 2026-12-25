@@ -113,10 +113,10 @@ What stays closed:
 ### Which logins get their context
 
 A login gets its context from `pam_selinux` in the PAM service it goes through. `login`,
-`sshd`, systemd's user manager and `run0` have it. GDM uses it through `login`. A session
-opened through another service (cockpit, xrdp, a display manager that does not use `login`'s
+`sshd`, systemd's user manager, `run0` and cockpit have it. GDM uses it through `login`. A
+session opened through another service (xrdp, a display manager that does not use `login`'s
 rules) does not. The build warns of each such service while `logins` confines anyone.
-`security.selinux.pamServices = [ "cockpit" ]` gives it `pam_selinux` as Fedora does.
+`security.selinux.pamServices = [ "xrdp-sesman" ]` gives it `pam_selinux`.
 
 ### Units that run as a login user
 

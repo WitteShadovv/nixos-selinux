@@ -1395,24 +1395,14 @@ let
   # entry directly in it. Deeper entries of a directory that was right are
   # left alone, so a large state directory costs a lookup per top-level entry.
   # Failures are logged; they do not keep the service from starting. The check
-  # is restorecon -n without -R: it only reads, and only the path itself
+  # is restorecon -n without -R: it only reads, and only the paths themselves
   # (setfiles always walks the whole tree).
   relabelSetup = pkgs.writeShellScript "selinux-relabel-setup" ''
-    shopt -s nullglob dotglob
     restorecon=${pkgs.policycoreutils}/bin/restorecon
+    relabel=${relabelPaths}
     ${setfilesEscape}
-    wrong() { setfiles_escape "$1"; [ -n "$($restorecon -n -v "$escaped" 2>/dev/null)" ]; }
-    fix() { ${relabelPaths} "$1" || echo "selinux-relabel-setup: could not relabel $1" >&2; }
-    for p in "$@"; do
-      [ -e "$p" ] || [ -L "$p" ] || continue
-      if wrong "$p"; then
-        fix "$p"
-      elif [ -d "$p" ] && [ ! -L "$p" ]; then
-        for c in "$p"/*; do
-          if wrong "$c"; then fix "$c"; fi
-        done
-      fi
-    done
+    ${builtins.readFile ../tools/relabel-setup.sh}
+    relabel_setup "$@"
     exit 0
   '';
 
@@ -1482,9 +1472,12 @@ let
       isScript =
         cmd:
         let
-          # systemd's prefixes, then the program; "+" and "!" run a command with
+          # systemd's prefixes, then the program (either may be in quotes, as
+          # escapeSystemdExecArgs writes it); "+" and "!" run a command with
           # other credentials, not as the login
-          m = builtins.match " *([-@:|+!]*)([^ ]+).*" (builtins.replaceStrings [ "\n" "\t" ] [ " " " " ] cmd);
+          m = builtins.match " *([-@:|+!]*)([^ ]+).*" (
+            builtins.replaceStrings [ "\n" "\t" "\"" "'" ] [ " " " " "" "" ] cmd
+          );
           prefix = lib.elemAt m 0;
           program = lib.elemAt m 1;
         in
@@ -1824,22 +1817,25 @@ let
     Apply the store labels of a system generation (default: the running one,
     /run/current-system) to the Nix store. Activation and the store optimiser
     run it. Run it by hand as root after `nix-store --optimise` or
-    `nix-store --repair-path`. Options after TOPLEVEL go to its
-    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them.
-    With two tiers, --deep checks every file of the trusted paths instead of
-    only the paths that are new).
+    `nix-store --repair-path`. Without arguments it checks every file of the
+    running system. Options after TOPLEVEL go to its selinux/apply-labels
+    (TOPLEVEL/selinux/apply-labels --help lists them. With two tiers, --deep
+    checks every file of the trusted paths instead of only the paths that are
+    new).
 
     Examples:
       sudo selinux-relabel-store
-      sudo selinux-relabel-store /run/current-system --deep
+      sudo selinux-relabel-store /nix/var/nix/profiles/system --deep
 
     Exit status: 0 when the labels were applied, non-zero when that failed.
     EOF
         exit 0
         ;;
     esac
-    toplevel=''${1:-/run/current-system}
-    [ $# -eq 0 ] || shift
+    # (by hand: what the optimiser replaced is in paths that are not new)
+    [ $# -gt 0 ] || set -- /run/current-system --deep
+    toplevel=$1
+    shift
     exec ${withWritableStore ''"$0/selinux/apply-labels" "$0" "$@"''} "$toplevel" "$@"
   '';
 
@@ -2042,6 +2038,7 @@ let
   # that fails before its activation, the running system goes on running from
   # its own; the activation, or the next boot, resets what is stale.
   preSwitch = pkgs.writeShellScript "selinux-pre-switch" ''
+    ${builtins.readFile ../tools/until-reboot.sh}
     unit=nixos-rebuild-switch-to-configuration.service
     exec_start=$(${config.systemd.package}/bin/systemctl show -P ExecStart "$unit")
     [[ $exec_start =~ path=([^\ \;]+) ]] || exit 0
@@ -2060,6 +2057,7 @@ let
       trap '${pkgs.coreutils}/bin/rm -rf "$labels"' EXIT
       : > "$labels/manifest.tsv"
       ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths" || exit
+      until_reboot "$exec_start"
     fi
     echo "SELinux: labelling $toplevel before switching to it"
     SELINUX_LABELS=$labels ${withWritableStore ''/run/current-system/selinux/apply-labels "$0" --deep --add-only''} "$toplevel"
@@ -2758,10 +2756,10 @@ in
     pamServices = mkOption {
       type = types.listOf types.str;
       default = [ ];
-      example = [ "cockpit" ];
+      example = [ "xrdp-sesman" ];
       description = ''
         More PAM services whose sessions get the login's SELinux context. `login`,
-        `sshd`, systemd's user manager and `run0` have it already. GDM uses
+        `sshd`, systemd's user manager, `run0` and cockpit have it already. GDM uses
         the rules of `login`. A session whose PAM service has no such rules doesn't
         get the login's context, even if the login is mapped to a confined user.
         The build warns about such services when
@@ -4107,6 +4105,15 @@ in
               };
             in
             lib.genAttrs cfg.pamServices (_: selinuxRules [ "open" ])
+            # as in the cockpit.pam that Fedora installs: its policy leaves
+            # cockpit-session in cockpit_session_t until pam_selinux sets the
+            # login's context, also for an unconfined login
+            // lib.optionalAttrs config.services.cockpit.enable {
+              cockpit = selinuxRules [
+                "open"
+                "env_params"
+              ];
+            }
             // {
               systemd-user = selinuxRules [
                 "nottys"

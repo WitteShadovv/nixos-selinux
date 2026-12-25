@@ -68,4 +68,4 @@ the module labels the new system's store paths before that unit starts.
 | `sudo selinux-why --report` | the same as a Markdown block for a [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml). It leaves out paths, file, host and account names unless you add `--include-paths` |
 | `sudo selinux-why --service <unit>` | what the unit's domain may do: ports it may bind, file types it may write, and the booleans that give it more, each with the Nix line. Reads no audit log |
 | `sudo selinux-audit` | services that do not run in the domain the build predicted |
-| `sudo selinux-relabel-store` | apply the running generation's store labels again |
+| `sudo selinux-relabel-store` | check every store file of the running generation and apply its labels again |

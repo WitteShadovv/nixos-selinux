@@ -4489,6 +4489,23 @@ def package_module_checks():
         print(ps)
         assert ":cockpit_ws_t:" in ps, ps
 
+    with subtest("cockpit: a login gets its own context"):
+        # as Fedora's cockpit.pam does it (pam_selinux). The bridge runs until
+        # the web service drops a session nobody uses, after some seconds.
+        w = audit_window()
+        for user, domain in (("alice", "unconfined_t"), ("carol", "staff_t")):
+            machine.succeed(f"curl -sSfk -u {user}:{user} https://127.0.0.1:9090/cockpit/login")
+            ps = machine.wait_until_succeeds(
+                f"ps -o label=,args= -u {user} | grep '[c]ockpit-bridge'", timeout=60
+            )
+            print(ps)
+            assert {line.split(":")[2] for line in ps.splitlines()} == {domain}, ps
+        # The bridge starts an ssh-agent, which reads the home directory. Fedora's
+        # policy lets a confined login's agent only search it. The session goes on.
+        w.expect(
+            expect("staff_ssh_agent_t", "user_home_dir_t", "dir", "read", comm="ssh-agent"),
+        )
+
     with subtest("frr: its daemons in frr_t, vtysh talks to them"):
         machine.wait_for_unit("frr.service")
         for daemon in ("watchfrr", "zebra", "ospfd"):
