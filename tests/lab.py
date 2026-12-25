@@ -4452,7 +4452,8 @@ def container_checks():
                 " && mount -t ramfs -o nodev,nosuid,mode=0751 none /run/secrets.d"
                 " && mkdir /run/secrets.d/1 && echo key > /run/secrets.d/1/tls-key"
                 " && chown sshd:sshd /run/secrets.d/1/tls-key"
-                " && chmod 400 /run/secrets.d/1/tls-key && ln -sfn /run/secrets.d/1 /run/secrets"
+                " && echo pw > /run/secrets.d/1/app-password"
+                " && chmod 400 /run/secrets.d/1/* && ln -sfn /run/secrets.d/1 /run/secrets"
             )
             try:
                 before = label("/run/secrets.d/1/tls-key").split(":")[2]
@@ -4473,6 +4474,13 @@ def container_checks():
                 )
                 readable("/run/secrets/tls-key", "sshd")
                 readable("/var/lib/secrets/db-password")
+                # a container reads the one with a label for it, not the others
+                volume = "podman run --rm --network none -v {}:/secret:ro probe:latest cat /secret"
+                assert allowed(volume.format("/run/secrets/app-password")).strip() == "pw"
+                refused(
+                    volume.format("/run/agenix/probe"),
+                    expect("container_t", "cert_t", "file", "read open", name="probe"),
+                )
             finally:
                 machine.succeed(
                     "rm -rf /run/secrets /var/lib/secrets/db-password"

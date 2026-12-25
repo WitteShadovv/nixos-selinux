@@ -1282,6 +1282,10 @@ rec {
               # docs/recipes.md, "Secrets": a secrets directory on disk
               "/var/lib/secrets" = "/etc/pki/tls/private";
             };
+            # "Container volumes": a label of its own for a container's secret
+            policy.extraFileContexts = ''
+              /run/secrets\.d/[0-9]+/app-password gen_context(system_u:object_r:container_file_t,s0)
+            '';
           };
         };
       }
