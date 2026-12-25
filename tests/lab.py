@@ -4994,6 +4994,11 @@ def service_checks():
             machine.wait_until_succeeds("smbclient -N -L localhost", timeout=60)
             machine.wait_until_succeeds("wbinfo -p", timeout=60)
 
+        with subtest(f"round {n}: Samba lists the printers, its helper has a pid file"):
+            machine.wait_until_succeeds("rpcclient -N localhost -c enumprinters", timeout=60)
+            machine.wait_until_succeeds("pgrep -F /run/samba/samba-bgqd.pid", timeout=60)
+            assert ":samba_dcerpcd_var_run_t:" in label("/run/samba/samba-bgqd.pid")
+
         with subtest(f"round {n}: squid answers and writes its log"):
             machine.succeed(
                 "curl -sS --max-time 60 -x http://localhost:3128 http://localhost/ -o /dev/null"

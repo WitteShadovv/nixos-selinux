@@ -170,6 +170,10 @@ let
   # A path as file_contexts.subs needs it: libselinux matches one that ends
   # in "/" nothing below it.
   noSlash = p: if p == "/" then p else lib.removeSuffix "/" p;
+  # The module's own aliases for a service's directories. A line of the user's
+  # for the same path counts, in fileAliases and in pathAliases.
+  serviceAliases =
+    own: lib.mapAttrs (_: lib.mkDefault) (lib.filterAttrs (path: _: !(cfg.pathAliases ? ${path})) own);
   # pathAliases and fileAliases, so written
   aliases = lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to)) (
     cfg.pathAliases // cfg.fileAliases
@@ -701,7 +705,7 @@ let
     /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
     ${lib.optionalString (isFedora && config.services.samba.enable) ''
       # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run
-      /run/samba/samba-dcerpcd\.pid	--	gen_context(system_u:object_r:samba_dcerpcd_var_run_t,s0)
+      /run/samba/samba-(dcerpcd|bgqd)\.pid	--	gen_context(system_u:object_r:samba_dcerpcd_var_run_t,s0)
     ''}
     ${lib.optionalString (isFedora && config.power.ups.enable) ''
       # written by NixOS' units, see the policy text
@@ -1433,14 +1437,7 @@ let
       found = lib.concatMap (m: if lib.isList m then [ (lib.elemAt m 1) ] else [ ]) (
         builtins.split "(^|[^A-Za-z0-9._/+@-])(/(var|run|etc)/[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*)" script
       );
-      # `mkdir -p /var/lib/dovecot/sieve` makes /var/lib/dovecot too
-      owned =
-        p:
-        let
-          m = builtins.match "(/var/(lib|cache|spool|log|db)/[^/]+)/.+" p;
-        in
-        lib.optional (m != null) (lib.head m) ++ [ p ];
-      paths = lib.unique (lib.concatMap (p: owned (lib.removeSuffix "/" p)) found);
+      paths = lib.unique (map (lib.removeSuffix "/") found);
       bases = [
         "/var/lib"
         "/var/cache"
@@ -3781,44 +3778,46 @@ in
         # the right types from the policy (the transitions below). It is one
         # script, so what it left with another label is put right after it.
         (lib.mkIf config.services.postfix.enable {
-          security.selinux.fileAliases = {
-            "/var/lib/postfix/queue" = lib.mkDefault "/var/spool/postfix";
+          security.selinux.fileAliases = serviceAliases {
+            "/var/lib/postfix/queue" = "/var/spool/postfix";
             # (as the files in it: Fedora gives the directory the type of all of
             # /run, whose mode the master would then be allowed to change)
-            "/var/lib/postfix/queue/pid" = lib.mkDefault "/var/spool/postfix/pid/pid";
-            "/var/lib/postfix/conf" = lib.mkDefault "/etc/postfix";
+            "/var/lib/postfix/queue/pid" = "/var/spool/postfix/pid/pid";
+            "/var/lib/postfix/conf" = "/etc/postfix";
           };
-          systemd.services.postfix-setup.serviceConfig.ExecStartPost = [
+          systemd.services.postfix-setup.serviceConfig.ExecStartPost = lib.mkIf cfg.relabelAfterSetup [
             "+${relabelSetup} /var/lib/postfix /var/lib/postfix/queue /var/lib/postfix/conf /var/spool/mail /var/mail"
           ];
         })
         # Directories NixOS gives another name than Fedora
         (lib.mkIf config.services.dovecot2.enable {
-          security.selinux.fileAliases."/run/dovecot2" = lib.mkDefault "/run/dovecot";
+          security.selinux.fileAliases = serviceAliases { "/run/dovecot2" = "/run/dovecot"; };
         })
         (lib.mkIf config.services.openldap.enable {
-          security.selinux.fileAliases."/var/lib/openldap" = lib.mkDefault "/var/lib/ldap";
+          security.selinux.fileAliases = serviceAliases { "/var/lib/openldap" = "/var/lib/ldap"; };
         })
         (lib.mkIf config.services.samba.enable {
           # (tmpfiles looks up the name NixOS gives it, /var/lock/samba)
-          security.selinux.fileAliases = {
-            "/run/lock/samba" = lib.mkDefault "/var/lib/samba/lock";
-            "/var/lock/samba" = lib.mkDefault "/var/lib/samba/lock";
+          security.selinux.fileAliases = serviceAliases {
+            "/run/lock/samba" = "/var/lib/samba/lock";
+            "/var/lock/samba" = "/var/lib/samba/lock";
           };
         })
         # The UPS drivers' sockets and pid files, which Fedora has in /run/nut
         (lib.mkIf config.power.ups.enable {
-          security.selinux.fileAliases."/var/lib/nut" = lib.mkDefault "/run/nut";
+          security.selinux.fileAliases = serviceAliases { "/var/lib/nut" = "/run/nut"; };
         })
         # A Redis server with a name has directories of its own, redis-<name>.
         {
-          security.selinux.fileAliases = lib.concatMapAttrs (
-            name: server:
-            lib.optionalAttrs (server.enable && name != "") {
-              "/var/lib/redis-${name}" = lib.mkDefault "/var/lib/redis";
-              "/run/redis-${name}" = lib.mkDefault "/run/redis";
-            }
-          ) config.services.redis.servers;
+          security.selinux.fileAliases = serviceAliases (
+            lib.concatMapAttrs (
+              name: server:
+              lib.optionalAttrs (server.enable && name != "") {
+                "/var/lib/redis-${name}" = "/var/lib/redis";
+                "/run/redis-${name}" = "/run/redis";
+              }
+            ) config.services.redis.servers
+          );
         }
         # Only the daemon runs in nix_daemon_t (see the policy text).
         (lib.mkIf nixDomain {
@@ -4085,19 +4084,25 @@ in
             (lib.mkIf (isFedora && config.services.samba.enable) ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
               gen_require(`
-              	type nmbd_t, nmbd_var_run_t, smbd_var_run_t;
+              	type smbd_t, nmbd_t, nmbd_var_run_t, smbd_var_run_t;
               	type samba_dcerpcd_t, samba_dcerpcd_var_run_t;
               ')
               filetrans_pattern(nmbd_t, smbd_var_run_t, nmbd_var_run_t, file, "nmbd.pid")
               filetrans_pattern(samba_dcerpcd_t, smbd_var_run_t, samba_dcerpcd_var_run_t,
               	file, "samba-dcerpcd.pid")
+              # The printing helper it starts, which smbd looks up by its pid file.
+              filetrans_pattern(samba_dcerpcd_t, smbd_var_run_t, samba_dcerpcd_var_run_t,
+              	file, "samba-bgqd.pid")
+              allow smbd_t samba_dcerpcd_var_run_t:file read_file_perms;
             '')
             (lib.mkIf (isFedora && config.power.ups.enable) ''
               # A driver gives its socket to the group of the UPS users.
               gen_require(`
               	type initrc_t, nut_upsdrvctl_t, nut_conf_t, nut_var_run_t;
               ')
-              allow nut_upsdrvctl_t self:capability { chown fsetid };
+              allow nut_upsdrvctl_t self:capability chown;
+              # (only to keep a setgid bit, and there is none)
+              dontaudit nut_upsdrvctl_t self:capability fsetid;
               # The units write the configuration with the passwords to /run/nut.
               # NUT's daemons may read it there, as in /etc/ups, but not change it.
               filetrans_pattern(initrc_t, nut_var_run_t, nut_conf_t, file, "upsd.users")
@@ -4110,7 +4115,8 @@ in
               	type initrc_t, var_lib_t, var_spool_t, mail_spool_t;
               	type postfix_data_t, postfix_etc_t, postfix_spool_t, postfix_public_t;
               	type postfix_master_t, postfix_map_t, postfix_private_t, postfix_var_run_t;
-              	type sendmail_t, dovecot_t, dovecot_auth_t, postgrey_t;
+              	type sendmail_t, dovecot_t, dovecot_auth_t, postgrey_t, procmail_t;
+              	type mailman_mail_t, nagios_mail_plugin_t, mail_munin_plugin_t, spamd_t, spamc_t;
               	attribute postfix_domain, user_mail_domain, userdomain;
               ')
               filetrans_pattern(initrc_t, var_lib_t, postfix_data_t, dir, "postfix")
@@ -4121,10 +4127,11 @@ in
               filetrans_pattern(initrc_t, var_spool_t, mail_spool_t, dir, "mail")
               # The queue and the configuration are below the data directory, so
               # who may use them has to get through it. Fedora hides this denial.
-              allow { postfix_domain postfix_map_t user_mail_domain userdomain sendmail_t dovecot_t dovecot_auth_t postgrey_t } postfix_data_t:dir search;
+              allow { postfix_domain postfix_map_t user_mail_domain userdomain sendmail_t dovecot_t dovecot_auth_t postgrey_t procmail_t mailman_mail_t nagios_mail_plugin_t mail_munin_plugin_t spamd_t spamc_t } postfix_data_t:dir search;
               # `postfix set-permissions` runs on every start. On Fedora the package
               # manager sets them, unconfined.
-              allow postfix_master_t self:capability { fowner fsetid };
+              allow postfix_master_t self:capability fowner;
+              dontaudit postfix_master_t self:capability fsetid;
               allow postfix_master_t { postfix_etc_t postfix_private_t postfix_public_t postfix_var_run_t }:dir setattr;
             '')
             (lib.mkIf (config.networking.networkmanager.enable && config.networking.resolvconf.enable) (

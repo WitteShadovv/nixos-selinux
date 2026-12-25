@@ -2399,6 +2399,29 @@
               && fails { security.selinux.pathAliases."//" = "/var/www"; }
               && subs { "/srv/www/" = "/var/www/"; } "/srv/www /var/www"
               && subs { "/persist/" = "/"; } "/persist /";
+            # The module's alias for a service's directory gives way to one of
+            # the user's for the same path, in either option.
+            assert
+              let
+                ldap =
+                  option: aliases:
+                  let
+                    inherit
+                      ((minimal system).extendModules {
+                        modules = [
+                          { services.openldap.enable = true; }
+                          { security.selinux.${option} = aliases; }
+                        ];
+                      })
+                      config
+                      ;
+                    inherit (config.security.selinux) fileAliases pathAliases;
+                  in
+                  (pathAliases // fileAliases)."/var/lib/openldap";
+              in
+              ldap "fileAliases" { } == "/var/lib/ldap"
+              && ldap "fileAliases" { "/var/lib/openldap" = "/srv/ldap"; } == "/srv/ldap"
+              && ldap "pathAliases" { "/var/lib/openldap" = "/srv/ldap"; } == "/srv/ldap";
             # The late relabel labels a /home made anew before systemd-tmpfiles
             # gives /home itself its label (Q /home), which would make it look
             # labelled.
