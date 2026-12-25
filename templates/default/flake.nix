@@ -11,7 +11,7 @@
     # upgrades or downgrades the whole system. nixos-selinux is tested on
     # nixos-26.11 and nixos-unstable (github:NixOS/nixpkgs/nixos-unstable;
     # CI tests the revision in its flake.lock, so the binary cache rarely
-    # matches an unstable system); other releases are untested.
+    # matches an unstable system). CI does not cover other releases.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     nixos-selinux.url = "github:WitteShadovv/nixos-selinux";
     # build the module against your nixpkgs, not a second copy

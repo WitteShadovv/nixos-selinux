@@ -3839,3 +3839,25 @@ Left as it is: GDM's `gnome-session-init-worker` (`xdm_t`) asks systemd for the 
 of `/etc/systemd/user/graphical-session.target` (`systemd_unit_file_t`). Fedora gives
 `/usr/lib/systemd/user` the same type and `xdm_t` no `status` on it either, so it is
 Fedora's own; nothing visible came of it.
+
+## 68. Security bugs found by reviews of the code, and fixed (December 2026)
+
+Reviews by LLM agents with a security focus found these; the list was in
+`docs/status.md` and `docs/why-selinux-on-nixos.md` until 2026-12-24.
+
+- A file name with a line break in a package of the system could add lines to the label
+  manifest, and so give any path any label, as root, before the policy loads (219031c).
+- The relabel followed symbolic links a user could place in a bind-mount source (with
+  impermanence), and so could relabel `/etc` or `/`: a user who replaced the directory
+  with a link to `/` or `/etc/ssh` could have that tree labelled as home files at the
+  next full relabel. It now opens each name without following a link, unless root owns
+  the link and only root can change the path to it (7a04255, df26995, 92e3104; PR #87,
+  follow-up #93).
+- The relabel read `setfiles`' messages to decide whether a pass went through. A file name
+  with line breaks could make it misread them, count a good pass as failed and, after
+  three passes, give up. It now uses `setfiles`' exit status (PR #97).
+- `selinux-why` printed fix commands with file names unquoted; pasting one as root could
+  run a command hidden in a file name (5592940).
+- An `allowed-users` or `trusted-users` line in `nix.extraOptions` let confined logins
+  into the unconfined Nix daemon without a warning (d40ae19; §58). The policy did not
+  refuse them the daemon either; `nix.conf` did, unless configured otherwise (30b9e7c).

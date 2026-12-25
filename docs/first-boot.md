@@ -11,14 +11,14 @@ before the login screen, in two steps:
 1. `selinux-label` labels the Nix store of the system being booted, from the label
    manifest that the build computed.
 2. `selinux-relabel` labels everything outside the store (`relabel.py --boot`). It
-   walks every file system the initrd mounts. File systems mounted later (a `/home`
-   that is not needed for boot, ZFS datasets) are labelled in the same boot by
-   `selinux-relabel-mounts`, before the rest of the system starts.
+   walks every file system the initrd mounts. File systems mounted later, such as ZFS
+   datasets or a `/home` that is not needed for boot, are labelled in the same boot by
+   `selinux-relabel-mounts`. This happens before the rest of the system starts.
 
-Later boots and switches label only what is new or what a policy update changed. A full
-pass runs again only when you ask for one (`sudo touch /var/lib/selinux/autorelabel`),
-or after a boot without SELinux (an older generation, `selinux=0`): such a boot leaves
-new files without labels.
+Later boots and switches label only what is new or what a policy update changed. You can ask
+for another full pass with `sudo touch /var/lib/selinux/autorelabel`. One also runs after a
+boot without SELinux, for example an older generation or `selinux=0`, because such a boot
+leaves new files without labels.
 
 ## How long it takes
 
@@ -26,8 +26,8 @@ It depends on the number of files, not on the size of the disk.
 
 - In our tests: about 15 s for 400,000 files on an SSD, plus up to a few minutes for
   the store.
-- A big `/home` (millions of files: source trees, game libraries, mail), a hard disk,
-  or a slow encrypted disk: several minutes, up to about 20 on one test machine.
+- A `/home` with millions of files, a hard disk or a slow encrypted disk takes several
+  minutes. The longest was about 20 minutes on one test machine.
 
 ## What you see
 
@@ -52,14 +52,14 @@ the GNOME keyring, which asks for its password once.
 
 Let the pass finish. If it is cut off (power loss, a forced reset, out of memory):
 
-- the next boot starts the full pass again from the beginning;
-- each try is counted. After three tries that did not finish, it stops trying and
-  writes `/var/lib/selinux/relabel-gave-up`. The machine still boots,
-  [administrators' shells](state-and-units.md) warn, and `selinux-relabel-mounts` fails at every boot. See
+- The next boot starts the full pass again from the beginning.
+- Each try is counted. After three tries that did not finish, it stops trying and writes
+  `/var/lib/selinux/relabel-gave-up`. The machine still boots, [administrators'
+  shells](state-and-units.md) warn, and `selinux-relabel-mounts` fails at every boot. See
   [The relabel gave up](recovery.md#the-relabel-gave-up).
 
-With the recommended first setting (`mode = "permissive"`), files that are not labelled
-yet show up as denials, but nothing is blocked.
+With the recommended first setting (`mode = "permissive"`), files that have no
+label yet show up as denials, but nothing is blocked.
 
 ## How to check that it finished
 

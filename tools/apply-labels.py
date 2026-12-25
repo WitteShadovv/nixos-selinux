@@ -668,6 +668,9 @@ def main():
             stats["raised_paths"] += 1
         if lower_:
             stats["lowered_paths"] += 1
+        # inode -> its link count and the names found below top, of files with
+        # several links
+        several = {}
         for p in walk(top):
             if p in own:
                 continue
@@ -675,11 +678,15 @@ def main():
                 if register and is_trusted:
                     # With two tiers every regular file of a trusted path is made
                     # canonical, so that the optimiser can never swap it for an
-                    # identical file of the other tier. (A file with more than one
-                    # link has been through the optimiser already.)
+                    # identical file of the other tier. (A file with a link
+                    # outside the path has been through the optimiser already;
+                    # one whose links are all here was built that way: below.)
                     st = os.lstat(p)
-                    if stat.S_ISREG(st.st_mode) and st.st_size > 0 and st.st_nlink == 1:
-                        canonicalise(p, st)
+                    if stat.S_ISREG(st.st_mode) and st.st_size > 0:
+                        if st.st_nlink == 1:
+                            canonicalise(p, st)
+                        else:
+                            several.setdefault(st.st_ino, (st.st_nlink, []))[1].append(p)
                 c = getcon(p)
                 if lower_:
                     lst = os.lstat(p)
@@ -704,6 +711,23 @@ def main():
             ):
                 set_label(p, want)
                 stats["bulk_files"] += 1
+        for nlink, names in several.values():
+            if nlink != len(names):
+                continue
+            try:
+                for p in names:
+                    st = os.lstat(p)
+                    if canonicalise(p, st) in (None, st.st_ino):
+                        break  # (the other names are this inode's)
+                    # p is a link to another copy now, which may be untrusted
+                    c = getcon(p)
+                    if c is None or type_of(c) == untrusted_type:
+                        set_label(p, want)
+                        stats["bulk_files"] += 1
+            except FileNotFoundError:
+                continue  # skip-ok: collected meanwhile
+            except OSError as e:
+                failed(names[0], e)
         if failures[0] > before:
             again.add(top)
             if lower_:
