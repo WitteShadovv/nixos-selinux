@@ -3525,7 +3525,7 @@ def relabel_mounts_checks():
         assert "/srv/snap: a read-only subvolume" in log, log
         machine.fail("test -e /var/lib/selinux/relabel-failures")
         late = machine.succeed("journalctl -b -o cat -u selinux-relabel-mounts")
-        assert sorted(walked(late)) == ["/data", "/data/vol", "/home"], late
+        assert sorted(walked(late)) == ["/data", "/data/vol", "/home", "/var/lib/media"], late
 
     def shown_twice():
         # (the types by name: matchpathcon would repeat a wrong alias)
@@ -3535,7 +3535,7 @@ def relabel_mounts_checks():
             (("/home/alice/.ssh/authorized_keys", "/export/home/alice/.ssh"), "ssh_home_t"),
             (("/root", "/var/ftp", "/var/ftp/alice-key"), "admin_home_t"),
             (("/var/log", "/var/log/journal", "/export/log"), "var_log_t"),
-            (("/var/lib/media", "/home/media"), "var_lib_t"),
+            (("/var/lib/media", "/var/lib/media/file", "/home/media"), "var_lib_t"),
         ):
             for path in paths:
                 out = machine.succeed(f"stat -c %C '{path}'").strip()
