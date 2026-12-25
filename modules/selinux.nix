@@ -2038,6 +2038,7 @@ let
   # that fails before its activation, the running system goes on running from
   # its own; the activation, or the next boot, resets what is stale.
   preSwitch = pkgs.writeShellScript "selinux-pre-switch" ''
+    ${builtins.readFile ../tools/until-reboot.sh}
     unit=nixos-rebuild-switch-to-configuration.service
     exec_start=$(${config.systemd.package}/bin/systemctl show -P ExecStart "$unit")
     [[ $exec_start =~ path=([^\ \;]+) ]] || exit 0
@@ -2056,6 +2057,7 @@ let
       trap '${pkgs.coreutils}/bin/rm -rf "$labels"' EXIT
       : > "$labels/manifest.tsv"
       ${config.nix.package.out}/bin/nix-store -qR "$toplevel" > "$labels/trusted-paths" || exit
+      until_reboot "$exec_start"
     fi
     echo "SELinux: labelling $toplevel before switching to it"
     SELINUX_LABELS=$labels ${withWritableStore ''/run/current-system/selinux/apply-labels "$0" --deep --add-only''} "$toplevel"

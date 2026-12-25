@@ -96,6 +96,7 @@ test-applier:
     python3 -I tests/relabel-run.py tools/relabel.py
     python3 -I tests/relabel-boot.py tools/relabel.py
     python3 -I tests/relabel-glob.py tools/relabel.py tools/setfiles-escape.sh
+    bash tests/pre-switch.sh tools/until-reboot.sh
     python3 -I tests/setfiles-contract.py tools/relabel.py tests/relabel-run.py
     bash tests/relabel-setup.sh tools/relabel-setup.sh tools/setfiles-escape.sh
     python3 -I tests/selinux-audit.py tools/selinux-audit.py
