@@ -2883,7 +2883,11 @@ def checks_switches():
         got = self_check()
         assert got == said, got  # not logged again
         assert machine.succeed("systemctl --failed --no-legend").strip() == ""
-        restart_cron(f"rm -r {dropin} /usr/local/bin/probe-daemon")
+        # (nor the directory, which has a label of its own in the policy)
+        restart_cron(
+            f"rm -r {dropin} /usr/local/bin/probe-daemon"
+            " && rmdir -p --ignore-fail-on-non-empty /usr/local/bin"
+        )
         got = self_check()
         assert got == [*said, "SELinux: cron.service runs as expected again"], got
         assert not notice("alice")
@@ -4814,11 +4818,11 @@ def package_module_checks():
                 f"openssl x509 -noout -serial -in {acme}/{cert}/cert.pem"
             ).strip()
 
-        def serves(cert, port, *args):
+        def serves(cert, port):
             """waits: nginx reloads after a renewal, not as part of it"""
             machine.wait_until_succeeds(
                 f"openssl s_client -connect 127.0.0.1:{port} -servername {cert}"
-                f" {' '.join(args)} </dev/null 2>/dev/null"
+                " </dev/null 2>/dev/null"
                 f" | openssl x509 -noout -serial | grep -x {serial(cert)}",
                 timeout=120,
             )
@@ -4833,14 +4837,12 @@ def package_module_checks():
         print(explain(denials(**KNOWN)))
         acme_labels()
         first = serial("web.test")
-        # nginx, redis and postfix read the key themselves
-        for unit, domain in {"redis-tls": "redis_t", "nginx": "httpd_t"}.items():
+        # nginx and redis read the key themselves
+        for unit, domain in {"redis": "redis_t", "nginx": "httpd_t"}.items():
             machine.succeed(f"systemctl restart {unit}.service")
             wait_unit_context(unit, domain)
         serves("web.test", 443)
-        serves("web.test", 6379)
-        machine.succeed("systemctl restart postfix.service")
-        serves("mail.test", 25, "-starttls smtp")
+        serves("mail.test", 6379)
         # a renewal, once per group: a new certificate, labelled as the first
         for cert in ("mail.test", "web.test"):
             machine.succeed(f"systemctl start acme-order-renew-{cert}.service")

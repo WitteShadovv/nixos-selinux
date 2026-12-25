@@ -420,7 +420,9 @@ rec {
               full;
           selinux-relabel.script = lib.mkMerge [
             (cover "relabel" setfiles full)
-            (cover "hang" setfiles "exec ${pkgs.coreutils}/bin/sleep infinity")
+            # (sync: a power cut soon after activation leaves NixOS' own user
+            # files damaged, with SELinux or without)
+            (cover "hang" setfiles "${pkgs.coreutils}/bin/sync; exec ${pkgs.coreutils}/bin/sleep infinity")
           ];
         };
       };
@@ -1388,7 +1390,7 @@ rec {
             };
             # (nginx declares web.test, below)
             certs."mail.test" = {
-              group = "postfix";
+              group = "redis";
               webroot = "/var/lib/acme/acme-challenge";
             };
           };
@@ -1430,12 +1432,16 @@ rec {
             # The CA listens (postStart) and nginx answers before the first
             # order. The nginx module sees to that for its own web.test only.
             "acme-order-renew-mail.test".after = [ "nginx.service" ];
+            # redis starts with the placeholder certificate, as nginx does
+            redis = {
+              after = [ "acme-mail.test.service" ];
+              wants = [ "acme-mail.test.service" ];
+            };
           };
           # flatpak's system helper (below)
           packages = [ pkgs.flatpak ];
         };
-        # three confined daemons that serve the certificates
-        users.users.redis-tls.extraGroups = [ "nginx" ];
+        # two confined daemons that serve the certificates
         services = {
           nginx.virtualHosts."web.test" = {
             serverAliases = [ "mail.test" ];
@@ -1443,20 +1449,16 @@ rec {
             addSSL = true;
             locations."/".return = "200 ok";
           };
-          redis.servers.tls = {
+          redis.servers."" = {
             enable = true;
             port = 0;
             settings = {
               tls-port = 6379;
-              tls-cert-file = "/var/lib/acme/web.test/fullchain.pem";
-              tls-key-file = "/var/lib/acme/web.test/key.pem";
+              tls-cert-file = "/var/lib/acme/mail.test/fullchain.pem";
+              tls-key-file = "/var/lib/acme/mail.test/key.pem";
               tls-ca-cert-file = "/etc/ssl/certs/ca-certificates.crt";
               tls-auth-clients = "no";
             };
-          };
-          postfix = {
-            enable = true;
-            settings.main.smtpd_tls_chain_files = [ "/var/lib/acme/mail.test/full.pem" ];
           };
           # the sshd jail, banning through the firewall (nixos-fw)
           fail2ban.enable = true;

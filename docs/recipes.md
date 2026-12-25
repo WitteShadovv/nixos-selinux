@@ -192,8 +192,8 @@ refused too.
 
 Certificates from `security.acme` need no setup. When a certificate is declared,
 `/var/lib/acme` gets `cert_t`, the type Fedora gives Let's Encrypt's certificates.
-Postfix, PostgreSQL, MariaDB, Redis and most other confined services may then read them,
-as far as the file modes allow.
+PostgreSQL, MariaDB, Redis and most other confined services may then read them, as far as
+the file modes allow.
 
 The account keys in `/var/lib/acme/.lego` get `certmonger_var_lib_t`, which none of these
 services may read.
