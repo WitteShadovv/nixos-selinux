@@ -20,6 +20,41 @@ for another full pass with `sudo touch /var/lib/selinux/autorelabel`. One also r
 boot without SELinux, for example an older generation or `selinux=0`, because such a boot
 leaves new files without labels.
 
+## It enforces from the second boot on
+
+With `mode = "enforcing"`, the boot that labels the files for the first time runs permissive
+by itself. It logs what SELinux would deny and blocks nothing, so a file the labelling missed
+can't lock you out. Reboot once and the system enforces.
+
+Before you reboot, run `sudo selinux-why` to see what would be blocked. On a remote machine,
+log in over SSH once while it is still permissive. Check that `sudo selinux-why` succeeds and
+shows no denial and no SELinux error for sshd or your login. An sshd that
+[can't read its keys](recipes.md#ssh-keys-in-another-place) locks you out.
+
+- Every terminal reminds you until you reboot. So do the boot log and `sudo selinux-audit`.
+- `sudo setenforce 1` turns enforcing on without the reboot.
+- It happens once. A machine whose files have labels already always enforces. That includes a
+  boot with a full relabel, the boot after one without SELinux, and a lost
+  `/var/lib/selinux`. A second disk that another SELinux system has labelled counts too if
+  the initrd mounts it.
+- If labelling fails, the terminals say so. The next boot tries again and enforces all the
+  same. Look at
+  `sudo journalctl -b -u selinux-label -u selinux-relabel -u selinux-relabel-mounts` before
+  you reboot.
+- If that boot gets stuck, add `enforcing=0` to the kernel command line in the boot menu. On a
+  machine without a console you can't do that. If the labelling failed there, set
+  `mode = "permissive"` and rebuild with `boot` before you reboot.
+- A first boot that can't write its notes to `/var/lib/selinux`, for example on a full disk,
+  enforces.
+- If `/var/lib/selinux` isn't kept across reboots, every boot enforces.
+- An [image with a read-only store](configuration.md#image-based-systems) enforces from its
+  first boot. Its store got the labels when it was built. If you add SELinux to an image
+  that is already in use, start with `mode = "permissive"`, because that boot labels its
+  other files.
+- To enforce from the very first boot, for example on a cloud image or a machine you set up
+  unattended, add `enforcing=1` to `boot.kernelParams`. Remove it after the setup. It also
+  wins over a later `mode = "permissive"`.
+
 ## How long it takes
 
 It depends on the number of files, not on the size of the disk.

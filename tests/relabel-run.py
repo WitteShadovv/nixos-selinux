@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write("/.*\tsystem_u:object_r:default_t:s0\n")
     # setfiles as the environment says: go through, fail, or kill the pass
     fake = os.path.join(tmp, "setfiles")
+    pid_file = os.path.join(tmp, "pid")
     with open(fake, "w") as f:
         f.write(
             "#!/bin/sh\n"
@@ -63,6 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
             # -n -v (a dry run): the label differs, unless SAME
             "for last; do :; done\n"
             '[ -n "$WALKED" ] && echo "$last" >> "$WALKED"\n'
+            '[ -n "$WALKED" ] && echo "$1 $last" >> "$WALKED.how"\n'
             'case " $* " in *" -n "*) [ -n "$SAME" ] && exit 0\n'
             "  printf 'Would relabel %s from a_t to b_t\\n' \"$last\"; exit 0 ;; esac\n"
             'case "$FAKE" in\n'
@@ -75,8 +77,11 @@ with tempfile.TemporaryDirectory() as tmp:
             "  append) for last; do :; done\n"
             '    echo "Could not set context for $TREE/log:  Operation not permitted" >&2\n'
             '    [ "$last" != "$TREE" ]; exit ;;\n'
-            # only ever the relabel itself (never what runs the test)
-            "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
+            # only ever the relabel itself. Never without the comparison:
+            # several run at once, and when relabel.py is dead the parent of
+            # the others is whoever takes orphans (by name it can be mistaken:
+            # what runs this test has relabel.py on its command line too)
+            f'  kill) [ "$PPID" = "$(cat {pid_file})" ] && kill -9 "$PPID"; exit 1 ;;\n'
             # immutable files refuse their label in the walk of the whole tree
             # (the last argument); labelling one alone goes through
             '  odd) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -161,7 +166,9 @@ with tempfile.TemporaryDirectory() as tmp:
         )
 
     def run(state, mode, odd=False, since=False, code="", same=False, wrap=()):
-        cmd = [sys.executable, "-I", *wrap, *([flagged] if odd else []), relabel_py]
+        # (its pid, for the setfiles that kills it)
+        cmd = ["sh", "-c", 'echo $$ > "$0" && exec "$@"', pid_file]
+        cmd += [sys.executable, "-I", *wrap, *([flagged] if odd else []), relabel_py]
         cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
             cmd.append("--since")
@@ -593,6 +600,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert f"{tree}/new2: a btrfs subvolume made during the pass" in failures, (late, failures)
         assert f"{tree}/new1" not in failures, (late, failures)
         assert has(state, ".relabelled")
+        # a container's volume in it keeps its label (no -F)
+        with open(walked + ".how") as f:
+            how = f.read()
+        assert f"-U {tree}/new1\n" in how and "-F" not in how, (late, how)
+    # ... unless that pass was asked for with -F
+    os.unlink(walked + ".how")
+    os.makedirs(os.path.join(tmp, "s8f"))
+    with open(os.path.join(tmp, "s8f", "autorelabel"), "w") as f:
+        f.write("-F\n")
+    r = subprocess.run(
+        [sys.executable, "-I", wrapped, relabel_py, "appear", "--file-contexts", fc]
+        + ["--setfiles", fake, "--state", os.path.join(tmp, "s8f")],
+        input=mountinfo.replace("ext4", "btrfs"),
+        capture_output=True,
+        text=True,
+        env={"FAKE": "ok", "WALKED": walked, "PATH": os.environ["PATH"]},
+    )
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    with open(walked + ".how") as f:
+        how = f.read()
+    assert f"-F {tree}/new1\n" in how and "-U" not in how, how
     print("ok   a btrfs subvolume made during a pass is walked after it (also --late)")
 
     # ... not through a symbolic link a user put there (to /: /etc would be
@@ -682,30 +710,56 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # before any full pass: nothing (the next boot's does it all)
     assert late() == []
-    assert go() == [f"-F {tree}"]
-    assert late() == [f"-F {home}"], late
+    assert go() == [f"-U {tree}"]
+    assert late() == [f"-U {home}"], late
     assert late() == []
     # a full pass asked for: /home again, at the next --late
     os.unlink(os.path.join(state, ".relabelled"))
+    assert go() == [f"-U {tree}"]
+    assert late() == [f"-U {home}"]
+    # asked for with -F: here too, once
+    os.unlink(os.path.join(state, ".relabelled"))
+    with open(os.path.join(state, "autorelabel"), "w") as f:
+        f.write("-F\n")
     assert go() == [f"-F {tree}"]
     assert late() == [f"-F {home}"]
+    assert not has(state, "relabel-late-force") and late() == []
     # an installation from before the record: the initrd's --since makes it,
     # --late walks the rest once
     os.unlink(os.path.join(state, "relabelled-mounts"))
     assert late() == []
     assert go("--since") == []
-    assert late() == [f"-F {home}"]
+    assert late() == [f"-U {home}"]
     # a change of the file contexts below /home: the initrd walks only the
     # mount point; --late walks it in /home, without -F
     with open(fc, "a") as f:
         f.write(f"{re.escape(home)}/x(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
     assert go("--since") == []
-    assert late() == [f"-C {home}/x"], late
+    assert late() == [f"-U {home}/x"], late
     assert late() == []
+    # a program with an entrypoint type: with -F, whether the contexts name it
+    # alone or it lies below what they name; here in the initrd, there --late
+    for top in (tree, home):
+        for name in ("prog", "d/prog"):
+            os.makedirs(os.path.dirname(os.path.join(top, name)), exist_ok=True)
+            open(os.path.join(top, name), "w").close()
+        with open(fc, "a") as f:
+            f.write(f"{re.escape(top)}/prog\t--\tsystem_u:object_r:p_exec_t:s0\n")
+            f.write(f"{re.escape(top)}/d(/.*)?\tsystem_u:object_r:tmp_t:s0\n")
+            f.write(f"{re.escape(top)}/d/prog\t--\tsystem_u:object_r:p_exec_t:s0\n")
+    for top, relabels in ((tree, lambda: go("--since")), (home, late)):
+        relabels()
+        with open(walked) as f:
+            got = f.read().split("\n")
+        for want in (f"-F {top}/prog", f"-U {top}/d", f"-F {top}/d/prog"):
+            assert want in got, (want, got)
+    for top in (tree, home):
+        os.unlink(os.path.join(top, "prog"))
+        shutil.rmtree(os.path.join(top, "d"))
     # a walk that fails: once all the same, and root's logins say so until a
     # full pass goes through
     os.unlink(os.path.join(state, ".relabelled"))
-    assert go() == [f"-F {tree}"]
+    assert go() == [f"-U {tree}"]
     failing = os.path.join(tmp, "setfiles-fail")
     with open(failing, "w") as f:
         f.write("#!/bin/sh\necho 'Error obtaining file context handle' >&2\nexit 255\n")
@@ -722,7 +776,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # not walked again, but the unit fails while it has given up
     assert go("--late", "--sysroot", "/", mounts=system, code=1) == []
     os.unlink(os.path.join(state, ".relabelled"))
-    assert go() == [f"-F {tree}"]
+    assert go() == [f"-U {tree}"]
     assert not os.path.exists(os.path.join(state, "relabel-gave-up"))
 
     # records cut off (a power failure): taken as not there, and said so;
@@ -740,13 +794,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 0 and "Traceback" not in r.stderr, (r.returncode, r.stderr)
     assert r.stderr.count("damaged") == 2, r.stderr
     with open(walked) as f:
-        assert f"-F {home}\n" in f.read()
+        assert f"-U {home}\n" in f.read()
     assert json.loads(read(state, "relabelled-mounts")), read(state, "relabelled-mounts")
     # one of the right JSON, but not the right shape
     with open(os.path.join(state, "relabelled-mounts"), "w") as f:
         f.write('{"a": 1}\n')
     got = late()
-    assert got == [f"-F {home}", f"-F {tree}"], got
+    assert got == [f"-U {home}", f"-U {tree}"], got
     # --since in the initrd: the roots left to --late, and the bind mounts
     with open(os.path.join(state, "relabel-late-roots"), "w") as f:
         f.write('{"roots": ')
@@ -773,8 +827,8 @@ with tempfile.TemporaryDirectory() as tmp:
     media = os.path.join(tmp, "media")
     os.makedirs(media)
     ctx = system + f"4 1 8:3 / {media} rw shared:3 - ext4 /dev/z rw,context=a:b:c:s0\n"
-    assert go() == [f"-F {tree}"]
-    assert go("--late", "--sysroot", "/", mounts=ctx) == [f"-F {home}"]
+    assert go() == [f"-U {tree}"]
+    assert go("--late", "--sysroot", "/", mounts=ctx) == [f"-U {home}"]
     print("ok   --late: a file system mounted with context= is left alone")
 
     # a full pass given up: --late fails at every boot, and the notice names

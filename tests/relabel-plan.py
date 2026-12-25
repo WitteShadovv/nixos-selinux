@@ -866,4 +866,36 @@ assert got == (3, "x\n"), got
 got = relabel.said(["sh", "-c", "echo out; echo err >&2"], stdout=True)
 assert got == (0, "err\n", "out\n"), got
 print("ok   setfiles runs where there is no /dev/null")
+
+# Where a full pass resets customizable types too (-F): the system's own
+# directories, also where they are kept (aliases of /etc). Not a container
+# volume, wherever it lies: /nix holds more than Nix's own files on a machine
+# with a tmpfs root
+with tempfile.TemporaryDirectory() as tmp:
+    with open(os.path.join(tmp, "file_contexts.subs"), "w") as f:
+        f.write("/persist/etc /etc\n/nix/persist/etc /etc\n/srv/www /var/www\n")
+    args = types.SimpleNamespace(file_contexts=os.path.join(tmp, "file_contexts"), label=[])
+    walk = ("/", ROOT_EXCLUDES, [], None)
+    reachable, relabel.reachable = relabel.reachable, lambda path: True
+    runs = relabel.forced([(walk, "/", ROOT_EXCLUDES, False)], [walk], relabel.system_paths(args))
+    relabel.reachable = reachable
+    for path, want in {
+        "/etc/shadow": True,
+        "/usr/bin/env": True,
+        "/bin/sh": True,
+        "/boot/grub/grub.cfg": True,
+        "/nix/var/nix/db/db.sqlite": True,
+        "/var/lib/nixos/uid-map": True,
+        "/var/lib/selinux/boots": True,
+        "/persist/etc/shadow": True,
+        "/nix/persist/etc/shadow": True,
+        "/nix/persist/app/f": False,
+        "/persist/app/f": False,
+        "/var/lib/containers/storage/volumes/v/f": False,
+        "/home/a/f": False,
+        "/srv/www/f": False,
+    }.items():
+        got = any(force for _, d, _, force in runs if relabel.under(path, d))
+        assert got == want, (path, got)
+print("ok   -F for the system's directories, not for a volume in /nix/persist")
 print("OK")

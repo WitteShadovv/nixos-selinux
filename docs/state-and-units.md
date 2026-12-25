@@ -10,7 +10,7 @@ The state files are readable by root only. Read them with `sudo`, for example
 
 | File | What it means | What to do |
 |---|---|---|
-| `autorelabel` | you asked for a full relabel at the next boot | nothing: the next boot does it and removes the file. `sudo touch /var/lib/selinux/autorelabel` asks for one. It also works with a tmpfs root, where `/.autorelabel` is lost at shutdown |
+| `autorelabel` | you asked for a full relabel at the next boot | nothing: the next boot does it and removes the file. `sudo touch /var/lib/selinux/autorelabel` asks for one. It also works with a tmpfs root, where `/.autorelabel` is lost at shutdown. With `-F` in it, container volumes and VM disks are reset too |
 | `relabel-pending` | a change of the file contexts was too broad to relabel on a switch or at boot (it could match anywhere, or a whole tree such as `/home`) | `sudo touch /var/lib/selinux/autorelabel` and reboot |
 | `relabel-failures` | the last full relabel could not label these files (and btrfs subvolumes it could not find). They show up as denials. A file system mounted read-only is not listed, only logged (`journalctl -b -u selinux-relabel -u selinux-relabel-mounts`): it cannot take labels, and is labelled at the first boot that mounts it writable. A read-only root is listed | fix what is listed (often an unusual file system or file), then ask for a full relabel to clear the list |
 | `relabel-gave-up` | the full relabel failed or did not finish three times, and is not tried again. `selinux-relabel-mounts` fails at every boot until a full pass works | read `relabel-failures` and the boot log (`journalctl -b -u selinux-relabel-mounts`), fix the cause, then ask for a full relabel |
@@ -30,11 +30,18 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `.relabel-attempts`, `.relabelling` | a full relabel is under way or failed. Counts the tries |
 | `.relabel-immutable` | a file whose immutable flag the relabel lifted for the moment, so the next run can set it again |
 | `applied` | a copy of the file contexts the last pass applied. The next boot or switch compares with it and relabels only what changed |
+| `first-boot` | the first labelling has begun (`started`) or its permissive boot has run (`used`). [That happens once](first-boot.md#it-enforces-from-the-second-boot-on) |
+| `relabel-late-force` | the full relabel was asked for with `-F`, for `selinux-relabel-mounts` |
 | `relabelled-mounts` | the file systems the full relabel walked. One mounted later for the first time is walked once |
 | `relabel-late-roots` | what the initrd's pass could not reach, for `selinux-relabel-mounts` |
 | `boots` | the last 100 boots that ran with SELinux. A boot without SELinux (for example a generation from before you turned it on) leaves files without labels, so the next boot with SELinux relabels everything |
+| `self-check` | what `selinux-self-check` has logged and is still so. It logs each finding once |
 | `boot-without` | the last boot without SELinux that a full relabel was asked for, so that each such boot asks only once |
 | `targeted/` (the policy's name) | the policy store's locks and a link to the running generation's policy |
+
+Two files in `/run` tell about the running boot only. `/run/selinux-first-boot` is there if it
+labelled the files for the first time. `/run/selinux-label-failed` is there if the store could
+not be labelled.
 
 The store's labels have records of their own, in `/nix/var/nix/selinux`. Only root can
 open this directory. It is also the labeller's lock, so two runs never overlap. A run waits up
@@ -45,6 +52,7 @@ update until you end it or reboot.
 | File | What |
 |---|---|
 | `applied` | the store paths whose files carry labels other than the default, so a later run can reset them |
+| `first-boot` | a copy of `/var/lib/selinux/first-boot`. The two have to agree |
 | `applied.redo` | store paths with a file that could not be labelled. The next run (boot, switch or `selinux-relabel-store`) walks them again |
 
 ## Units
@@ -54,10 +62,12 @@ update until you end it or reboot.
 | `selinux-label` (initrd) | every boot | labels the store of the system being booted |
 | `selinux-relabel` (initrd) | every boot | the full relabel when one is due, else only what changed. It does not stop the boot. What it misses shows up as denials |
 | `selinux-store-suid` (initrd) | every boot | mounts the store without `nosuid`, so programs enter their domains |
+| `selinux-first-boot` | the boot of the first labelling, with `mode = "enforcing"` | says that this boot is permissive and takes away what made it so: a configuration from `/run`, which the initrd mounted over `/etc/selinux`. If it fails, the mount stays until the reboot |
 | `selinux-relabel-mounts` | every boot | labels file systems mounted after the initrd. Fails at every boot after the relabel gave up (`relabel-gave-up`) |
 | `selinux-record-boot` | boots with SELinux | adds the boot to `boots` |
 | `selinux-autorelabel-mark` | boots without SELinux | asks for a full relabel at the next boot with SELinux |
 | `selinux-store-suid` | every boot | fails if the store is `nosuid` after all: programs in it would not enter their domains |
+| `selinux-self-check` | a minute after each boot and switch | nothing: it never fails. It compares the domains of the running services with those the build predicted. A difference goes to its log once, and administrators' terminals mention it until it is gone. `sudo selinux-audit` shows the details. `checks.ignoreUnits` lists units it leaves out. With `checks.domains = "off"` it doesn't exist |
 | `selinux-inactive` | boots without SELinux | fails when SELinux is configured but the kernel runs without it (see [Recovery](recovery.md#selinux-is-configured-but-not-active)) |
 
 A switch started by `nixos-rebuild` runs as the unit

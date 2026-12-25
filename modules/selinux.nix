@@ -45,6 +45,9 @@ let
 
   # A store image labelled when it was built: nothing labels the store here.
   labelStore = !cfg.store.readOnlyImage;
+  # The boot that labels the files for the first time runs permissive. Not on
+  # an image: it was labelled when it was built, and nobody reboots it once.
+  permissiveFirstBoot = cfg.mode == "enforcing" && labelStore;
 
   # what /sys/fs/selinux/enforce reads in the declared mode
   modeBit = if cfg.mode == "enforcing" then "1" else "0";
@@ -127,6 +130,36 @@ let
     path: !isStorePath path && path != "/run/binfmt" && path != nixBuildCache && !labelledHere path
   ) nixSandboxPaths;
 
+  # NixOS' ACME module keeps its certificates here. Paths the configuration
+  # labels or aliases itself are left to it.
+  acmeDir = "/var/lib/acme";
+  acmeLabels = config.security.acme.certs != { } && !labelledHere acmeDir && !(aliases ? ${acmeDir});
+
+  # Where sops-nix and agenix keep the decrypted secrets, when the
+  # configuration imports their modules and declares secrets (labelSecrets):
+  # the mount points, below which each generation has a directory. sops-nix has
+  # no option for its own. Its secrets for users (neededForUsers: password
+  # hashes, in /run/secrets-for-users.d) are not for services: left out.
+  secretDirs = lib.optionals cfg.labelSecrets (
+    lib.optional (
+      options ? sops.secrets
+      && lib.any (s: !(s.neededForUsers or false)) (lib.attrValues config.sops.secrets)
+    ) "/run/secrets.d"
+    ++ lib.optional (
+      options ? age.secretsMountPoint && lib.any (s: s.enable or true) (lib.attrValues config.age.secrets)
+    ) config.age.secretsMountPoint
+  );
+  # Those the module labels: not one the configuration labels or aliases itself.
+  labelledSecretDirs = lib.filter (dir: !labelledHere dir && !(aliases ? ${dir})) secretDirs;
+  # Who may read them: systemd, for its units, whatever the list says.
+  secretReaders = [ "init_t" ] ++ cfg.secretReaders;
+  # The units that install them where activation does not (with
+  # systemd-sysusers or userborn).
+  secretUnits = [
+    "sops-install-secrets"
+    "agenix-install-secrets"
+  ];
+
   # The mount of `mounts` deepest at or above `path`, or null; `at` names the
   # attribute with the mount point.
   deepestCovering =
@@ -203,7 +236,7 @@ let
   # notices and the permissive reminder go to root and to administrators
   # (adminRules), who use sudo and seldom open a root shell. The trigger they
   # name is the one a tmpfs root keeps (/.autorelabel is lost at shutdown).
-  # checks.login-notice (flake.nix) runs it on a fake tree (the 3 paths below).
+  # checks.login-notice (flake.nix) runs it on a fake tree (the paths below).
   noticeHook = ''
     if [ -t 2 ] && [ -z "''${__SELINUX_NOTICE_DONE:-}" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
   '';
@@ -212,10 +245,14 @@ let
     sys=/sys/fs/selinux
     state=/var/lib/selinux
     booted=/run/booted-system
+    check=/run/selinux-self-check
+    # (made in the initrd)
+    first=${firstBootCover}
+    unlabelled=${labelFailed}
     enforce=
     [ -r $sys/enforce ] && read -r enforce < $sys/enforce
     if [ -e $state/relabel-pending ] || [ -e $state/relabel-gave-up ] \
-      || [ -e $state/relabel-failures ] \
+      || [ -e $state/relabel-failures ] || [ -e $check ] \
       || { [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; }; then
       admin=
       case " $(id -un 2>/dev/null) " in
@@ -226,13 +263,17 @@ let
       esac
       if [ -n "$admin" ]; then
         if [ -e $state/relabel-pending ]; then
-          echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon) and container volume labels (:z/:Z)." >&2
+          echo "Note: SELinux file contexts changed for paths too broad to relabel on a switch (/var/lib/selinux/relabel-pending). To apply them: sudo touch /var/lib/selinux/autorelabel and reboot. A full relabel resets labels set by hand (chcon). Container volumes (:z, :Z) keep theirs." >&2
         fi
-        if [ -e $state/relabel-gave-up ]; then
+        # (asked for already: the next boot does it)
+        if [ -e $state/relabel-gave-up ] && [ ! -e $state/autorelabel ]; then
           echo "WARNING: the SELinux relabel of all file systems failed and is not tried again (/var/lib/selinux/relabel-gave-up). Files may lack labels. To try again: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
         fi
         if [ -e $state/relabel-failures ]; then
           echo "Note: the SELinux relabel could not label some files (listed in /var/lib/selinux/relabel-failures). They show up as denials. Once they are fixed, a full relabel clears the list: sudo touch /var/lib/selinux/autorelabel and reboot." >&2
+        fi
+        if [ -e $check ]; then
+          echo "Note: some services do not run in the SELinux domain the build expected. To see which: sudo selinux-audit" >&2
         fi
         # permissive as configured
         if [ ${modeBit} = 0 ] && [ "$enforce" = 0 ]; then
@@ -246,6 +287,11 @@ let
         echo "Note: SELinux is configured and starts with the next boot: reboot to activate it." >&2
       else
         echo "WARNING: SELinux is configured but not active. See: systemctl status selinux-inactive" >&2
+      fi
+    elif [ "$enforce" = 0 ] && [ ${modeBit} = 1 ] && [ -e $first ]; then
+      echo "Note: SELinux is not enforcing yet. This boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on. Before that, run sudo selinux-why and try a login over SSH." >&2
+      if [ -e $unlabelled ] || { [ -x $state ] && { [ ! -e $state/.relabelled ] || [ -e $state/relabel-gave-up ]; }; }; then
+        echo "WARNING: labelling the files failed. The next boot enforces all the same, which can keep you from logging in. Before you reboot: sudo journalctl -b -u selinux-label -u selinux-relabel -u selinux-relabel-mounts" >&2
       fi
     elif [ "$enforce" != ${modeBit} ]; then
       if [ "$enforce" = 1 ]; then now=enforcing; else now=permissive; fi
@@ -575,7 +621,8 @@ let
       ];
 
   nixosFc = pkgs.writeText "nixos.fc" ''
-    # NixOS specific file contexts. Only upstream types are used.
+    # NixOS specific file contexts: upstream's types, and those of the policy
+    # text below (the store's, Nix's own).
 
     /nix			-d	gen_context(system_u:object_r:${storeType},s0)
     /nix/store		-d	gen_context(system_u:object_r:${newPathType},s0)
@@ -593,6 +640,9 @@ let
     # they name, so they get Fedora's type for /var/lib/selinux, which only
     # root's admin and policy tools write. Many daemons may write var_lib_t.
     /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
+    # Nix's database says which store paths are valid and what refers to them
+    # (see nix_db_t in the policy text).
+    /nix/var/nix/db(/.*)?		gen_context(system_u:object_r:nix_db_t,s0)
     /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
       if nixDomain then "nix_var_run_t" else "var_run_t"
     },s0)
@@ -602,6 +652,23 @@ let
       /usr/bin/nix-daemon	--	gen_context(system_u:object_r:nix_daemon_exec_t,s0)
     ''}
     /nix/var/log(/.*)?		gen_context(system_u:object_r:var_log_t,s0)
+    ${lib.optionalString acmeLabels ''
+      # NixOS' ACME module: the type Fedora gives /etc/letsencrypt/live and
+      # /var/lib/letsencrypt. What only the client uses gets the type of
+      # certmonger's state, which few domains may read: the account keys and
+      # the client's own copies of the certificates' keys (.lego), and the key
+      # of the authority for the first, self-signed certificates (.minica).
+      ${acmeDir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)
+      ${acmeDir}/\.lego(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+      ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+    ''}
+    ${lib.optionalString (labelledSecretDirs != [ ]) ''
+      # The secrets of sops-nix and agenix (labelSecrets). File contexts and not
+      # an alias, so that a line of the user's own for a file in it holds.
+      ${lib.concatMapStringsSep "\n" (
+        dir: "${lib.escapeRegex dir}(/.*)?	gen_context(system_u:object_r:nixos_secret_t,s0)"
+      ) labelledSecretDirs}
+    ''}
     ${lib.optionalString nixBuildDomain ''
       # Builds' directories (build-dir): what the build makes, like the
       # sandbox's chroot in the store, is born with a new store path's type.
@@ -719,6 +786,48 @@ let
       allow domain nix_store_t:dir list_dir_perms;
       allow domain nix_store_t:file { read_file_perms map };
       allow domain nix_store_t:lnk_file read_lnk_file_perms;
+
+      ########################################
+      # Nix's database (/nix/var/nix/db). In var_lib_t about 190 confined
+      # domains could create entries in it, and nfsd_t and rpcd_t write its
+      # files. Root's unconfined domains (the daemon, its hooks, services,
+      # unconfined_t, sysadm_t) have every file type and need no rule. A
+      # confined login reaches the database through the daemon only.
+      # Not Fedora's rpm_var_lib_t: logins, containers and snmpd_t may read
+      # that, and Red Hat's tools write it. A security file, as
+      # semanage_store_t is, so that rules and booleans for every ordinary
+      # file (chronyc_t, samba_export_all_rw) leave it out. What may write
+      # every file but passwords still can: tmpfiles, rsync_full_access.
+      type nix_db_t;
+      files_security_file(nix_db_t)
+      # As with ordinary files, systemd may mount it in a unit's sandbox
+      # (ReadWritePaths=, BindPaths=, as nixpkgs' harmonia has it): a security
+      # file is left out of the rule for those.
+      allow init_t nix_db_t:{ dir file } mounton;
+
+      ########################################
+      # The secrets of sops-nix and agenix (labelSecrets), read by the domains
+      # in secretReaders. Not Fedora's cert_t, which about 610 confined domains
+      # may read, confined logins and virtual machines among them. A security
+      # file, so that rules and booleans for every ordinary file leave it out.
+      type nixos_secret_t;
+      files_security_file(nixos_secret_t)
+      # systemd reads them for a unit (EnvironmentFile=, LoadCredential=) and
+      # mounts them in its sandbox (BindReadOnlyPaths=).
+      allow init_t nixos_secret_t:{ dir file } mounton;
+      # Passing through the directory is for everyone, as its mode allows: a
+      # secret in it with a label of its own is open to who may read that.
+      allow domain nixos_secret_t:dir search_dir_perms;
+      gen_require(`
+      	${
+         lib.concatMapStringsSep "\n\t" (
+           name: "${if lib.hasSuffix "_t" name then "type" else "attribute"} ${name};"
+         ) secretReaders
+       }
+      ')
+      allow { ${toString secretReaders} } nixos_secret_t:dir list_dir_perms;
+      allow { ${toString secretReaders} } nixos_secret_t:file { read_file_perms map };
+      allow { ${toString secretReaders} } nixos_secret_t:lnk_file read_lnk_file_perms;
     ''
     + lib.optionalString twoTier ''
 
@@ -2108,7 +2217,7 @@ let
     exec ${pkgs.python3}/bin/python3 -I -u ${tool "relabel.py"} \
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
-      --state ${stateDir} \
+      --state ${stateDir} ${lib.optionalString permissiveFirstBoot "--permissive-first-boot"} \
       --not-at ${policy}/relabel-not-at \
       ${lib.escapeShellArgs (map (home: "--user-home=${home}") userHomes)} \
       ${
@@ -2123,6 +2232,19 @@ let
         ) laterBinds
       } "$@"
   '';
+
+  # The boot of the first labelling runs permissive, once. The initrd runs
+  # this after the relabel, whether that worked or not: it makes this boot
+  # permissive if it is that one (tools/relabel.py --first-boot).
+  firstBoot = pkgs.writeShellScript "selinux-first-boot" ''
+    exec ${relabel} --first-boot "$@"
+  '';
+  # What it mounts over /etc/selinux for that boot (COVER in tools/relabel.py).
+  # Stays until the reboot: the notices tell by it which boot this is.
+  firstBootCover = "/run/selinux-first-boot";
+  # There while the initrd labels the store, and after that if it failed
+  # (LABEL_FAILED in tools/relabel.py).
+  labelFailed = "/run/selinux-label-failed";
 
   # Bind mounts of directories and files: from fileSystems, and from
   # systemd.mounts, where impermanence declares them (some in both). `later`:
@@ -2506,10 +2628,15 @@ in
         Start with `permissive` and switch once `sudo selinux-why` shows only
         denials marked known and harmless.
 
-        The mode applies from the next boot. A switch changes the running mode only
-        if this value differs from the previous generation's. After `setenforce 0`
-        or a boot with `enforcing=0` the system stays permissive until the next
-        boot.
+        The mode applies from the next boot. With `enforcing`, the boot that labels
+        the files for the first time still runs permissive, once
+        (`docs/first-boot.md`). An image with a read-only store enforces from its
+        first boot. A switch changes the running mode only if this value
+        differs from the previous generation's. After `setenforce 0` or a boot with
+        `enforcing=0` the system stays permissive until the next boot.
+
+        `enforcing=1` or `enforcing=0` in {option}`boot.kernelParams` wins over this
+        option at every boot.
       '';
     };
 
@@ -2682,6 +2809,53 @@ in
         Like {option}`security.selinux.pathAliases`, but creates nothing. Use it
         for single files that have another name on NixOS, and for directories that
         something else creates, such as a unit's `RuntimeDirectory=`.
+      '';
+    };
+
+    labelSecrets = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Label the secrets of sops-nix and agenix (`nixos_secret_t`) so that
+        confined services can read them. The domains in `secretReaders` may then
+        read all of these secrets, as far as the owner and mode of each file
+        allow. Turning it off takes effect at the next boot.
+      '';
+    };
+
+    secretReaders = mkOption {
+      type = types.listOf (types.strMatching "[A-Za-z][A-Za-z0-9_]*");
+      default = [
+        # what systemd starts as a daemon
+        "daemon"
+        # and what such a daemon starts, or a unit, to do its work: Postfix's
+        # and Dovecot's own processes, sshd's, CGI scripts, swanctl, openconnect
+        "postfix_domain"
+        "dovecot_domain"
+      ]
+      # (in the Reference Policy sshd's sessions are sshd_t)
+      ++ lib.optional isFedora "sshd_session_t"
+      ++ [
+        "httpd_sys_script_t"
+        "ipsec_mgmt_t"
+        "vpnc_t"
+        # sendmail and msmtp, as services call them
+        "sendmail_t"
+        "system_mail_t"
+        "logrotate_mail_t"
+        "logwatch_mail_t"
+      ];
+      defaultText = lib.literalMD "the group `daemon` and the programs daemons start for their work";
+      example = [
+        "httpd_t"
+        "postgresql_t"
+      ];
+      description = ''
+        The confined domains that may read the secrets of sops-nix and agenix. A
+        name that ends in `_t` is a domain, any other a group of domains (an
+        attribute of the policy). A list of your own replaces this one. systemd,
+        services that are not confined and a few system tools that may read
+        nearly every file can always read them.
       '';
     };
 
@@ -2995,7 +3169,8 @@ in
         description = ''
           The store is a read-only image that was labelled when it was built. Nothing
           labels it at boot, on a switch or after the store optimiser. Everything
-          outside the store is labelled as usual.
+          outside the store is labelled as usual. Such a system enforces from its
+          first boot.
 
           An erofs store that `image.repart` builds is labelled by itself. Other
           image builders can use
@@ -3055,7 +3230,10 @@ in
         example = [ "firewall.service" ];
         description = ''
           Units to leave out of {option}`security.selinux.checks.domains`. They still
-          run unconfined, or are refused, at run time.
+          run unconfined, or are refused, at run time. The check after each boot and
+          switch (`selinux-self-check`) doesn't report them either. `foo@.service`
+          stands for every instance. A program that runs in the kernel's domain
+          outside every service has no unit to name here and is always reported.
         '';
       };
     };
@@ -3628,6 +3806,46 @@ in
         (lib.mkIf config.services.haproxy.enable {
           security.selinux.fileAliases."/run/haproxy" = "/run";
         })
+        # When sops-nix's and agenix' secrets get their label (nixosFc), or the
+        # one the user gave their directory (docs/recipes.md, "Secrets").
+        # Mounted by activation, a new mount gets it at boot from systemd
+        # (relabel-extra.d) and on a switch from tmpfiles; mounted by a unit,
+        # right after that unit has run. What is created in it later inherits
+        # the type. (The drop-in of a unit that does not exist does nothing.)
+        (lib.mkIf (secretDirs != [ ]) {
+          systemd.tmpfiles.rules = map (d: "Z ${d} - - - -") secretDirs;
+          systemd.packages = map (
+            name:
+            pkgs.writeTextDir "etc/systemd/system/${name}.service.d/selinux-secrets.conf" ''
+              [Service]
+              ExecStartPost=-+${config.systemd.package}/bin/systemd-tmpfiles --create ${
+                lib.concatMapStringsSep " " (d: "--prefix=${d}") secretDirs
+              }
+            ''
+          ) secretUnits;
+          # The alias from the recipe before nixos_secret_t still wins.
+          warnings =
+            lib.concatMap
+              (
+                option:
+                map
+                  (
+                    dir:
+                    "security.selinux.${option}.\"${dir}\" is from an old recipe. It gives your secrets the label cert_t, which about 610 confined domains may read, confined logins and virtual machines among them. Remove this line. The module then labels the directory itself (docs/recipes.md, \"Secrets\")."
+                  )
+                  (
+                    lib.attrNames (
+                      lib.filterAttrs (
+                        dir: to: lib.elem (noSlash dir) secretDirs && noSlash to == "/etc/pki/tls/private"
+                      ) cfg.${option}
+                    )
+                  )
+              )
+              [
+                "fileAliases"
+                "pathAliases"
+              ];
+        })
         # NixOS' /etc overlay: the image with labels (etcMetadataImage above).
         (lib.mkIf etcOverlay.enable {
           system.build.etcMetadataImage = lib.mkForce etcMetadataImage;
@@ -3762,6 +3980,22 @@ in
               ')
               allow init_t auditd_log_t:dir { create getattr setattr };
             '')
+            (lib.mkIf acmeLabels ''
+              # The ACME units have systemd create their directories in
+              # /var/lib/acme (StateDirectory=), and give the account keys to
+              # the group of the certificate at hand (certificates of several
+              # groups share an account). It does the same for all that is in
+              # /var/lib/acme when the directory has another owner, say after a
+              # restore from a backup (cert.pem is a symlink), or the unit fails.
+              # Fedora lets it create such directories, but not add them to one
+              # of these types, nor change the owner of files in them.
+              gen_require(`
+              	type cert_t, certmonger_var_lib_t;
+              ')
+              allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
+              allow init_t cert_t:{ file lnk_file } setattr;
+              allow init_t certmonger_var_lib_t:file setattr;
+            '')
             (lib.mkIf (config.networking.networkmanager.enable && config.networking.resolvconf.enable) (
               ''
                 # NixOS has NetworkManager drive openresolv (Fedora: NetworkManager
@@ -3883,6 +4117,12 @@ in
             # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
             # Created by tmpfiles it is labelled, and the logs inherit that.
             ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
+            # Nix's database: made by the first Nix that runs, or restored from
+            # a backup, it would keep the type of /nix/var
+            ++ lib.optionals config.nix.enable [
+              "d /nix/var/nix/db 0755 ${config.nix.daemonUser} ${config.nix.daemonGroup} -"
+              "Z /nix/var/nix/db - - - -"
+            ]
             # A build-dir of its own choosing (nixpkgs creates the default
             # one): the daemon would create it with the type of what holds it,
             # and one made before nixBuildDomain keeps the type it has.
@@ -3991,6 +4231,51 @@ in
 
         }
         {
+          # The boot of the first labelling runs permissive, as Fedora's
+          # selinux-autorelabel makes its own boot: what the pass missed is
+          # logged, and locks nobody out. The initrd has mounted a configuration
+          # that says so over /etc/selinux, from /run (tools/relabel.py
+          # cover_config), and PID 1 has loaded the policy with it. Taken away
+          # again before anything else reads it. Should that fail: the mount
+          # is gone at the next boot, as /run is.
+          # On a tmpfs root PID 1 labels everything right after it loaded the
+          # policy, but not what is below a mount: /etc/selinux gets its labels
+          # here. Elsewhere they are right already. (Not if the mount is still
+          # there: the script ends with a umount that fails.)
+          systemd.services.selinux-first-boot = lib.mkIf permissiveFirstBoot {
+            description = "SELinux: permissive first boot";
+            wantedBy = [ "sysinit.target" ];
+            before = [
+              "local-fs-pre.target"
+              "shutdown.target"
+              "selinux-record-boot.service"
+              "selinux-relabel-mounts.service"
+              "sysinit.target"
+              "systemd-journald.service"
+              "systemd-remount-fs.service"
+              "systemd-tmpfiles-setup-dev-early.service"
+              "systemd-udevd.service"
+            ];
+            conflicts = [ "shutdown.target" ];
+            unitConfig = {
+              DefaultDependencies = false;
+              ConditionPathExists = firstBootCover;
+              ConditionPathIsMountPoint = "/etc/selinux";
+            };
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              StandardOutput = "journal+console";
+            };
+            restartIfChanged = false;
+            script = ''
+              echo "<4>SELinux is not enforcing yet: this boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on."
+              ${pkgs.util-linux}/bin/umount -l /etc/selinux
+              ${pkgs.policycoreutils}/bin/restorecon -R /etc/selinux || true # skip-ok: says why, and this boot is permissive
+            '';
+          };
+        }
+        {
           # The one-off relabel runs in the initrd and reaches only what is mounted
           # there. File systems mounted later (a /home partition not needed for
           # boot, ZFS datasets that zfs-mount.service mounts) are labelled here,
@@ -4046,6 +4331,34 @@ in
             '';
           };
         }
+        # After each boot and each switch: does each service run in the domain
+        # the build predicted? A notice (journal and administrators' terminals),
+        # never a failed unit (tools/selinux-audit.py: self_check).
+        (lib.mkIf (cfg.checks.domains != "off") {
+          systemd.timers.selinux-self-check = {
+            wantedBy = [ "timers.target" ];
+            unitConfig.ConditionSecurity = "selinux";
+            # after the timer starts: at boot, and at each switch
+            # (activationScripts.selinux)
+            timerConfig.OnActiveSec = "1min";
+          };
+          systemd.services.selinux-self-check = {
+            description = "Compare the SELinux domains of services with those the build predicted";
+            unitConfig.ConditionSecurity = "selinux";
+            serviceConfig = {
+              # Not oneshot: it waits for the boot to finish, which a start job
+              # under way would hold up.
+              Type = "exec";
+              ExecStart = "-${pkgs.writeShellScript "selinux-self-check" ''
+                exec ${auditTool}/bin/selinux-audit --self-check ${
+                  lib.concatMapStringsSep " " (u: "--accept ${lib.escapeShellArg u}") cfg.checks.ignoreUnits
+                }
+              ''}";
+              Nice = 19;
+              IOSchedulingClass = "idle";
+            };
+          };
+        })
         {
           # policyDoc's policy.xml, where selinuxPython looks for it
           environment.pathsToLink = [ "/share/selinux" ];
@@ -4136,6 +4449,7 @@ in
             # the mode this generation declares: a switch compares it with the
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
+            ${lib.optionalString permissiveFirstBoot "ln -s ${firstBoot} $out/selinux/first-boot"}
             # what `selinux-why --report` names
             echo ${cfg.policy.flavor} > $out/selinux/flavor
             # what selinux-audit names as permissive in enforcing mode too
@@ -4262,7 +4576,13 @@ in
                 fi
                 # Before anything of the store runs, so a change to two tiers may
                 # lower what one tier labelled as installed software.
-                chroot /sysroot "$closure/selinux/apply-labels" "$closure" ${lib.optionalString twoTier "--allow-lower"}
+                : > ${labelFailed} || true # skip-ok: only a notice needs it
+                if chroot /sysroot "$closure/selinux/apply-labels" "$closure" ${lib.optionalString twoTier "--allow-lower"}; then
+                  rm -f ${labelFailed}
+                else
+                  echo "SELinux: labelling the store failed, at least in part. Programs without a label may not start while SELinux enforces. If this boot gets stuck: add enforcing=0 to the kernel command line in the boot menu" >&2
+                  exit 1
+                fi
               '';
             };
 
@@ -4385,6 +4705,14 @@ in
                   --boots-fd 3 < /proc/self/mountinfo \
                   3< <(${config.boot.initrd.systemd.package}/bin/journalctl \
                     -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true # skip-ok: relabel prints and keeps its failures (selinux-why status)
+
+                # The first labelling of a machine: this boot, once, is
+                # permissive. Last, and before PID 1 loads the policy. A kernel
+                # without SELinux (selinux=0) does not use that up.
+                if [ -L "/sysroot$closure/selinux/first-boot" ] \
+                  && [[ $(< /proc/filesystems) == *selinuxfs* ]]; then
+                  chroot /sysroot "$closure/selinux/first-boot" --cmdline="$cmdline" || true # skip-ok: any other boot, which enforces
+                fi
               '';
             };
           };
@@ -4546,6 +4874,12 @@ in
                     ${setfiles} -F -q "$_selinux_fc" /etc /bin "''${_selinux_etc_mounts[@]}" || true # skip-ok: the switch fails just below either way
                     _selinux_failed=1
                   fi
+                  ${lib.optionalString (cfg.checks.domains != "off") ''
+                    # selinux-self-check.service, a minute from now and not before
+                    # this switch is done. (A generation without it yet: the
+                    # switch starts the timer.)
+                    ${config.systemd.package}/bin/systemctl --no-block restart selinux-self-check.timer 2>/dev/null || true # skip-ok: a notice only
+                  ''}
                   # (a plain failing command: activation's ERR trap marks the snippet
                   # failed; a condition would not)
                   if [ -n "$_selinux_failed" ]; then

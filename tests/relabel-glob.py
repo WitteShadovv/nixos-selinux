@@ -12,6 +12,11 @@ python3 -I tests/relabel-glob.py tools/relabel.py tools/setfiles-escape.sh
 - --boot's labelling of single paths (--label) labels the literal path
 - a run whose directory with such a name is gone has gone through (setfiles
   names it escaped then), one that cannot be read has not
+- a full pass, for real (a user namespace's tmpfs takes labels): a customizable
+  type stays (a container's volume), and any other wrong label is set, its
+  user too; in a system directory and on a program with an entrypoint type
+  outside of them the customizable type goes; with -F in the trigger it goes
+  everywhere
 - the shell helper (selinux-relabel-paths, selinux-relabel-setup and the
   activation use it) escapes so that setfiles and restorecon take the literal
   path, and leaves a plain one as it is"""
@@ -238,6 +243,70 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not relabel.through(1, text, unreadable)
     assert not relabel.through(1, f"Could not read {unreadable}: Permission denied\n", unreadable)
     print("ok   a run whose escaped directory is gone has gone through; unreadable has not")
+
+    types = """
+import importlib.util, os, re, sys
+relabel_py, setfiles, d = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("relabel", relabel_py)
+relabel = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(relabel)
+relabel.LABELLED = {"tmpfs"}
+relabel.SYSTEM = (d + "/tree/etc",)
+relabel.AUTORELABEL = d + "/dot-autorelabel"
+os.makedirs("/etc/selinux/targeted/contexts")
+with open("/etc/selinux/config", "w") as f:
+    f.write("SELINUX=enforcing\\nSELINUXTYPE=targeted\\n")
+with open("/etc/selinux/targeted/contexts/customizable_types", "w") as f:
+    f.write("container_file_t\\n")
+VOLUME = "system_u:object_r:container_file_t:s0:c1,c2"
+DEFAULT = "system_u:object_r:var_t:s0"
+EXEC = "system_u:object_r:shell_exec_t:s0"
+start = {
+    "vol/f": VOLUME,
+    "etc/shadow": VOLUME,
+    "opt/daemon": VOLUME,
+    "opt/tmp": "system_u:object_r:tmp_t:s0",
+    "opt/user": "user_u:object_r:var_t:s0",
+}
+os.makedirs(d + "/fc")
+with open(d + "/fc/file_contexts", "w") as f:
+    # (escaped: the directory's name can have a dot, as in `nix develop`)
+    tree = re.escape(d + "/tree")
+    f.write(f"{tree}(/.*)?\\t{DEFAULT}\\n{tree}/opt/daemon\\t--\\t{EXEC}\\n")
+for name in start:
+    os.makedirs(os.path.dirname(f"{d}/tree/{name}"), exist_ok=True)
+    open(f"{d}/tree/{name}", "w").close()
+want = dict.fromkeys(start, DEFAULT) | {"opt/daemon": EXEC}
+for trigger, expected in (("", want | {"vol/f": VOLUME}), ("-F", want)):
+    for name, context in start.items():
+        os.setxattr(f"{d}/tree/{name}", "security.selinux", context.encode() + b"\\0")
+    with open(relabel.AUTORELABEL, "w") as f:
+        f.write(trigger)
+    with open(d + "/mountinfo", "w") as f:
+        f.write(f"2 1 0:9 / /sysroot{d}/tree rw - tmpfs t rw\\n")
+    sys.stdin = open(d + "/mountinfo")
+    sys.argv = ["relabel", "--boot", "--state", d + "/state", "--setfiles", setfiles]
+    sys.argv += ["--file-contexts", d + "/fc/file_contexts"]
+    assert relabel.main() == 0
+    got = {
+        n: os.getxattr(f"{d}/tree/{n}", "security.selinux").rstrip(b"\\0").decode() for n in start
+    }
+    assert got == expected, (trigger, got)
+"""
+    if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode == 0:
+        ns = os.path.join(tmp, "ns")
+        os.mkdir(ns)
+        r = subprocess.run(
+            ["unshare", "-Urm", "sh", "-c"]
+            + ['mount -t tmpfs t "$0" && mount -t tmpfs t /etc && exec "$@"', ns]
+            + [sys.executable, "-I", "-c", types, relabel_py, os.path.realpath(real), ns],
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, (r.stdout, r.stderr)
+        print("ok   a full pass keeps a container volume's label, not one in a system directory")
+    else:
+        print("skip a full pass that sets labels (no user namespaces here)")
 
     # bytes, not characters: in BIG5 or GBK the second byte of a character
     # can be 0x5c, which glob (setfiles calls no setlocale) reads as a backslash

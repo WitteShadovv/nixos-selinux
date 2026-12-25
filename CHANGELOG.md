@@ -4,8 +4,29 @@ Each release has a section here. The git history has the details.
 
 ## Unreleased
 
+### Added
+
+- The first boot labels all files and now runs permissive by itself. The next boot enforces.
+  Machines that already run with SELinux see no change, and images with a read-only store
+  enforce from the first boot. `enforcing=1` in `boot.kernelParams` skips it.
+- A check after each boot and switch compares the domains of your services with those the build
+  predicted. It logs each difference once.
+- Confined services can read the secrets of sops-nix and agenix. `secretReaders` says which
+  ones may. `labelSecrets = false` turns the label off.
+- Confined services can read the certificates of `security.acme`. They can't read the
+  account keys.
+
 ### Changed
 
+- A confined login can't read a secret of sops-nix or agenix any more, even one it owns.
+  Label that secret `user_home_t` with a line in `policy.extraFileContexts`
+  ([recipe](docs/recipes.md#secrets)).
+- Remove the `fileAliases` line and the tmpfiles rule for `/run/secrets.d` or
+  `/run/agenix.d` if you have them from the old recipe. The line keeps the old label
+  `cert_t`, which far more programs may read. The build warns about it. If a login program
+  reads a secret, add it to `secretReaders`.
+- A full relabel keeps the labels of container volumes and VM disks, as on Fedora. To reset
+  them too, write `-F` into the file that asks for the relabel.
 - Your own `nix.settings.allowed-users` is used as you wrote it. The module used to add every
   declared user who is not confined. If someone loses Nix after the update, add them to your
   list.
@@ -22,6 +43,8 @@ Each release has a section here. The git history has the details.
 - Any user could hold the store labeller's lock and so block every `nixos-rebuild switch`.
   Only root can open it now. Reboot once after the update, or end the process that
   `sudo lslocks` shows on `/nix/var/nix/selinux`.
+- About 190 confined domains could create files in the folder of Nix's database. The
+  database now has a type of its own that confined services can't write.
 
 ## 0.1.0
 

@@ -45,8 +45,7 @@ weekly, before a release and on demand. It does not block a merge.
 ## What the tests show
 
 - Fedora's policy builds unmodified in the Nix sandbox and loads on the stock x86_64 kernel.
-- The first boot labels everything automatically and reaches enforcing mode with no failed
-  units.
+- The first boot labels everything automatically with no failed units. The next one enforces.
 - 30 services are checked in VMs, 25 of them in a confining domain
   ([the list](tested-services.md)). The build predicted a
   domain for over 200 units, and about 120 of those domains are confining.
@@ -55,7 +54,7 @@ weekly, before a release and on demand. It does not block a merge.
   nixos-init.
 - GNOME, Plasma and Xfce run enforcing in CI with no denials except known harmless ones.
 - podman and docker containers run in `container_t`, each with categories of its own.
-- An image built by `image.repart` with an erofs store boots enforcing. Its labels are
+- An image built by `image.repart` with an erofs store runs enforcing. Its labels are
   written at build time. A dm-verity `/usr` works too.
 
 `notes/02-design.md` §7 has the details and links the raw logs.

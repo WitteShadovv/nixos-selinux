@@ -5,8 +5,10 @@
 # own), test it with all of CI (ci.yml, every build and VM test), and open a pull request from the
 # branch policy-update with what changes on machines (tools/policy-diff.py:
 # the file contexts, so what the next switch relabels, booleans and types),
-# what changes in the compiled policy (sediff) and whether CI passed. Nothing
-# reaches main without a person merging it: a passing test suite says the
+# what changes in the compiled policy (sediff) and whether CI passed. The
+# branch starts from development and the pull request goes into development,
+# like every other change; it reaches main with the next release. Nothing
+# reaches development without a person merging it: a passing test suite says the
 # machines still boot and the tested services still work, not that a new rule
 # grants nothing it should not.
 #
@@ -45,6 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: development
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Find newer release tags and update flake.nix and flake.lock
@@ -102,7 +105,7 @@ jobs:
           summary=${summary%, }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -q -am "flake: policy sources: $summary" \
+          git commit -q -am "build(deps): policy sources: $summary" \
             -m "Proposed by the weekly policy update."
           git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" \
             HEAD:refs/heads/policy-update
@@ -241,13 +244,13 @@ jobs:
             echo '</details>'
           } > "$RUNNER_TEMP/body"
           cat "$RUNNER_TEMP/body" >> "$GITHUB_STEP_SUMMARY"
-          title="flake: policy sources: $SUMMARY"
+          title="build(deps): policy sources: $SUMMARY"
           # one pull request for the branch: last week's, if still open, is updated
           number=$(gh pr list --head policy-update --state open --json number --jq '.[0].number')
           if [ -n "$number" ]; then
             gh pr edit "$number" --title "$title" --body-file "$RUNNER_TEMP/body"
           else
-            gh pr create --base main --head policy-update --title "$title" \
+            gh pr create --base development --head policy-update --title "$title" \
               --body-file "$RUNNER_TEMP/body"
           fi
           # CI on the branch, whose head is $SHA: its checks are the pull

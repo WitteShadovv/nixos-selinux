@@ -40,7 +40,9 @@
   ];
 
   security.selinux.enable = true;
-  # mode = "enforcing" is the default.
+  # mode = "enforcing" is the default. A machine's first boot is permissive all
+  # the same, and this VM's disk is new at each start: enforce from the start.
+  boot.kernelParams = [ "enforcing=1" ];
 
   # Confined services: they run in Fedora's domains (sshd_t, httpd_t,
   # postgresql_t).
