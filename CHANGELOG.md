@@ -25,6 +25,8 @@ Each release has a section here. The git history has the details.
   `/run/agenix.d` if you have them from the old recipe. The line keeps the old label
   `cert_t`, which far more programs may read. The build warns about it. If a login program
   reads a secret, add it to `secretReaders`.
+- Builds are faster. The check of which domain each service runs in took minutes on a system
+  with many services and now takes seconds.
 - A full relabel keeps the labels of container volumes and VM disks, as on Fedora. To reset
   them too, write `-F` into the file that asks for the relabel.
 

@@ -36,8 +36,49 @@ class FakePolicy(pd.Policy):
                 self.daemon_entry.setdefault(t, set()).add(new)
         self.denied = set(denied)
 
-    def allowed(self, source, target, tclass, perms):
-        return not any((source, target, tclass, p) in self.denied for p in perms)
+    def allowed(self, source, target, tclass, perm):
+        return (source, target, tclass, perm) not in self.denied
+
+
+class Type:
+    """A type of setools' policy: its name, its attributes, and no aliases."""
+
+    def __init__(self, name, *attributes):
+        self.name, self.attrs = name, attributes
+
+    def __str__(self):
+        return self.name
+
+    def attributes(self):
+        return self.attrs
+
+
+class Types:
+    lookup_type = {
+        "a_t": Type("a_t", "domain"),
+        "b_t": Type("b_t", "domain", "daemon"),
+        "x_t": Type("x_t", "exec_type"),
+    }.__getitem__
+
+
+# the index of the allow rules: a rule may name the types or attributes of them
+indexed = pd.Policy.__new__(pd.Policy)
+indexed.p, indexed._names = Types(), {}
+indexed.rules = {
+    ("file", "a_t", "x_t"): [{"read"}, {"execute", "open"}],
+    ("file", "daemon", "exec_type"): [{"execute"}],
+    ("process", "domain", "b_t"): [{"transition"}],
+}
+for question, want in {
+    ("a_t", "x_t", "file", "execute"): True,
+    ("a_t", "x_t", "file", "entrypoint"): False,
+    ("b_t", "x_t", "file", "execute"): True,
+    ("b_t", "x_t", "file", "read"): False,
+    ("a_t", "b_t", "process", "transition"): True,
+    ("b_t", "a_t", "process", "transition"): False,
+    ("a_t", "b_t", "file", "transition"): False,
+}.items():
+    assert indexed.allowed(*question) is want, question
 
 
 class FakeLabels:
