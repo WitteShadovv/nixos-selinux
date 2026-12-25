@@ -1482,9 +1482,12 @@ let
       isScript =
         cmd:
         let
-          # systemd's prefixes, then the program; "+" and "!" run a command with
+          # systemd's prefixes, then the program (either may be in quotes, as
+          # escapeSystemdExecArgs writes it); "+" and "!" run a command with
           # other credentials, not as the login
-          m = builtins.match " *([-@:|+!]*)([^ ]+).*" (builtins.replaceStrings [ "\n" "\t" ] [ " " " " ] cmd);
+          m = builtins.match " *([-@:|+!]*)([^ ]+).*" (
+            builtins.replaceStrings [ "\n" "\t" "\"" "'" ] [ " " " " "" "" ] cmd
+          );
           prefix = lib.elemAt m 0;
           program = lib.elemAt m 1;
         in

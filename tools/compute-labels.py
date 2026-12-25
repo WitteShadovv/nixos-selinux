@@ -166,10 +166,11 @@ def unit_start_scripts(units_dir, script_fhs, programs=()):
             continue
         with open(path, errors="replace") as f:
             for line in f:
-                m = re.match(r"\s*ExecStart\s*=\s*[@\-:+!]*(/nix/store/\S+)", line)
-                if not m:
+                m = re.match(r"\s*ExecStart\s*=(.*)", line)
+                prog = selinux_lib.exec_program(m.group(1))[0] if m else None
+                if not prog or not prog.startswith("/"):
                     continue
-                prog = os.path.realpath(m.group(1))
+                prog = os.path.realpath(prog)
                 if not prog.startswith(STORE + "/") or not os.path.isfile(prog):
                     continue
                 top = top_of(prog)
