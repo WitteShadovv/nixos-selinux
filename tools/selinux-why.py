@@ -141,6 +141,8 @@ from selinux_lib import ctx_type as type_of  # noqa: E402
 MANIFEST = "/run/current-system/selinux/labels/manifest.tsv"
 KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-denials.txt")
 SELINUXFS = "/sys/fs/selinux"
+# there on the boot that labelled the files for the first time
+FIRST_BOOT = "/run/selinux-first-boot"
 PROC_STAT = "/proc/stat"
 FILE_CLASSES = {
     "file",
@@ -1506,7 +1508,12 @@ def status(root="/", boot=True):
     else:
         mode = "enforcing" if enforce == "1" else "permissive"
         line = f"SELinux: {mode}"
-        if want and want != mode:
+        first = os.path.lexists(os.path.join(root, FIRST_BOOT.lstrip("/")))
+        if first and (mode, want) == ("permissive", "enforcing"):
+            line += (
+                " on this boot, which labelled the files for the first time. The next boot enforces"
+            )
+        elif want and want != mode:
             line += (
                 f' (the configuration says {want}. To keep it: security.selinux.mode = "{mode}";)'
             )
@@ -1516,7 +1523,10 @@ def status(root="/", boot=True):
             "relabel: pending for paths too broad to relabel on a switch."
             " To apply: sudo touch /var/lib/selinux/autorelabel and reboot"
         )
-    if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-gave-up")):
+    state = os.path.join(root, "var/lib/selinux")
+    # (asked for already: the next boot does it)
+    asked = os.path.exists(os.path.join(state, "autorelabel"))
+    if os.path.exists(os.path.join(state, "relabel-gave-up")) and not asked:
         out.append(
             "relabel: failed and not tried again (files may lack labels)."
             " To retry: sudo touch /var/lib/selinux/autorelabel and reboot"

@@ -251,9 +251,9 @@ let
         echo "WARNING: SELinux is configured but not active. See: systemctl status selinux-inactive" >&2
       fi
     elif [ "$enforce" = 0 ] && [ ${modeBit} = 1 ] && [ -e $first ]; then
-      echo "Note: SELinux is not enforcing yet. This boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on." >&2
+      echo "Note: SELinux is not enforcing yet. This boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on. Before that, look at sudo selinux-why and try a login over SSH." >&2
       if [ -e $unlabelled ] || { [ -x $state ] && { [ ! -e $state/.relabelled ] || [ -e $state/relabel-gave-up ]; }; }; then
-        echo "WARNING: labelling the files failed. The next boot enforces all the same, which can keep you from logging in. Before you reboot: sudo journalctl -b -u selinux-relabel -u selinux-relabel-mounts" >&2
+        echo "WARNING: labelling the files failed. The next boot enforces all the same, which can keep you from logging in. Before you reboot: sudo journalctl -b -u selinux-label -u selinux-relabel -u selinux-relabel-mounts" >&2
       fi
     elif [ "$enforce" != ${modeBit} ]; then
       if [ "$enforce" = 1 ]; then now=enforcing; else now=permissive; fi
@@ -2478,10 +2478,14 @@ in
         Start with `permissive` and switch once `sudo selinux-why` shows only
         denials marked known and harmless.
 
-        The mode applies from the next boot. A switch changes the running mode only
-        if this value differs from the previous generation's. After `setenforce 0`
-        or a boot with `enforcing=0` the system stays permissive until the next
-        boot.
+        The mode applies from the next boot. With `enforcing`, the boot that labels
+        the files for the first time still runs permissive, once
+        (`docs/first-boot.md`). A switch changes the running mode only if this value
+        differs from the previous generation's. After `setenforce 0` or a boot with
+        `enforcing=0` the system stays permissive until the next boot.
+
+        `enforcing=1` or `enforcing=0` in {option}`boot.kernelParams` wins over this
+        option at every boot.
       '';
     };
 

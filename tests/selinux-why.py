@@ -1261,6 +1261,24 @@ with tempfile.TemporaryDirectory() as root:
     assert any(x.startswith("relabel: pending") for x in head), head
     assert any(x.startswith("relabel: failed") for x in head), head
     assert not any("relabel-failures" in x for x in head), head
+    # the boot that labelled the files for the first time: no advice to stay
+    # permissive, and none of it once the machine enforces
+    first = os.path.join(root, "run/selinux-first-boot")
+    os.makedirs(first)
+    head = why.status(root)
+    assert head[0] == (
+        "SELinux: permissive on this boot, which labelled the files for the first time."
+        " The next boot enforces"
+    ), head
+    put("sys/fs/selinux/enforce", "1")
+    assert why.status(root)[0] == "SELinux: enforcing", why.status(root)
+    put("sys/fs/selinux/enforce", "0")
+    os.rmdir(first)
+    # given up, but asked for again (by hand, or by that boot): not "not
+    # tried again"
+    put("var/lib/selinux/autorelabel", "")
+    assert not any(x.startswith("relabel: failed") for x in why.status(root)), why.status(root)
+    os.unlink(os.path.join(root, "var/lib/selinux/autorelabel"))
     put("var/lib/selinux/relabel-failures", "/srv/x\n")
     head = why.status(root)
     assert (
