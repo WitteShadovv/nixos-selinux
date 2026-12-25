@@ -687,8 +687,9 @@ def stand_ins(work, *domains):
 
     def run(domain, action, path, user=None):
         switch_user = f"setpriv --reuid={user} --regid={user} --init-groups " if user else ""
+        # (without SHELL bash looks its user up, which not every domain may)
         return machine.execute(
-            f"{switch_user}runcon system_u:system_r:{domain}:s0 {work}/{domain}"
+            f"SHELL=/bin/sh {switch_user}runcon system_u:system_r:{domain}:s0 {work}/{domain}"
             f" {work}/{domain}.{action} {path} </dev/null >/dev/null 2>&1"
         )[0]
 
