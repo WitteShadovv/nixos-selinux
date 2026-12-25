@@ -4654,6 +4654,12 @@ def package_module_checks():
         assert serial("web.test") != first
         acme_labels()
         serves("web.test", 443)
+        # restored with the wrong owner: systemd hands it all back to acme
+        machine.succeed(f"chown -Rh root:root {acme}")
+        machine.succeed("systemctl restart acme-setup.service")
+        for path in ("web.test/key.pem", "web.test/cert.pem", ".lego/accounts"):
+            assert machine.succeed(f"stat -c %U {acme}/{path}").strip() == "acme", path
+        acme_labels()
         # PostgreSQL and MariaDB may read it too; the account key none may
         account = machine.succeed(f"find {acme}/.lego/accounts -name '*.key'").split()[0]
         daemons = ("postgresql_t", "mysqld_t")

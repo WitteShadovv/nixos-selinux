@@ -1320,6 +1320,8 @@ rec {
               email = "hostmaster@example.test";
               # each start of the renewal unit renews
               validMinDays = 9999;
+              # and one that fails tries again at once, not after 15 minutes
+              renewIntervalFailed = "5s";
             };
             # (nginx declares web.test, below)
             certs."mail.test" = {
@@ -1362,9 +1364,8 @@ rec {
                 }";
               };
             };
-            # A failed order is tried again after 15 minutes, so the CA listens
-            # (postStart) and nginx answers before the first one. The nginx
-            # module sees to that for its own web.test only.
+            # The CA listens (postStart) and nginx answers before the first
+            # order. The nginx module sees to that for its own web.test only.
             "acme-order-renew-mail.test".after = [ "nginx.service" ];
           };
           # flatpak's system helper (below)

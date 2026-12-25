@@ -1465,9 +1465,11 @@
                 grep -qx $d cert
                 if grep -q "^$d\b" account; then echo "$d may read the ACME account key" >&2; exit 1; fi
               done
-              for t in cert_t certmonger_var_lib_t; do
-                who $t dir add_name > adders
-                grep -qx init_t adders
+              # and systemd creates the client's directories and hands them over
+              for a in "cert_t dir add_name" "cert_t file setattr" "cert_t lnk_file setattr" \
+                "certmonger_var_lib_t dir add_name" "certmonger_var_lib_t file setattr"; do
+                who $a > able
+                grep -qx init_t able
               done
               touch $out
             '';

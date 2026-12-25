@@ -3803,12 +3803,16 @@ in
               # The ACME units have systemd create their directories in
               # /var/lib/acme (StateDirectory=), and give the account keys to
               # the group of the certificate at hand (certificates of several
-              # groups share an account). Fedora lets it create such
-              # directories, but not add them to one of these types.
+              # groups share an account). It does the same for all that is in
+              # /var/lib/acme when the directory has another owner, say after a
+              # restore from a backup (cert.pem is a symlink), or the unit fails.
+              # Fedora lets it create such directories, but not add them to one
+              # of these types, nor change the owner of files in them.
               gen_require(`
               	type cert_t, certmonger_var_lib_t;
               ')
               allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
+              allow init_t cert_t:{ file lnk_file } setattr;
               allow init_t certmonger_var_lib_t:file setattr;
             '')
             (lib.mkIf (config.networking.networkmanager.enable && config.networking.resolvconf.enable) (
