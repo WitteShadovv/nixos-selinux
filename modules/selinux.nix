@@ -2325,10 +2325,13 @@ let
           "subvolid="
           "X-mount.subdir="
         ]) (lib.replaceStrings [ "=/" ] [ "=" ] o);
+      # (groupBy takes no key that refers to the store: an image in it)
       key =
         fs:
-        lib.concatStringsSep "," (
-          [ (toString fs.device) ] ++ lib.sort lib.lessThan (lib.concatMap part (mountOptions fs.options))
+        builtins.unsafeDiscardStringContext (
+          lib.concatStringsSep "," (
+            [ (toString fs.device) ] ++ lib.sort lib.lessThan (lib.concatMap part (mountOptions fs.options))
+          )
         );
       onDisk =
         fs:

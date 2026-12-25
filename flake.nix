@@ -1137,6 +1137,12 @@
                           "/export/samba" = disk "btrfs" [ "subvol=/samba" ];
                           "/var/lib/samba" = disk "btrfs" [ "noatime,subvol=samba" ];
                           "/export/other" = disk "btrfs" [ "subvol=other" ];
+                          # (an image in the store: it once stopped the evaluation)
+                          "/export/image" = {
+                            device = "${pkgs.emptyDirectory}/disk.img";
+                            fsType = "ext4";
+                            options = [ "loop" ];
+                          };
                         };
                       systemd.mounts = [
                         {
