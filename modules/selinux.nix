@@ -4428,8 +4428,10 @@ in
                     -D /sysroot/var/log/journal --list-boots --no-pager -q 2>/dev/null) || true # skip-ok: relabel prints and keeps its failures (selinux-why status)
 
                 # The first labelling of a machine: this boot, once, is
-                # permissive (selinux-first-boot.service).
+                # permissive (selinux-first-boot.service). A kernel without
+                # SELinux (selinux=0) does not use that up.
                 if [ -L "/sysroot$closure/selinux/first-boot" ] \
+                  && [[ $(< /proc/filesystems) == *selinuxfs* ]] \
                   && chroot /sysroot "$closure/selinux/first-boot"; then
                   mkdir -p ${dirOf firstBootWants}
                   ln -sfn /etc/systemd/system/selinux-first-boot.service ${firstBootWants}

@@ -2,6 +2,21 @@
 
 Each release has a section here. The git history has the details.
 
+## Unreleased
+
+### Added
+
+- The first boot labels all files and now runs permissive by itself. The next boot enforces.
+  Machines that already run with SELinux see no change. `enforcing=1` in `boot.kernelParams`
+  skips it.
+- A check after each boot and switch compares the domains of your services with those the build
+  predicted. It logs each difference once.
+
+### Changed
+
+- A full relabel keeps the labels of container volumes and VM disks, as on Fedora. To reset
+  them too, write `-F` into the file that asks for the relabel.
+
 ## 0.1.0
 
 The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
