@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write("/.*\tsystem_u:object_r:default_t:s0\n")
     # setfiles as the environment says: go through, fail, or kill the pass
     fake = os.path.join(tmp, "setfiles")
+    pid_file = os.path.join(tmp, "pid")
     with open(fake, "w") as f:
         f.write(
             "#!/bin/sh\n"
@@ -75,8 +76,11 @@ with tempfile.TemporaryDirectory() as tmp:
             "  append) for last; do :; done\n"
             '    echo "Could not set context for $TREE/log:  Operation not permitted" >&2\n'
             '    [ "$last" != "$TREE" ]; exit ;;\n'
-            # only ever the relabel itself (never what runs the test)
-            "  kill) grep -q relabel.py /proc/$PPID/cmdline && kill -9 $PPID; exit 1 ;;\n"
+            # only ever the relabel itself. Never without the comparison:
+            # several run at once, and when relabel.py is dead the parent of
+            # the others is whoever takes orphans (by name it can be mistaken:
+            # what runs this test has relabel.py on its command line too)
+            f'  kill) [ "$PPID" = "$(cat {pid_file})" ] && kill -9 "$PPID"; exit 1 ;;\n'
             # immutable files refuse their label in the walk of the whole tree
             # (the last argument); labelling one alone goes through
             '  odd) for last; do :; done; [ "$last" = "$TREE" ] || exit 0\n'
@@ -161,7 +165,9 @@ with tempfile.TemporaryDirectory() as tmp:
         )
 
     def run(state, mode, odd=False, since=False, code="", same=False, wrap=()):
-        cmd = [sys.executable, "-I", *wrap, *([flagged] if odd else []), relabel_py]
+        # (its pid, for the setfiles that kills it)
+        cmd = ["sh", "-c", 'echo $$ > "$0" && exec "$@"', pid_file]
+        cmd += [sys.executable, "-I", *wrap, *([flagged] if odd else []), relabel_py]
         cmd += ["--file-contexts", fc, "--setfiles", fake]
         if since:
             cmd.append("--since")
