@@ -26,8 +26,10 @@ With `mode = "enforcing"`, the boot that labels the files for the first time run
 by itself. It logs what SELinux would deny and blocks nothing, so a file the labelling missed
 can't lock you out. Reboot once and the system enforces.
 
-Before you reboot, run `sudo selinux-why` to see what would be blocked. On a machine without
-a console, also log in over SSH once more. Both should show no problem.
+Before you reboot, run `sudo selinux-why` to see what would be blocked. On a remote machine,
+log in over SSH once while it is still permissive. Check that `sudo selinux-why` succeeds and
+shows no denial and no SELinux error for sshd or your login. An sshd that
+[can't read its keys](recipes.md#ssh-keys-in-another-place) locks you out.
 
 - Every terminal reminds you until you reboot. So do the boot log and `sudo selinux-audit`.
 - `sudo setenforce 1` turns enforcing on without the reboot.
@@ -39,7 +41,11 @@ a console, also log in over SSH once more. Both should show no problem.
   same. Look at
   `sudo journalctl -b -u selinux-label -u selinux-relabel -u selinux-relabel-mounts` before
   you reboot.
-- If that boot gets stuck, add `enforcing=0` to the kernel command line in the boot menu.
+- If that boot gets stuck, add `enforcing=0` to the kernel command line in the boot menu. On a
+  machine without a console you can't do that. If the labelling failed there, set
+  `mode = "permissive"` and rebuild with `boot` before you reboot.
+- A first boot that can't write its notes to `/var/lib/selinux`, for example on a full disk,
+  enforces.
 - If `/var/lib/selinux` isn't kept across reboots, every boot enforces.
 - To enforce from the very first boot, for example on a machine you set up unattended, add
   `enforcing=1` to `boot.kernelParams`. Remove it after the setup. It also wins over a later
