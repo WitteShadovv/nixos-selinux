@@ -2,6 +2,21 @@
 
 Each release has a section here. The git history has the details.
 
+## Unreleased
+
+### Added
+
+- Confined services can read the secrets of sops-nix and agenix. You can remove the
+  `fileAliases` line and the tmpfiles rule from the old recipe. `labelSecrets = false`
+  turns the label off.
+- Confined services can read the certificates of `security.acme`. They can't read the
+  account keys.
+
+### Security
+
+- About 190 confined domains could create files in the folder of Nix's database. The
+  database now has a type of its own that confined services can't write.
+
 ## 0.1.0
 
 The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
