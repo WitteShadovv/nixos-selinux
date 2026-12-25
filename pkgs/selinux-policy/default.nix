@@ -342,6 +342,7 @@ let
           inherit
             modules
             packageModulesPp
+            extraModules
             extraModulesPp
             flavor
             name

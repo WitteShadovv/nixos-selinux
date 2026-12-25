@@ -1274,10 +1274,19 @@
                 age.secrets.password.file = "/nonexistent";
               };
               selinux = modules: ((minimal system).extendModules { inherit modules; }).config.security.selinux;
-              # the secret directories a configuration has labelled
+              # the secret directories the module labels in a configuration
               labelled =
                 modules:
-                lib.attrNames (lib.filterAttrs (_: to: to == "/etc/pki/tls/private") (selinux modules).fileAliases);
+                let
+                  fc = (selinux modules).policy.package.extraModules.nixos.fc.text;
+                in
+                lib.filter
+                  (dir: lib.hasInfix "\n${lib.escapeRegex dir}(/.*)?\tgen_context(system_u:object_r:cert_t,s0)\n" fc)
+                  [
+                    "/run/secrets.d"
+                    "/run/agenix.d"
+                    "/run/other.d"
+                  ];
               off.security.selinux.labelSecrets = false;
               acme.security.acme = {
                 acceptTerms = true;
@@ -1291,6 +1300,12 @@
                   acme
                   # units install the secrets, not activation
                   { services.userborn.enable = true; }
+                  # a label of the user's own for one secret
+                  {
+                    security.selinux.policy.extraFileContexts = ''
+                      /run/secrets\.d/[0-9]+/web-key	gen_context(system_u:object_r:httpd_config_t,s0)
+                    '';
+                  }
                 ];
               };
               files = c: "${c.policy.package}/etc/selinux/targeted/contexts/files/file_contexts";
@@ -1371,17 +1386,22 @@
                 ageSecret
                 off
               ] == [ ];
-            # an alias of the user's own wins
-            assert
-              (selinux [
-                ageSecret
-                { security.selinux.fileAliases."/run/agenix.d" = "/etc/ssh"; }
-              ]).fileAliases."/run/agenix.d" == "/etc/ssh";
-            assert
-              labelled [
-                ageSecret
-                { security.selinux.pathAliases."/run/agenix.d" = "/etc/ssh"; }
-              ] == [ ];
+            # an alias or a label of the user's own for the directory wins
+            assert lib.all
+              (
+                own:
+                labelled [
+                  sopsSecret
+                  ageSecret
+                  { security.selinux = own; }
+                ] == [ "/run/secrets.d" ]
+              )
+              [
+                { fileAliases."/run/agenix.d" = "/etc/ssh"; }
+                { pathAliases."/run/agenix.d/" = "/etc/ssh"; }
+                { policy.extraFileContexts = "/run/agenix.d(/.*)? gen_context(system_u:object_r:etc_t,s0)"; }
+                { policy.extraFileContexts = "/run/agenix\\.d(/.*)?	gen_context(system_u:object_r:etc_t,s0)"; }
+              ];
             pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.bin ]; } ''
               set -eu
               is() { # file contexts, path, type
@@ -1401,6 +1421,7 @@
                 is $fc /var/lib/acme/$f certmonger_var_lib_t
               done
               for f in /run/secrets.d /run/secrets.d/1/tls-key /run/agenix.d/1/password; do is $fc $f cert_t; done
+              is $fc /run/secrets.d/1/web-key httpd_config_t
               is $fc /run/secrets-for-users.d/1/hash var_run_t
               # none of it without ACME and secrets
               fc=${files (minimal system).config.security.selinux}

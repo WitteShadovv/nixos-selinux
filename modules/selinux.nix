@@ -146,6 +146,8 @@ let
       options ? age.secretsMountPoint && lib.any (s: s.enable or true) (lib.attrValues config.age.secrets)
     ) config.age.secretsMountPoint
   );
+  # Those the module labels: not one the configuration labels or aliases itself.
+  labelledSecretDirs = lib.filter (dir: !labelledHere dir && !(aliases ? ${dir})) secretDirs;
   # The units that install them where activation does not (with
   # systemd-sysusers or userborn).
   secretUnits = [
@@ -636,6 +638,14 @@ let
       ${acmeDir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)
       ${acmeDir}/\.lego(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
       ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+    ''}
+    ${lib.optionalString (labelledSecretDirs != [ ]) ''
+      # The secrets of sops-nix and agenix (labelSecrets), as those in
+      # /etc/pki/tls/private. File contexts and not an alias for that directory,
+      # so that a line of the user's own for a file in it holds.
+      ${lib.concatMapStringsSep "\n" (
+        dir: "${lib.escapeRegex dir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)"
+      ) labelledSecretDirs}
     ''}
     ${lib.optionalString nixBuildDomain ''
       # Builds' directories (build-dir): what the build makes, like the
@@ -3637,16 +3647,13 @@ in
         (lib.mkIf config.services.haproxy.enable {
           security.selinux.fileAliases."/run/haproxy" = "/run";
         })
-        # sops-nix's and agenix' secrets as /etc/pki/tls/private (docs/recipes.md,
-        # "Secrets"). An alias of the user's own for the directory wins.
-        # Mounted by activation, a new mount gets its label at boot from systemd
+        # When sops-nix's and agenix' secrets get their label (nixosFc), or the
+        # one the user gave their directory (docs/recipes.md, "Secrets").
+        # Mounted by activation, a new mount gets it at boot from systemd
         # (relabel-extra.d) and on a switch from tmpfiles; mounted by a unit,
         # right after that unit has run. What is created in it later inherits
         # the type. (The drop-in of a unit that does not exist does nothing.)
         (lib.mkIf (secretDirs != [ ]) {
-          security.selinux.fileAliases = lib.genAttrs (lib.filter (d: !(cfg.pathAliases ? ${d})) secretDirs) (
-            _: lib.mkDefault "/etc/pki/tls/private"
-          );
           systemd.tmpfiles.rules = map (d: "Z ${d} - - - -") secretDirs;
           systemd.packages = map (
             name:
