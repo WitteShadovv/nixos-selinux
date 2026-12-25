@@ -22,15 +22,21 @@ On first entry the shell installs the git hooks (`pre-commit`,
 | commit-msg | checks that the subject is a Conventional Commit |
 | pre-push | `just check`, which runs every linter over the whole tree, the labeller's tests and `just flake-check` |
 
-Do not bypass the hooks with `--no-verify`. CI runs the same checks, plus
-the builds and the VM tests.
+Do not bypass the hooks with `--no-verify`. CI runs the linters and the labeller's tests
+again, then the builds and the VM tests. `just flake-check` runs only here.
+
+## Memory of the flake check
+
+`just flake-check` checks the same outputs as `nix flake check --no-build`. That command needs
+more than 7 GB in one process. `tests/flake-check.sh` therefore runs one process after another,
+each for a share of the outputs. The share with the `assertions` check needs about 4 GB, the
+others at most about 3 GB. `FLAKE_CHECK_SHARES` sets the number of shares (8 by default).
 
 ## Evaluating on another machine
 
-`just flake-check` runs `nix flake check --no-build`, which needs a few GiB of memory. To run
-it on another machine, set `FLAKE_CHECK_NIX` to a command that runs `nix` there with the
-arguments it is given. It has to work in a copy of the working tree. For example, a wrapper
-can copy the tree over SSH and run `nix "$@"` in it:
+To run `nix flake check --no-build` on another machine, set `FLAKE_CHECK_NIX` to a command that
+runs `nix` there with the arguments it is given. It has to work in a copy of the working tree.
+For example, a wrapper can copy the tree over SSH and run `nix "$@"` in it:
 
 ```sh
 FLAKE_CHECK_NIX=/path/to/remote-nix git push
@@ -49,7 +55,10 @@ The variable may contain arguments, separated by spaces. The linters and the lab
 
 1. In a pull request into `development`, add the version's section to `CHANGELOG.md` and
    change the version in the README's flake URL.
-2. Merge `development` into `main` through a pull request with green CI.
+2. Create the branch `release/0.1.0` from `development`. Open a pull request from it into `main`
+   and merge that with a merge commit once CI is green. Nobody pushes to the release branch after
+   that, so `development` can move on while the release waits. If the release needs a fix, merge it
+   into `development` first and start again from a new release branch.
 3. Wait for green CI on `main`. Then tag the merge commit with a signed tag. A `v` tag can't be
    moved or deleted on GitHub, so this checks the commit, the changelog, the README and CI
    first and stops at the first mismatch. Set `pr` to the number of the release pull request:
@@ -74,3 +83,5 @@ The variable may contain arguments, separated by spaces. The linters and the lab
    git push origin "refs/tags/v$v" &&
      gh release create "v$v" --verify-tag --title "nixos-selinux $v" --notes-file notes.md
    ```
+
+5. Merge `main` back into `development` through a pull request. Then delete the release branch.

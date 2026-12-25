@@ -244,10 +244,27 @@ def label(path, missing=None):
 
 def label_audit(paths):
     """restorecon in dry-run mode lists everything whose label differs from
-    what the file contexts say. Nothing should."""
-    out = machine.succeed(f"restorecon -R -n -v {paths} 2>/dev/null || true")
+    what the file contexts say. Nothing should. A file mislabelled on
+    purpose, walked last, must be listed (restorecon ran, and to the end).
+    Its errors are shown; any but a path that is not there (given, or gone
+    during the walk) fails."""
+    probe = "/run/label-audit-probe"
+    machine.succeed(f"touch {probe} && chcon -t tmp_t {probe}")
+    # (it exits 255 for a path given that is not there, and goes on; its
+    # errors come with the rest: setfiles_t may not write a file in /run)
+    _, out = machine.execute(f"restorecon -R -n -v {paths} {probe} 2>&1")
+    machine.succeed(f"rm -f {probe}")
+    said = re.compile(r"^(Would relabel |Warning no default label for )")
+    err = [x for x in out.split("\n") if x.strip() and not said.match(x)]
+    if err:
+        print(f"restorecon -R -n -v {paths}:\n" + "\n".join(err))
+    gone = re.compile(r"^\S*restorecon: (open|lstat)\(.*\) failed: No such file or directory$")
+    errors = [x for x in err if not gone.match(x)]
+    assert not errors, "\n".join(errors[:20])
+    probed = [x for x in out.split("\n") if x.startswith(f"Would relabel {probe} from ")]
+    assert probed and ":tmp_t:" in probed[0], f"restorecon did not list {probe}:\n{out[-2000:]}"
     # a socket PID 1 creates for systemd-oomd before that runs
-    known = ("/run/systemd/io.systemd.ManagedOOM",)
+    known = ("/run/systemd/io.systemd.ManagedOOM", probe)
     differing = [
         line
         for line in out.split("\n")
@@ -301,6 +318,35 @@ def mismatched():
         f"{vm_python()}/bin/python3 -I -c '{MISMATCHED}'"
         " /run/current-system/selinux/labels/manifest.tsv"
     ).split()
+
+
+# The services selinux-audit compares: those running with a confined
+# prediction (its own functions, from its store path). An audit that compares
+# none passes anything.
+AUDITED = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("audit", sys.argv[1])
+audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(audit)
+want = audit.read_report(audit.REPORT, [])
+unchecked = audit.UNCONFINED | {"unresolved", "", None}
+print(sum(want.get(u) not in unchecked for u in audit.units(audit.CGROUP)))
+"""
+
+
+def selinux_audit():
+    """selinux-audit finds every service where the build predicted (exit
+    status 0, no MISMATCH), and it compared some; its output."""
+    status, out = machine.execute("selinux-audit")
+    print(out)
+    assert status == 0 and "MISMATCH" not in out, out
+    tool = machine.succeed(
+        "grep -o '/nix/store/[^ ]*/selinux-audit.py' \"$(command -v selinux-audit)\""
+    ).strip()
+    n = int(machine.succeed(f"{vm_python()}/bin/python3 -I -c '{AUDITED}' {tool}"))
+    print(f"selinux-audit compared {n} services")
+    assert n > 0, "selinux-audit compared no service: its check passes anything"
+    return out
 
 
 # Walks every file system that stores labels (not the store, which the module
@@ -392,6 +438,15 @@ def relabel_failures():
         "journalctl -b -o cat _PID=1 | grep 'Unable to fix SELinux security context' || true"
     )
     assert out.strip() == "", out[:2000]
+    # (that the check can see one: this systemd still says it so, and the
+    # journal holds PID 1's messages of this boot)
+    machine.succeed(
+        "grep -rqF 'Unable to fix SELinux security context'"
+        " /run/current-system/systemd/lib/systemd/"
+    )
+    # (one line, all of it read: grep -q would end the pipe early, and the
+    # driver runs with pipefail)
+    machine.succeed("journalctl -b -o cat -n 1 _PID=1 | grep .")
 
 
 # The fields of an AVC record: `key=value`, the value quoted, or (the raw log)
@@ -2622,10 +2677,7 @@ def checks_switches():
         machine.succeed("man -w ls")
 
     with subtest("services run in the domains the build predicted (selinux-audit)"):
-        status, out = machine.execute("selinux-audit")
-        print(out)
-        assert status == 0, out
-        assert "MISMATCH" not in out, out
+        out = selinux_audit()
         # the domain this test keeps permissive is named with the summary
         assert re.search(r"permissiveDomains\): tftpd_t: denials are logged", out), out
         # a template's instance is predicted under the name systemd gives it
@@ -4173,9 +4225,7 @@ def image_checks():
         machine.succeed(f"{SSH} bob@localhost 'ls /nix/store >/dev/null && bash -c true'")
 
     with subtest("services run in the domains the build predicted (selinux-audit)"):
-        status, out = machine.execute("selinux-audit")
-        print(out)
-        assert status == 0 and "MISMATCH" not in out, out
+        selinux_audit()
 
     with subtest("what timers start runs, and is denied nothing"):
         exercise_timers()
@@ -4664,9 +4714,7 @@ def end_of_suite():
         assert not permissive & set(CONFINED), sorted(permissive & set(CONFINED))
 
     with subtest("end of suite: services run in the domains the build predicted"):
-        status, out = machine.execute("selinux-audit")
-        print(out)
-        assert status == 0, out
+        selinux_audit()
 
     with subtest("end of suite: no denials but the expected ones"):
         unexpected = denials(**KNOWN)
