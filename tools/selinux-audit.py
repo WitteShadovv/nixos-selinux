@@ -49,7 +49,8 @@ domains security.selinux.permissiveDomains keeps permissive (not Fedora's
 own), are named after the findings (stdout; stderr with --json): there
 denials are logged, not refused, which "all fine" alone does not say.
 Permissive as configured is no failure; permissive while the configuration
-says enforcing (setenforce 0, enforcing=0 at boot) exits 1.
+says enforcing (setenforce 0, enforcing=0 at boot, the boot that labelled
+the files for the first time) exits 1.
 
 A check it could not make (no prediction, or an empty one, no system.slice, a
 control group, a process's domain or a boolean it may not read, no list of
@@ -88,6 +89,8 @@ BOOLEANS = "/run/current-system/selinux/policy/booleans"
 RUNNING = "/sys/fs/selinux/booleans"
 ENFORCE = "/sys/fs/selinux/enforce"
 MODE = "/run/current-system/selinux/mode"
+# there on the boot that labelled the files for the first time
+FIRST_BOOT = "/run/systemd/system/selinux-first-boot.done"
 PERMISSIVE_DOMAINS = "/run/current-system/selinux/permissive-domains"
 LOGGED = "denials are logged, not refused"
 
@@ -305,7 +308,13 @@ def mode(root, notes):
     except OSError:
         pass  # skip-ok: then only the running mode is named
     if enforcing == "0":
-        if configured == "enforcing":
+        if configured == "enforcing" and os.path.lexists(os.path.join(root, FIRST_BOOT[1:])):
+            failed = True
+            lines.append(
+                "selinux-audit: SELinux is not enforcing yet, as this boot labelled the files for"
+                f" the first time: {LOGGED}; reboot to turn enforcing on"
+            )
+        elif configured == "enforcing":
             failed = True
             lines.append(
                 "selinux-audit: SELinux runs permissive, the configuration says enforcing"

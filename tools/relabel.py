@@ -102,6 +102,15 @@ user but leaves such a file alone, not with -F. -F is used
 A file system mounted with context= shows one label for all its files and
 cannot be relabelled: no pass walks it.
 
+With --permissive-first-boot (the wrapper gives it when the configuration
+says enforcing), --boot notes when it starts to label a machine that never
+had labels (first_labelling), and --first-boot, which the initrd runs after
+it, however it ended, uses that note up and exits 0: the initrd then makes
+this one boot permissive (selinux-first-boot.service). A machine that ran
+with SELinux before has labels on its file systems, which nothing can remove
+while SELinux is on, so neither a deleted state directory nor a trigger file
+nor a pass that fails brings it back to permissive.
+
 With --late (the running system, after local-fs.target): the file systems
 the initrd did not mount (a /home partition not needed for boot, ZFS
 datasets that zfs-mount.service mounts). The initrd's full pass records
@@ -163,6 +172,11 @@ NO_LOGIN = "If nobody can log in: add enforcing=0 to the kernel command line in 
 IMMUTABLE = ".relabel-immutable"
 # a full pass that was asked for with -F: --late does its part so too
 LATE_FORCE = "relabel-late-force"
+# the one permissive boot: "started" when the first labelling began, "used"
+# once a boot was given it. A second copy lies next to the records of the
+# store's labels, which a machine keeps when it empties / at every boot.
+FIRST = "first-boot"
+STORE_STATE = "/nix/var/nix/selinux"
 # where no file keeps a customizable type (system_paths)
 SYSTEM = (
     "/bin",
@@ -981,6 +995,16 @@ def main():
         action="store_true",
         help="at boot, in the initrd: a full pass if one is asked for or due, else --since",
     )
+    ap.add_argument(
+        "--permissive-first-boot",
+        action="store_true",
+        help="--boot: note when the machine is labelled for the first time",
+    )
+    ap.add_argument(
+        "--first-boot",
+        action="store_true",
+        help="after --boot: exit 0 if this boot is to be permissive (once per machine)",
+    )
     ap.add_argument("--cmdline", default="", help="--boot: the kernel command line")
     ap.add_argument(
         "--boots-fd",
@@ -1002,6 +1026,8 @@ def main():
         help="--boot, unless a full pass: label PATH if it has no label yet (a new home)",
     )
     args = ap.parse_args()
+    if args.first_boot:
+        return permissive_once(args)
     # setfiles holds a descriptor per directory level of its walk, and a
     # user can nest directories two thousand deep: with too few, its walk
     # skips other files too (Too many open files)
@@ -1096,6 +1122,8 @@ def run(args):
     binds = [tuple(b) for b in args.bind]
     # (as bytes: a carriage return in a mount point's name ends no line)
     mounts = parse_mountinfo(sys.stdin.buffer.read().decode(errors="surrogateescape"), args.sysroot)
+    if full and args.boot and args.permissive_first_boot:
+        first_labelling(args, mounts)
     if not args.plan:
         restore_immutable(args)
     if full and attempts >= ATTEMPTS:
@@ -1275,6 +1303,123 @@ def boot_full(args):
             print(f"SELinux: cannot note that boot: {e}", file=sys.stderr)
         return True
     return False
+
+
+def labelled_mount(m):
+    """Whether the directory a mount shows carries a label. Yes also when
+    that cannot be told: only a clear no counts for a permissive boot."""
+    try:
+        os.getxattr(m.path, "security.selinux", follow_symlinks=False)
+    except OSError as e:
+        return e.errno not in (errno.ENODATA, errno.ENOENT)
+    return True
+
+
+def note(path):
+    """What a FIRST file says, or None when there is none; "used" when it
+    cannot be read"""
+    try:
+        with open(path, errors="replace") as f:
+            return f.read(64).strip()
+    except FileNotFoundError:
+        return None  # skip-ok: no note: None, as documented
+    except OSError:
+        return "used"
+
+
+def first_labelling(args, mounts):
+    """Before a full pass: note in FIRST that this machine's first labelling
+    begins, if it is that: no file system has a label yet (looked at before
+    this pass sets any; not the store's, whose own labeller ran already), and
+    the state directory lies on one that keeps the note. The note of a pass
+    that was cut off stays: that boot never came up."""
+    state = os.path.join(args.state, FIRST)
+    copy = os.path.join(STORE_STATE, FIRST)
+    if re.search(r"(^|\s)enforcing=", args.cmdline):
+        return  # the boot menu decides
+    if note(state) is not None:
+        return  # begun before, or used: permissive_once() looks at it
+    on = max(
+        (m for m in mounts if under(args.state, m.path)),
+        key=lambda m: len(m.path),
+        default=None,
+    )
+    if on is None or on.fstype not in LABELLED or on.fixed:
+        print(f"SELinux: {args.state} is not kept across boots, so this boot enforces")
+        return
+    before = [
+        m.path
+        for m in mounts
+        if m.fstype in LABELLED and not under(m.path, "/nix/store") and labelled_mount(m)
+    ]
+    names = [os.path.join(args.state, x) for x in ("boots", "applied", "relabel-gave-up")]
+    before += [x for x in names if os.path.lexists(x)]
+    # ("started": cut off between the two notes below)
+    if note(copy) not in (None, "started"):
+        before.append(copy)
+    if before:
+        print(
+            shown(
+                f"SELinux: this machine was labelled before ({', '.join(before)}):"
+                " this boot enforces"
+            )
+        )
+        return
+    try:
+        if os.path.isdir(STORE_STATE):
+            write(copy, "started\n", sync=True)
+        write(state, "started\n", sync=True)
+    except OSError as e:
+        print(
+            f"SELinux: cannot note the first labelling, so this boot enforces: {e}. {NO_LOGIN}",
+            file=sys.stderr,
+        )
+
+
+def permissive_once(args):
+    """--first-boot: exit status 0 if this boot is to be permissive: the
+    first labelling has begun (both notes say so), and no boot came up since.
+    The note is used up first, on disk; if that fails, the boot enforces.
+    Where the labelling failed, the next boot tries it again (also when it
+    was given up, with a new count): that one enforces."""
+    state = os.path.join(args.state, FIRST)
+    copy = os.path.join(STORE_STATE, FIRST)
+    if note(state) != "started":
+        return 1
+    came_up = os.path.lexists(os.path.join(args.state, "boots"))
+    if came_up or (os.path.isdir(STORE_STATE) and note(copy) != "started"):
+        os.unlink(state)
+        return 1
+    try:
+        write(state, "used\n", sync=True)
+    except OSError as e:
+        print(f"SELinux: cannot note the permissive boot, so this boot enforces: {e}. {NO_LOGIN}")
+        os.unlink(state)
+        return 1
+    if os.path.lexists(copy):
+        try:
+            write(copy, "used\n", sync=True)
+            ctx = os.getxattr(STORE_STATE, "security.selinux")
+            os.setxattr(copy, "security.selinux", ctx)
+        except OSError as e:
+            # (the note in the state directory is the one that counts)
+            print(shown(f"SELinux: {copy}: {e}"))
+    print("SELinux: the first labelling: this boot is permissive, the next one enforces")
+    gave_up = os.path.exists(os.path.join(args.state, "relabel-gave-up"))
+    if gave_up or not os.path.exists(os.path.join(args.state, ".relabelled")):
+        if gave_up:
+            try:
+                write(os.path.join(args.state, "autorelabel"), "")
+            except OSError as e:
+                print(f"SELinux: cannot ask for the labelling again: {e}")
+        print(
+            "SELinux: the labelling failed. The next boot tries it again and enforces, also when"
+            " it fails again. Files without labels can then keep you from logging in. Before you"
+            " reboot, fix what the lines above name, or set security.selinux.mode ="
+            f' "permissive". {NO_LOGIN}.'
+        )
+    label_state(args)
+    return 0
 
 
 def has_label(path):

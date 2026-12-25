@@ -522,7 +522,7 @@ print("ok   unreadable running booleans: counted, not all fine, exits 1")
 PERMISSIVE = "denials are logged, not refused"
 
 
-def mode_case(running, configured, domains=None):
+def mode_case(running, configured, domains=None, first=False):
     with tempfile.TemporaryDirectory() as root:
         fake(root, {"sshd.service": [(20, "sshd_t", SSHD)]}, {"sshd.service": "sshd_t"})
         with open(os.path.join(root, "sys/fs/selinux/enforce"), "w") as f:
@@ -538,6 +538,10 @@ def mode_case(running, configured, domains=None):
                 os.path.join(root, "run/current-system/selinux/permissive-domains"), "w"
             ) as f:
                 f.write(domains)
+        if first:
+            done = os.path.join(root, mod.FIRST_BOOT.lstrip("/"))
+            os.makedirs(os.path.dirname(done))
+            os.symlink("/etc/systemd/system/selinux-first-boot.service", done)
         status, out, err = run(root, err=True)
         jstatus, jout, jerr = run(root, "--json", err=True)
         assert json.loads(jout) == [], jout
@@ -555,6 +559,12 @@ assert status == 1 and FINE not in out and len(out) == 1, (status, out, err)
 assert "configuration says enforcing" in out[0] and PERMISSIVE in out[0], out
 assert "setenforce 1" in out[0], out
 print("ok   permissive while configured enforcing: said, not all fine, exits 1")
+
+# the boot that labelled the files for the first time: not enforcing yet
+status, out, err = mode_case("0", "enforcing", first=True)
+assert status == 1 and len(out) == 1 and "reboot to turn enforcing on" in out[0], (status, out, err)
+assert mode_case("1", "enforcing", first=True)[:2] == (0, [FINE])
+print("ok   permissive on the first boot: says that a reboot turns enforcing on, exits 1")
 
 status, out, err = mode_case("0", None)
 assert status == 0 and out[0] == FINE and len(out) == 2, (status, out, err)
