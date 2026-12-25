@@ -1693,18 +1693,18 @@ def checks_core():
         in_db()
         # httpd_t (nginx, here as root) may create files in var_lib_t, the
         # type of /nix/var/nix
-        with stand_ins("/tmp/db-probe", "httpd_t") as run:
+        with stand_ins("/tmp/db-probe", "httpd_t") as attempt:
             w = audit_window()
-            assert run("httpd_t", "append", "/nix/var/nix/db-probe") == 0
+            assert attempt("httpd_t", "append", "/nix/var/nix/db-probe") == 0
             w.clean()
             machine.succeed("rm /nix/var/nix/db-probe")
             w = audit_window()
-            assert run("httpd_t", "append", f"{db}/db-probe") == 13
+            assert attempt("httpd_t", "append", f"{db}/db-probe") == 13
             w.expect(expect("httpd_t", "nix_db_t", "dir", "search write add_name"))
             machine.fail(f"test -e {db}/db-probe")
             # (refused at the directory or at the file)
             w = audit_window()
-            assert run("httpd_t", "append", f"{db}/db.sqlite") == 13
+            assert attempt("httpd_t", "append", f"{db}/db.sqlite") == 13
             w.may(
                 expect("httpd_t", "nix_db_t", "dir", "search"),
                 expect("httpd_t", "nix_db_t", "file", "append open"),
@@ -4441,23 +4441,23 @@ def container_checks():
             assert label(f"$(readlink -f {path})").split(":")[2] == "nixos_secret_t", path
             for domain in daemons:
                 w = audit_window()
-                assert run(domain, "read", path, user) == 0, (domain, path)
+                assert attempt(domain, "read", path, user) == 0, (domain, path)
                 w.clean()
             w = audit_window()
-            assert run(other, "read", path, user) == 13, path
+            assert attempt(other, "read", path, user) == 13, path
             w.expect(expect(other, "nixos_secret_t", "file", "read open"))
             if not user:
                 w = audit_window()
                 assert as_guest(path) == 13, path
                 w.expect(expect("svirt_t", "nixos_secret_t", "file", "read open"))
 
-        with stand_ins(work, *daemons, other) as run:
+        with stand_ins(work, *daemons, other) as attempt:
             machine.succeed(
                 f"cp {work}/{other} {work}/qemu && cp {work}/{other}.read {work}/qemu.read"
                 f" && chcon -t qemu_exec_t {work}/qemu {work}/qemu.read"
             )
             store_file = "/run/current-system/nixos-version"
-            assert run(other, "read", store_file) == 0
+            assert attempt(other, "read", store_file) == 0
             assert as_guest(store_file) == 0
             # agenix' own module installed this one in the initrd, before the
             # policy was loaded (tests/lib.nix)
@@ -4478,7 +4478,7 @@ def container_checks():
                 print(f"a secret on the ramfs, as created: {before}")
                 for domain in daemons:
                     w = audit_window()
-                    assert run(domain, "read", "/run/secrets/tls-key", "sshd") == 13, domain
+                    assert attempt(domain, "read", "/run/secrets/tls-key", "sshd") == 13, domain
                     w.expect(expect(domain, before, "file", "read open", name="tls-key"))
                 # what a switch does (sysinit-reactivation.target)
                 machine.succeed("systemctl restart systemd-tmpfiles-resetup.service")
@@ -4705,13 +4705,13 @@ def package_module_checks():
         # PostgreSQL and MariaDB may read it too; the account key none may
         account = machine.succeed(f"find {acme}/.lego/accounts -name '*.key'").split()[0]
         daemons = ("postgresql_t", "mysqld_t")
-        with stand_ins("/tmp/acme-probe", *daemons) as run:
+        with stand_ins("/tmp/acme-probe", *daemons) as attempt:
             for domain in daemons:
                 w = audit_window()
-                assert run(domain, "read", f"{acme}/web.test/key.pem", user="acme") == 0, domain
+                assert attempt(domain, "read", f"{acme}/web.test/key.pem", user="acme") == 0, domain
                 w.clean()
                 w = audit_window()
-                assert run(domain, "read", account, user="acme") == 13, domain
+                assert attempt(domain, "read", account, user="acme") == 13, domain
                 # postgresql_t may not enter the directory, mysqld_t not read the file
                 tclass, perms = {
                     "postgresql_t": ("dir", "search"),
