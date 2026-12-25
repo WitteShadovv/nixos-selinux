@@ -2399,29 +2399,41 @@
               && fails { security.selinux.pathAliases."//" = "/var/www"; }
               && subs { "/srv/www/" = "/var/www/"; } "/srv/www /var/www"
               && subs { "/persist/" = "/"; } "/persist /";
-            # The module's alias for a service's directory gives way to one of
-            # the user's for the same path, in either option.
+            # The module's alias for a service's directory (here a Redis server's)
+            # gives way to one of the user's for the same path, in either option,
+            # with and without a slash at the end.
             assert
               let
-                ldap =
-                  option: aliases:
-                  let
-                    inherit
-                      ((minimal system).extendModules {
-                        modules = [
-                          { services.openldap.enable = true; }
-                          { security.selinux.${option} = aliases; }
-                        ];
-                      })
-                      config
-                      ;
-                    inherit (config.security.selinux) fileAliases pathAliases;
-                  in
-                  (pathAliases // fileAliases)."/var/lib/openldap";
+                state = name: "/var/lib/redis-${name}";
+                subs =
+                  ((minimal system).extendModules {
+                    modules = [
+                      {
+                        services.redis.servers = lib.genAttrs [ "own" "p1" "p2" "f1" "f2" ] (_: {
+                          enable = true;
+                        });
+                        security.selinux = {
+                          pathAliases = {
+                            ${state "p1"} = "/srv/db";
+                            "${state "p2"}/" = "/srv/db";
+                          };
+                          fileAliases = {
+                            ${state "f1"} = "/srv/db";
+                            "${state "f2"}/" = "/srv/db";
+                          };
+                        };
+                      }
+                    ];
+                  }).config.security.selinux.policy.package.buildCommand;
+                has = name: to: lib.hasInfix "${state name} ${to}\n" subs;
               in
-              ldap "fileAliases" { } == "/var/lib/ldap"
-              && ldap "fileAliases" { "/var/lib/openldap" = "/srv/ldap"; } == "/srv/ldap"
-              && ldap "pathAliases" { "/var/lib/openldap" = "/srv/ldap"; } == "/srv/ldap";
+              has "own" "/var/lib/redis"
+              && lib.all (name: has name "/srv/db" && !(has name "/var/lib/redis")) [
+                "p1"
+                "p2"
+                "f1"
+                "f2"
+              ];
             # The late relabel labels a /home made anew before systemd-tmpfiles
             # gives /home itself its label (Q /home), which would make it look
             # labelled.
@@ -2461,7 +2473,8 @@
               && unit.unitConfig.RequiresMountsFor == "/var/lib/selinux"
               && lib.hasInfix "sync" unit.script;
             # an oci-containers volume of a host directory without :z or :Z
-            # is named; one with :Z, below an alias, in /etc, in the store, a
+            # is named, also one the module has an alias for (Redis' socket);
+            # one with :Z, below an alias of the user's, in /etc, in the store, a
             # named volume, or in a container run with label=disable is not
             assert
               let
@@ -2472,11 +2485,13 @@
                       modules = [
                         {
                           security.selinux.pathAliases."/srv/app" = "/srv/containers";
+                          services.redis.servers.app.enable = true;
                           virtualisation.oci-containers.containers = {
                             app = {
                               image = "app";
                               volumes = [
                                 "/var/lib/app:/data"
+                                "/run/redis-app:/run/redis-app"
                                 "/var/lib/ok:/ok:ro,Z"
                                 "/srv/app/x:/x"
                                 "/etc/localtime:/etc/localtime:ro"
@@ -2494,7 +2509,7 @@
                 one = ociWarnings { };
               in
               lib.length one == 1
-              && lib.hasInfix "app: /var/lib/app:/data." (lib.head one)
+              && lib.hasInfix "app: /var/lib/app:/data; app: /run/redis-app:/run/redis-app." (lib.head one)
               && !lib.any (lib.hasInfix "/var/lib/ok") one
               && !lib.any (lib.hasInfix "/srv/app/x") one
               && !lib.any (lib.hasInfix "localtime") one

@@ -122,7 +122,8 @@ does with the default options (`store.labeling = "uniform"`, `store.trust = "sys
 | A login's session bus starts its services without `AT_SECURE`, and may follow `~/.nix-profile` | GLib ignores the bus address under `AT_SECURE`. NixOS puts the profile in `XDG_DATA_DIRS` | none |
 | The service manager may delete files of every temporary type. systemd-tmpfiles may set the immutable flag | a unit's private `/tmp` is removed when it stops. NixOS marks `/var/empty` immutable | none |
 | The service manager may bind the journal's sockets into a service's root directory, and delete links in runtime directories | `confinement` and `RootDirectory=`. A stopped service's `RuntimeDirectory=` is removed with all that is in it | none |
-| With Postfix on, its master may change the mode of the queue's and the configuration's directories, and mail programs may pass through its data directory | NixOS sets the modes on every start and keeps the queue and the configuration below the data directory | none |
+| With Postfix on, its master may change the mode of the queue's and the configuration's directories, and logins, mail programs and the mail plugins of Nagios and Munin may pass through its data directory. So may Mailman's web pages, pppd and Redis | NixOS sets the modes on every start and keeps the queue and the configuration below the data directory | none |
+| With OpenLDAP on, the service manager may create the database's directory inside slapd's | NixOS has the unit create both | none |
 | With `power.ups` on, a UPS driver may give its socket to another group | NixOS has a group of the UPS users | none |
 | `journalctl` may log as a log client. Login programs may read the lastlog directory | `systemd-run --wait` (nh). nixpkgs' SQLite syncs directories | none |
 | The Nix daemon and its build hook run unconfined, in domains of their own | so that the policy can say who may connect to the daemon | `nixDaemonDomain` |

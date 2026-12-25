@@ -4999,16 +4999,33 @@ def service_checks():
             machine.wait_until_succeeds("pgrep -F /run/samba/samba-bgqd.pid", timeout=60)
             assert ":samba_dcerpcd_var_run_t:" in label("/run/samba/samba-bgqd.pid")
 
-        with subtest(f"round {n}: squid answers and writes its log"):
-            machine.succeed(
-                "curl -sS --max-time 60 -x http://localhost:3128 http://localhost/ -o /dev/null"
+        with subtest(f"round {n}: a print job over Samba"):
+            machine.succeed(f"echo 'page {n}' > /tmp/page-{n}")
+            machine.succeed(f"smbclient -N //localhost/lab -c 'print /tmp/page-{n}'")
+            machine.wait_until_succeeds(
+                f"grep -x 'page {n}' /var/lib/samba/printed/job", timeout=60
             )
-            machine.succeed("test -s /var/log/squid/access.log")
+            machine.wait_until_succeeds('test -z "$(ls -A /var/spool/samba)"', timeout=60)
+
+        with subtest(f"round {n}: squid answers and writes its log"):
+            # (nothing listens there: squid's own error page is an answer too)
+            machine.succeed(
+                "curl -sS --max-time 60 -x http://localhost:3128"
+                f" http://localhost/round-{n} -o /dev/null"
+            )
+            machine.wait_until_succeeds(
+                f"grep -F http://localhost/round-{n} /var/log/squid/access.log", timeout=60
+            )
 
         with subtest(f"round {n}: NUT reads the UPS"):
             machine.wait_until_succeeds(
                 "upsc dummy@localhost ups.status 2>/dev/null | grep -x OL", timeout=120
             )
+            # its daemons may not change the configuration with the passwords,
+            # nor put a directory of their own in its place
+            for path in ("", "/upsmon.conf", "/upsd.users"):
+                got = label(f"/run/nut{path}")
+                assert ":nut_conf_t:" in got, f"/run/nut{path}: {got}"
 
         with subtest(f"round {n}: a file over NFS"):
             machine.succeed("mkdir -p /mnt/nfs && mount -t nfs4 localhost:/ /mnt/nfs")

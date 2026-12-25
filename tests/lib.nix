@@ -1597,6 +1597,15 @@ rec {
             enable = true;
             nmbd.enable = true;
             winbindd.enable = true;
+            # a printer that is a file: the helper reads the job, prints it and
+            # deletes it
+            settings.lab = {
+              path = "/var/spool/samba";
+              printable = "yes";
+              "guest ok" = "yes";
+              printing = "bsd";
+              "print command" = "cat %s > /var/lib/samba/printed/job; rm %s";
+            };
           };
           squid.enable = true;
           tor = {
@@ -1630,7 +1639,11 @@ rec {
           };
         };
         systemd = {
-          tmpfiles.rules = [ "d /srv/export 0755 root root -" ];
+          tmpfiles.rules = [
+            "d /srv/export 0755 root root -"
+            "d /var/spool/samba 1777 root root -"
+            "d /var/lib/samba/printed 1777 root root -"
+          ];
           # a unit with a root directory of its own, as Tor's
           services.boxed = {
             wantedBy = [ "multi-user.target" ];
