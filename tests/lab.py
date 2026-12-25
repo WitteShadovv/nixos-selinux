@@ -174,6 +174,10 @@ def first_boot():
         # nor a restart by hand makes an enforcing system permissive with it
         machine.fail("mountpoint -q /etc/selinux")
         machine.succeed("grep -qx SELINUX=enforcing /etc/selinux/config")
+        # what lay below it has its labels too: every login reads it
+        for path in ("/etc/selinux", "/etc/selinux/config", "/etc/selinux/targeted"):
+            want = machine.succeed(f"matchpathcon -n {path}").strip()
+            assert label(path) == want, (path, label(path), want)
         machine.succeed("setenforce 1")
         machine.succeed("systemctl restart selinux-first-boot.service")
         machine.succeed("systemctl daemon-reload && systemctl start sysinit.target")

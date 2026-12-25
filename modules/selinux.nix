@@ -3969,6 +3969,10 @@ in
           # cover_config), and PID 1 has loaded the policy with it. Taken away
           # again before anything else reads it. Should that fail: the mount
           # is gone at the next boot, as /run is.
+          # On a tmpfs root PID 1 labels everything right after it loaded the
+          # policy, but not what is below a mount: /etc/selinux gets its labels
+          # here. Elsewhere they are right already. (Not if the mount is still
+          # there: the script ends with a umount that fails.)
           systemd.services.selinux-first-boot = lib.mkIf (cfg.mode == "enforcing") {
             description = "SELinux: permissive first boot";
             wantedBy = [ "sysinit.target" ];
@@ -3998,6 +4002,7 @@ in
             script = ''
               echo "<4>SELinux is not enforcing yet: this boot labelled the files for the first time and only logs what it would deny. Reboot to turn enforcing on."
               ${pkgs.util-linux}/bin/umount -l /etc/selinux
+              ${pkgs.policycoreutils}/bin/restorecon -R /etc/selinux || true # skip-ok: says why, and this boot is permissive
             '';
           };
         }
