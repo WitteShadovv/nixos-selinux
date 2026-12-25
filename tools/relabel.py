@@ -184,7 +184,7 @@ SYSTEM = (
     "/etc",
     "/lib",
     "/lib64",
-    "/nix",
+    "/nix/var",
     "/sbin",
     "/usr",
     "/var/lib/nixos",
