@@ -61,12 +61,18 @@ with tempfile.TemporaryDirectory() as tmp:
     # relabel.py with /.autorelabel, the journal and the labels of homes
     # where the test has them (a home "has a label" when its name says so)
     wrapped = os.path.join(tmp, "wrapped.py")
+    pid_file = os.path.join(tmp, "pid")
+    # for a setfiles that kills relabel.py. Never without the comparison:
+    # several run at once, and when relabel.py is dead the parent of the others
+    # is whoever takes orphans, such as the "systemd --user" of your session
+    kill_tool = f'[ "$PPID" = "$(cat {pid_file})" ] && kill -9 "$PPID"'
     with open(wrapped, "w") as f:
         f.write(
             "import importlib.util, os, sys\n"
             "spec = importlib.util.spec_from_file_location('relabel', sys.argv.pop(1))\n"
             "relabel = importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(relabel)\n"
+            f"open({pid_file!r}, 'w').write(str(os.getpid()))\n"
             f"relabel.AUTORELABEL = {autorelabel!r}\n"
             f"relabel.JOURNAL = {journal!r}\n"
             "relabel.has_label = lambda p: p.endswith('labelled')\n"
@@ -238,7 +244,7 @@ with tempfile.TemporaryDirectory() as tmp:
     dying = os.path.join(tmp, "setfiles-die-home")
     with open(fake) as f, open(dying, "w") as g:
         g.write(f.read())
-        g.write(f'case "$line" in "F {new_home}") kill -9 $PPID ;; esac\n')
+        g.write(f'case "$line" in "F {new_home}") {kill_tool} ;; esac\n')
     os.chmod(dying, 0o755)
     state = os.path.join(tmp, "s7")
     os.makedirs(state)
