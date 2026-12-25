@@ -2754,10 +2754,10 @@ in
     pamServices = mkOption {
       type = types.listOf types.str;
       default = [ ];
-      example = [ "cockpit" ];
+      example = [ "xrdp-sesman" ];
       description = ''
         More PAM services whose sessions get the login's SELinux context. `login`,
-        `sshd`, systemd's user manager and `run0` have it already. GDM uses
+        `sshd`, systemd's user manager, `run0` and cockpit have it already. GDM uses
         the rules of `login`. A session whose PAM service has no such rules doesn't
         get the login's context, even if the login is mapped to a confined user.
         The build warns about such services when
@@ -4103,6 +4103,15 @@ in
               };
             in
             lib.genAttrs cfg.pamServices (_: selinuxRules [ "open" ])
+            # as in the cockpit.pam that Fedora installs: its policy leaves
+            # cockpit-session in cockpit_session_t until pam_selinux sets the
+            # login's context, also for an unconfined login
+            // lib.optionalAttrs config.services.cockpit.enable {
+              cockpit = selinuxRules [
+                "open"
+                "env_params"
+              ];
+            }
             // {
               systemd-user = selinuxRules [
                 "nottys"
