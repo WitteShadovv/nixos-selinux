@@ -1296,28 +1296,41 @@
               files = c: "${c.policy.package}/etc/selinux/targeted/contexts/files/file_contexts";
               python = pkgs.python3.withPackages (ps: [ (ps.toPythonModule pkgs.setools) ]);
               access = pkgs.writeText "access.py" ''
-                # the domains with PERM on TYPE:CLASS (under any boolean), but
-                # those that have every file type and the permissive ones
+                # the domains that have all of PERM... on TYPE:CLASS, one per
+                # line, with the booleans it takes ("rsync_t rsync_full_access").
+                # Left out: those that have every file type, the permissive ones.
                 import sys
 
                 import setools
 
                 policy = setools.SELinuxPolicy(sys.argv[1])
-                ftype, tclass, perm = sys.argv[2:]
-                target = policy.lookup_type(ftype)
-                names = {target, *target.attributes()}
-                found = {
-                    s
-                    for r in policy.terules()
-                    if r.ruletype == setools.TERuletype.allow
-                    and r.tclass == tclass
-                    and perm in r.perms
-                    and r.target in names
-                    for s in r.source.expand()
-                }
+                ftype, tclass, *perms = sys.argv[2:]
+                names = {ftype, *map(str, policy.lookup_type(ftype).attributes())}
+                # permission -> domain -> the conditions of its rules ("": always)
+                when = {perm: {} for perm in perms}
+                for r in policy.terules():
+                    if (
+                        r.ruletype != setools.TERuletype.allow
+                        or str(r.tclass) != tclass
+                        or str(r.target) not in names
+                    ):
+                        continue
+                    try:
+                        condition = str(r.conditional)
+                    except setools.exception.RuleNotConditional:
+                        condition = ""
+                    for perm in r.perms & set(perms):
+                        for source in r.source.expand():
+                            when[perm].setdefault(source, set()).add(condition)
+                found = set.intersection(*map(set, when.values()))
                 found &= set(policy.lookup_typeattr("domain").expand())
                 found -= set(policy.lookup_typeattr("files_unconfined_type").expand())
-                print(*sorted(str(t) for t in found if not t.ispermissive), sep="\n")
+                for t in sorted(found, key=str):
+                    if not t.ispermissive:
+                        needs = [when[perm][t] for perm in perms if "" not in when[perm][t]]
+                        # (one that is enough for all of them, if there is)
+                        enough = set.intersection(*needs) if needs else set()
+                        print(t, *sorted(enough or set().union(*needs)))
               '';
             in
             assert labelled [ ] == [ ];
@@ -1393,19 +1406,24 @@
 
               p=$(echo ${all.config.security.selinux.policy.package}/etc/selinux/targeted/policy/policy.*)
               who() { ${python}/bin/python3 -I ${access} "$p" "$@"; }
-              # nobody else writes Nix's database: the kernel's own threads and
-              # tmpfiles, which may write every file but passwords
-              for a in "dir add_name" "dir remove_name" "file write" "file append" "file unlink"; do
+              # Nix's database is written by no confined domain but those that may
+              # write every file except passwords: the kernel's own threads,
+              # tmpfiles, and rsync with a boolean that is off by default
+              for a in "dir add_name" "dir remove_name" "file open write" "file open append" "file unlink"; do
                 who nix_db_t $a > writers
-                printf 'kernel_t\nsystemd_tmpfiles_t\n' | diff - writers
+                printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
               done
+              # and confined logins cannot read it
+              who nix_db_t file open read > readers
+              cat readers
+              if grep -E '^(user|staff|guest|xguest)_t' readers; then exit 1; fi
               # the certificates, and what only the ACME client uses
-              who cert_t file read > cert
-              who certmonger_var_lib_t file read > account
+              who cert_t file open read > cert
+              who certmonger_var_lib_t file open read > account
               echo "cert_t: $(wc -l < cert) confined domains may read it, certmonger_var_lib_t: $(wc -l < account)"
               for d in httpd_t postfix_smtpd_t postgresql_t mysqld_t redis_t; do
                 grep -qx $d cert
-                if grep -qx $d account; then echo "$d may read the ACME account key" >&2; exit 1; fi
+                if grep -q "^$d\b" account; then echo "$d may read the ACME account key" >&2; exit 1; fi
               done
               for t in cert_t certmonger_var_lib_t; do who $t dir add_name | grep -qx init_t; done
               touch $out
