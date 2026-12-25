@@ -26,16 +26,24 @@ With `mode = "enforcing"`, the boot that labels the files for the first time run
 by itself. It logs what SELinux would deny and blocks nothing, so a file the labelling missed
 can't lock you out. Reboot once and the system enforces.
 
+Before you reboot, run `sudo selinux-why` to see what would be blocked. On a machine without
+a console, also log in over SSH once more. Both should show no problem.
+
 - Every terminal reminds you until you reboot. So do the boot log and `sudo selinux-audit`.
 - `sudo setenforce 1` turns enforcing on without the reboot.
 - It happens once. A machine whose files have labels already always enforces. That includes a
   boot with a full relabel, the boot after one without SELinux, and a lost
-  `/var/lib/selinux`. A second disk that another SELinux system has labelled counts too.
-- If the first labelling fails, the terminals say so. The next boot enforces all the same.
-  Look at `sudo journalctl -b -u selinux-relabel -u selinux-relabel-mounts` before you reboot.
+  `/var/lib/selinux`. A second disk that another SELinux system has labelled counts too if
+  the initrd mounts it.
+- If labelling fails, the terminals say so. The next boot tries again and enforces all the
+  same. Look at
+  `sudo journalctl -b -u selinux-label -u selinux-relabel -u selinux-relabel-mounts` before
+  you reboot.
+- If that boot gets stuck, add `enforcing=0` to the kernel command line in the boot menu.
 - If `/var/lib/selinux` isn't kept across reboots, every boot enforces.
 - To enforce from the very first boot, for example on a machine you set up unattended, add
-  `enforcing=1` to `boot.kernelParams`.
+  `enforcing=1` to `boot.kernelParams`. Remove it after the setup. It also wins over a later
+  `mode = "permissive"`.
 
 ## How long it takes
 

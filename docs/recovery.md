@@ -125,7 +125,9 @@ What stays behind:
 - the flake input and the binary cache settings, until you remove them from your
   configuration.
 
-Turning it on again later relabels everything at the first boot, as the first time.
+Turning it on again later relabels everything at the first boot. That boot enforces if `mode`
+says so, because the [permissive first boot](first-boot.md#it-enforces-from-the-second-boot-on)
+happens only once. Set `mode = "permissive"` for the start.
 
 Do not try SELinux in a specialisation (a second boot entry next to the one without
 it). Every boot of the SELinux entry after a boot of the other one relabels everything

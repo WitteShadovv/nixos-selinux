@@ -39,6 +39,10 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `boot-without` | the last boot without SELinux that a full relabel was asked for, so that each such boot asks only once |
 | `targeted/` (the policy's name) | the policy store's locks and a link to the running generation's policy |
 
+Two files in `/run` tell about the running boot only. `/run/selinux-first-boot` is there if it
+labelled the files for the first time. `/run/selinux-label-failed` is there if the store could
+not be labelled.
+
 The store's labels have records of their own, in `/nix/var/nix/selinux`:
 
 | File | What |
@@ -54,7 +58,7 @@ The store's labels have records of their own, in `/nix/var/nix/selinux`:
 | `selinux-label` (initrd) | every boot | labels the store of the system being booted |
 | `selinux-relabel` (initrd) | every boot | the full relabel when one is due, else only what changed. It does not stop the boot. What it misses shows up as denials |
 | `selinux-store-suid` (initrd) | every boot | mounts the store without `nosuid`, so programs enter their domains |
-| `selinux-first-boot` | the boot of the first labelling, with `mode = "enforcing"` | makes that boot permissive. If it fails, the boot enforces |
+| `selinux-first-boot` | the boot of the first labelling, with `mode = "enforcing"` | says that this boot is permissive and takes away what made it so: a configuration from `/run`, which the initrd mounted over `/etc/selinux`. If it fails, the mount stays until the reboot |
 | `selinux-relabel-mounts` | every boot | labels file systems mounted after the initrd. Fails at every boot after the relabel gave up (`relabel-gave-up`) |
 | `selinux-record-boot` | boots with SELinux | adds the boot to `boots` |
 | `selinux-autorelabel-mark` | boots without SELinux | asks for a full relabel at the next boot with SELinux |

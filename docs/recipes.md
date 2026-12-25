@@ -158,7 +158,7 @@ virtualisation.oci-containers.containers.app.volumes = [ "/var/lib/app:/data:Z" 
 
 - Never use `:Z` or `:z` on your home, `/`, `/etc`, `/var/lib` or other system
   directories. It relabels the whole tree for containers, and the system then cannot
-  use it.
+  use it. To undo it, ask for a full relabel [with `-F`](how-it-works.md#the-full-relabel).
 - A full relabel keeps these labels, unless it was asked for with
   [`-F`](how-it-works.md#the-full-relabel). After that, podman puts a `:Z` label back at each `podman run`. docker does it only when the
   container is created.

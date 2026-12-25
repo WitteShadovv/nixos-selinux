@@ -91,12 +91,12 @@ The first boot with SELinux does the same pass.
 - It walks every file outside the store, once. Its cost depends on how many files there
   are, not on the store.
 - It sets every label to what the policy says, as `fixfiles onboot` does on Fedora. A
-  label set with `chcon` does not survive it. Declare a label that is to stay in
-  `policy.extraFileContexts`.
+  type set with `chcon -t` does not survive it, a level set with `chcon -l` does. Declare a
+  label that is to stay in `policy.extraFileContexts`.
 - Like Fedora's, it keeps the types listed in the policy's `customizable_types`: container
   volumes (`:z`, `:Z`), VM disks and `~/bin`. In system directories such as `/etc`,
-  `/usr` and `/var/lib/selinux`, and on programs that start a confined domain, it resets
-  these too.
+  `/usr`, `/nix/var` and `/var/lib/selinux` it resets these too. So it does on programs that
+  start a confined domain, if the policy names their exact path.
 - To reset them everywhere, put `-F` in the file that asks for the relabel, as
   `fixfiles -F onboot` does: `echo -F | sudo tee /var/lib/selinux/autorelabel`.
 - It reaches every file system the initrd mounts, and the btrfs subvolumes in them that

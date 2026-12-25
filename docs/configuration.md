@@ -8,7 +8,7 @@ option is under `security.selinux`. The full list with descriptions is in
 
 | Option | Default | What |
 |---|---|---|
-| `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing |
+| `mode` | `"enforcing"` | or `"permissive"`: log denials, block nothing. With `"enforcing"`, the [first boot](first-boot.md#it-enforces-from-the-second-boot-on) is permissive by itself, once |
 | `booleans` | `{ }` | Fedora's booleans, e.g. `{ httpd_can_network_connect = true; }` |
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |

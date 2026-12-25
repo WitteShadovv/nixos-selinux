@@ -7,7 +7,8 @@ switch. [When something is denied](denials.md) has a
 `setsebool` without `-P` works until the next boot.
 
 **A label I set with `chcon` is gone. Why?**
-A full relabel sets every label to what the policy says, as on Fedora. It runs on the first boot, when you ask for one, and after a boot without
+A full relabel sets every type to what the policy says, as on Fedora. A level (`chcon -l`)
+stays. It runs on the first boot, when you ask for one, and after a boot without
 SELinux. Ordinary boots and switches relabel only what a policy update changed. To
 keep a label, declare it in `policy.extraFileContexts` or with `pathAliases`.
 See [The full relabel](how-it-works.md#the-full-relabel).
