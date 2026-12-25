@@ -763,7 +763,8 @@ let
       # Not Fedora's rpm_var_lib_t: logins, containers and snmpd_t may read
       # that, and Red Hat's tools write it. A security file, as
       # semanage_store_t is, so that rules and booleans for every ordinary
-      # file (chronyc_t, samba_export_all_rw) leave it out.
+      # file (chronyc_t, samba_export_all_rw) leave it out. What may write
+      # every file but passwords still can: tmpfiles, rsync_full_access.
       type nix_db_t;
       files_security_file(nix_db_t)
     ''

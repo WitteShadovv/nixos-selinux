@@ -31,8 +31,9 @@ Details: `notes/02-design.md` §6.
   (`policy.nnpTransitions`). NixOS sets `NoNewPrivileges=` on far more units than the
   policy was written for. A sandboxed application of a user stays in its domain.
 - **Nix's database has a type of its own** (`/nix/var/nix/db`, `nix_db_t`). Root's
-  unconfined programs and the Nix daemon write it. Confined services and logins may not
-  read or write it.
+  unconfined programs and the Nix daemon write it. Confined logins can't read or write it.
+  Confined services can't write it. The exceptions are systemd-tmpfiles, and rsync if you
+  turn on the boolean `rsync_full_access`.
 
 ## What differs from NixOS without SELinux
 
