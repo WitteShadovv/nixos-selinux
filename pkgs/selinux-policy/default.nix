@@ -1,13 +1,13 @@
-# Builds an upstream SELinux policy (Fedora's selinux-policy or the Reference
-# Policy) *unmodified*, plus a small NixOS add-on module, in three stages:
+# Builds Fedora's selinux-policy *unmodified*, plus a small NixOS add-on module,
+# in three stages:
 #
 #   modules        : compile every upstream module to a .pp  (~1 min, depends only on the source)
 #   extraModulesPp : compile the add-on modules against the policy's headers (seconds)
 #   linked         : link them with semodule into policy.NN  (~20 s, cheap to redo)
 #
 # The result has the same layout a distribution installs:
-#   $out/etc/selinux/<name>/{policy/policy.NN,contexts/...,seusers,...}
-#   $out/var/lib/selinux/<name>/active/...   (the module store)
+#   $out/etc/selinux/targeted/{policy/policy.NN,contexts/...,seusers,...}
+#   $out/var/lib/selinux/targeted/active/...   (the module store)
 {
   lib,
   stdenv,
@@ -32,18 +32,14 @@
   # upstream policy source tree
   src,
   version ? "unstable",
-  # "fedora" or "refpolicy"
-  flavor ? "fedora",
   # Fedora's policy is not self-contained: its base module uses interfaces from
   # containers/container-selinux, which Fedora's spec untars into contrib/.
-  containerSelinuxSrc ? null,
+  containerSelinuxSrc,
   # Policy modules Fedora ships in packages of their own, outside selinux-policy
   # (mysql-selinux, fail2ban-selinux, ...): { <module name> = <directory with
   # <name>.te and, if the module has them, <name>.if and <name>.fc>; }. Built
-  # as Fedora builds them, against the policy's headers (flavor "fedora" only).
+  # as Fedora builds them, against the policy's headers.
   packageModules ? { },
-  # SELINUXTYPE, i.e. the directory name below /etc/selinux
-  name ? "targeted",
   # Extra policy modules in source form: { name = { te = path; fc = path; if = path; }; }
   # Compiled against the policy's headers, as a module outside the policy is
   # (they can use every upstream interface), so that a change to them does not
@@ -92,22 +88,13 @@
   selinuxPython ? null,
 }:
 
-assert lib.elem flavor [
-  "fedora"
-  "refpolicy"
-];
-assert flavor == "fedora" -> containerSelinuxSrc != null;
-
 let
-  isFedora = flavor == "fedora";
+  # SELINUXTYPE, i.e. the directory name below /etc/selinux
+  name = "targeted";
 
-  # Policy build parameters, as the upstream distribution uses them.
-  params =
-    if isFedora then
-      # selinux-policy.spec: %common_params + "targeted mcs allow"
-      "DISTRO=redhat UBAC=n DIRECT_INITRC=n MONOLITHIC=n MLS_CATS=1024 MCS_CATS=1024 UNK_PERMS=allow NAME=${name} TYPE=mcs"
-    else
-      "DISTRO=nixos UBAC=n DIRECT_INITRC=n MONOLITHIC=n SYSTEMD=y UNK_PERMS=allow NAME=${name} TYPE=mcs";
+  # Policy build parameters, as Fedora uses them (selinux-policy.spec:
+  # %common_params + "targeted mcs allow").
+  params = "DISTRO=redhat UBAC=n DIRECT_INITRC=n MONOLITHIC=n MLS_CATS=1024 MCS_CATS=1024 UNK_PERMS=allow NAME=${name} TYPE=mcs";
 
   # NOTE: tool locations are passed through the *environment*. Fedora's Makefile
   # appends with a plain `CHECKMODULE += -M`; a make command-line assignment would
@@ -127,7 +114,7 @@ let
   '';
 
   modules = stdenv.mkDerivation {
-    pname = "selinux-policy-${flavor}-modules";
+    pname = "selinux-policy-fedora-modules";
     inherit version src;
 
     nativeBuildInputs = [
@@ -145,8 +132,6 @@ let
     postPatch = ''
       substituteInPlace Makefile --replace-quiet "/bin/bash" "${bash}/bin/bash"
       patchShebangs support
-    ''
-    + lib.optionalString isFedora ''
       cp ${containerSelinuxSrc}/container.{te,if,fc} policy/modules/contrib/
       chmod u+w policy/modules/contrib/container.*
     '';
@@ -156,8 +141,6 @@ let
       ${toolEnv}
       make ${params} bare
       make ${params} conf
-    ''
-    + lib.optionalString isFedora ''
       # What Fedora's spec does (%makeCmds / %makeModulesConf).
       install -m0644 dist/targeted/booleans.conf policy/booleans.conf
       install -m0644 dist/targeted/users policy/users
@@ -170,8 +153,6 @@ let
       else
         printf '\ncontainer = module\n' >> policy/modules.conf
       fi
-    ''
-    + ''
       runHook postConfigure
     '';
 
@@ -197,14 +178,10 @@ let
       # The documentation of every module and boolean, which `make conf` built
       # (Fedora installs it there; sepolicy and semanage read the booleans' descriptions)
       install -Dm0644 doc/policy.xml $out/usr/share/selinux/devel/policy.xml
-    ''
-    + lib.optionalString isFedora ''
       install -Dm0644 dist/targeted/setrans.conf $out/etc/selinux/${name}/setrans.conf
       install -Dm0644 dist/customizable_types $out/etc/selinux/${name}/contexts/customizable_types
       install -Dm0644 dist/booleans.subs_dist $out/etc/selinux/${name}/booleans.subs_dist
       install -Dm0644 dist/permissivedomains.cil $out/usr/share/selinux/${name}/permissivedomains.cil
-    ''
-    + ''
       runHook postInstall
     '';
 
@@ -218,7 +195,7 @@ let
   # again.
   buildAgainstHeaders =
     what: names: setup:
-    runCommand "selinux-policy-${flavor}-${what}-${version}"
+    runCommand "selinux-policy-fedora-${what}-${version}"
       {
         nativeBuildInputs = [
           gnum4
@@ -285,7 +262,7 @@ let
   # module's .if takes the place of selinux-policy's copy (in
   # include/distributed, where its package installs it), as when the module is
   # built (packageModulesPp).
-  interfaceInfo = runCommand "selinux-policy-${flavor}-${name}-interface-info-${version}" { } ''
+  interfaceInfo = runCommand "selinux-policy-fedora-${name}-interface-info-${version}" { } ''
     cp -r --no-preserve=mode ${modules}/usr/share/selinux/${name}/include include
     ${lib.concatStrings (
       lib.mapAttrsToList (n: dir: ''
@@ -293,7 +270,7 @@ let
         if [ -e ${dir}/${n}.if ]; then
           install -Dm0644 ${dir}/${n}.if include/distributed/${n}.if
         fi
-      '') (lib.optionalAttrs isFedora packageModules)
+      '') packageModules
     )}
     # It leaves out a file it cannot parse and goes on (exit status 1 if
     # the last one failed); like Fedora, accept that, but show which.
@@ -334,7 +311,7 @@ let
   '';
 
   linked =
-    runCommand "selinux-policy-${flavor}-${name}-${version}"
+    runCommand "selinux-policy-fedora-${name}-${version}"
       {
         nativeBuildInputs = [
           policycoreutils
@@ -352,8 +329,6 @@ let
             extraModules
             extraModulesPp
             extraLinkModules
-            flavor
-            name
             semanageConf
             ;
           policyRoot = "etc/selinux/${name}";
@@ -372,19 +347,18 @@ let
         done
         ${lib.concatMapStrings (n: ''
           args+=(-i ${packageModulesPp}/${n}.pp)
-        '') (lib.optionals isFedora packageModuleNames)}
+        '') packageModuleNames}
         ${lib.concatMapStrings (n: ''
           args+=(-i ${extraModulesPp}/${n}.pp)
         '') extraModuleNames}
-        ${lib.optionalString isFedora ''
-          args+=(-i $pp/permissivedomains.cil)
-        ''}
+        args+=(-i $pp/permissivedomains.cil)
+
         # The name of every module so far. One of the user's with a name that
         # is taken would take the place of that module without a word
         # (audit2allow -M postgresql: a policy without postgresql_t).
-        names=" permissivedomains ${
-          toString (lib.optionals isFedora packageModuleNames ++ extraModuleNames)
-        } ${lib.concatMapStrings (t: "permissive_${t} ") permissiveDomains}"
+        names=" permissivedomains ${toString (packageModuleNames ++ extraModuleNames)} ${
+          lib.concatMapStrings (t: "permissive_${t} ") permissiveDomains
+        }"
         for m in $pp/*.pp; do
           names+="$(basename "$m" .pp) "
         done

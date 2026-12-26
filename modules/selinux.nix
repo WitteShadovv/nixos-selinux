@@ -2,8 +2,8 @@
 #
 # Principles (see ../notes/02-design.md for the reasoning behind them):
 #
-#  * The upstream policy (Fedora's selinux-policy or the Reference Policy) is
-#    built unmodified. NixOS adds one small module of its own.
+#  * Fedora's selinux-policy is built unmodified. NixOS adds one small module of
+#    its own.
 #  * A store path is treated as a little /usr: labels are computed at build time
 #    by asking libselinux what the FHS-equivalent path would be labelled, plus
 #    the equivalences the module system knows (unit files, /etc sources).
@@ -19,7 +19,6 @@
   # Fedora's per-package policy modules: { <module> = <directory>; }
   # (policy.packageModules)
   packageModuleSrcs ? { },
-  refpolicySrc ? null,
 }:
 {
   config,
@@ -52,10 +51,14 @@ let
   # what /sys/fs/selinux/enforce reads in the declared mode
   modeBit = if cfg.mode == "enforcing" then "1" else "0";
 
-  isFedora = cfg.policy.flavor == "fedora";
+  # Options that are gone (imports below), and what to do instead.
+  removedOptions = {
+    "policy.flavor" = "The policy is always Fedora's now. Delete this line.";
+    type = "The policy is always \"targeted\" now. Delete this line.";
+  };
 
   # A domain of its own for the Nix daemon (see the policy text below).
-  nixDomain = isFedora && config.nix.enable && cfg.nixDaemonDomain;
+  nixDomain = config.nix.enable && cfg.nixDaemonDomain;
   # Builds in a confined domain of their own (nix_build_t).
   nixBuildDomain = nixDomain && cfg.nixBuildDomain;
   # Where the daemon makes the builds' directories (Nix's build-dir setting).
@@ -194,8 +197,6 @@ let
       "/run/lock/samba" = "/var/lib/samba/lock";
       "/var/lock/samba" = "/var/lib/samba/lock";
     }
-    # The UPS drivers' sockets and pid files (for Fedora's policy: nixosFc)
-    // lib.optionalAttrs (config.power.ups.enable && !isFedora) { "/var/lib/nut" = "/run/nut"; }
     # haproxy's socket and pid file, which Fedora has directly in /run.
     # haproxy_t gives them the right type itself, but a restorecon would not.
     // lib.optionalAttrs services.haproxy.enable { "/run/haproxy" = "/run"; }
@@ -760,11 +761,11 @@ let
     # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
     # links of /etc but not of its own run directory.
     /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
-    ${lib.optionalString (isFedora && config.services.samba.enable) ''
+    ${lib.optionalString config.services.samba.enable ''
       # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run
       /run/samba/samba-(dcerpcd|bgqd)\.pid	--	gen_context(system_u:object_r:samba_dcerpcd_var_run_t,s0)
     ''}
-    ${lib.optionalString (isFedora && config.power.ups.enable) ''
+    ${lib.optionalString config.power.ups.enable ''
       # NixOS has NUT's sockets and pid files in /var/lib/nut. Only the
       # configuration with the passwords is in /run/nut, where a script of the
       # units writes it: NUT's daemons may read it, as in /etc/ups, but neither
@@ -777,10 +778,9 @@ let
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
     /run/wrappers(/.*)?		gen_context(system_u:object_r:bin_t,s0)
-    ${lib.optionalString isFedora ''
-      # systemd-sleep's hooks (nixos_sleep_hook_exec_t in the policy text)
-      /etc/systemd/system-sleep/.+	--	gen_context(system_u:object_r:nixos_sleep_hook_exec_t,s0)
-    ''}
+    # systemd-sleep's hooks (nixos_sleep_hook_exec_t in the policy text)
+    /etc/systemd/system-sleep/.+	--	gen_context(system_u:object_r:nixos_sleep_hook_exec_t,s0)
+
     ${cfg.policy.extraFileContexts}
   '';
 
@@ -828,15 +828,6 @@ let
         }
         .${cfg.policy.nnpTransitions}
       }
-    ''
-    + lib.optionalString (!isFedora) ''
-
-      # The Reference Policy has no notion of content every domain may read
-      # (Fedora: base_ro_file_type, which bin_t/lib_t/usr_t/etc_t belong to).
-      # The store is world-readable by design.
-      allow domain ${storeType}:dir list_dir_perms;
-      allow domain ${storeType}:file read_file_perms;
-      allow domain ${storeType}:lnk_file read_lnk_file_perms;
     ''
     + lib.optionalString (cfg.store.labeling == "uniform") ''
 
@@ -971,8 +962,6 @@ let
       delete_lnk_files_pattern(init_t, tmpfile, tmpfile)
       delete_fifo_files_pattern(init_t, tmpfile, tmpfile)
       delete_sock_files_pattern(init_t, tmpfile, tmpfile)
-    ''
-    + lib.optionalString isFedora ''
 
       ########################################
       # Programs that change their own code pages (text relocations; a runtime
@@ -1316,8 +1305,6 @@ let
       kernel_mount_proc(nix_build_t)
       kernel_unmount_proc(nix_build_t)
       allow nix_build_t ${newPathType}:dir mounton;
-    ''
-    + lib.optionalString isFedora ''
 
       # pam_lastlog2 keeps an SQLite database. nixpkgs' SQLite syncs the
       # directory after creating or deleting its journal, for which it opens
@@ -1518,16 +1505,10 @@ let
   '';
 
   policy = pkgs.callPackage ../pkgs/selinux-policy {
-    src =
-      if isFedora then
-        fedoraPolicySrc
-      else
-        (if refpolicySrc != null then refpolicySrc else pkgs.selinux-refpolicy.src);
+    src = fedoraPolicySrc;
     inherit containerSelinuxSrc selinuxPython;
     packageModules = lib.filterAttrs (_: dir: dir != null) cfg.policy.packageModules;
-    inherit (cfg.policy) flavor;
-    name = cfg.type;
-    version = cfg.policy.flavor;
+    version = "fedora";
     extraModules.nixos = {
       te = nixosTe;
       fc = nixosFc;
@@ -1535,13 +1516,13 @@ let
     extraLinkModules =
       cfg.policy.extraModules
       ++ lib.optional nixDomain "${nixBuilds}/nixos_builds.cil"
-      ++ lib.optionals isFedora [
+      ++ [
         "${sysctlUser}/nixos_sysctl_user.cil"
         "${sleepHooks}/nixos_sleep_hooks.cil"
         "${storeFiles}/nixos_store_files.cil"
       ]
       ++ lib.optional (
-        isFedora && config.services.dbus.implementation == "broker"
+        config.services.dbus.implementation == "broker"
       ) "${systemBus}/nixos_system_bus.cil";
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
@@ -1613,7 +1594,7 @@ let
     '';
   };
 
-  policyRoot = "${policy}/etc/selinux/${cfg.type}";
+  policyRoot = "${policy}/etc/selinux/targeted";
 
   # --- labels ---------------------------------------------------------------
 
@@ -1862,18 +1843,10 @@ let
 
   # Which upstream types have a *function* (as opposed to describing read-only
   # data) is read off the policy itself.
-  functionalAttributes =
-    if isFedora then
-      [
-        "entry_type"
-        "systemd_unit_file_type"
-      ]
-    else
-      [
-        "entry_type"
-        "systemdunit"
-      ];
-  genericAttribute = if isFedora then "base_ro_file_type" else null;
+  functionalAttributes = [
+    "entry_type"
+    "systemd_unit_file_type"
+  ];
   # Types that must come out of functionalAttributes: if one is missing,
   # upstream renamed it or the attributes no longer mean what they did, and
   # the build fails rather than run every daemon unconfined.
@@ -1881,8 +1854,8 @@ let
     "init_exec_t"
     "sshd_exec_t"
     "shell_exec_t"
-  ]
-  ++ lib.optional isFedora "systemd_unit_file_t";
+    "systemd_unit_file_t"
+  ];
 
   labels =
     pkgs.runCommand "selinux-labels"
@@ -1924,18 +1897,7 @@ let
           ${
             lib.concatMapStringsSep " " (t: "--extra ${lib.escapeShellArg t}") cfg.store.extraFunctionalTypes
           } \
-          ${
-            if genericAttribute != null then
-              "--generic-attr ${genericAttribute}"
-            else
-              lib.concatMapStringsSep " " (t: "--generic ${t}") [
-                "bin_t"
-                "lib_t"
-                "usr_t"
-                "etc_t"
-                "src_t"
-              ]
-          }
+          --generic-attr base_ro_file_type
 
         python3 -I ${tool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
@@ -2414,7 +2376,7 @@ let
         "\\}"
         "\\~"
       ];
-  fileContexts = "/etc/selinux/${cfg.type}/contexts/files/file_contexts";
+  fileContexts = "/etc/selinux/targeted/contexts/files/file_contexts";
 
   # The one-off relabel of everything outside the store, with this
   # generation's file contexts; reads the initrd's mountinfo on stdin.
@@ -2777,6 +2739,18 @@ let
       '';
 in
 {
+  # Options of earlier versions: setting one stops the build with what to do.
+  imports = lib.mapAttrsToList (
+    option:
+    lib.mkRemovedOptionModule (
+      [
+        "security"
+        "selinux"
+      ]
+      ++ lib.splitString "." option
+    )
+  ) removedOptions;
+
   # Each service derives its own relabelling from its own setup script (a
   # definition over all of systemd.services would depend on itself).
   options.systemd.services = mkOption {
@@ -2848,21 +2822,7 @@ in
       '';
     };
 
-    type = mkOption {
-      type = types.str;
-      default = "targeted";
-      description = "SELINUXTYPE: name of the policy below /etc/selinux. The next version removes this option.";
-    };
-
     policy = {
-      flavor = mkOption {
-        type = types.enum [
-          "fedora"
-          "refpolicy"
-        ];
-        default = "fedora";
-        description = "Which upstream policy to build. The next version removes this option.";
-      };
       nnpTransitions = mkOption {
         type = types.enum [
           "init"
@@ -2873,10 +2833,9 @@ in
         description = ''
           Which domain transitions may happen under NoNewPrivileges.
 
-          `init`: only those the service manager makes when it starts a unit. This is
-          what the Reference Policy does. A helper started by a unit with
-          `NoNewPrivileges=` then stays in the daemon's domain and may lack what it
-          needs.
+          `init`: only those the service manager makes when it starts a unit. A helper
+          started by a unit with `NoNewPrivileges=` then stays in the daemon's domain
+          and may lack what it needs.
 
           `services` (the default): every transition the policy allows, except from
           login users' domains. NixOS sets NoNewPrivileges on many units the policy
@@ -2927,8 +2886,7 @@ in
 
           All of Fedora's modules listed here are built into the policy by default,
           whether the service is enabled or not. Set one to `null` to leave it out,
-          or the whole option to `lib.mkForce { }`. This only works with
-          `policy.flavor = "fedora"`.
+          or the whole option to `lib.mkForce { }`.
         '';
       };
       package = mkOption {
@@ -3040,10 +2998,7 @@ in
         # and Dovecot's own processes, sshd's, CGI scripts, swanctl, openconnect
         "postfix_domain"
         "dovecot_domain"
-      ]
-      # (in the Reference Policy sshd's sessions are sshd_t)
-      ++ lib.optional isFedora "sshd_session_t"
-      ++ [
+        "sshd_session_t"
         "httpd_sys_script_t"
         "ipsec_mgmt_t"
         # postmap -F, which copies keys into a map (tls_server_sni_maps)
@@ -3538,18 +3493,14 @@ in
               message = "security.selinux needs nix.settings.filter-syscalls (the default), in nix.settings and nix.extraOptions: it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
             }
             {
-              assertion = isFedora -> cfg.type == "targeted";
-              message = "security.selinux.type: Fedora's policy is built as \"targeted\" only (MLS is not built).";
-            }
-            {
               # staff_u logins rely on sudo changing the role (sudoRoleConfig),
               # by their own mapping, a `%group` or __default__.
               assertion = sudoRoleConfig != "" -> !(config.security.sudo-rs.enable or false);
               message = "security.selinux.logins needs sudo, not sudo-rs, when it maps a login to staff_u (by its own entry, a `%group` or __default__): sudo-rs cannot change SELinux roles, so that login's sudo would stay staff_t and could not administer the system.";
             }
             {
-              assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";
-              message = "security.selinux.store.trust = \"system\" is only implemented for the Fedora policy with uniform labelling.";
+              assertion = twoTier -> cfg.store.labeling == "uniform";
+              message = "security.selinux.store.trust = \"system\" is only implemented with uniform labelling.";
             }
             {
               assertion = nixBuildDomain -> !(nixConfBool "allow-new-privileges" false);
@@ -4194,7 +4145,7 @@ in
               ')
               dontaudit init_t kernel_t:netlink_kobject_uevent_socket getattr;
             ''
-            (lib.mkIf isFedora ''
+            ''
               # A service with a root directory of its own (RootDirectory=, so also
               # `confinement` and Tor) gets the journal's sockets bound into it.
               # Fedora lets PID 1 do that with sockets marked as mount points only,
@@ -4208,7 +4159,7 @@ in
               # that is in it. Fedora lets it delete files, sockets and pipes there,
               # but not links (Dovecot has one to its configuration).
               allow init_t pidfile:lnk_file delete_lnk_file_perms;
-            '')
+            ''
             (lib.mkIf config.security.auditd.enable ''
               # NixOS' auditd unit has systemd create /var/log/audit (LogsDirectory=).
               gen_require(`
@@ -4236,7 +4187,7 @@ in
               type_transition initrc_t cert_t:file nixos_acme_key_t "key.pem";
               type_transition initrc_t cert_t:file nixos_acme_key_t "full.pem";
             '')
-            (lib.mkIf (acmeLabels && isFedora) ''
+            (lib.mkIf acmeLabels ''
               # The boolean that lets containers read certificates, for a volume
               # with one of security.acme.
               gen_require(`
@@ -4247,7 +4198,7 @@ in
               	allow container_domain nixos_acme_key_t:file read_file_perms;
               ')
             '')
-            (lib.mkIf (isFedora && config.services.openldap.enable) ''
+            (lib.mkIf config.services.openldap.enable ''
               # systemd makes the database's directory inside slapd's
               # (StateDirectory=openldap openldap/ldap).
               gen_require(`
@@ -4255,7 +4206,7 @@ in
               ')
               allow init_t slapd_db_t:dir add_name;
             '')
-            (lib.mkIf (isFedora && config.services.samba.enable) ''
+            (lib.mkIf config.services.samba.enable ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
               gen_require(`
               	type nmbd_t, nmbd_var_run_t, smbd_var_run_t;
@@ -4278,7 +4229,7 @@ in
               # Fedora hides the same denial of smbd_t.
               dontaudit samba_dcerpcd_t urandom_device_t:chr_file write;
             '')
-            (lib.mkIf (isFedora && config.power.ups.enable) ''
+            (lib.mkIf config.power.ups.enable ''
               # A driver gives its socket to the group of the UPS users.
               gen_require(`
               	type nut_upsdrvctl_t;
@@ -4287,7 +4238,7 @@ in
               # (only to keep a setgid bit, and there is none)
               dontaudit nut_upsdrvctl_t self:capability fsetid;
             '')
-            (lib.mkIf (isFedora && config.services.postfix.enable) ''
+            (lib.mkIf config.services.postfix.enable ''
               # postfix-setup deletes and makes its directories on every start and
               # uses them at once, so mkdir itself has to give them their types.
               gen_require(`
@@ -4773,9 +4724,9 @@ in
           environment.etc = {
             "selinux/config".text = ''
               SELINUX=${cfg.mode}
-              SELINUXTYPE=${cfg.type}
+              SELINUXTYPE=targeted
             '';
-            "selinux/${cfg.type}".source = policyRoot;
+            "selinux/targeted".source = policyRoot;
             "selinux/semanage.conf".source = policy.semanageConf;
             # What `sestatus -v` shows besides the process contexts, as
             # Fedora's policycoreutils has it: the contexts of a few files (of a
@@ -4798,12 +4749,12 @@ in
           # instead (README). Not ${policy} itself: the policy looks at every
           # /etc entry (subsCandidates), tmpfiles.d's included, a cycle.
           systemd.tmpfiles.rules = [
-            "d /var/lib/selinux/${cfg.type} 0700 root root -"
+            "d /var/lib/selinux/targeted 0700 root root -"
             # created here, as Fedora's package ships them, so that they get their
             # own types (semanage_read_lock_t, ...), not the directory's
-            "f /var/lib/selinux/${cfg.type}/semanage.read.LOCK 0600 root root -"
-            "f /var/lib/selinux/${cfg.type}/semanage.trans.LOCK 0600 root root -"
-            "L+ /var/lib/selinux/${cfg.type}/active - - - - /run/current-system/selinux/policy/var/lib/selinux/${cfg.type}/active"
+            "f /var/lib/selinux/targeted/semanage.read.LOCK 0600 root root -"
+            "f /var/lib/selinux/targeted/semanage.trans.LOCK 0600 root root -"
+            "L+ /var/lib/selinux/targeted/active - - - - /run/current-system/selinux/policy/var/lib/selinux/targeted/active"
           ]
           # Time zones where glibc looks without TZDIR (its zonedir, which
           # nixpkgs leaves at /usr/share/zoneinfo). Most domain transitions run
@@ -4828,8 +4779,6 @@ in
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
             ${lib.optionalString permissiveFirstBoot "ln -s ${firstBoot} $out/selinux/first-boot"}
-            # what `selinux-why --report` names
-            echo ${cfg.policy.flavor} > $out/selinux/flavor
             # what selinux-audit names as permissive in enforcing mode too
             cp ${pkgs.writeText "permissive-domains" (lib.concatLines (lib.unique cfg.permissiveDomains))} $out/selinux/permissive-domains
           ''
@@ -5247,7 +5196,7 @@ in
                     # switched from, still /run/current-system). setfiles refuses
                     # file contexts that name a type the loaded policy lacks, as
                     # the new ones do after a policy update brought types.
-                    _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
+                    _selinux_fc=/run/current-system/selinux/policy/etc/selinux/targeted/contexts/files/file_contexts
                     [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
                     ${setfiles} -F -q "$_selinux_fc" /etc /bin "''${_selinux_etc_mounts[@]}" || true # skip-ok: the switch fails just below either way
                     _selinux_failed=1

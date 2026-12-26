@@ -6,6 +6,8 @@ Each release has a section here. The git history has the details.
 
 ### Removed
 
+- `policy.flavor` and `type`. The policy is always Fedora's targeted policy. The build of the
+  Reference Policy is gone.
 - The directories `prototype/` and `experiments/`, the research log and the raw survey notes
   are gone. You find them under the tag
   [v0.1.0](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0). The scripts for a lab

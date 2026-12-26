@@ -575,9 +575,9 @@
                 touch $out
               '';
           # Evaluation only: the minimal system with each option away from its
-          # default, one at a time, and with the Reference Policy. A nixpkgs
-          # change that makes an assertion (the fall-open checks above all)
-          # fire on a valid configuration fails here, not on a user's machine.
+          # default, one at a time. A nixpkgs change that makes an assertion (the
+          # fall-open checks above all) fire on a valid configuration fails here,
+          # not on a user's machine.
           # drvPath evaluates the whole system and builds nothing. (Part of
           # checks.assertions.)
           optionMatrix =
@@ -603,17 +603,6 @@
                 read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
                 domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
                 domains-off = [ { security.selinux.checks.domains = "off"; } ];
-                # as the prototype's lab: refpolicy maps everyone to user_u
-                refpolicy = [
-                  everything
-                  {
-                    security.selinux.policy.flavor = "refpolicy";
-                    security.selinux.logins = {
-                      __default__ = "unconfined_u";
-                      root = "unconfined_u";
-                    };
-                  }
-                ];
               };
               drvPath =
                 modules:
@@ -1795,7 +1784,7 @@
               touch $out
             '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
-          # (only one of them would run), and a policy type that is not built.
+          # (only one of them would run), and an option that is gone.
           # And none fires on a valid configuration (optionMatrix).
           assertions =
             let
@@ -2294,7 +2283,36 @@
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
-            assert fails { security.selinux.type = "mls"; };
+            # Options of 0.1.0 that are gone: a configuration that still sets one
+            # stops with a message that names it and says what to do, also with
+            # the value that was the default.
+            assert
+              let
+                gone =
+                  option: hint: value:
+                  let
+                    extra.security.selinux = lib.setAttrByPath (lib.splitString "." option) value;
+                    says =
+                      a:
+                      !a.assertion
+                      && lib.hasInfix "`security.selinux.${option}'" a.message
+                      && lib.hasInfix hint a.message;
+                  in
+                  lib.assertMsg
+                    (
+                      lib.any says ((minimal system).extendModules { modules = [ extra ]; }).config.assertions
+                      && fails extra
+                    )
+                    "security.selinux.${option} = ${lib.generators.toPretty { multiline = false; } value}: no message";
+              in
+              lib.all (gone "policy.flavor" "always Fedora's") [
+                "fedora"
+                "refpolicy"
+              ]
+              && lib.all (gone "type" "always \"targeted\"") [
+                "targeted"
+                "mls"
+              ];
             # Builds keep no_new_privs and the seccomp filter, set through
             # nix.settings or nix.extraOptions (its lines come later and win).
             assert !(noNewPrivs { }) && !(seccomp { });

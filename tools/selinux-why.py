@@ -109,7 +109,7 @@ cannot check. It never suggests what this module does not support
 (setsebool -P, semanage, semodule).
 
 --report prints the same as a Markdown block for a denial report: the
-NixOS version, the policy flavor, the status
+NixOS version, the policy, the status
 header, the denials and SELinux errors, in a fence no line can close. Unless
 --include-paths is given, it has only what is known to be public: no path
 but in the packages of this system's programs, none that names this host or a
@@ -2052,9 +2052,7 @@ def facts(root="/"):
     return [
         "nixos-selinux: (the revision of the nixos-selinux input in your flake.lock)",
         "NixOS: " + (build.group(1) if build else "unknown"),
-        "policy: "
-        + (read_below(root, "/run/current-system/selinux/flavor") or "unknown")
-        + f" (SELINUXTYPE={stype})",
+        f"policy: fedora (SELINUXTYPE={stype})",
     ]
 
 
