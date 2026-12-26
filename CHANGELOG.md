@@ -27,7 +27,8 @@ Before you update, read the Security part if you mount homes at a second place, 
 - `selinux-why` says so if no full relabel has gone through or the store could not be labelled.
 - ccache and binfmt builds work with `nixBuildDomain`.
 - `nix run github:WitteShadovv/nixos-selinux#demo-vm` starts a demo VM.
-- A flake template and an `examples/` folder.
+- A flake template and an `examples/` folder. The template pins the release and starts
+  permissive, as the examples for a machine do.
 - Recipes for secrets and container volumes.
 - A warning names container volumes that have no label.
 

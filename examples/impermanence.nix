@@ -22,7 +22,12 @@ let
   };
 in
 {
-  security.selinux.enable = true;
+  security.selinux = {
+    enable = true;
+    # Permissive first. docs/install.md, section 5, says when to delete this
+    # line. Check the label of sshd's keys too (below).
+    mode = "permissive";
+  };
 
   fileSystems = {
     "/" = {

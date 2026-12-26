@@ -18,11 +18,13 @@
     # Permissive: nothing is refused, so nothing breaks while you look.
     # The cost: nothing is protected either. Denials go to the audit log
     # (auditd is switched on with SELinux) and `sudo selinux-why` explains
-    # them. When it shows only denials marked "known and harmless", delete
-    # this line (the default is "enforcing"), `sudo nixos-rebuild boot` and
-    # reboot: if something breaks, the previous generation in the boot menu
-    # is permissive again. For other denials selinux-why prints what would
-    # allow each. When unsure, stay permissive and open an issue with
+    # them. Delete this line (the default is "enforcing") when each denial for
+    # the services you use is marked "known and harmless" or "never refused".
+    # For others selinux-why prints what would allow them. docs/install.md,
+    # section 5, has the other checks, such as a login over SSH on a remote
+    # machine. Then `sudo nixos-rebuild boot` and reboot. If something breaks,
+    # the previous generation in the boot menu is permissive again. When
+    # unsure, stay permissive and open an issue with
     # `sudo selinux-why --report`.
     mode = "permissive";
   };

@@ -3,13 +3,17 @@
 {
   security.selinux = {
     enable = true;
-    # First boots: log what would be denied, block nothing. When
-    # `sudo selinux-why` shows only denials marked "known and harmless",
-    # delete this line (the default is "enforcing"),
-    # `sudo nixos-rebuild boot --flake .` and reboot: if something breaks, the
-    # previous generation in the boot menu is permissive again. For other
-    # denials selinux-why prints what would allow each. When unsure, stay
-    # permissive and open an issue with `sudo selinux-why --report`.
+    # First boots: log what would be denied, block nothing. Before you delete
+    # this line (the default is "enforcing"), run `sudo selinux-why`:
+    # - It shows no line that starts with "relabel:".
+    # - Each denial for the services you use is marked "known and harmless" or
+    #   "never refused". For others it prints what would allow them.
+    # - On a remote machine, log in over SSH once before you run it. A denial
+    #   or an SELinux error for sshd or your login can lock you out.
+    # Then `sudo nixos-rebuild boot --flake .` and reboot. If something breaks,
+    # the previous generation in the boot menu is permissive again. When
+    # unsure, stay permissive and open an issue with
+    # `sudo selinux-why --report`. More: docs/install.md, section 5.
     mode = "permissive";
   };
 

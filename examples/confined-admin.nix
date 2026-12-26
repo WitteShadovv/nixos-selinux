@@ -20,8 +20,9 @@
 {
   security.selinux = {
     enable = true;
-    # Permissive first: delete this line once `sudo selinux-why` shows only
-    # denials marked "known and harmless" for her session.
+    # Permissive first. Delete this line once each denial `sudo selinux-why`
+    # shows for her session is marked "known and harmless" or "never refused".
+    # docs/install.md, section 5, has the checks for the rest of the system.
     mode = "permissive";
   };
 
