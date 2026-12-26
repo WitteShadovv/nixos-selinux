@@ -123,7 +123,7 @@ does with the default options (`store.labeling = "uniform"`, `store.trust = "sys
 | The service manager may delete files of every temporary type. systemd-tmpfiles may set the immutable flag | a unit's private `/tmp` is removed when it stops. NixOS marks `/var/empty` immutable | none |
 | The service manager may bind the journal's sockets into a service's root directory, and delete links in runtime directories | `confinement` and `RootDirectory=`. A stopped service's `RuntimeDirectory=` is removed with all that is in it | none |
 | With Postfix on, its master may change the mode of the queue's and the configuration's directories, and logins, mail programs and the mail plugins of Nagios and Munin may pass through its data directory. So may Mailman's web pages, pppd and Redis | NixOS sets the modes on every start and keeps the queue and the configuration below the data directory | none |
-| With Samba on, its RPC helpers (`samba_dcerpcd_t`) may read and delete the print jobs in `/var/spool/samba` | the helper `rpcd_spoolss` prints them. Fedora's policy lets only smbd use them | none |
+| With Samba on, its RPC helpers (`samba_dcerpcd_t`) may manage the print jobs in `/var/spool/samba` | the helper `rpcd_spoolss` receives and prints them. Fedora's policy lets only smbd use them | none |
 | With OpenLDAP on, the service manager may create the database's directory inside slapd's | NixOS has the unit create both | none |
 | With `power.ups` on, a UPS driver may give its socket to another group | NixOS has a group of the UPS users | none |
 | `journalctl` may log as a log client. Login programs may read the lastlog directory | `systemd-run --wait` (nh). nixpkgs' SQLite syncs directories | none |
