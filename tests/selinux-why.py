@@ -1909,7 +1909,6 @@ with tempfile.TemporaryDirectory() as root:
     # (nixos-version is system.nixos.label, which can hold any name)
     put("run/current-system/nixos-version", "26.11-bobs-laptop\n")
     put("etc/os-release", 'NAME=NixOS\nBUILD_ID="26.11.20261220.1fbe61b"\n')
-    put("run/current-system/selinux/flavor", "fedora\n")
     put("etc/selinux/config", "SELINUX=enforcing\nSELINUXTYPE=targeted\n")
     head = why.facts(root)
     assert head == [

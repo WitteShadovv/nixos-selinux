@@ -1,7 +1,6 @@
-# The VM tests, shared by the user flake (../flake.nix) and the research flake
-# (../prototype/flake.nix). The machine boots from an ext4 image that holds the
-# whole system closure, as an installed system would: labels cannot be set on the
-# 9p-shared store of ordinary NixOS tests.
+# The VM tests (../flake.nix). The machine boots from an ext4 image that holds
+# the whole system closure, as an installed system would: labels cannot be set
+# on the 9p-shared store of ordinary NixOS tests.
 {
   pkgs,
   nixpkgs,
@@ -135,8 +134,7 @@ rec {
       OLD_SYSTEM = ""
       NEW_SYSTEM = ""
       PART = "${part}"
-      NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else store.defaultType}"
-      STORE_TYPE = "${store.defaultType}"
+      NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else "bin_t"}"
       # security.selinux.nixForConfinedLogins
       CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
       # the SELinux user alice logs in as (security.selinux.logins)
@@ -1354,6 +1352,9 @@ rec {
       systemd.services.home-activation-alice.serviceConfig = {
         Type = "oneshot";
         User = "alice";
+        # Now and then gvfsd-fuse, started on the bus of this unit, did not end
+        # at SIGTERM, and the unit failed after 90 s. The steps do not need it.
+        Environment = "GVFS_DISABLE_FUSE=1";
         ExecStart = pkgs.writeScript "hm-setup-env" ''
           #! ${pkgs.runtimeShell} -el
           source /etc/home-activation-steps

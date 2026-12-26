@@ -1,9 +1,9 @@
 # `security.selinux` for NixOS.
 #
-# Principles (see ../notes for the reasoning and the experiments behind them):
+# Principles (see ../notes/02-design.md for the reasoning behind them):
 #
-#  * The upstream policy (Fedora's selinux-policy or the Reference Policy) is
-#    built unmodified. NixOS adds one small module of its own.
+#  * Fedora's selinux-policy is built unmodified. NixOS adds one small module of
+#    its own.
 #  * A store path is treated as a little /usr: labels are computed at build time
 #    by asking libselinux what the FHS-equivalent path would be labelled, plus
 #    the equivalences the module system knows (unit files, /etc sources).
@@ -19,7 +19,6 @@
   # Fedora's per-package policy modules: { <module> = <directory>; }
   # (policy.packageModules)
   packageModuleSrcs ? { },
-  refpolicySrc ? null,
 }:
 {
   config,
@@ -34,7 +33,8 @@ let
   inherit (lib) mkOption mkEnableOption types;
   cfg = config.security.selinux;
 
-  storeType = cfg.store.defaultType;
+  # The type of store content that needs no label of its own: installed software.
+  storeType = "bin_t";
   storeContext = "system_u:object_r:${storeType}:s0";
 
   # Two tiers: what Nix creates is born with a type of its own, and only the
@@ -52,10 +52,22 @@ let
   # what /sys/fs/selinux/enforce reads in the declared mode
   modeBit = if cfg.mode == "enforcing" then "1" else "0";
 
-  isFedora = cfg.policy.flavor == "fedora";
+  # Options that are gone (imports below), and what to do instead.
+  removedOptions = {
+    "policy.flavor" = "The policy is always Fedora's now. Delete this line.";
+    relabelBeforeStart = "relabelAfterSetup, which is on by default, relabels the paths that the service's preStart script names. For other paths add \"+\${pkgs.policycoreutils}/bin/restorecon -R <path>\" to the service's serviceConfig.ExecStartPre with lib.mkAfter (docs/recipes.md, \"State that a setup command creates\").";
+    "store.allowSuidMount" =
+      "The store is always mounted without nosuid now. Delete this line. If it was false, build with `nixos-rebuild boot` and reboot. After a switch, logins and some services would fail until the reboot.";
+    "store.defaultType" =
+      "Store content without a label of its own is always bin_t now. Delete this line.";
+    "store.extraFunctionalTypes" =
+      "Delete this line, because entrypoints, unit files and kernel modules always keep their types. A type of your own is kept if a policy module declares it an entrypoint, for example with init_daemon_domain.";
+    "store.labeling" = "The store is always labelled as with \"uniform\" now. Delete this line.";
+    type = "The policy is always \"targeted\" now. Delete this line.";
+  };
 
   # A domain of its own for the Nix daemon (see the policy text below).
-  nixDomain = isFedora && config.nix.enable && cfg.nixDaemonDomain;
+  nixDomain = config.nix.enable && cfg.nixDaemonDomain;
   # Builds in a confined domain of their own (nix_build_t).
   nixBuildDomain = nixDomain && cfg.nixBuildDomain;
   # Where the daemon makes the builds' directories (Nix's build-dir setting).
@@ -194,8 +206,6 @@ let
       "/run/lock/samba" = "/var/lib/samba/lock";
       "/var/lock/samba" = "/var/lib/samba/lock";
     }
-    # The UPS drivers' sockets and pid files (for Fedora's policy: nixosFc)
-    // lib.optionalAttrs (config.power.ups.enable && !isFedora) { "/var/lib/nut" = "/run/nut"; }
     # haproxy's socket and pid file, which Fedora has directly in /run.
     # haproxy_t gives them the right type itself, but a restorecon would not.
     // lib.optionalAttrs services.haproxy.enable { "/run/haproxy" = "/run"; }
@@ -819,11 +829,11 @@ let
     # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
     # links of /etc but not of its own run directory.
     /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
-    ${lib.optionalString (isFedora && config.services.samba.enable) ''
+    ${lib.optionalString config.services.samba.enable ''
       # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run
       /run/samba/samba-(dcerpcd|bgqd)\.pid	--	gen_context(system_u:object_r:samba_dcerpcd_var_run_t,s0)
     ''}
-    ${lib.optionalString (isFedora && config.power.ups.enable) ''
+    ${lib.optionalString config.power.ups.enable ''
       # NixOS has NUT's sockets and pid files in /var/lib/nut. Only the
       # configuration with the passwords is in /run/nut, where a script of the
       # units writes it: NUT's daemons may read it, as in /etc/ups, but neither
@@ -836,10 +846,9 @@ let
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
     /run/wrappers(/.*)?		gen_context(system_u:object_r:bin_t,s0)
-    ${lib.optionalString isFedora ''
-      # systemd-sleep's hooks (nixos_sleep_hook_exec_t in the policy text)
-      /etc/systemd/system-sleep/.+	--	gen_context(system_u:object_r:nixos_sleep_hook_exec_t,s0)
-    ''}
+    # systemd-sleep's hooks (nixos_sleep_hook_exec_t in the policy text)
+    /etc/systemd/system-sleep/.+	--	gen_context(system_u:object_r:nixos_sleep_hook_exec_t,s0)
+
     ${cfg.policy.extraFileContexts}
   '';
 
@@ -851,22 +860,12 @@ let
       	attribute domain;
       	type init_t, initrc_t;
       	type ${storeType};
-      	class process2 { nnp_transition nosuid_transition };
+      	class process2 nnp_transition;
       ')
 
       ########################################
       # Consequences of the NixOS layout. Each rule is general: none of them
       # names a package or a service.
-
-      ${lib.optionalString (!cfg.store.allowSuidMount) ''
-        # Every executable lives in the store, and here the store is mounted
-        # nosuid. On a nosuid mount the kernel silently skips an automatic domain
-        # transition (and refuses an explicit one) unless this is allowed. The
-        # permission is per process, not per mount: it opens every nosuid mount
-        # (removable media included), which is why the default is a store
-        # mounted without nosuid instead (store.allowSuidMount).
-        allow domain domain:process2 nosuid_transition;
-      ''}
 
       # NixOS service modules set NoNewPrivileges= far more often than the unit
       # files the upstream policy was written against. The service manager
@@ -887,26 +886,13 @@ let
         }
         .${cfg.policy.nnpTransitions}
       }
-    ''
-    + lib.optionalString (!isFedora) ''
 
-      # The Reference Policy has no notion of content every domain may read
-      # (Fedora: base_ro_file_type, which bin_t/lib_t/usr_t/etc_t belong to).
-      # The store is world-readable by design.
-      allow domain ${storeType}:dir list_dir_perms;
-      allow domain ${storeType}:file read_file_perms;
-      allow domain ${storeType}:lnk_file read_lnk_file_perms;
-    ''
-    + lib.optionalString (cfg.store.labeling == "uniform") ''
-
-      # Uniform store labelling: shared libraries carry the store type too, and
-      # upstream lets every domain map libraries (libs_use_shared_libs(domain)).
+      # Shared libraries carry the store type too, and upstream lets every
+      # domain map libraries (libs_use_shared_libs(domain)).
       allow domain ${storeType}:file { execute map };
       # Watching immutable directories is harmless (dbus-broker watches its
       # configuration directories, which are store paths here).
       allow domain ${storeType}:dir watch;
-    ''
-    + ''
 
       ########################################
       # Two tiers of store content. ${storeType} is installed software: the
@@ -1030,8 +1016,6 @@ let
       delete_lnk_files_pattern(init_t, tmpfile, tmpfile)
       delete_fifo_files_pattern(init_t, tmpfile, tmpfile)
       delete_sock_files_pattern(init_t, tmpfile, tmpfile)
-    ''
-    + lib.optionalString isFedora ''
 
       ########################################
       # Programs that change their own code pages (text relocations; a runtime
@@ -1040,25 +1024,13 @@ let
       # home directory, where selinuxuser_execmod (on by default) lets user_t
       # and staff_t do this (user_home_type); on NixOS what a login installs is
       # in the store. The same boolean, for the store's types.
-      # Libraries are lib_t in the store only under faithful labelling;
-      # uniform labelling gives them store.defaultType.
+      # (Libraries have the store's types too.)
       gen_require(`
-      	type user_t, staff_t, bin_t${lib.optionalString (cfg.store.labeling == "faithful") ", lib_t"};
+      	type user_t, staff_t, bin_t;
       	bool selinuxuser_execmod;
       ')
       tunable_policy(`selinuxuser_execmod',`
-      	allow { user_t staff_t } { ${
-         lib.concatStringsSep " " (
-           lib.unique (
-             [
-               "bin_t"
-               "nix_store_t"
-               storeType
-             ]
-             ++ lib.optional (cfg.store.labeling == "faithful") "lib_t"
-           )
-         )
-       } }:file execmod;
+      	allow { user_t staff_t } { ${storeType} nix_store_t }:file execmod;
       ')
 
       ########################################
@@ -1129,14 +1101,7 @@ let
       gen_require(`
       	attribute login_userdomain;
       ')
-      allow login_userdomain { ${
-        lib.concatStringsSep " " (
-          lib.unique [
-            "nix_store_t"
-            storeType
-          ]
-        )
-      } }:{ dir file lnk_file } watch;
+      allow login_userdomain { nix_store_t ${storeType} }:{ dir file lnk_file } watch;
       # Also what services leave in /run, which Fedora lets a login read
       # (pidfile): a user's .path unit with PathChanged= on such a file.
       gen_require(`
@@ -1393,8 +1358,6 @@ let
       kernel_mount_proc(nix_build_t)
       kernel_unmount_proc(nix_build_t)
       allow nix_build_t ${newPathType}:dir mounton;
-    ''
-    + lib.optionalString isFedora ''
 
       # pam_lastlog2 keeps an SQLite database. nixpkgs' SQLite syncs the
       # directory after creating or deleting its journal, for which it opens
@@ -1539,15 +1502,12 @@ let
       (typeattribute nixos_store_file)
       (typeattributeset nixos_store_file (or
         (${
-          toString (
-            lib.unique [
-              storeType
-              "bin_t"
-              "nix_store_t"
-              "modules_object_t"
-              "systemd_unit_file_type"
-            ]
-          )
+          toString [
+            storeType
+            "nix_store_t"
+            "modules_object_t"
+            "systemd_unit_file_type"
+          ]
         })
         (and (entry_type) (not (
           usr_t nfs_t cifs_t httpd_sys_content_t httpd_script_exec_type
@@ -1596,16 +1556,10 @@ let
   '';
 
   policy = pkgs.callPackage ../pkgs/selinux-policy {
-    src =
-      if isFedora then
-        fedoraPolicySrc
-      else
-        (if refpolicySrc != null then refpolicySrc else pkgs.selinux-refpolicy.src);
+    src = fedoraPolicySrc;
     inherit containerSelinuxSrc selinuxPython;
     packageModules = lib.filterAttrs (_: dir: dir != null) cfg.policy.packageModules;
-    inherit (cfg.policy) flavor;
-    name = cfg.type;
-    version = cfg.policy.flavor;
+    version = "fedora";
     extraModules.nixos = {
       te = nixosTe;
       fc = nixosFc;
@@ -1613,13 +1567,13 @@ let
     extraLinkModules =
       cfg.policy.extraModules
       ++ lib.optional nixDomain "${nixBuilds}/nixos_builds.cil"
-      ++ lib.optionals isFedora [
+      ++ [
         "${sysctlUser}/nixos_sysctl_user.cil"
         "${sleepHooks}/nixos_sleep_hooks.cil"
         "${storeFiles}/nixos_store_files.cil"
       ]
       ++ lib.optional (
-        isFedora && config.services.dbus.implementation == "broker"
+        config.services.dbus.implementation == "broker"
       ) "${systemBus}/nixos_system_bus.cil";
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
@@ -1691,7 +1645,7 @@ let
     '';
   };
 
-  policyRoot = "${policy}/etc/selinux/${cfg.type}";
+  policyRoot = "${policy}/etc/selinux/targeted";
 
   # --- labels ---------------------------------------------------------------
 
@@ -1940,18 +1894,10 @@ let
 
   # Which upstream types have a *function* (as opposed to describing read-only
   # data) is read off the policy itself.
-  functionalAttributes =
-    if isFedora then
-      [
-        "entry_type"
-        "systemd_unit_file_type"
-      ]
-    else
-      [
-        "entry_type"
-        "systemdunit"
-      ];
-  genericAttribute = if isFedora then "base_ro_file_type" else null;
+  functionalAttributes = [
+    "entry_type"
+    "systemd_unit_file_type"
+  ];
   # Types that must come out of functionalAttributes: if one is missing,
   # upstream renamed it or the attributes no longer mean what they did, and
   # the build fails rather than run every daemon unconfined.
@@ -1959,8 +1905,8 @@ let
     "init_exec_t"
     "sshd_exec_t"
     "shell_exec_t"
-  ]
-  ++ lib.optional isFedora "systemd_unit_file_t";
+    "systemd_unit_file_t"
+  ];
 
   labels =
     pkgs.runCommand "selinux-labels"
@@ -1999,21 +1945,8 @@ let
         bash ${../tools/keep-types.sh} "$policy" $out/keep-types \
           ${lib.concatMapStringsSep " " (a: "--attr ${a}") functionalAttributes} \
           ${lib.concatMapStringsSep " " (t: "--anchor ${t}") anchorTypes} \
-          ${
-            lib.concatMapStringsSep " " (t: "--extra ${lib.escapeShellArg t}") cfg.store.extraFunctionalTypes
-          } \
-          ${
-            if genericAttribute != null then
-              "--generic-attr ${genericAttribute}"
-            else
-              lib.concatMapStringsSep " " (t: "--generic ${t}") [
-                "bin_t"
-                "lib_t"
-                "usr_t"
-                "etc_t"
-                "src_t"
-              ]
-          }
+          --extra modules_object_t \
+          --generic-attr base_ro_file_type
 
         python3 -I ${tool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
@@ -2028,7 +1961,6 @@ let
               n: "--program-unit ${lib.escapeShellArg "${n}.service"}"
             ) scriptsAsPrograms
           } \
-          --mode ${cfg.store.labeling} \
           --default-type ${storeType} \
           --keep-types $out/keep-types \
           --manifest-tsv $out/manifest.tsv \
@@ -2498,7 +2430,7 @@ let
         "\\}"
         "\\~"
       ];
-  fileContexts = "/etc/selinux/${cfg.type}/contexts/files/file_contexts";
+  fileContexts = "/etc/selinux/targeted/contexts/files/file_contexts";
 
   # The one-off relabel of everything outside the store, with this
   # generation's file contexts; reads the initrd's mountinfo on stdin.
@@ -2861,6 +2793,18 @@ let
       '';
 in
 {
+  # Options of earlier versions: setting one stops the build with what to do.
+  imports = lib.mapAttrsToList (
+    option:
+    lib.mkRemovedOptionModule (
+      [
+        "security"
+        "selinux"
+      ]
+      ++ lib.splitString "." option
+    )
+  ) removedOptions;
+
   # Each service derives its own relabelling from its own setup script (a
   # definition over all of systemd.services would depend on itself).
   options.systemd.services = mkOption {
@@ -2932,21 +2876,7 @@ in
       '';
     };
 
-    type = mkOption {
-      type = types.str;
-      default = "targeted";
-      description = "SELINUXTYPE: name of the policy below /etc/selinux. The next version removes this option.";
-    };
-
     policy = {
-      flavor = mkOption {
-        type = types.enum [
-          "fedora"
-          "refpolicy"
-        ];
-        default = "fedora";
-        description = "Which upstream policy to build. The next version removes this option.";
-      };
       nnpTransitions = mkOption {
         type = types.enum [
           "init"
@@ -2957,10 +2887,9 @@ in
         description = ''
           Which domain transitions may happen under NoNewPrivileges.
 
-          `init`: only those the service manager makes when it starts a unit. This is
-          what the Reference Policy does. A helper started by a unit with
-          `NoNewPrivileges=` then stays in the daemon's domain and may lack what it
-          needs.
+          `init`: only those the service manager makes when it starts a unit. A helper
+          started by a unit with `NoNewPrivileges=` then stays in the daemon's domain
+          and may lack what it needs.
 
           `services` (the default): every transition the policy allows, except from
           login users' domains. NixOS sets NoNewPrivileges on many units the policy
@@ -3011,8 +2940,7 @@ in
 
           All of Fedora's modules listed here are built into the policy by default,
           whether the service is enabled or not. Set one to `null` to leave it out,
-          or the whole option to `lib.mkForce { }`. This only works with
-          `policy.flavor = "fedora"`.
+          or the whole option to `lib.mkForce { }`.
         '';
       };
       package = mkOption {
@@ -3124,10 +3052,7 @@ in
         # and Dovecot's own processes, sshd's, CGI scripts, swanctl, openconnect
         "postfix_domain"
         "dovecot_domain"
-      ]
-      # (in the Reference Policy sshd's sessions are sshd_t)
-      ++ lib.optional isFedora "sshd_session_t"
-      ++ [
+        "sshd_session_t"
         "httpd_sys_script_t"
         "ipsec_mgmt_t"
         # postmap -F, which copies keys into a map (tls_server_sni_maps)
@@ -3215,26 +3140,6 @@ in
       '';
     };
 
-    relabelBeforeStart = mkOption {
-      type = types.attrsOf (types.listOf types.str);
-      default = { };
-      example = {
-        postfix = [ "/var/lib/postfix" ];
-      };
-      description = ''
-        Paths to relabel before a service starts, per systemd service. This runs
-        after the unit's other `ExecStartPre=` commands.
-
-        NixOS setup scripts create directories with plain `mkdir`, so they get a
-        generic label. Use this together with
-        {option}`security.selinux.pathAliases` to fix it. The unit fails to start
-        if a path goes through a symlink root doesn't own, or one in a directory
-        others can change. File systems mounted below a path are not relabelled.
-
-        The next version removes this option.
-      '';
-    };
-
     relabelAfterSetup = mkOption {
       type = types.bool;
       default = true;
@@ -3245,9 +3150,10 @@ in
 
         A path with the wrong label is relabelled with everything below it. If its
         label is right, only the entries directly in it are checked. Wrong ones are
-        relabelled with everything below them. Paths a script computes and other `ExecStartPre=`
-        commands are not covered. {option}`security.selinux.relabelBeforeStart`
-        covers them until the next version removes it.
+        relabelled with everything below them.
+
+        Paths that a script computes and other `ExecStartPre=` commands are not
+        covered. `docs/recipes.md` shows how to relabel those.
       '';
     };
 
@@ -3353,43 +3259,6 @@ in
     };
 
     store = {
-      labeling = mkOption {
-        type = types.enum [
-          "uniform"
-          "faithful"
-        ];
-        default = "uniform";
-        description = ''
-          How store content is labelled.
-
-          `uniform`: directories, symlinks and plain data all get
-          {option}`security.selinux.store.defaultType`. A regular file only gets a
-          type of its own when that type has a function, such as an entrypoint, a
-          unit file or a kernel module. This is safe with the hard links of
-          `nix-store --optimise`, and new store paths get the right default when Nix
-          creates them.
-
-          `faithful`: every entry gets the type upstream gives its path on another
-          distribution (`bin_t`, `lib_t`, `usr_t`, `etc_t`, ...). The next version
-          removes this value.
-        '';
-      };
-      defaultType = mkOption {
-        type = types.str;
-        default = if cfg.store.labeling == "uniform" then "bin_t" else "usr_t";
-        defaultText = ''"bin_t" for uniform, "usr_t" for faithful labelling'';
-        description = "Type of store content that needs no specific label. The next version removes this option.";
-      };
-      extraFunctionalTypes = mkOption {
-        type = types.listOf types.str;
-        default = [ "modules_object_t" ];
-        description = ''
-          Types to keep under uniform labelling, besides entrypoints and unit files.
-          The kernel checks a module's file type when it loads the module.
-
-          The next version removes this option.
-        '';
-      };
       trust = mkOption {
         type = types.enum [
           "everything"
@@ -3397,8 +3266,7 @@ in
         ];
         default = "system";
         description = ''
-          Which store content counts as installed software and gets
-          {option}`security.selinux.store.defaultType`.
+          Which store content counts as installed software (`bin_t`).
 
           `system` (the default): only the closure of system generations that were
           activated on this machine. Everything else is `nix_store_t` until a
@@ -3433,26 +3301,6 @@ in
           Nix changed it, the labels would stay right but this protection would be
           lost. It is needed until Nix keeps files with different labels apart (see
           upstream-proposals/ in this repository).
-        '';
-      };
-      allowSuidMount = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          Mount the store without `nosuid`, so that programs in it enter their
-          domains as they do from `/usr`. The other
-          {option}`boot.nixStoreMountOpts` stay as they are. The unit
-          `selinux-store-suid` fails if the store is still nosuid.
-
-          Nix never registers a store file as setuid, setgid or with file
-          capabilities. A build without the sandbox could make its output setuid to
-          its own build user while it runs.
-
-          With `false` the policy allows `nosuid_transition` for every domain
-          instead. That then also applies to every other nosuid mount, such as
-          removable media.
-
-          The next version removes this option.
         '';
       };
       readOnlyImage = mkOption {
@@ -3622,18 +3470,10 @@ in
               message = "security.selinux needs nix.settings.filter-syscalls (the default), in nix.settings and nix.extraOptions: it keeps builds from creating setuid files and is a second guard, after the policy, against a build labelling its own output.";
             }
             {
-              assertion = isFedora -> cfg.type == "targeted";
-              message = "security.selinux.type: Fedora's policy is built as \"targeted\" only (MLS is not built).";
-            }
-            {
               # staff_u logins rely on sudo changing the role (sudoRoleConfig),
               # by their own mapping, a `%group` or __default__.
               assertion = sudoRoleConfig != "" -> !(config.security.sudo-rs.enable or false);
               message = "security.selinux.logins needs sudo, not sudo-rs, when it maps a login to staff_u (by its own entry, a `%group` or __default__): sudo-rs cannot change SELinux roles, so that login's sudo would stay staff_t and could not administer the system.";
-            }
-            {
-              assertion = twoTier -> isFedora && cfg.store.labeling == "uniform";
-              message = "security.selinux.store.trust = \"system\" is only implemented for the Fedora policy with uniform labelling.";
             }
             {
               assertion = nixBuildDomain -> !(nixConfBool "allow-new-privileges" false);
@@ -3904,7 +3744,16 @@ in
           # to virt_log_t; tmpfiles creates it first, labelled
           systemd.tmpfiles.rules = [ "d /var/log/libvirt/qemu 0755 root root -" ];
         })
-        (lib.mkIf cfg.store.allowSuidMount {
+        {
+          # Every executable lives in the store. NixOS mounts it nosuid, and on a
+          # nosuid mount the kernel silently skips an automatic domain transition
+          # (and refuses an explicit one) unless the policy allows
+          # nosuid_transition. That permission is per process, not per mount: it
+          # would open every nosuid mount, removable media included. So the store
+          # is mounted without nosuid instead. Nix never registers a store file as
+          # setuid, setgid or with file capabilities. A build without the sandbox
+          # could make its output setuid to its own build user while it runs.
+          #
           # NixOS only ever adds the options of boot.nixStoreMountOpts that the
           # store's mount lacks, so leaving nosuid out of that list does not
           # help when /nix underneath is nosuid already (a file system of its
@@ -3984,14 +3833,14 @@ in
                 opts=$(${pkgs.util-linux}/bin/findmnt -n -o OPTIONS --target /nix/store)
                 case ",$opts," in
                   *,nosuid,*)
-                    echo "<2>/nix/store is mounted nosuid: programs in the store do not enter their SELinux domains (security.selinux.store.allowSuidMount)"
+                    echo "<2>/nix/store is mounted nosuid: programs in the store do not enter their SELinux domains"
                     exit 1
                     ;;
                 esac
               '';
             };
           };
-        })
+        }
         # An image built by image.repart, where a configuration imports it:
         # mkfs.erofs labels the store's partition from the file contexts while
         # it writes it (repartStores, repartRoots above).
@@ -4290,7 +4139,7 @@ in
               ')
               dontaudit init_t kernel_t:netlink_kobject_uevent_socket getattr;
             ''
-            (lib.mkIf isFedora ''
+            ''
               # A service with a root directory of its own (RootDirectory=, so also
               # `confinement` and Tor) gets the journal's sockets bound into it.
               # Fedora lets PID 1 do that with sockets marked as mount points only,
@@ -4304,7 +4153,7 @@ in
               # that is in it. Fedora lets it delete files, sockets and pipes there,
               # but not links (Dovecot has one to its configuration).
               allow init_t pidfile:lnk_file delete_lnk_file_perms;
-            '')
+            ''
             (lib.mkIf config.security.auditd.enable ''
               # NixOS' auditd unit has systemd create /var/log/audit (LogsDirectory=).
               gen_require(`
@@ -4332,7 +4181,7 @@ in
               type_transition initrc_t cert_t:file nixos_acme_key_t "key.pem";
               type_transition initrc_t cert_t:file nixos_acme_key_t "full.pem";
             '')
-            (lib.mkIf (acmeLabels && isFedora) ''
+            (lib.mkIf acmeLabels ''
               # The boolean that lets containers read certificates, for a volume
               # with one of security.acme.
               gen_require(`
@@ -4343,7 +4192,7 @@ in
               	allow container_domain nixos_acme_key_t:file read_file_perms;
               ')
             '')
-            (lib.mkIf (isFedora && config.services.openldap.enable) ''
+            (lib.mkIf config.services.openldap.enable ''
               # systemd makes the database's directory inside slapd's
               # (StateDirectory=openldap openldap/ldap).
               gen_require(`
@@ -4351,7 +4200,7 @@ in
               ')
               allow init_t slapd_db_t:dir add_name;
             '')
-            (lib.mkIf (isFedora && config.services.samba.enable) ''
+            (lib.mkIf config.services.samba.enable ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
               gen_require(`
               	type nmbd_t, nmbd_var_run_t, smbd_var_run_t;
@@ -4374,7 +4223,7 @@ in
               # Fedora hides the same denial of smbd_t.
               dontaudit samba_dcerpcd_t urandom_device_t:chr_file write;
             '')
-            (lib.mkIf (isFedora && config.power.ups.enable) ''
+            (lib.mkIf config.power.ups.enable ''
               # A driver gives its socket to the group of the UPS users.
               gen_require(`
               	type nut_upsdrvctl_t;
@@ -4383,7 +4232,7 @@ in
               # (only to keep a setgid bit, and there is none)
               dontaudit nut_upsdrvctl_t self:capability fsetid;
             '')
-            (lib.mkIf (isFedora && config.services.postfix.enable) ''
+            (lib.mkIf config.services.postfix.enable ''
               # postfix-setup deletes and makes its directories on every start and
               # uses them at once, so mkdir itself has to give them their types.
               gen_require(`
@@ -4468,15 +4317,10 @@ in
           );
 
           systemd.services = lib.mkMerge [
-            (lib.mapAttrs (_: paths: {
-              serviceConfig.ExecStartPre = lib.mkAfter [
-                "+${relabelPaths} ${lib.escapeShellArgs paths}"
-              ];
-            }) cfg.relabelBeforeStart)
             # openresolv's first update of a boot copies the resolv.conf it did
             # not write to resolv.conf.bak; created by this unit, the copy gets
             # etc_runtime_t instead of the net_conf_t its name has (Fedora has no
-            # openresolv). Seen on a real machine (results 28). (-i: until then
+            # openresolv). Seen on a real machine. (-i: until then
             # there is no copy, and restorecon would fail on it.)
             (lib.mkIf config.networking.resolvconf.enable {
               resolvconf.serviceConfig.ExecStartPost = [
@@ -4506,7 +4350,7 @@ in
           # in it inherits that. Label it before the wrappers are created. Not with
           # `rootcontext=` on the mount: a kernel without SELinux (selinux=0, or one
           # built without it) refuses that option, and then there are no wrappers,
-          # no sudo and no PAM logins (seen on aarch64, results 28).
+          # no sudo and no PAM logins (seen on aarch64).
           systemd.services.suid-sgid-wrappers = lib.mkIf config.security.enableWrappers {
             preStart = lib.mkBefore ''
               ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
@@ -4872,9 +4716,9 @@ in
           environment.etc = {
             "selinux/config".text = ''
               SELINUX=${cfg.mode}
-              SELINUXTYPE=${cfg.type}
+              SELINUXTYPE=targeted
             '';
-            "selinux/${cfg.type}".source = policyRoot;
+            "selinux/targeted".source = policyRoot;
             "selinux/semanage.conf".source = policy.semanageConf;
             # What `sestatus -v` shows besides the process contexts, as
             # Fedora's policycoreutils has it: the contexts of a few files (of a
@@ -4897,12 +4741,12 @@ in
           # instead (README). Not ${policy} itself: the policy looks at every
           # /etc entry (subsCandidates), tmpfiles.d's included, a cycle.
           systemd.tmpfiles.rules = [
-            "d /var/lib/selinux/${cfg.type} 0700 root root -"
+            "d /var/lib/selinux/targeted 0700 root root -"
             # created here, as Fedora's package ships them, so that they get their
             # own types (semanage_read_lock_t, ...), not the directory's
-            "f /var/lib/selinux/${cfg.type}/semanage.read.LOCK 0600 root root -"
-            "f /var/lib/selinux/${cfg.type}/semanage.trans.LOCK 0600 root root -"
-            "L+ /var/lib/selinux/${cfg.type}/active - - - - /run/current-system/selinux/policy/var/lib/selinux/${cfg.type}/active"
+            "f /var/lib/selinux/targeted/semanage.read.LOCK 0600 root root -"
+            "f /var/lib/selinux/targeted/semanage.trans.LOCK 0600 root root -"
+            "L+ /var/lib/selinux/targeted/active - - - - /run/current-system/selinux/policy/var/lib/selinux/targeted/active"
           ]
           # Time zones where glibc looks without TZDIR (its zonedir, which
           # nixpkgs leaves at /usr/share/zoneinfo). Most domain transitions run
@@ -4927,8 +4771,6 @@ in
             # one of the generation switched from (activationScripts.selinux)
             echo ${cfg.mode} > $out/selinux/mode
             ${lib.optionalString permissiveFirstBoot "ln -s ${firstBoot} $out/selinux/first-boot"}
-            # what `selinux-why --report` names
-            echo ${cfg.policy.flavor} > $out/selinux/flavor
             # what selinux-audit names as permissive in enforcing mode too
             cp ${pkgs.writeText "permissive-domains" (lib.concatLines (lib.unique cfg.permissiveDomains))} $out/selinux/permissive-domains
           ''
@@ -5346,7 +5188,7 @@ in
                     # switched from, still /run/current-system). setfiles refuses
                     # file contexts that name a type the loaded policy lacks, as
                     # the new ones do after a policy update brought types.
-                    _selinux_fc=/run/current-system/selinux/policy/etc/selinux/${cfg.type}/contexts/files/file_contexts
+                    _selinux_fc=/run/current-system/selinux/policy/etc/selinux/targeted/contexts/files/file_contexts
                     [ -e "$_selinux_fc" ] || _selinux_fc=${fileContexts}
                     ${setfiles} -F -q "$_selinux_fc" /etc /bin "''${_selinux_etc_mounts[@]}" || true # skip-ok: the switch fails just below either way
                     _selinux_failed=1

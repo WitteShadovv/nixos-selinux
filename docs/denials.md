@@ -74,7 +74,7 @@ prints the same as JSON.
 
 Denials hidden by the policy's `dontaudit` rules are not logged at all.
 `security.selinux.policy.disableDontaudit = true` shows them. The enforcing tests switch
-to such a policy and check that it logs only denials reviewed as harmless (log §48).
+to such a policy and check that it logs only denials reviewed as harmless.
 
 **A lasting workaround:** make the refused domain permissive
 (`security.selinux.permissiveDomains = [ "httpd_t" ];`), or the whole system

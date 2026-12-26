@@ -40,7 +40,8 @@
     # Unmodified: a release tag of the project where it has one, else the
     # rawhide branch of Fedora's package (dist-git), where the policy lives.
     # Locked in flake.lock; the weekly policy update moves them.
-    # notes/00-research-log.md lists the others and why they are left out.
+    # The others and why they are left out:
+    # https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md §45.
     mysql-selinux = {
       url = "github:devexp-db/mysql-selinux/1.0.18";
       flake = false;
@@ -309,7 +310,7 @@
           checkNeverallow =
             config:
             let
-              inherit (config.security.selinux) policy type;
+              inherit (config.security.selinux) policy;
             in
             pkgs.writeShellScript "check-neverallow" ''
               set -eu
@@ -337,7 +338,7 @@
               sed 's/^expand-check = 0$/expand-check = 1/' ${policy.package.semanageConf} > semanage.conf
               grep -qx 'expand-check = 1' semanage.conf
               # -v: every rule broken, and where the allow rules that break it are
-              fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${type} -v -B > out.txt 2>&1 || true
+              fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s targeted -v -B > out.txt 2>&1 || true
               echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
               # one line per allow rule and neverallow rule it breaks:
               # "module: (allow ...) breaks (neverallow ...)", the neverallow
@@ -442,26 +443,24 @@
                   name: config.systemd.services.${name}.environment.PATH
                 ) { };
               # A larger system: the options and services whose snippets and
-              # units only exist when enabled (two-tier store, relabelBeforeStart,
-              # a staff_u login, services with rules of their own), and one with
-              # an immutable /etc overlay and userborn.
+              # units only exist when enabled (two-tier store, the relabel after
+              # a setup script, a staff_u login, services with rules of their
+              # own), and one with an immutable /etc overlay and userborn.
               larger = (minimal system).extendModules {
                 modules = [
                   {
                     security.selinux = {
                       mode = "enforcing";
-                      store.allowSuidMount = false;
                       logins.alice = "staff_u";
-                      relabelBeforeStart.probe = [ "/var/lib/probe" ];
                     };
                     users.users.alice = {
                       isNormalUser = true;
                       uid = 1000;
                       extraGroups = [ "wheel" ];
                     };
-                    systemd.services.probe.script = "true";
                     services = {
                       nginx.enable = true;
+                      postfix.enable = true;
                       printing.enable = true;
                       usbguard.enable = true;
                       nscd.enableNsncd = true;
@@ -585,14 +584,13 @@
                 touch $out
               '';
           # Evaluation only: the minimal system with each option away from its
-          # default, one at a time, and with the Reference Policy. A nixpkgs
-          # change that makes an assertion (the fall-open checks above all)
-          # fire on a valid configuration fails here, not on a user's machine.
+          # default, one at a time. A nixpkgs change that makes an assertion (the
+          # fall-open checks above all) fire on a valid configuration fails here,
+          # not on a user's machine.
           # drvPath evaluates the whole system and builds nothing. (Part of
           # checks.assertions.)
           optionMatrix =
             let
-              everything.security.selinux.store.trust = "everything";
               variants = {
                 mode-permissive = [ { security.selinux.mode = "permissive"; } ];
                 no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
@@ -603,27 +601,11 @@
                 no-nix-build-domain = [ { security.selinux.nixBuildDomain = false; } ];
                 no-relabel-after-setup = [ { security.selinux.relabelAfterSetup = false; } ];
                 nix-for-confined-logins = [ { security.selinux.nixForConfinedLogins = true; } ];
-                trust-everything = [ everything ];
-                labeling-faithful = [
-                  everything
-                  { security.selinux.store.labeling = "faithful"; }
-                ];
+                trust-everything = [ { security.selinux.store.trust = "everything"; } ];
                 no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
-                no-suid-mount = [ { security.selinux.store.allowSuidMount = false; } ];
                 read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
                 domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
                 domains-off = [ { security.selinux.checks.domains = "off"; } ];
-                # as the prototype's lab: refpolicy maps everyone to user_u
-                refpolicy = [
-                  everything
-                  {
-                    security.selinux.policy.flavor = "refpolicy";
-                    security.selinux.logins = {
-                      __default__ = "unconfined_u";
-                      root = "unconfined_u";
-                    };
-                  }
-                ];
               };
               drvPath =
                 modules:
@@ -711,7 +693,7 @@
           # and evaluates (apply and evaluate only, no package build)
           upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
           # The build probes' system call numbers (tests/lab.py), against the
-          # kernel headers of both architectures the VM tests run on (log §61).
+          # kernel headers of both architectures the VM tests run on.
           syscall-numbers =
             pkgs.runCommand "selinux-syscall-numbers" { nativeBuildInputs = [ pkgs.python3 ]; }
               ''
@@ -728,7 +710,7 @@
           # prints the report it links (once a loop: the report depends on the
           # labels, which depend on what the activation script refers to).
           # It lists what runs unconfined anyway (libvirt-guests) in domains/unconfined.
-          # It also stands on the types kept under uniform labelling: if Fedora
+          # It also stands on the types kept in the store: if Fedora
           # renames an attribute, or a type the module relies on leaves it,
           # every program would fold into bin_t and every daemon would run
           # unconfined. tools/keep-types.sh must fail then, naming what is gone.
@@ -971,8 +953,9 @@
                 done
                 touch $out
               '';
-          # On a boot with SELinux off, relabelBeforeStart does nothing and
-          # succeeds (setfiles would fail on a file system without xattrs).
+          # On a boot with SELinux off, the relabel after a service's setup script
+          # (relabelAfterSetup) does nothing and succeeds (setfiles would fail on
+          # a file system without xattrs).
           # The build sandbox has no selinuxfs, so SELinux is off there.
           relabel-paths-disabled =
             let
@@ -980,8 +963,10 @@
                 ((minimal system).extendModules {
                   modules = [
                     {
-                      systemd.services.probe.script = "true";
-                      security.selinux.relabelBeforeStart.probe = [ "/var/lib/probe/missing" ];
+                      systemd.services.probe = {
+                        script = "true";
+                        preStart = "mkdir -p /var/lib/probe/missing";
+                      };
                     }
                   ];
                 })
@@ -996,7 +981,8 @@
                 touch $out
                 exit 0
               fi
-              script=$(grep -o '/nix/store/[^ ]*-selinux-relabel-paths' ${unit}/probe.service | head -1)
+              setup=$(grep -o '/nix/store/[^ ]*-selinux-relabel-setup' ${unit}/probe.service | head -1)
+              script=$(grep -o '/nix/store/[^ ]*-selinux-relabel-paths' "$setup" | head -1)
               out_=$($script /var/lib/probe/missing)
               echo "$out_"
               [ "$out_" = "selinux-relabel-paths: SELinux is disabled, not relabelling /var/lib/probe/missing" ]
@@ -1742,8 +1728,8 @@
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
-          # extraRules, nnpTransitions = "all", allowSuidMount = false,
-          # store.trust = "everything", nixForConfinedLogins = true); and
+          # extraRules, nnpTransitions = "all", store.trust = "everything",
+          # nixForConfinedLogins = true); and
           # (x86_64) on the GNOME desktop. A policy build, no VM. And the check
           # itself: a rule in an extra module that lets logins write shadow_t
           # fails it.
@@ -1762,10 +1748,7 @@
                         auditd.enable = true;
                         selinux = {
                           policy.nnpTransitions = "all";
-                          store = {
-                            allowSuidMount = false;
-                            trust = "everything";
-                          };
+                          store.trust = "everything";
                           nixForConfinedLogins = true;
                         };
                       };
@@ -1805,7 +1788,7 @@
               touch $out
             '';
           # Assertions that must stop an evaluation: SELinux next to AppArmor
-          # (only one of them would run), and a policy type that is not built.
+          # (only one of them would run), and an option that is gone.
           # And none fires on a valid configuration (optionMatrix).
           assertions =
             let
@@ -2463,7 +2446,50 @@
             assert fallOpen.openssh (lib.recursiveUpdate sshd { services.openssh.package = pkgs.openssh; });
             assert !(fallOpen.openssh { services.openssh.package = pkgs.openssh; });
             assert fails { security.apparmor.enable = true; };
-            assert fails { security.selinux.type = "mls"; };
+            # Options of 0.1.0 that are gone: a configuration that still sets one
+            # stops with a message that names it and says what to do, also with
+            # the value that was the default.
+            assert
+              let
+                gone =
+                  option: hint: value:
+                  let
+                    extra.security.selinux = lib.setAttrByPath (lib.splitString "." option) value;
+                    says =
+                      a:
+                      !a.assertion
+                      && lib.hasInfix "`security.selinux.${option}'" a.message
+                      && lib.hasInfix hint a.message;
+                  in
+                  lib.assertMsg
+                    (
+                      lib.any says ((minimal system).extendModules { modules = [ extra ]; }).config.assertions
+                      && fails extra
+                    )
+                    "security.selinux.${option} = ${lib.generators.toPretty { multiline = false; } value}: no message";
+              in
+              lib.all (gone "policy.flavor" "always Fedora's") [
+                "fedora"
+                "refpolicy"
+              ]
+              && lib.all (gone "type" "always \"targeted\"") [
+                "targeted"
+                "mls"
+              ]
+              && lib.all (gone "relabelBeforeStart" "bin/restorecon -R <path>") [
+                { }
+                { postfix = [ "/var/lib/postfix" ]; }
+              ]
+              && lib.all (gone "store.labeling" "as with \"uniform\"") [
+                "uniform"
+                "faithful"
+              ]
+              && gone "store.defaultType" "always bin_t" "bin_t"
+              && gone "store.extraFunctionalTypes" "always keep their types" [ "modules_object_t" ]
+              && lib.all (gone "store.allowSuidMount" "always mounted without nosuid") [
+                true
+                false
+              ];
             # Builds keep no_new_privs and the seccomp filter, set through
             # nix.settings or nix.extraOptions (its lines come later and win).
             assert !(noNewPrivs { }) && !(seccomp { });

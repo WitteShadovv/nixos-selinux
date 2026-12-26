@@ -29,6 +29,27 @@ Each release has a section here. The git history has the details.
   over 2 GB and now takes 300 to 450 MB. Such a log takes about a quarter longer to read. The
   output is the same.
 
+### Removed
+
+Delete the options below from your configuration. They are all under `security.selinux`. If one
+is still set, even to its old default, the build stops with a message that says what to do.
+
+- `policy.flavor` and `type`. The policy is always Fedora's targeted policy. The build of the
+  Reference Policy is gone.
+- `relabelBeforeStart`. `relabelAfterSetup` covers what a service's `preStart` script creates.
+  For other paths add a `restorecon` to the service
+  ([how](docs/recipes.md#state-that-a-setup-command-creates)).
+- `store.labeling`, `store.defaultType` and `store.extraFunctionalTypes`. The store is always
+  labelled as with the old default `"uniform"`.
+- `store.allowSuidMount`. The store is always mounted without `nosuid`, so that programs in it
+  enter their domains. If you had set it to `false`, build with `nixos-rebuild boot` and
+  reboot. After a switch, logins and some services would fail until the reboot.
+- The option `--untrusted-type` of `selinux-relabel-store`. Nothing used it.
+- The directories `prototype/` and `experiments/`, the research log and the raw survey notes
+  are gone. You find them under the tag
+  [v0.1.0](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0). The scripts for a lab
+  VM are now in `tests/lab/`.
+
 ## 0.1.0
 
 The first numbered release. It lists what changed since 22 December 2026. Some of the fixes

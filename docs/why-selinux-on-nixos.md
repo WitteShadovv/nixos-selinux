@@ -140,7 +140,7 @@ and `containers` the `nixos_secret_t` row. The other rows come from the policy o
 - It is a little slower. In one benchmark of the early prototype, booting took about 5%
   longer and most file and process operations 4 to 12% longer. `ls -l` took about 2.6 times
   as long. It hasn't been measured since
-  ([benchmark](../experiments/results/27-bench-summary.md)).
+  ([benchmark](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/experiments/results/27-bench-summary.md)).
 - `semanage` and `setsebool -P` can't make lasting changes. You set the same things in your
   configuration. If you moved a data directory, it needs a `pathAliases` line.
 

@@ -80,7 +80,7 @@ What changes for her:
 What the module allows a confined login beyond Fedora, and why:
 
 - The bus Home Manager starts at boot may start dconf's service, and her buses may follow
-  `~/.nix-profile` to the services of her profile (`notes/00-research-log.md` §38).
+  `~/.nix-profile` to the services of her profile ([research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md) §38).
 - Programs that change their own code pages need `execmod` on their file. Bun's single-file
   executables do. Fedora's `selinuxuser_execmod` (on by default) allows it for files in the
   home directory, where such programs are installed there. Here what a login installs is in
@@ -98,7 +98,7 @@ What the module allows a confined login beyond Fedora, and why:
   `InaccessiblePaths=`, as NixOS' `systembus-notify` does). Fedora's policy refuses three
   steps of that to a confined login, and the module allows them to `staff_t`. For `user_t`
   it stays as on Fedora, so a `user_u` login's own sandboxed units do not start
-  (`notes/00-research-log.md` §66).
+  ([research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md) §66).
 - A login may mount on nearly everything in her home that she may write, and on the
   directory of the Nix daemon's socket, in her own mount namespace. Fedora allows `~` and
   `~/.local/share` only. A bubblewrap sandbox such as flatnix needs it to bind
@@ -144,8 +144,8 @@ login user that runs a program keeps the domain the policy gives the program
 
 Home Manager as a NixOS module works without extra settings. Its unit
 `home-manager-<user>.service` runs as the user. A confined login also needs
-`nixForConfinedLogins = true`, see above. Details: `notes/00-research-log.md` §30, §36 and
-§37.
+`nixForConfinedLogins = true`, see above. Details are in the
+[research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md), §30, §36 and §37.
 
 ## Image-based systems
 
