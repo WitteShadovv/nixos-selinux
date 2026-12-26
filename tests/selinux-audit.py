@@ -317,6 +317,34 @@ check(
     1,
 )
 
+# the kernel cuts a command name at 15 bytes, also inside a character, and a
+# process can choose any other bytes. Shown escaped, and the other services
+# are looked at all the same
+
+
+def cut_comm(root):
+    with open(os.path.join(root, "proc/10/comm"), "wb") as f:
+        f.write(b"\x1b[31mabcdefghi\xc3\n")
+
+
+with tempfile.TemporaryDirectory() as root:
+    fake(
+        root,
+        {"a.service": [(10, "init_t", None)], "b.service": [(20, "init_t", "/b")]},
+        {"a.service": "httpd_t", "b.service": "sshd_t"},
+    )
+    cut_comm(root)
+    status, out, err = run(root, err=True)
+    assert (status, err) == (1, ""), (status, out, err)
+    assert out.splitlines() == [
+        "MISMATCH a.service: predicted httpd_t, runs as init_t ([\\x1b[31mabcdefghi\\xc3])",
+        "MISMATCH b.service: predicted sshd_t, runs as init_t (/b)",
+    ], out
+    status, out, err = run(root, "--json", err=True)
+    assert (status, err) == (1, "") and out.isascii(), (status, out, err)
+    assert [f["exe"] for f in json.loads(out)] == ["[\x1b[31mabcdefghi\udcc3]", "/b"], out
+print("ok   a command name cut inside a character: escaped, and the audit goes on")
+
 check(
     "a program left in kernel_t, outside any service; kernel threads run none",
     {"sshd.service": [(20, "sshd_t", SSHD)]},
@@ -709,6 +737,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(f.read().splitlines()) == 1
     assert self_check(tmp, {}, {}, others=odd) == ([], True)
     print("ok   self-check: a program's name is escaped where it is logged and kept")
+
+with tempfile.TemporaryDirectory() as tmp:
+    # a command name cut inside a character (cut_comm) stops nothing
+    cut = {"nginx.service": [(10, "unconfined_service_t", None)]}
+    assert self_check(tmp, cut, WANT, change=cut_comm) == ([NGINX_LOST], True)
+    print("ok   self-check: a command name cut inside a character stops nothing")
 
 with tempfile.TemporaryDirectory() as tmp:
     # a check it could not make: said once, no notice (nothing was found)

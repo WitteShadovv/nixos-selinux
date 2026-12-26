@@ -32,11 +32,14 @@ import collections
 import ctypes
 import errno
 import fcntl
+import itertools
+import operator
 import os
 import re
 import stat
 import struct
 import sys
+import zlib
 
 STORE = "/nix/store"
 
@@ -707,11 +710,32 @@ def named_fields(text, order):
     return {k: v if k in UNTRUSTED else v.strip("\"'") for k, v in zip(keys, values, strict=True)}
 
 
-def events(lines):
-    """[[record, ...], ...]: the records of one audit event (same
-    msg=audit(<time>:<serial>)) together, in the order they first appear.
-    A record is (type, line)."""
-    grouped = collections.OrderedDict()
+class Lines:
+    """Lines of text (without line feeds) in memory, compressed: a log of audit
+    records shrinks to a small part of its size. Read as often as needed."""
+
+    PART = 1 << 20  # characters compressed together
+
+    def __init__(self):
+        self.parts, self.last, self.size = [], [], 0
+
+    def append(self, line):
+        self.last.append(line)
+        self.size += len(line) + 1
+        if self.size >= self.PART:
+            text = "\n".join(self.last).encode("utf-8", "surrogateescape")
+            self.parts.append(zlib.compress(text, 1))
+            self.last, self.size = [], 0
+
+    def __iter__(self):
+        for part in self.parts:
+            yield from zlib.decompress(part).decode("utf-8", "surrogateescape").split("\n")
+        yield from self.last
+
+
+def records(lines):
+    """(event, type, line) of every audit record. The event is what its
+    msg=audit(<time>:<serial>) says."""
     for n, line in enumerate(lines):
         # auditd appends its enriched fields (names for the IDs) after a 0x1d
         # byte: nothing here reads them, and they would tell records apart
@@ -720,32 +744,53 @@ def events(lines):
         line = (head if head and "'" not in enriched else line).rstrip("\n")
         m = EVENT.search(line)
         t = TYPE.search(line)
-        if not m or not t:
-            continue
-        key = m.group(1) or f"line {n}"
-        grouped.setdefault(key, []).append((t.group(1), line))
-    return list(grouped.values())
+        if m and t:
+            yield m.group(1) or f"line {n}", t.group(1), line
 
 
-def no_records(lines):
-    """The lines that events() takes no record from, but for what ausearch
-    writes between events"""
-    return [
-        x
-        for x in lines
-        if x.strip()
-        and not (EVENT.search(x) and TYPE.search(x))
-        and not re.match(r"----\s*$|time->", x)
-    ]
+def events(lines):
+    """[record, ...] for each audit event: its records (same
+    msg=audit(<time>:<serial>)) together, in the order the events first appear.
+    A record is (type, line). lines (a list or Lines) is read up to three
+    times, so that only events with others between their records are held."""
+    # A bit for each event, by its hash. Two events with the same bit do no
+    # harm: the second is held too.
+    seen = bytearray(1 << 23)
+    held = {}
+    for event, _ in itertools.groupby(records(lines), key=operator.itemgetter(0)):
+        at, bit = divmod(hash(event) % (8 * len(seen)), 8)
+        if seen[at] >> bit & 1:
+            held[event] = []
+        seen[at] |= 1 << bit
+    del seen
+    if held:
+        for event, rtype, line in records(lines):
+            if event in held:
+                held[event].append((rtype, line))
+    for event, found in itertools.groupby(records(lines), key=operator.itemgetter(0)):
+        if event not in held:
+            yield [(rtype, line) for _, rtype, line in found]
+        elif held[event]:
+            yield held[event]
+            held[event] = None
 
 
-def denials(lines, cut=None):
-    """Every AVC and USER_AVC denial: a dict of the denial's fields and the
-    file hints of its event (PATH records, CWD). A USER_AVC record that may be
-    cut off (see USER_AVC_MAX), or any whose contexts cannot be read, says not
-    who was denied: it is no denial here, but appended to the list `cut` as
-    logged (without a list: a warning)."""
-    found = []
+def no_record(line):
+    """Whether a line has text that records() takes no record from, and is
+    not what ausearch writes between events"""
+    return bool(
+        line.strip()
+        and not (EVENT.search(line) and TYPE.search(line))
+        and not re.match(r"----\s*$|time->", line)
+    )
+
+
+def denials(event, cut=None):
+    """Every AVC and USER_AVC denial of an event (one of events()): a dict of
+    the denial's fields and the file hints of the event (PATH records, CWD).
+    A USER_AVC record that may be cut off (see USER_AVC_MAX), or any whose
+    contexts cannot be read, says not who was denied: it is no denial here,
+    but appended to `cut` (a list or Lines) as logged (without: a warning)."""
 
     def unread(line):
         if cut is None:
@@ -754,92 +799,88 @@ def denials(lines, cut=None):
         else:
             cut.append(line)
 
-    for records in events(lines):
-        paths = []
-        cwd = None
-        # (the header's time; the record's text can hold others)
-        interpreted = not RAW.fullmatch(EVENT.search(records[0][1]).group(1))
-        for rtype, line in records:
-            # (only the header's msg=audit(...): a name can hold one too)
-            text = HEADER.sub("", line)
-            if rtype == "PATH":
-                f = fields(EVENT.sub("", line, count=1), interpreted)
-                if interpreted:
-                    f = named_fields(text, PATH_ORDER)
-                if "name" in f:
-                    paths.append((f["name"], f.get("inode"), f.get("nametype")))
-            elif rtype == "CWD":
-                cwd = fields(EVENT.sub("", line, count=1), interpreted).get("cwd")
-                if interpreted and text.startswith("cwd="):
-                    cwd = text[4:].rstrip(" ")  # (its only field)
-        for rtype, line in records:
-            if rtype not in ("AVC", "USER_AVC"):
-                if OTHER_AVC.match(line):
-                    unread(line)
-                continue
-            m = DENIED.search(line)
-            if not m:
-                # (dbus and systemd log other notices as USER_AVC too)
-                if not NO_DENIAL.search(line) if rtype == "AVC" else HALF.search(line):
-                    unread(line)
-                continue
-            last = LAST.match(m.group(2).rstrip("'\""))
-            if rtype == "USER_AVC":
-                said = line[m.start() :].rpartition(" exe=")[0] or line[m.start() :]
-                # (ausearch -i writes the record shorter than it was logged:
-                # what the caller wrote can no longer be measured)
-                caller = interpreted and last and CALLER.search(last.group(1) or "")
-                if not last or caller or len(os.fsencode(said)) >= USER_AVC_MAX:
-                    unread(line)
-                    continue
-                # only the contexts, and what libaudit writes after the message
-                f = fields(last.group(2), interpreted)
-            elif last:
-                # the fields of the names, and the contexts over any they hold
-                text = (last.group(1) or "").strip(" ")
-                f = named_fields(text, AVC_ORDER) if interpreted else fields(text)
-                if interpreted and "path" in f and "name" in f:
-                    f = {}  # (the kernel writes one of them: the other is comm's)
-                if interpreted and {"create", "add_name"} & set(m.group(1).split()):
-                    # (what is to be made has no inode yet: a name's own)
-                    f.pop("ino", None)
-                tail = fields(last.group(2), interpreted)
-                tclass = tail.get("tclass", "")
-                # the kernel writes the device beside a file's name, but for
-                # a socket's: another one is of comm's making
-                loose = {"path", "name"} & set(f) and "dev" not in f
-                loose = loose and not tclass.startswith("unix_")
-                if interpreted and (loose or NO_OBJECT.fullmatch(tclass) and OBJECT & set(f)):
-                    f = {}
-                f |= tail
-            else:
+    paths = []
+    cwd = None
+    # (the header's time; the record's text can hold others)
+    interpreted = not RAW.fullmatch(EVENT.search(event[0][1]).group(1))
+    for rtype, line in event:
+        # (only the header's msg=audit(...): a name can hold one too)
+        text = HEADER.sub("", line)
+        if rtype == "PATH":
+            f = fields(EVENT.sub("", line, count=1), interpreted)
+            if interpreted:
+                f = named_fields(text, PATH_ORDER)
+            if "name" in f:
+                paths.append((f["name"], f.get("inode"), f.get("nametype")))
+        elif rtype == "CWD":
+            cwd = fields(EVENT.sub("", line, count=1), interpreted).get("cwd")
+            if interpreted and text.startswith("cwd="):
+                cwd = text[4:].rstrip(" ")  # (its only field)
+    for rtype, line in event:
+        if rtype not in ("AVC", "USER_AVC"):
+            if OTHER_AVC.match(line):
+                unread(line)
+            continue
+        m = DENIED.search(line)
+        if not m:
+            # (dbus and systemd log other notices as USER_AVC too)
+            if not NO_DENIAL.search(line) if rtype == "AVC" else HALF.search(line):
+                unread(line)
+            continue
+        last = LAST.match(m.group(2).rstrip("'\""))
+        if rtype == "USER_AVC":
+            said = line[m.start() :].rpartition(" exe=")[0] or line[m.start() :]
+            # (ausearch -i writes the record shorter than it was logged:
+            # what the caller wrote can no longer be measured)
+            caller = interpreted and last and CALLER.search(last.group(1) or "")
+            if not last or caller or len(os.fsencode(said)) >= USER_AVC_MAX:
                 unread(line)
                 continue
-            if not (f.get("tclass") and ctx_type(f["scontext"]) and ctx_type(f["tcontext"])):
-                unread(line)
-                continue
-            # (a number and a name, or not what the kernel writes)
-            if not re.fullmatch("[0-9]+", f.get("ino", "")):
+            # only the contexts, and what libaudit writes after the message
+            f = fields(last.group(2), interpreted)
+        elif last:
+            # the fields of the names, and the contexts over any they hold
+            text = (last.group(1) or "").strip(" ")
+            f = named_fields(text, AVC_ORDER) if interpreted else fields(text)
+            if interpreted and "path" in f and "name" in f:
+                f = {}  # (the kernel writes one of them: the other is comm's)
+            if interpreted and {"create", "add_name"} & set(m.group(1).split()):
+                # (what is to be made has no inode yet: a name's own)
                 f.pop("ino", None)
-            if "/" in f.get("dev", ""):
-                del f["dev"]
-            found.append(
-                {
-                    "perms": sorted(m.group(1).split()),
-                    "scontext": f["scontext"],
-                    "tcontext": f["tcontext"],
-                    "tclass": f["tclass"],
-                    "permissive": f.get("permissive"),
-                    "comm": f.get("comm") or f.get("exe"),
-                    "name": f.get("name"),
-                    "path": f.get("path"),
-                    "ino": f.get("ino"),
-                    "dev": f.get("dev"),
-                    "src": f.get("src"),
-                    "dest": f.get("dest"),
-                    "paths": paths,
-                    "cwd": cwd,
-                    "user": rtype == "USER_AVC",
-                }
-            )
-    return found
+            tail = fields(last.group(2), interpreted)
+            tclass = tail.get("tclass", "")
+            # the kernel writes the device beside a file's name, but for
+            # a socket's: another one is of comm's making
+            loose = {"path", "name"} & set(f) and "dev" not in f
+            loose = loose and not tclass.startswith("unix_")
+            if interpreted and (loose or NO_OBJECT.fullmatch(tclass) and OBJECT & set(f)):
+                f = {}
+            f |= tail
+        else:
+            unread(line)
+            continue
+        if not (f.get("tclass") and ctx_type(f["scontext"]) and ctx_type(f["tcontext"])):
+            unread(line)
+            continue
+        # (a number and a name, or not what the kernel writes)
+        if not re.fullmatch("[0-9]+", f.get("ino", "")):
+            f.pop("ino", None)
+        if "/" in f.get("dev", ""):
+            del f["dev"]
+        yield {
+            "perms": sorted(m.group(1).split()),
+            "scontext": f["scontext"],
+            "tcontext": f["tcontext"],
+            "tclass": f["tclass"],
+            "permissive": f.get("permissive"),
+            "comm": f.get("comm") or f.get("exe"),
+            "name": f.get("name"),
+            "path": f.get("path"),
+            "ino": f.get("ino"),
+            "dev": f.get("dev"),
+            "src": f.get("src"),
+            "dest": f.get("dest"),
+            "paths": paths,
+            "cwd": cwd,
+            "user": rtype == "USER_AVC",
+        }

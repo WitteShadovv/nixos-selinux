@@ -134,7 +134,9 @@ tests/selinux-why.py runs the analysis against fake files and a fake policy.
 """
 
 import argparse
+import array
 import collections
+import hashlib
 import itertools
 import json
 import os
@@ -143,6 +145,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import threading
 import time
 from functools import partial
 
@@ -156,6 +159,7 @@ from selinux_lib import (  # noqa: E402, F401 (tests)
     HEADER,
     RAW,
     TYPE,
+    Lines,
     denials,
     events,
     fields,
@@ -335,30 +339,28 @@ def when(line):
         return ""  # skip-ok: no time a clock has: shown without one
 
 
-def selinux_errors(lines):
-    """Every SELINUX_ERR and USER_SELINUX_ERR record, those that differ only in
+def selinux_errors(records):
+    """The records (SELINUX_ERR and USER_SELINUX_ERR), those that differ only in
     PER_PROCESS fields together with a count and the time of the last: the
     first record as it was logged, and the types it names."""
     groups = collections.OrderedDict()
-    for records in events(lines):
-        for _, line in records:
-            if rtype := error_type(line):
-                text = re.sub(r"^.*?msg=audit\([^)]*\)\s*:\s*", "", line)
-                key = PER_PROCESS.sub("", text)
-                if key not in groups:
-                    f = fields(text)
-                    groups[key] = {
-                        "source": type_of(f.get("scontext")),
-                        "target": type_of(f.get("tcontext")),
-                        "class": f.get("tclass"),
-                        "perms": [],
-                        "count": 0,
-                        "type": rtype,
-                        "record": text,
-                        "verdict": ["selinux-error"],
-                    }
-                groups[key]["count"] += 1
-                groups[key]["last"] = when(line)
+    for line in records:
+        text = re.sub(r"^.*?msg=audit\([^)]*\)\s*:\s*", "", line)
+        key = PER_PROCESS.sub("", text)
+        if key not in groups:
+            f = fields(text)
+            groups[key] = {
+                "source": type_of(f.get("scontext")),
+                "target": type_of(f.get("tcontext")),
+                "class": f.get("tclass"),
+                "perms": [],
+                "count": 0,
+                "type": error_type(line),
+                "record": text,
+                "verdict": ["selinux-error"],
+            }
+        groups[key]["count"] += 1
+        groups[key]["last"] = when(line)
     return list(groups.values())
 
 
@@ -974,6 +976,7 @@ class Files:
         self._contexts = None
         self._manifest = None
         self._mounts = None
+        self._points = {}  # dev=: mounts() of it
         self._wanted = frozenset()
         self._walks = {}  # mount point: Walk
         self._searched = 0  # directory entries read by search(), of SEARCH_LIMIT
@@ -1170,7 +1173,7 @@ class Files:
         """([(path, its name is `name`)], whether the search was complete): on
         every file system of `dev`, the first file with inode `ino` (the first
         under that name, if any); None if dev names no mounted file system."""
-        points = self.mounts(dev)
+        points = once(self._points, dev, lambda: self.mounts(dev))
         if points is None:
             return None
         if ino not in self._wanted:
@@ -1254,7 +1257,7 @@ def read_known(path):
     a warning."""
     found = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
             lines = f.read().split("\n")
     except OSError:
         return found
@@ -1291,21 +1294,26 @@ def read_known(path):
     return found
 
 
+def known_for(source, target, tclass, perms, known):
+    """Those of `known` that are for these types, class and all permissions"""
+    return [
+        e
+        for e in known
+        if e["source"] in (None, source)
+        and e["target"] in (None, target)
+        and e["class"] in (None, tclass)
+        and (e["perms"] is None or set(perms) <= e["perms"])
+    ]
+
+
 def known_reason(g, known):
-    """Why the denials of group g are harmless, if a line of `known` matches
-    them all: their types, class, every permission, and each field it names
-    (comm= must be the command of every one)."""
-    s, t = type_of(g["scontext"]), type_of(g["tcontext"])
+    """Why the denials of group g are harmless, if a line of `known` (those
+    known_for them) matches them all: each field it names (comm= must be the
+    command of every one)."""
     for e in known:
-        if (
-            e["source"] in (None, s)
-            and e["target"] in (None, t)
-            and e["class"] in (None, g["tclass"])
-            and (e["perms"] is None or set(g["perms"]) <= e["perms"])
-            and all(
-                (g["comms"] and all(c == v for c in g["comms"])) if k == "comm" else g.get(k) == v
-                for k, v in e["fields"].items()
-            )
+        if all(
+            (g["comms"] and all(c == v for c in g["comms"])) if k == "comm" else g.get(k) == v
+            for k, v in e["fields"].items()
         ):
             return e["reason"]
     return None
@@ -1314,60 +1322,110 @@ def known_reason(g, known):
 # --- the analysis -------------------------------------------------------------
 
 
-def group(found, files):
+def digest(*what):
+    """A short stand-in for what, to tell it from others"""
+    return hashlib.blake2b(ascii(what).encode(), digest_size=16).digest()
+
+
+class Groups:
     """Identical denials (same source and target type, class, permissions and
-    file) together, with a count."""
-    groups = collections.OrderedDict()
-    for d in found:
-        path, note = resolve(d, files)
-        # (socket:[7]: the number is the kernel's)
-        said = re.sub(r"^(\w+:)\[\d+\]$", r"\1", d["path"] or "")
-        ident = path or (d["name"], d["ino"], d["dev"], said)
-        if d["tclass"] in PROTOCOLS:
-            ident = (ident, d["src"], d["dest"])
-        key = (
-            type_of(d["scontext"]),
-            type_of(d["tcontext"]),
-            d["tclass"],
-            tuple(d["perms"]),
-            ident,
+    file) together, with a count. A log can hold hundreds of thousands that
+    differ in a name only, so of each group this keeps the first denial,
+    compressed, and what differs between its denials. A group is a number: 0
+    is the first."""
+
+    def __init__(self, found, files, known=()):
+        numbers = {}  # digest of what is the same: the group
+        self.first = Lines()  # the first denial of each group, as JSON
+        self.counts = array.array("Q")
+        # (comm, permissive) of each group's first denial, and of the others,
+        # in order, where they have another
+        self.said = []
+        self.also = {}
+        self.classes = set()
+        # the groups that `known` can say something of, with what may match
+        self.known = {}
+        # for a file that cannot be found: a number that all of its directory
+        # have, with all else the same; -1 for any other group
+        self.like = array.array("q")
+        likes = {}
+        fits = {}
+        alike = {}
+        for d in found:
+            path, note = resolve(d, files)
+            # (socket:[7]: the number is the kernel's)
+            said = re.sub(r"^(\w+:)\[\d+\]$", r"\1", d["path"] or "")
+            ident = path or (d["name"], d["ino"], d["dev"], said)
+            if d["tclass"] in PROTOCOLS:
+                ident = (ident, d["src"], d["dest"])
+            what = (type_of(d["scontext"]), type_of(d["tcontext"]), d["tclass"], tuple(d["perms"]))
+            key = digest(what, ident)
+            n = numbers.setdefault(key, len(self.counts))
+            says = (d["comm"], d["permissive"])
+            says = alike.setdefault(says, says)
+            if n == len(self.counts):
+                self.first.append(json.dumps(dict(d, resolved=path, path_note=note)))
+                self.counts.append(0)
+                self.said.append(says)
+                self.classes.add(d["tclass"])
+                if what not in fits:
+                    fits[what] = known_for(*what, known)
+                if fits[what]:
+                    self.known[n] = fits[what]
+                gone = path is None and d["tclass"] in ("file", "dir", "lnk_file")
+                key = digest(what, os.path.dirname(d["path"] or "")) if gone else None
+                self.like.append(likes.setdefault(key, len(likes)) if gone else -1)
+            elif says != self.said[n]:
+                self.also.setdefault(n, {})[says] = None
+            self.counts[n] += 1
+
+    def group(self, text, numbers):
+        """The denial text (one of self.first), with the count, the commands
+        and the permissive= values of the groups `numbers`"""
+        says = [x for n in numbers for x in (self.said[n], *self.also.get(n, ()))]
+        return dict(
+            json.loads(text),
+            count=sum(self.counts[n] for n in numbers),
+            comms=list(dict.fromkeys(comm for comm, _ in says if comm)),
+            permissive_values=list(dict.fromkeys(p for _, p in says if p is not None)),
         )
-        g = groups.get(key)
-        if g is None:
-            g = groups[key] = dict(d, count=0, comms=[], resolved=path, path_note=note)
-            g["permissive_values"] = []
-        g["count"] += 1
-        if d["comm"] and d["comm"] not in g["comms"]:
-            g["comms"].append(d["comm"])
-        if d["permissive"] is not None and d["permissive"] not in g["permissive_values"]:
-            g["permissive_values"].append(d["permissive"])
-    return list(groups.values())
 
 
-def merge_gone(groups):
-    """The groups, but more than three files that cannot be found, with all
-    else the same, as one: a service that makes temporary files under a new
-    name each would have a page for every one."""
-    alike = collections.defaultdict(list)
-    for g in groups:
-        if g["resolved"] is None and g["tclass"] in ("file", "dir", "lnk_file"):
-            where = os.path.dirname(g["path"] or "")
-            what = (type_of(g["scontext"]), type_of(g["tcontext"]), g["tclass"], *g["perms"])
-            alike[*what, where].append(g)
-    merged = set()
-    for first, *others in alike.values():
-        if len(others) < 3:
-            continue
-        names = [str(g["path"] or g["name"]) for g in (first, *others[:2])]
-        first["path_note"] = (
-            f"{len(others) + 1} files, such as {', '.join(names)}. The first: {first['path_note']}"
-        )
-        for g in others:
-            first["count"] += g["count"]
-            for k in ("comms", "permissive_values"):
-                first[k] += [x for x in g[k] if x not in first[k]]
-            merged.add(id(g))
-    return [g for g in groups if id(g) not in merged]
+def merged(groups):
+    """(group, why it is harmless or None) for each of `groups` (Groups), in
+    their order. More than three files that cannot be found, with all else the
+    same, are one: a service that makes temporary files under a new name each
+    would have a page for every one."""
+    # (each file for itself, before several are one: one name that is known
+    # says nothing of the others)
+    harmless = {}
+    if groups.known:
+        for n, text in enumerate(groups.first):
+            if n in groups.known:
+                harmless[n] = known_reason(groups.group(text, [n]), groups.known[n])
+    sizes = array.array("Q", bytes(8 * len(groups.like)))
+    for n, i in enumerate(groups.like):
+        if i >= 0 and not harmless.get(n):
+            sizes[i] += 1
+    members = {i: array.array("Q") for i, size in enumerate(sizes) if size > 3}
+    for n, i in enumerate(groups.like):
+        if i in members and not harmless.get(n):
+            members[i].append(n)
+    names = dict.fromkeys(n for them in members.values() for n in them[:3])
+    if names:
+        for n, text in enumerate(groups.first):
+            if n in names:
+                d = json.loads(text)
+                names[n] = str(d["path"] or d["name"])
+    for n, text in enumerate(groups.first):
+        them = members.get(groups.like[n])
+        if them is None or harmless.get(n):
+            yield groups.group(text, [n]), harmless.get(n)
+        elif them[0] == n:
+            g = groups.group(text, them)
+            some = ", ".join(names[x] for x in them[:3])
+            g["path_note"] = f"{len(them)} files, such as {some}. The first: {g['path_note']}"
+            yield g, None
 
 
 def categories(context):
@@ -1743,26 +1801,33 @@ def render(r, first_port=True):
 
 
 def render_all(results):
-    """The results as text: the known and harmless denials first, so that the
-    end, which a terminal shows, is what somebody has to look at. Of those
-    alike in all but a name (the same types and the same answer) the first
-    SHOW_ALIKE, and how many more there are."""
-    out, first_port = [], True
-    alike = collections.defaultdict(list)
-    for r in sorted(results, key=lambda r: not r.get("known")):
+    """(the results as text, one for each, their summary()). The known and
+    harmless denials first, so that the end, which a terminal shows, is what
+    somebody has to look at. Of those alike in all but a name (the same types
+    and the same answer) the first SHOW_ALIKE, and how many more there are.
+    Of the results nothing else is kept."""
+    out, first_port = {True: [], False: []}, True
+    alike = {}  # what is the same: [whether known, count, kinds of the rest, the first of them]
+    total = collections.Counter()
+    for r in results:
+        known = bool(r.get("known"))
+        total[kind(r)] += 1
         # (one with another answer is always shown)
         same = ("verdict", "known", "source", "target", "class", "perms")
         if r["verdict"] in AS_LOGGED:
             same = ("verdict", "type")
         key = repr([r.get(k) for k in same])
-        alike[key].append(r)
-        if len(alike[key]) > SHOW_ALIKE:
+        these = alike.setdefault(key, [known, 0, collections.Counter(), None])
+        these[1] += 1
+        if these[1] > SHOW_ALIKE:
+            these[2][kind(r)] += 1
+            these[3] = these[3] or safe(r)
             continue
-        out.append(render(r, first_port))
-        first_port = first_port and (bool(r.get("known")) or not r.get("ports"))
-    for rs in alike.values():
-        if rest := rs[SHOW_ALIKE:]:
-            r = safe(rest[0])
+        out[known].append(render(r, first_port))
+        first_port = first_port and (known or not r.get("ports"))
+    texts = out[True] + out[False]
+    for _, count, rest, r in sorted(alike.values(), key=lambda x: not x[0]):
+        if r:
             if r["verdict"] == ["selinux-error"]:
                 what = f" SELinux errors ({r['type']})"
             elif r["verdict"] == ["cut-off"]:
@@ -1772,8 +1837,8 @@ def render_all(results):
                     f": {r['source']} -> {r['target']} {r['class']} {{ {' '.join(r['perms'])} }},"
                     f" {summary(rest).partition(': ')[2]}"
                 )
-            out.append(f"and {len(rest)} more{what}; --json has them all")
-    return out
+            texts.append(f"and {count - SHOW_ALIKE} more{what}; --json has them all")
+    return texts, shown(summary(total))
 
 
 # what fixes a denial, in the order a summary counts it by
@@ -1790,16 +1855,16 @@ FIXES = (
 )
 
 
-def summary(results):
-    """One line: the kinds of denial counted by what fixes them."""
-    counts = collections.Counter()
-    errors = 0
-    for r in results:
-        if r["verdict"] == ["selinux-error"]:
-            errors += 1
-            continue
-        tags = set(r["verdict"]) | ({"known"} if r.get("known") else set())
-        counts[next((text for fix, text in FIXES if fix & tags), "unresolved")] += 1
+def kind(r):
+    """What summary() counts a result as: the text of FIXES, None for an SELinux error"""
+    if r["verdict"] == ["selinux-error"]:
+        return None
+    tags = set(r["verdict"]) | ({"known"} if r.get("known") else set())
+    return next((text for fix, text in FIXES if fix & tags), "unresolved")
+
+
+def summary(counts):
+    """One line: how many results there are of each kind() (a Counter)."""
     parts = []
     fixable = False
     for _, what in FIXES:
@@ -1807,7 +1872,8 @@ def summary(results):
             text = f"fixable {what}" if what.startswith("by ") and not fixable else what
             fixable = fixable or text.startswith("fixable")
             parts.append(f"{counts[what]} {text}")
-    n = sum(counts.values())
+    errors = counts[None]
+    n = sum(counts.values()) - errors
     line = f"{n} kind{'s' if n != 1 else ''} of denial" + (": " + ", ".join(parts) if parts else "")
     if errors:
         line += f"; {errors} SELinux error{'s' if errors != 1 else ''}"
@@ -2064,12 +2130,13 @@ def report(results, head, include_paths=False, root="/", notes=()):
     if not include_paths:
         own = own_names(root)
         known_programs, tops = programs(root)
-        results = [redact(r, own, known_programs, tops) for r in results]
+        results = (redact(r, own, known_programs, tops) for r in results)
     if not any(x.startswith("relabel:") for x in head):
         head = head + ["relabel: nothing pending"]
     body = [shown(x) for x in head] + [""]
-    if results:
-        body += [text + "\n" for text in render_all(results)] + [shown(summary(results))]
+    texts, line = render_all(results)
+    if texts:
+        body += [text + "\n" for text in texts] + [line]
     elif not notes:
         body.append("no denials and no SELinux errors")
     # (without the names of the files)
@@ -2364,23 +2431,37 @@ def skipped(text, all_boots):
 
 def unread(lines, given=True):
     """What of the input is no audit record, in words; None if all is"""
-    stray = selinux_lib.no_records(lines)
+    some = stray = 0
     kernel = ""
-    if any(re.search(r"avc:\s+denied", x) for x in stray):
-        kernel = " (denials as the kernel log has them: ausearch --raw gives the records)"
-    if not any(x.strip() for x in lines) and given:
+    for x in lines:
+        some += bool(x.strip())
+        if selinux_lib.no_record(x):
+            stray += 1
+            if re.search(r"avc:\s+denied", x):
+                kernel = " (denials as the kernel log has them: ausearch --raw gives the records)"
+    if not some and given:
         return "nothing in it (ausearch found nothing, or failed: sudo selinux-why tells which)"
-    if given and len(stray) == len([x for x in lines if x.strip()]):
+    if given and stray == some:
         return f"no audit records in it{kernel}"
     if stray:
-        n = len(stray)
-        what = "line that is no audit record" if n == 1 else "lines that are no audit records"
-        return f"{n} {what}{kernel}"
+        what = "line that is no audit record" if stray == 1 else "lines that are no audit records"
+        return f"{stray} {what}{kernel}"
     return None
+
+
+def kept(source, lines):
+    """The lines of source, a file of bytes, each also put into lines. (Only a
+    line feed ends one: a carriage return, which a command line in a record can
+    hold as it is, ends no line.)"""
+    for raw in source:
+        line = raw.decode("utf-8", "surrogateescape").removesuffix("\n")
+        lines.append(line)
+        yield line
 
 
 def read_input(args):
     """(lines, [(where, what was not read)])"""
+    lines = Lines()
     if not args.files:
         notes = []
         if not os.path.exists(AUDITD_PID):
@@ -2395,9 +2476,15 @@ def read_input(args):
         cmd = [args.ausearch, "--input-logs", "--debug", "-m", types, "--raw"]
         if not args.all:
             cmd += ["-ts", "boot"]
-        r = subprocess.run(cmd, capture_output=True)
-        out = r.stdout.decode(errors="surrogateescape")
-        said = r.stderr.decode(errors="surrogateescape")
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as r:
+            # (both at once: it waits when one of them is full)
+            stderr = []
+            reader = threading.Thread(target=lambda: stderr.append(r.stderr.read()))
+            reader.start()
+            for _ in kept(r.stdout, lines):
+                pass
+            reader.join()
+        said = stderr[0].decode(errors="surrogateescape")
         lost, left_out = skipped(said, args.all)
         notes += left_out
         said = re.sub(r"(?m)^Malformed event skipped.*\n?", "", said)
@@ -2414,74 +2501,81 @@ def read_input(args):
             sys.exit(f"selinux-why: {' '.join(cmd)} failed: {err}")
         if err:
             print(f"ausearch: {err}", file=sys.stderr)
-        lines = out.split("\n") + lost
+        for x in lost:
+            lines.append(x)
         note = unread(lines, given=False)
         return lines, notes + ([("the audit log", note)] if note else [])
-    # (newline="\n": a carriage return, which a command line in a record can
-    # hold as it is, ends no line)
-    lines, notes = [], []
+    notes = []
     for name in args.files:
         if name == "-":
-            text = sys.stdin.buffer.read().decode(errors="surrogateescape")
+            note = unread(kept(sys.stdin.buffer, lines))
         else:
             try:
-                with open(name, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
-                    text = f.read()
+                with open(name, "rb") as f:
+                    note = unread(kept(f, lines))
             except OSError as e:
                 sys.exit(f"selinux-why: cannot read {shown(name)}: {e.strerror}")
-        note = unread(text.split("\n"))
         if note:
             notes.append(("standard input" if name == "-" else name, note))
-        lines += text.split("\n")
     return lines, notes
 
 
 def analyse(lines, files, policy, known=()):
-    """The results: every group of denials explained, then the SELinux errors."""
+    """The results, one after another: every group of denials explained, then
+    the SELinux errors."""
     values = policy.booleans()
-    cut = []
-    found = list(denials(lines, cut))
-    files.look_for(int(d["ino"]) for d in found if d["ino"])
-    groups = group(found, files)
-    # (each file for itself, before several are one: one name that is known
-    # says nothing of the others)
-    harmless = {id(g): reason for g in groups if (reason := known_reason(g, known))}
-    merged = {id(g) for g in merge_gone([g for g in groups if id(g) not in harmless])}
-    groups = [g for g in groups if id(g) in harmless or id(g) in merged]
-    policy.prepare({g["tclass"] for g in groups})
-    results, memo = [], {}
-    for g in groups:
+    cut, errors, found, inodes = Lines(), Lines(), Lines(), set()
+    for event in events(lines):
+        for d in denials(event, cut):
+            found.append(json.dumps(d))
+            if d["ino"]:
+                inodes.add(int(d["ino"]))
+        for rtype, line in event:
+            if rtype != "AVC" and error_type(line):
+                errors.append(line)
+    files.look_for(inodes)
+    del inodes
+    groups = Groups(map(json.loads, found), files, known)
+    del found
+    policy.prepare(groups.classes)
+    memo = {}
+    for g, harmless in merged(groups):
         r = explain(g, files, policy, values, memo)
-        if id(g) in harmless:
-            r["known"] = harmless[id(g)]
+        if harmless:
+            r["known"] = harmless
             r.pop("stopgap", None)
             r.pop("instead", None)
-        results.append(r)
-    return results + cut_off(cut) + selinux_errors(lines)
+        yield r
+    yield from cut_off(cut)
+    yield from selinux_errors(errors)
 
 
-def run(lines, files, policy, as_json=False, out=sys.stdout, known=(), one_boot=False, notes=()):
-    """one_boot: the lines are this boot's, from the audit log; notes: what of
-    the input was not read"""
-    results = analyse(lines, files, policy, known)
+def write(results, as_json=False, out=sys.stdout, one_boot=False, notes=()):
+    """one_boot: the results are of this boot's records, from the audit log;
+    notes: what of the input was not read"""
     if as_json:
-        json.dump(results, out, indent=1)
-        out.write("\n")
-    elif notes and not results:
+        # (as json.dump writes the list, one result at a time)
+        some = False
+        for r in results:
+            out.write((",\n" if some else "[\n") + json.dumps([r], indent=1)[2:-2])
+            some = True
+        out.write("\n]\n" if some else "[]\n")
+        return
+    texts, line = render_all(results)
+    if texts:
+        out.write("\n\n".join(texts) + "\n\n")
+        out.write(line + "\n")
+    elif notes:
         out.write(
             "nothing found in what was read, but part of the input was not read (see above)\n"
         )
-    elif not results:
+    else:
         out.write(
             f"no denials and no SELinux errors{' in this boot' if one_boot else ''}."
             f"{' In every boot of the audit log: sudo selinux-why --all.' if one_boot else ''}"
             " Denials that dontaudit rules hide are not logged:"
             " security.selinux.policy.disableDontaudit = true links the policy without them.\n"
         )
-    else:
-        out.write("\n\n".join(render_all(results)) + "\n\n")
-        out.write(shown(summary(results)) + "\n")
-    return results
 
 
 EPILOG = """\
@@ -2571,9 +2665,8 @@ def main():
     for where, what in notes:
         print(f"selinux-why: {shown(where)}: {what}: not read", file=sys.stderr)
     policy = SetoolsPolicy(args.policy)
-    known = read_known(args.known)
+    results = analyse(lines, files, policy, read_known(args.known))
     if args.report:
-        results = analyse(lines, files, policy, known)
         head = facts() + status(boot=not args.files, every=args.all)
         if args.files:
             head.append("denials: from the records given, not this boot's log")
@@ -2582,7 +2675,7 @@ def main():
     if not args.files and not args.json:
         print("\n".join(status(every=args.all)) + "\n")
     one_boot = not args.files and not args.all
-    run(lines, files, policy, args.json, known=known, one_boot=one_boot, notes=notes)
+    write(results, args.json, one_boot=one_boot, notes=notes)
     return 1 if notes else 0
 
 

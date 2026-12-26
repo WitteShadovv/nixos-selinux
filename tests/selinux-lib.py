@@ -26,6 +26,10 @@ def check(name, ok, detail=""):
     print(f"ok   {name}")
 
 
+def denials(lines, *cut):
+    return [d for event in lib.events(lines) for d in lib.denials(event, *cut)]
+
+
 # -- contexts and store paths --------------------------------------------------
 
 check(
@@ -174,7 +178,7 @@ USER = (
     "type=USER_AVC msg=audit(2.0:8): pid=1 uid=0 msg='avc:  denied  { send_msg } for"
     ' scontext=u:r:a_t:s0 tcontext=u:r:c_t:s0 tclass=dbus permissive=0 exe="/x" terminal=?\''
 )
-d = lib.denials([AVC, PATH, USER, "type=SYSCALL msg=audit(3.0:9): x=1"])
+d = denials([AVC, PATH, USER, "type=SYSCALL msg=audit(3.0:9): x=1"])
 check(
     "denials: AVC with its event's PATH, hex name decoded, enrichment dropped",
     d[0]["perms"] == ["read", "write"]
@@ -211,7 +215,7 @@ for name, text in (
     ("the end of a record", f'x" {FORGED} exe="/y"\''),
     ("auditd's separator", f'x" {FORGED} exe="/y"\'\x1dUID="root"'),
 ):
-    d = lib.denials([from_systemd(text) + '\x1dUID="root"'])
+    d = denials([from_systemd(text) + '\x1dUID="root"'])
     got = [d[0][k] for k in ("scontext", "tclass", "ino", "dev", "name", "path", "comm", "dest")]
     check(
         f"denials: a command line that holds {name}",
@@ -224,7 +228,7 @@ for name, text in (
 start = 'avc:  denied  { reload } for auid=9 uid=9 gid=9 cmdline="'
 fill = "x" * (1023 - len(start) - len(FORGED) - 1)
 cut = []
-d = lib.denials([from_systemd(f"{fill} {FORGED}"), from_systemd("x" * 2000), USER], cut)
+d = denials([from_systemd(f"{fill} {FORGED}"), from_systemd("x" * 2000), USER], cut)
 check(
     "denials: a record that its command line has pushed the contexts out of",
     [x["scontext"] for x in d] == ["u:r:a_t:s0"] and d[0]["tclass"] == "dbus" and len(cut) == 2,
@@ -232,19 +236,17 @@ check(
 )
 # ... also in ausearch -i, which writes some of it shorter (names for numbers)
 short = from_systemd(f"{fill} {FORGED}").replace("uid=9", "uid=a").replace(fill, fill[3:])
-d = lib.denials([short.replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)")], [])
+d = denials([short.replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)")], [])
 check("denials: such a record in ausearch -i", d == [], repr(d))
 # ... where -i has decoded hex in what the caller wrote: the record is shorter
 # than it was logged, so any with a command line or path is not taken
 cut = []
-d = lib.denials(
-    [from_systemd("x").replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)")], cut
-)
+d = denials([from_systemd("x").replace("audit(2.0:8)", "audit(12/22/2026 07:00:00.100:8)")], cut)
 check("denials: ausearch -i, a command line: not taken", d == [] and len(cut) == 1, repr(d))
 # systemd writes the unit's path, as it is, before the command line
 for text in (f'x" {FORGED} comm=sshd name=x path="/etc/shadow" b', "/a"):
     rec = from_systemd("x").replace(' cmdline="x"', f' path="{text}"')
-    d = lib.denials([rec])
+    d = denials([rec])
     check(
         f"denials: a path that holds {text[:12]}",
         [d[0][k] for k in ("scontext", "tclass", "name", "path", "comm")]
@@ -253,7 +255,7 @@ for text in (f'x" {FORGED} comm=sshd name=x path="/etc/shadow" b', "/a"):
     )
 # a kernel AVC's name in ausearch -i is unquoted: contexts in it are not the record's
 text = AVC.replace("1.5:7", "12/22/2026 07:00:00.100:7").replace("2F612062", f"a {FORGED} b")
-d = lib.denials([text])[0]
+d = denials([text])[0]
 check("denials: ausearch -i, a name that holds contexts", d["scontext"] == "u:r:a_t:s0", repr(d))
 # ... nor are the fields a name holds there: with spaces it is read whole, and
 # when it is not to be told where it ends, no file is named (the denial stays)
@@ -261,7 +263,7 @@ DATE = "12/22/2026 07:00:00.100:7"
 
 
 def interpreted(comm="x", name="name=/a", rest=' dev="vda" ino=4', path="/etc/x", perms="read"):
-    return lib.denials(
+    return denials(
         [
             f"type=AVC msg=audit({DATE}) : avc:  denied  {{ {perms} }} for  pid=1 comm={comm}"
             f" {name}{rest} scontext=u:r:a_t:s0 tcontext=u:o:b_t:s0 tclass=file permissive=0 ",
@@ -327,7 +329,7 @@ for name, bad in (
     ("cut before them", AVC.partition(" denied")[0]),
 ):
     cut = []
-    d = lib.denials([bad, USER], cut)
+    d = denials([bad, USER], cut)
     check(
         f"denials: an AVC with {name}: handed back",
         len(d) == 1 and cut == [bad.partition("\x1d")[0]],
@@ -342,11 +344,11 @@ for bad in (
     USER.replace("type=USER_AVC", "type=1107"),
 ):
     cut = []
-    d = lib.denials([bad, USER], cut)
+    d = denials([bad, USER], cut)
     check(f"denials: {bad[:18]}: handed back", len(d) == 1 and len(cut) == 1, repr((d, cut)))
 cut = []
 said = "type=USER_CMD msg=audit(1.5:9): pid=1 msg='cmd=\"avc:  denied  { x } for\"'"
-check("denials: words in another record", (lib.denials([said], cut), cut) == ([], []), repr(cut))
+check("denials: words in another record", (denials([said], cut), cut) == ([], []), repr(cut))
 # what has no file or port: a field of one is of the command's name; and a key
 # the kernel does not write
 for tclass, comm in (
@@ -362,24 +364,50 @@ for tclass, comm in (
 ):
     text = f"type=AVC msg=audit({DATE}) : avc:  denied  {{ getsched }} for  pid=1 comm={comm} "
     text += f"scontext=u:r:a_t:s0 tcontext=u:r:b_t:s0 tclass={tclass} permissive=0 "
-    d = lib.denials([text])[0]
+    d = denials([text])[0]
     check(f"denials: ausearch -i, {tclass}: {comm}", tuple(d[k] for k in KEYS) == NOTHING, repr(d))
 text = text.replace(f"comm={comm}", "comm=modprobe x kmod=net-pf-10").replace("=file", "=system")
-check("denials: ausearch -i, kmod=", lib.denials([text])[0]["comm"] == "modprobe x", text)
+check("denials: ausearch -i, kmod=", denials([text])[0]["comm"] == "modprobe x", text)
 cut = []
 granted = [AVC.replace("denied", "granted"), USER.replace("denied", "granted")]
 notice = USER.replace("denied  { send_msg } for", "received setenforce notice (enforcing=1)")
-d = lib.denials([*granted, notice], cut)
+d = denials([*granted, notice], cut)
 check("denials: a granted access and a notice are none", (d, cut) == ([], []), repr((d, cut)))
 
 # lines that are no records: what the kernel log and a compressed log hold
 KERNEL = (
     "Dec 24 10:00:00 h kernel: audit: type=1400 audit(1.5:7): avc:  denied  { read } for  pid=1"
 )
-d = lib.no_records([AVC, "", "----", "time->Thu Dec 24 10:00:00 2026", KERNEL, "\x1f\x8b\x08"])
-check("no_records: the kernel log's form, and no text", d == [KERNEL, "\x1f\x8b\x08"], repr(d))
+# -- a log in memory, and its events
+
+
+def rec(event, n, rtype="AVC"):
+    return f"type={rtype} msg=audit({event}): n={n}"
+
+
+# (what a log can hold: no text, a carriage return, bytes that are not UTF-8)
+text = ["", "a\rb", "gr\udcfcn \u20ac", "x" * 3000] * 1000 + ["last"]
+log = lib.Lines()
+for x in text:
+    log.append(x)
+check("Lines: gives back what was put in, each time", list(log) == list(log) == text)
+check("Lines: compressed", sum(map(len, log.parts)) < 100_000 and log.size < lib.Lines.PART)
+
+mixed = [rec("1.0:1", 1), rec("1.0:2", 2), rec("1.0:1", 3), "no record", rec("1.0:3", 4)]
+mixed += [rec("1.0:3", 5), rec("", 6), rec("", 7), rec("1.0:2", 8), rec("1.0:1", 9)]
+want = [[1, 3, 9], [2, 8], [4, 5], [6], [7]]
+got = [[int(x.partition("n=")[2]) for _, x in event] for event in lib.events(mixed)]
+check("events: records that are apart come together, where the first was", got == want, repr(got))
+# more events than one of them can have a bit for itself: none is lost or cut
+many = [rec(f"1.0:{n}", n) for n in range(60000) for _ in range(2)]
+got = [len(event) for event in lib.events(many)]
+check("events: each once, with all its records", got == [2] * 60000)
+
+d = [AVC, "", "----", "time->Thu Dec 24 10:00:00 2026", KERNEL, "\x1f\x8b\x08"]
+d = [x for x in d if lib.no_record(x)]
+check("no_record: the kernel log's form, and no text", d == [KERNEL, "\x1f\x8b\x08"], repr(d))
 # an inode that is no number, a device that is a path: not what the kernel writes
-d = lib.denials([AVC.replace("ino=4", "ino=4x").replace('dev="vda"', 'dev="../x"')])[0]
+d = denials([AVC.replace("ino=4", "ino=4x").replace('dev="vda"', 'dev="../x"')])[0]
 check("denials: a bad ino= and dev= are left out", (d["ino"], d["dev"]) == (None, None), repr(d))
 # ausearch -i writes a date for the seconds, and names as they are: no hex
 for date in ("12/22/2026", "22.12.2026", "2026-12-22", "2026年12月22日"):
@@ -387,7 +415,7 @@ for date in ("12/22/2026", "22.12.2026", "2026-12-22", "2026年12月22日"):
     # (a time in the text is not the header's)
     text = text.replace('comm="x"', "comm=audit(1.5:9)")
     p = PATH.replace("1.5:7", f"{date} 07:00:00.100:7").replace('"/etc/x"', "/etc/x")
-    d = lib.denials([text, p])[0]
+    d = denials([text, p])[0]
     check(
         f"denials: ausearch -i, {date}: names as they are",
         (d["name"], d["comm"], d["paths"]) == ("2025", "audit(1.5:9)", [("/etc/x", "4", "NORMAL")]),
@@ -395,11 +423,11 @@ for date in ("12/22/2026", "22.12.2026", "2026-12-22", "2026年12月22日"):
     )
 check(
     "denials: raw, a hex name decoded",
-    lib.denials([AVC.replace("2F612062", "2025")])[0]["name"] == " %",
+    denials([AVC.replace("2F612062", "2025")])[0]["name"] == " %",
 )
 
 # a name that holds msg=audit(...), as the header does: only the header's goes
-d = lib.denials(
+d = denials(
     [
         AVC,
         'type=PATH msg=audit(1.5:7): item=0 name="/tmp/msg=audit(1.0:1)/x" inode=4 nametype=NORMAL',

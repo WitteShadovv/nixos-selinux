@@ -383,14 +383,15 @@ def audit(rng):
         flat.append(pick.pop(0) + ("\n" if rng.random() < 0.5 else ""))
     want_err = [want_err[x] for x in order if x in want_err]
     want_avc = [want_avc[x] for x in order if x in want_avc]
-    got = lib.denials(flat)
+    got = [d for event in lib.events(flat) for d in lib.denials(event)]
     if len(got) != len(want_avc):
         check("audit: one denial per AVC record", False, f"{len(got)} != {len(want_avc)}")
     for g, w in zip(got, want_avc, strict=True):
         for k, v in w.items():
             if g[k] != v:
                 check(f"audit: a denial's {k} is what was logged", False, f"{g[k]!r} != {v!r}\n{g}")
-    errs = [(e["source"], e["target"], e["class"]) for e in why.selinux_errors(flat)]
+    logged = [x for event in lib.events(flat) for _, x in event if why.error_type(x)]
+    errs = [(e["source"], e["target"], e["class"]) for e in why.selinux_errors(logged)]
     check("audit: an error's source, target and class are what was logged", errs == want_err)
     check(
         f"audit: crafted values change no context, class or permission ({n_hostile} hex names)",
