@@ -552,7 +552,13 @@ let
         )
         && (
           lib.elem (seuserOf n u) noAdminRole
-          || (seuserOf n u == "staff_u" && !(config.security.sudo-rs.enable or false) && !(sudoGivesRole n u))
+          || (
+            seuserOf n u == "staff_u"
+            && !(config.security.sudo-rs.enable or false)
+            && config.security.doas.enable
+            && mayAll config.security.doas.extraRules n u
+            && !(sudoGivesRole n u)
+          )
         )
       ) config.users.users
     )
@@ -563,16 +569,38 @@ let
     n: u:
     let
       inherit (config.security) sudo doas;
-      named = r: lib.elem n r.users || lib.any (g: lib.elem g r.groups) (groupsOf n u);
+      named = r: lib.elem n r.users || inGroups r.groups n u;
     in
     sudo.enable
     && (
-      mayAll sudo.extraRules n u
+      sudoUnread
+      || mayAll sudo.extraRules n u
       || (
         !(doas.enable && mayAll doas.extraRules n u)
         && (lib.elem "wheel" (groupsOf n u) || lib.any named sudo.extraRules)
       )
     );
+  # A rule written as text (security.sudo.extraConfig) is not read here. With
+  # one, a staff_u login passes for one that sudo gives its role: no build
+  # stops, and no advice takes a confinement away, because of a guess.
+  sudoUnread = lib.any (
+    line:
+    let
+      l = lib.trim line;
+    in
+    l != ""
+    && !(lib.hasPrefix "Defaults" l)
+    # a comment, but not "#1000 ALL=..." (a user by number) or #include
+    && (!(lib.hasPrefix "#" l) || builtins.match "#(include|[0-9]).*" l != null)
+  ) (lib.splitString "\n" config.security.sudo.extraConfig);
+  # Whether a user is in one of a rule's groups, given by name or by number
+  inGroups =
+    groups: n: u:
+    lib.any (
+      g:
+      lib.elem g groups
+      || (config.users.groups.${g}.gid or null) != null && lib.elem config.users.groups.${g}.gid groups
+    ) (groupsOf n u);
   # Who may run any command, or nixos-rebuild, as root by a rule (wheel has one
   # by default), not only other commands or as another user.
   mayAll =
@@ -586,8 +614,7 @@ let
     lib.any (
       r:
       (
-        lib.any (x: x == n || x == "ALL" || (u.uid != null && x == u.uid)) r.users
-        || lib.any (g: lib.elem g r.groups) (groupsOf n u)
+        lib.any (x: x == n || x == "ALL" || (u.uid != null && x == u.uid)) r.users || inGroups r.groups n u
       )
       && (
         if r ? commands then
@@ -620,7 +647,7 @@ let
     && hasLogin u
     && (
       seuserOf n u != "staff_u"
-      || (config.security.sudo.enable && mayAll config.security.sudo.extraRules n u)
+      || (config.security.sudo.enable && (sudoUnread || mayAll config.security.sudo.extraRules n u))
     )
   ) fullAdmins;
   lockout =

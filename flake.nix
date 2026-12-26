@@ -2152,6 +2152,22 @@
                     b
                   ];
                 };
+                # another administrator is there, alice is none
+                doasLimited = rule: {
+                  users = {
+                    mutableUsers = false;
+                    users.alice.extraGroups = lib.mkForce [ ];
+                    users.bob = {
+                      isNormalUser = true;
+                      extraGroups = [ "wheel" ];
+                      hashedPassword = "$y$j9T$abc$def";
+                    };
+                  };
+                  security.doas = {
+                    enable = true;
+                    extraRules = [ ({ users = [ "alice" ]; } // rule) ];
+                  };
+                };
                 warned = warns "makes alice (an administrator) ";
                 fatal = trips "and root has no way in";
                 staffAdvice = warns "logins.alice = \"staff_u\";";
@@ -2184,7 +2200,44 @@
                 (alice "unconfined_u" (both doasRule immutable))
                 # (stopped for sudo-rs itself, below)
                 (alice "staff_u" (both sudo-rs immutable))
+                # a doas rule for one command, or for another user than root,
+                # makes no administrator
+                (alice "staff_u" (doasLimited {
+                  cmd = "reboot";
+                }))
+                (alice "staff_u" (doasLimited {
+                  runAs = "postgres";
+                }))
+                # sudo's rule names the group by number, or is text that the
+                # module does not read
+                (alice "staff_u" (
+                  both (both doasRule immutable) {
+                    users.groups.admins = {
+                      gid = 990;
+                      members = [ "alice" ];
+                    };
+                    security.sudo.extraRules = [
+                      {
+                        groups = [ 990 ];
+                        commands = [ "ALL" ];
+                      }
+                    ];
+                  }
+                ))
+                (alice "staff_u" (
+                  both (both doasRule immutable) {
+                    security.sudo.extraConfig = "alice ALL=(ALL:ALL) ALL";
+                  }
+                ))
               ]
+              # ... but not if that text gives no rule
+              && fatal (
+                alice "staff_u" (
+                  both (both doasRule immutable) {
+                    security.sudo.extraConfig = "# alice ALL=(ALL:ALL) ALL\nDefaults lecture=never";
+                  }
+                )
+              )
               && staffAdvice (alice "user_u" { })
               && lib.all (config: otherAdvice config && !(staffAdvice config)) [
                 (alice "staff_u" doas)
