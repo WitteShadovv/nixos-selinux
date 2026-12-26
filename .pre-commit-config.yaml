@@ -7,11 +7,8 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
-      # Results are verbatim captures of logs and terminals: never rewritten.
       - id: trailing-whitespace
-        exclude: ^experiments/results/
       - id: end-of-file-fixer
-        exclude: ^experiments/results/
       - id: check-yaml
       - id: check-json
       - id: check-toml
@@ -25,7 +22,7 @@ repos:
     rev: v1.5.0
     hooks:
       - id: detect-secrets
-        exclude: (\.lock$|^experiments/results/)
+        exclude: \.lock$
         additional_dependencies: ["pyyaml", "gibberish-detector"]
 
   # The tools come from the dev shell (`nix develop`, or direnv).

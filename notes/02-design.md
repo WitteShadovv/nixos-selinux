@@ -1,8 +1,10 @@
 # SELinux on NixOS: proposed design
 
 This is the design the research converged on. It is backed by the module in this
-repository (`modules/`, `pkgs/`, `tools/`), automated VM tests (section 7), and experiments whose raw logs are in
-`experiments/results/`. Section 7 says exactly what was verified and section 8 what was
+repository (`modules/`, `pkgs/`, `tools/`), automated VM tests (section 7), and experiments.
+Their raw logs are in
+[`experiments/results/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/experiments/results) under the tag v0.1.0
+(files are cited as "results `nn`"). Section 7 says exactly what was verified and section 8 what was
 not. The chronological record, including dead ends and my own bugs, is
 `00-research-log.md` (sections are cited as "log §n").
 
@@ -86,7 +88,7 @@ not. The chronological record, including dead ends and my own bugs, is
 
 Output layout is what a distribution installs: `$out/etc/selinux/targeted/...` and the
 module store under `$out/var/lib/selinux`. `environment.etc."selinux/targeted"` points at
-it. There is no mutable policy store at run time in the prototype (see 9 for how
+it. There is no mutable policy store at run time (see 9 for how
 SELinux 3.12 allows one on top).
 
 Local customisation goes where the stock tools put it: booleans into `booleans.local`,
@@ -897,7 +899,7 @@ identical files by hard links to whichever of them it met first, and a hard link
 label. An unprivileged user can add a byte-identical copy of a daemon's program under a
 name that sorts before the original; after the next optimiser run the program is a link
 to the copy, carries the copy's label, and the daemon starts in `unconfined_service_t`
-with no error anywhere (`experiments/results/12-*`: nginx). The labeller now enters every
+with no error anywhere (results `12-*`: nginx). The labeller now enters every
 special file into `.links` itself, so the copy becomes a link to the program; the
 automated test mounts the attack and checks that inode, label and domain are unchanged.
 This leans on the layout of `.links`, an internal of Nix, verified here against
@@ -1200,7 +1202,7 @@ alice mapped to `staff_u`: session, applications, Home Manager's activation and 
 session bus it starts in her domains (with two rules for her session buses, 3.7), and
 sudo.
 
-**By hand, in lab VMs** (raw logs in `experiments/results/`):
+**By hand, in lab VMs** (raw logs: the results above):
 
 | Claim | How | Where |
 |---|---|---|
@@ -1223,7 +1225,7 @@ host: top-level check of 580 store paths 2-6 ms; steady-state manifest check ~0.
 
 ## 8. What was not verified, and known gaps
 
-Known defects and limits of the prototype:
+Known defects and limits:
 
 - **Builds in `nix_build_t`** were tested with Python, bash, `make` and `gcc` builders and
   probes of what test suites use (6); real nixpkgs packages, NixOS VM tests run as builds
@@ -1327,7 +1329,7 @@ Not tested at all:
   of log §24, §26 were cloud VMs.
 - **Desktops other than GNOME, Plasma and Xfce**: GNOME on Wayland with GDM, PipeWire, udisks, the portal
   ran enforcing with no denials observed (log §23, §24); the raw log of that run was not
-  kept, so the repository has only the permissive run's log (results `18`) and a summary.
+  kept, so there is only the permissive run's log (results `18`) and a summary.
   KDE Plasma has since been tested the same way in CI, and Flatpak on aarch64 (log §29);
   Xfce on X11 with LightDM too (log §41), with nothing to change in the module.
   a browser was not run. A confined login (`staff_u`) was tested on GNOME only (log
@@ -1480,7 +1482,7 @@ something (log §15, §17, §20).
 5. `nixos-rebuild`: start `switch-to-configuration` through `env` (one list element in
    `SWITCH_TO_CONFIGURATION_CMD_PREFIX` handling); the module's drop-in that labels the
    new closure first (two tiers, the default) is then no longer needed.
-6. VM tests (the prototype's `tests/lab.py` is the starting point). The existing
+6. VM tests (`tests/lab.py` is the starting point). The existing
    `nixosTests.selinux` stays as the smoke test. Run the denial check across a reboot.
 7. Per-service hooks (3.8) added to service modules as they are tested, starting with the
    ones found here (nscd, auditd, avahi, NetworkManager/resolvconf, cups, postfix, nginx,

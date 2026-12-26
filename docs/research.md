@@ -21,60 +21,32 @@ compared in `notes/01-prior-art.md`.
 | `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and bugs |
 | `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents with their own verified and unverified marks. The claims the design rests on were re-checked |
 | `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
-| `prototype/` | The research flake: lab VMs, the service matrix, the real-machine configurations |
-| `experiments/` | Scripts used along the way and `results/` with the raw logs behind most numbers (where a result is only a summary, the notes say so) |
 | `upstream-proposals/` | Drafts for nixpkgs, Fedora's policy and Nix. Most would remove a workaround here. None is posted yet, and the one for Nix is a sketch |
 
-## Reproducing the research
+These parts of the research are kept under the tag v0.1.0:
 
-Needs Nix with flakes on x86_64-linux and about 4 GB of free RAM. KVM is optional: the
-timings in the notes were measured without it. Each automated test then takes about 10
-minutes of test time, on top of building the policy and the VM.
+| Path | What |
+|---|---|
+| [`prototype/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/prototype) | The research flake: lab VMs and the configurations of the real machines |
+| [`experiments/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/experiments) | Scripts used along the way, and the raw logs behind most numbers in `results/` |
 
-```sh
-cd prototype
+[docs/research.md](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/docs/research.md#reproducing-the-research)
+under that tag says how to run the experiments again.
 
-# the policy: Fedora's selinux-policy, unmodified, plus the NixOS add-on module
-nix build .#policy-fedora
+## A lab VM
 
-# the label manifest for the test system's closure (see stats.txt in the result)
-nix build .#labels-fedora
-
-# the automated test: enforcing boot, domains, logins, passwd, confined user,
-# switch + rollback, no unexpected denials, second boot relabels nothing
-nix build .#checks.x86_64-linux.selinux-fedora-enforcing -L
-# the same with security.selinux.store.trust = "system" set explicitly (the default now)
-nix build .#checks.x86_64-linux.selinux-fedora-enforcing-system-trust -L
-
-# an interactive lab VM that serves shell commands (what the experiments used)
-nix build .#lab-fedora-enforcing -o result-lab
-../experiments/lab/start-lab.sh "$PWD/result-lab" /tmp/selinux-lab &
-../experiments/lab/wait-ready /tmp/selinux-lab
-LAB=/tmp/selinux-lab ../experiments/lab/vmrun 'getenforce; cat /proc/1/attr/current'
-touch /tmp/selinux-lab/quit
-```
-
-Other labs: `lab-fedora-permissive`, `lab-fedora-enforcing-system-trust`,
-`lab-fedora-faithful-permissive`, `lab-refpolicy-permissive`,
-`lab-fedora-broad-permissive`, `lab-fedora-broad-enforcing` (~25 services),
-`lab-fedora-desktop-permissive`, `lab-fedora-desktop-enforcing` (GNOME),
-`lab-fedora-podman-enforcing`.
-
-A lab of the module's own tests runs single subtests of `tests/lab.py` in seconds,
-before a CI run:
+A lab runs single subtests of `tests/lab.py` in seconds, before a CI run. It needs Nix with
+flakes on x86_64-linux and about 4 GB of free RAM. KVM is optional but much faster.
 
 ```sh
 nix build .#checks.x86_64-linux.enforcing-core.driver -o lab-driver
-experiments/lab/start-lab.sh "$(readlink -f lab-driver)" /tmp/selinux-lab &
-experiments/lab/wait-ready /tmp/selinux-lab
-LAB=/tmp/selinux-lab experiments/lab/try-subtest "part of a subtest's name"
+tests/lab/start-lab.sh "$(readlink -f lab-driver)" /tmp/selinux-lab &
+tests/lab/wait-ready /tmp/selinux-lab
+LAB=/tmp/selinux-lab tests/lab/try-subtest "part of a subtest's name"
+LAB=/tmp/selinux-lab tests/lab/vmrun 'getenforce; cat /proc/1/attr/current'
+touch /tmp/selinux-lab/quit
 ```
 
-The build-time domain check over ~75 service modules at once, without booting anything
-(in CI): `nix build .#checks.x86_64-linux.service-matrix` (report in `result/report.txt`).
-
-The real-machine tests used `nixosConfigurations.cloud-*` (one per file system
-layout), installed with [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
-They need your SSH public key in `prototype/ssh-key.pub` (git-ignored) and, so that
-Nix sees that untracked file, a `path:` flake reference, e.g. `nixos-anywhere --flake
-"path:$PWD#cloud-selinux" --target-host root@<server>`.
+The build-time domain check covers about 75 service modules at once without booting
+anything. CI runs it too. Build it with `nix build .#checks.x86_64-linux.service-matrix` and
+read `result/report.txt`.

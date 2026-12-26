@@ -229,7 +229,7 @@ def serve(lab):
                 elif cmd.startswith("!py\n"):
                     # Python with this file's helpers, such as a subtest's
                     # body (`with subtest(...)` included), tried in the
-                    # running VM before a CI run: experiments/lab/try-subtest
+                    # running VM before a CI run: tests/lab/try-subtest
                     status, out = run_python(cmd[len("!py\n") :])
                 else:
                     status, out = machine.execute(cmd, timeout=3000)

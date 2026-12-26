@@ -4,7 +4,7 @@
 Nix 2.35.6 (`src/libstore/optimise-store.cc`) as read during this research. The
 behaviour it describes of the *current* code is verified by reading that source and by
 two experiments (`notes/00-research-log.md` §12(d) and §18,
-`experiments/results/12-optimiser-planted-twin-strips-label.txt`); the patch itself is not.
+[the raw log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/experiments/results/12-optimiser-planted-twin-strips-label.txt)); the patch itself is not.
 
 ## Why it matters: an unprivileged user can remove a daemon's confinement
 
