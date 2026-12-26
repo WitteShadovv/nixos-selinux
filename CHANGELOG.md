@@ -16,6 +16,9 @@ Each release has a section here. The git history has the details.
   also refuses a first argument that is an option or no NixOS system.
 - With `nix.enable = false`, `nix.daemon.enable = false` or `security.enableWrappers = false`
   the module left a broken unit without `ExecStart=`.
+- `selinux-why` needs much less memory for a large log. For 200 MB of different denials it took
+  over 2 GB and now takes 300 to 450 MB. Such a log takes about a quarter longer to read. The
+  output is the same.
 
 ## 0.1.0
 
