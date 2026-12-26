@@ -2560,6 +2560,20 @@ def checks_core():
         print(f"nix in a unit's script: {script}; started by PID 1: {direct}")
         assert script == '"initrc_t initrc_t"', script
         assert direct == '"unconfined_service_t unconfined_service_t"', direct
+        # Root's own nix can write the store and builds without the daemon, in
+        # the domain of whoever runs it. From a unit's script that is initrc_t,
+        # and a program such as systemd-hwdb leaves it for the domain it has as
+        # a service, which may not write the build's files. So the module sends
+        # the builds of system.autoUpgrade through the daemon.
+        upgrade = "nixos-upgrade.service"
+        script = machine.succeed(
+            f"systemctl show -p ExecStart --value {upgrade} | grep -o 'path=[^ ]*' | cut -d= -f2"
+        ).strip()
+        refused(
+            "systemd-run --wait --collect --quiet -E PATH -E NIX_REMOTE= " + script,
+            expect("systemd_hwdb_t", "nix_store_t", "dir", "write"),
+        )
+        allowed(f"systemctl start --wait {upgrade}")
         # Files outside the store, readable as far as the file modes go (the
         # build user reads them outside the build): not in the sandbox, and
         # refused by the policy without it.

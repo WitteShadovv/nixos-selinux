@@ -2431,6 +2431,22 @@
               &&
                 lib.elem "z /var/tmp/nix-builds - - - -"
                   (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+            # The builds of system.autoUpgrade go through the Nix daemon (in the
+            # unit's own domain some programs may not write their output), unless
+            # the configuration says otherwise. Without autoUpgrade no unit appears.
+            assert
+              let
+                services = extra: ((minimal system).extendModules { modules = [ extra ]; }).config.systemd.services;
+                remote = extra: (services extra).nixos-upgrade.environment.NIX_REMOTE;
+                autoUpgrade.enable = true;
+              in
+              remote { system = { inherit autoUpgrade; }; } == "daemon"
+              &&
+                remote {
+                  system = { inherit autoUpgrade; };
+                  systemd.services.nixos-upgrade.environment.NIX_REMOTE = "local";
+                } == "local"
+              && !(services { }) ? nixos-upgrade;
             # nixBuildDomain and sandbox paths: one outside the store is named
             # (builds may not be able to use it), but not /run/binfmt and the
             # store paths of boot.binfmt.emulatedSystems, the compiler cache of

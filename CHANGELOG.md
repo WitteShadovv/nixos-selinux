@@ -2,6 +2,15 @@
 
 Each release has a section here. The git history has the details.
 
+## Unreleased
+
+### Fixed
+
+- `system.autoUpgrade` builds through the Nix daemon now. Before, a nightly upgrade could fail
+  when it had to build `hwdb.bin` or run another program that has a domain of its own. If you
+  build as root in a unit of your own, see
+  [the recipe](docs/recipes.md#a-unit-that-builds-with-nix-as-root).
+
 ## 0.1.0
 
 The first numbered release. It lists what changed since 22 December 2026. Some of the fixes

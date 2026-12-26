@@ -3992,6 +3992,14 @@ in
         (lib.mkIf nixDomain {
           systemd.services.nix-daemon.serviceConfig.SELinuxContext = "system_u:system_r:nix_daemon_t:s0";
         })
+        # Root's own nix writes the store itself and builds in the domain of its
+        # caller. For this unit's script that is initrc_t, from which about 590
+        # types of programs change to the domain of a service. Most of those may
+        # not write a build's files: hwdb.bin failed to build, and the upgrade
+        # with it. The daemon's builds change to no such domain.
+        (lib.mkIf (config.nix.enable && config.system.autoUpgrade.enable) {
+          systemd.services.nixos-upgrade.environment.NIX_REMOTE = lib.mkDefault "daemon";
+        })
         # updatedb runs in locate_t, which may write its database only in
         # Fedora's directory for it (locate_var_lib_t), not in /var/cache, NixOS'
         # default: it creates the new database next to the old one. Keep it
