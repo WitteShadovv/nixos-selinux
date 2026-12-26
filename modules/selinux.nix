@@ -1401,6 +1401,19 @@ let
     (deny systemd_sleep_t unconfined_service_t (process (transition)))
   '';
 
+  # The system bus starts no program itself: dbus-broker, NixOS' default, has
+  # systemd start every service, also one whose D-Bus file names no unit.
+  # Fedora's rules are for both buses. They let system_dbusd_t start any
+  # ordinary program as an unconfined service, and many others in a domain of
+  # their own. Here it enters no other domain, whichever rule a later policy
+  # adds. dbus-daemon starts services itself (through its setuid helper), so
+  # with services.dbus.implementation = "dbus" the rules stay.
+  systemBus = pkgs.writeTextDir "nixos_system_bus.cil" ''
+    (typeattribute nixos_bus_other_domain)
+    (typeattributeset nixos_bus_other_domain (and (domain) (not (system_dbusd_t))))
+    (deny system_dbusd_t nixos_bus_other_domain (process (transition dyntransition)))
+  '';
+
   # The store's files, and the domains Fedora lets change every file that holds
   # no secret (non_security_file_type). Some of these rules are meant for files
   # another program hands over open, but every domain may open what is in the
@@ -1495,7 +1508,10 @@ let
         "${sysctlUser}/nixos_sysctl_user.cil"
         "${sleepHooks}/nixos_sleep_hooks.cil"
         "${storeFiles}/nixos_store_files.cil"
-      ];
+      ]
+      ++ lib.optional (
+        isFedora && config.services.dbus.implementation == "broker"
+      ) "${systemBus}/nixos_system_bus.cil";
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
     # (two modules may declare the same entry)

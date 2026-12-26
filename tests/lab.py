@@ -2212,6 +2212,31 @@ def checks_core():
                 expect("systemd_sleep_t", "unconfined_service_t", "process", "transition"),
             )
 
+    with subtest("the system bus has systemd start a service, and enters no other domain"):
+        # (the service takes no name, so the call itself fails)
+        machine.execute(
+            "timeout 60 busctl call org.freedesktop.DBus /org/freedesktop/DBus"
+            " org.freedesktop.DBus StartServiceByName su org.example.SelinuxLab 0"
+        )
+        ran = machine.wait_until_succeeds("grep . /run/bus-service", timeout=60).strip()
+        assert ran == "system_u:system_r:unconfined_service_t:s0", ran
+        probe = "/tmp/bus-probe"
+        machine.succeed(
+            f"mkdir {probe} && chcon -t tmp_t {probe}"
+            f" && cp $(readlink -f /run/current-system/sw/bin/bash) {probe}/bash"
+            f" && chcon -t dbusd_exec_t {probe}/bash"
+        )
+        bus = (
+            "SHELL=/bin/sh setsid -w runcon system_u:system_r:system_dbusd_t:s0"
+            f" {probe}/bash -c '%s' </dev/null >/dev/null 2>&1"
+        )
+        machine.succeed(bus % ":")
+        refused(
+            bus % "exec /run/current-system/sw/bin/env",
+            expect("system_dbusd_t", "unconfined_service_t", "process", "transition"),
+        )
+        machine.succeed(f"rm -r {probe}")
+
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let
         # user_t message (sesearch -A -s user_t -t systemd_importd_t -c dbus)

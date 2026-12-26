@@ -78,6 +78,9 @@ Each release has a section here. The git history has the details.
 - systemd-sleep could start any program unconfined. Now only its hooks run that way. Declare
   each one as `environment.etc."systemd/system-sleep/<name>"`. A hook that is linked into
   that directory by hand does not run any more.
+- The system bus no longer starts programs itself. With dbus-broker, the default, systemd
+  does. If a script that a system unit runs calls `dbus-run-session`, that session can't
+  start services on its bus any more ([fix](docs/how-it-works.md#what-differs-from-fedora)).
 - About 190 confined domains could create files in the folder of Nix's database. The
   database now has a type of its own that confined services can't write.
 

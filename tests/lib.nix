@@ -930,6 +930,18 @@ rec {
             enable = true;
             package = pkgs.mariadb;
           };
+          # A service the system bus starts whose D-Bus file names no unit. It
+          # says in which context it ran, and takes no name on the bus.
+          dbus.packages = [
+            (pkgs.writeTextDir "share/dbus-1/system-services/org.example.SelinuxLab.service" ''
+              [D-BUS Service]
+              Name=org.example.SelinuxLab
+              User=root
+              Exec=${pkgs.writeShellScript "selinux-lab-bus-service" ''
+                ${pkgs.coreutils}/bin/tr -d '\0' < /proc/self/attr/current > /run/bus-service
+              ''}
+            '')
+          ];
         };
         environment = {
           etc = {

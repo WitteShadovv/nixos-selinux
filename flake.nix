@@ -1563,6 +1563,14 @@
               (selinux [
                 { security.selinux.secretReaders = [ "postgresql_t" ]; }
               ]).policy.package.extraModules.nixos.te.text;
+            # dbus-daemon starts services itself, dbus-broker (the default) does not
+            assert
+              let
+                closed =
+                  modules:
+                  lib.any (lib.hasSuffix "/nixos_system_bus.cil") (selinux modules).policy.package.extraLinkModules;
+              in
+              closed [ ] && !closed [ { services.dbus.implementation = "dbus"; } ];
             pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.bin ]; } ''
               set -eu
               is() { # file contexts, path, type
@@ -1657,6 +1665,12 @@
               for c in dir file; do
                 who nixos_secret_t $c mounton > mounters
                 grep -qx init_t mounters
+              done
+              # the system bus enters no other domain (dbus-broker)
+              for t in unconfined_service_t initrc_t semanage_t NetworkManager_t; do
+                who $t process transition > starts
+                grep -q . starts
+                if grep '^system_dbusd_t\b' starts; then echo "the system bus may enter $t" >&2; exit 1; fi
               done
               touch $out
             '';

@@ -45,6 +45,12 @@ Details: `notes/02-design.md` §6.
   `environment.etc."systemd/system-sleep/<name>"`, so that it gets this label. Use one entry
   per hook. A hook you link there by hand does not run. `powerManagement.resumeCommands` and
   the like are units and work as before.
+- **The system bus starts no program itself.** dbus-broker, NixOS' default, has systemd start
+  the services on the bus. So `system_dbusd_t` may enter no other domain here. This needs
+  dbus-broker. If a script that a system unit runs calls `dbus-run-session`, that session
+  bus runs in the same domain, so it can't start services either. Set
+  `serviceConfig.SELinuxContext = "system_u:system_r:unconfined_service_t:s0"` on such a
+  unit.
 - **The secrets of sops-nix and agenix have a type of their own** (`nixos_secret_t`).
   Services may read them. Confined logins, virtual machines, containers and builds may not
   ([more](recipes.md#secrets)).
