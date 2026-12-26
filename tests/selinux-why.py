@@ -1545,7 +1545,10 @@ with tempfile.TemporaryDirectory() as root:
     # given up, but asked for again (by hand, or by that boot): not "not
     # tried again"
     put("var/lib/selinux/autorelabel", "")
-    assert not any(x.startswith("relabel: failed") for x in why.status(root)), why.status(root)
+    head = why.status(root)
+    assert not any(x.startswith("relabel: failed") for x in head), head
+    # (it is still to run, so the files may lack labels until then)
+    assert any(x.startswith("relabel: asked for") for x in head), head
     os.unlink(os.path.join(root, "var/lib/selinux/autorelabel"))
     put("var/lib/selinux/relabel-failures", "/srv/x\n")
     head = why.status(root)
@@ -1554,6 +1557,25 @@ with tempfile.TemporaryDirectory() as root:
         " They show up as denials. Once they are fixed, a full relabel clears the list:"
         " sudo touch /var/lib/selinux/autorelabel and reboot" in head
     ), head
+    # no pass has gone through, and the store's labelling failed: both said, so
+    # that a report does not claim that nothing is pending
+    for name in ("pending", "gave-up", "failures"):
+        os.unlink(os.path.join(root, f"var/lib/selinux/relabel-{name}"))
+    never = "relabel: no full relabel has gone through yet"
+    store = "relabel: labelling the store failed"
+    head = why.status(root)
+    assert any(x.startswith(never) for x in head), head
+    assert not any(x.startswith(store) for x in head), head
+    put("var/lib/selinux/.relabelled", "")
+    assert not any(x.startswith("relabel:") for x in why.status(root)), why.status(root)
+    put("run/selinux-label-failed", "")
+    head = why.status(root)
+    assert [x.startswith(store) for x in head if x.startswith("relabel:")] == [True], head
+    # SELinux is off: the next boot with it relabels, and nothing failed
+    os.unlink(os.path.join(root, "var/lib/selinux/.relabelled"))
+    os.unlink(os.path.join(root, "run/selinux-label-failed"))
+    os.unlink(os.path.join(root, "sys/fs/selinux/enforce"))
+    assert not any(x.startswith("relabel:") for x in why.status(root)), why.status(root)
 print(
     "ok   status header: mode, relabel, booleans that differ or cannot be read, with the Nix line"
 )

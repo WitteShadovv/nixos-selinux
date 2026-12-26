@@ -8,9 +8,9 @@
 # both. The application itself is yours. Here it listens on 127.0.0.1:3000.
 #
 # On a remote machine, boot permissive once before you enforce (see
-# desktop-permissive.nix), log in over ssh once, and check that sshd had no
-# denials (`sudo selinux-why` lists none in sshd_t). A broken sshd locks you
-# out: have a console (KVM, the provider's web console) or a rescue system
+# desktop-permissive.nix) and log in over ssh once. `sudo selinux-why` must then
+# show no line that starts with "relabel:", and no denial or SELinux error for
+# sshd or your login. A broken sshd locks you out: have a console (KVM, the provider's web console) or a rescue system
 # for the first reboots, as the boot menu is out of reach over ssh.
 {
   services = {
@@ -26,7 +26,7 @@
 
   security.selinux = {
     enable = true;
-    # Until you have checked sshd as above: log, block nothing. Then delete it.
+    # Until you have checked it as above: log, block nothing. Then delete it.
     mode = "permissive";
 
     # nginx (httpd_t) may not connect to other programs' ports by default.

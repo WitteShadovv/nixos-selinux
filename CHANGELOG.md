@@ -2,7 +2,25 @@
 
 Each release has a section here. The git history has the details.
 
-## Unreleased
+## 0.1.0
+
+The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
+reached `main` earlier.
+
+Reboot once after the update. Before it, look for the entry in Changed or Security if one of
+these applies to you. Each needs a step from you.
+
+- You mount homes at a second place.
+- You set `nix.settings.allowed-users`.
+- You use sleep hooks, or a system unit of yours calls `dbus-run-session`.
+- You use sops-nix or agenix and a confined login or a login program reads a secret, or you
+  followed the old recipe for them.
+- You share files over FTP, Samba or GlusterFS that are labelled as programs or unit files.
+
+If your version is from before 16 December 2026,
+[run the first rebuild permissive](docs/recovery.md#upgrading-from-a-version-before-2026-12-16).
+Going back with `switch` takes [one more step](docs/recovery.md#after-a-live-rollback-to-an-older-release)
+for the secrets of sops-nix and agenix.
 
 ### Added
 
@@ -14,9 +32,17 @@ Each release has a section here. The git history has the details.
 - Confined services can read the secrets of sops-nix and agenix. `secretReaders` says which
   ones may. `labelSecrets = false` turns the label off.
 - Confined services can read the certificates of `security.acme`. They can't read the
-  account keys.
+  account keys. `secretReaders` also says who may read the keys of the certificates. Confined
+  logins, virtual machines and builds may not.
 - `selinux-why` has advice for containers, secrets, sockets and programs that don't belong to
   the system. `selinux-why --all` looks at every boot in the audit log.
+- `selinux-why` says so if no full relabel has gone through or the store could not be labelled.
+- ccache and binfmt builds work with `nixBuildDomain`.
+- `nix run github:WitteShadovv/nixos-selinux#demo-vm` starts a demo VM.
+- A flake template and an `examples/` folder. The template pins the release and starts
+  permissive, as the examples for a machine do.
+- Recipes for secrets and container volumes.
+- A warning names container volumes that have no label.
 
 ### Changed
 
@@ -36,6 +62,20 @@ Each release has a section here. The git history has the details.
 - Your own `nix.settings.allowed-users` is used as you wrote it. The module used to add every
   declared user who is not confined. If someone loses Nix after the update, add them to your
   list.
+- Fedora's policy moves from v45.27 to v45.34.
+- `selinux-why` and `selinux-audit` tell you when they could not check something.
+- The build stops with a message when port entries overlap or a path alias is not a plain
+  absolute path. It also stops when a user is in two mapped groups and has no mapping of
+  their own.
+- The build also stops at these settings. Each message says what to change.
+  - A misspelled boolean, or a type in `permissiveDomains` or `ports` that is no domain or no
+    port type. These used to be ignored.
+  - `selinux=0`, or an `lsm=` without selinux, in `boot.kernelParams`.
+  - A systemd, PAM or D-Bus package of your own without SELinux support. The same goes for sudo
+    if a login is mapped to `staff_u`.
+  - sudo-rs if a group or `__default__` is mapped to `staff_u`.
+  - `filter-syscalls = false` or `allow-new-privileges = true` in `nix.extraOptions`.
+  - A mapping that leaves no administrator who could change the system.
 
 ### Fixed
 
@@ -51,6 +91,12 @@ Each release has a section here. The git history has the details.
 - `selinux-why --service` finds units with a dot in their name and instances of a template.
 - `selinux-why` no longer suggests `restorecon` on a file system where the mount gives every
   file its label.
+- The policy loads on LTS kernels.
+- Confined logins can manage their Home Manager services.
+- Shutdown with NixOS' nftables or Plymouth no longer causes denials.
+- Builds that patch their own programs in memory work again.
+- The relabel works with `/` and `/nix` on btrfs subvolumes. It also recovers better after a
+  pass that did not finish.
 
 ### Security
 
@@ -77,46 +123,18 @@ Each release has a section here. The git history has the details.
   protected them. The policy refuses it now, wherever files with these labels lie. This also
   holds for GlusterFS, and for FTP and Samba servers with `ftpd_full_access` or
   `samba_export_all_rw`. If a share holds such a file, give it the label of the share.
+- Some of these services could also replace links in `/etc`, such as the one to your unit files.
+  The policy refuses it now. They can still write their own files there.
+- The policy let certmonger and OpenLMI write every unit file. nixpkgs has neither, so the
+  right is gone.
 - systemd-sleep could start any program unconfined. Now only its hooks run that way. Declare
   each one as `environment.etc."systemd/system-sleep/<name>"`. A hook that is linked into
   that directory by hand does not run any more.
+- The system bus no longer starts programs itself. With dbus-broker, the default, systemd
+  does. If a script that a system unit runs calls `dbus-run-session`, that session can't
+  start services on its bus any more ([fix](docs/how-it-works.md#what-differs-from-fedora)).
 - About 190 confined domains could create files in the folder of Nix's database. The
   database now has a type of its own that confined services can't write.
-
-## 0.1.0
-
-The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
-reached `main` earlier.
-
-### Added
-
-- ccache and binfmt builds work with `nixBuildDomain`.
-- `nix run github:WitteShadovv/nixos-selinux#demo-vm` starts a demo VM.
-- A flake template and an `examples/` folder.
-- Recipes for secrets and container volumes.
-- A warning names container volumes that have no label.
-
-### Changed
-
-- Fedora's policy moves from v45.27 to v45.34.
-- `selinux-why` and `selinux-audit` tell you when they could not check something.
-- The build stops with a message when port entries overlap or a path alias is not a plain
-  absolute path. It also stops when a user is in two mapped groups and has no mapping of
-  their own.
-- The build refuses a configuration in which no administrator could change the system any
-  more.
-
-### Fixed
-
-- The policy loads on LTS kernels.
-- Confined logins can manage their Home Manager services.
-- Shutdown with NixOS' nftables or Plymouth no longer causes denials.
-- Builds that patch their own programs in memory work again.
-- The relabel works with `/` and `/nix` on btrfs subvolumes. It also recovers better after a
-  pass that did not finish.
-
-### Security
-
 - A user could redirect the full relabel with a crafted directory name. The relabel now
   escapes every path.
 - Confined daemons could write the store labeller's records. The records now have a type

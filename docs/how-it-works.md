@@ -11,7 +11,7 @@ and no kernel patch.
 
 The NixOS-specific policy is small: a few dozen rule statements for the base system and a
 few services, about a dozen giving the Nix daemon a domain of its own, about 70 confining
-its builds (`nix_build_t`, `nix_hook_t`), and about 15 file-context lines (more with some
+its builds (`nix_build_t`, `nix_hook_t`), and about 20 file-context lines (more with some
 options).
 
 ## What differs from Fedora
@@ -40,14 +40,26 @@ Details: `notes/02-design.md` §6.
   labelled as programs, unit files, kernel modules or new store paths. They can still read
   them. A rule in `policy.extraRules` can't give the right back. If a share holds such a file,
   give it the label of the share.
+- **They can't replace the links in `/etc` either.** On NixOS most names there are links into
+  the store, `/etc/systemd/system` among them. These domains can't change a link labelled
+  `etc_t` or as a unit file. They can't rename a directory with these labels. Files that a
+  service writes in `/etc` are not affected.
 - **systemd-sleep only runs its hooks unconfined** (`nixos_sleep_hook_exec_t`). Fedora lets
   it start any ordinary program that way. Declare a hook as
   `environment.etc."systemd/system-sleep/<name>"`, so that it gets this label. Use one entry
   per hook. A hook you link there by hand does not run. `powerManagement.resumeCommands` and
   the like are units and work as before.
+- **The system bus starts no program itself.** dbus-broker, NixOS' default, has systemd start
+  the services on the bus. So `system_dbusd_t` may enter no other domain here. This needs
+  dbus-broker. If a script that a system unit runs calls `dbus-run-session`, that session
+  bus runs in the same domain, so it can't start services either. Set
+  `serviceConfig.SELinuxContext = "system_u:system_r:unconfined_service_t:s0"` on such a
+  unit.
 - **The secrets of sops-nix and agenix have a type of their own** (`nixos_secret_t`).
   Services may read them. Confined logins, virtual machines, containers and builds may not
   ([more](recipes.md#secrets)).
+- **So have the keys of `security.acme`** (`nixos_acme_key_t`). The same domains may read
+  them ([more](recipes.md#certificates-from-acme)).
 
 ## What differs from NixOS without SELinux
 

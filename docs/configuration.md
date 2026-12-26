@@ -16,8 +16,9 @@ option is under `security.selinux`. The full list with descriptions is in
 | `nixForConfinedLogins` | `false` | let confined logins use the Nix daemon. Through it they could run anything unconfined, so it refuses them by default |
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`. They may use the store, their output and build directory, the sandbox's devices and the network. They can't reach home directories, other files, other processes or labels (`notes/02-design.md` §6). A sandbox path outside the store gets a warning. `programs.ccache` and `boot.binfmt.emulatedSystems` work |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
+| `fhsEquivalents` | `[ ]` | label a store file like another path, for a program whose place in the store doesn't say what it is, e.g. `[ { path = "${pkgs.nsncd}/bin/nsncd"; fhs = "/usr/bin/nscd"; } ]` |
 | `labelSecrets` | `true` | let confined services read the secrets of sops-nix and agenix ([trade-off](recipes.md#secrets)) |
-| `secretReaders` | Fedora's daemons and their helpers | the confined domains that may read these secrets. A list of your own replaces it, e.g. `[ "httpd_t" "postgresql_t" ]` |
+| `secretReaders` | Fedora's daemons and their helpers | the confined domains that may read these secrets and the keys of `security.acme`. A list of your own replaces it, e.g. `[ "httpd_t" "postgresql_t" ]` |
 | `relabelAfterSetup` | `true` | relabel what a service's NixOS setup script (`preStart`) created, before the service starts |
 | `checks.domains` | `"error"` | fail the build if a service would run unconfined although Fedora has a domain for its program, or would be refused. `"warn"` lists them on activation instead. `checks.ignoreUnits` accepts single units. It can't catch every case, and some it only reports (`report.txt`). Services without a domain of their own are listed in `$toplevel/selinux/domains/unconfined` |
 | `policy.packageModules` | Fedora's per-package modules | policy modules Fedora ships with the package they confine (MariaDB, fail2ban, ...). `{ cockpit = null; }` leaves one out |
@@ -86,8 +87,8 @@ What the module allows a confined login beyond Fedora, and why:
 - Fedora lets a login watch `/usr` and `/etc` with inotify. Here those files are in
   the store, so a login may watch the store.
 - bubblewrap's `--disable-userns` (as Flatpak uses it) lowers `max_user_namespaces` inside
-  its own user namespace, which the kernel allows only there. Fedora gives `/proc/sys/user`
-  the same type as the rest of `/proc/sys`, which a login may not write. Here it has a type
+  its own user namespace, which the kernel allows only there. Fedora has no type for
+  `/proc/sys/user`. It gets the general `sysctl_t`, which a login may not write. Here it has a type
   of its own (`nixos_sysctl_user_t`) that a login may write. Every other sysctl stays as on
   Fedora.
 - Her own systemd user units may sandbox themselves (`PrivateTmp=`, `ProtectSystem=`,

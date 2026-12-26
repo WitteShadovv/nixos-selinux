@@ -1782,6 +1782,26 @@ def checks_core():
                     w.clean()
             assert attempt("chronyc_t", "read", "/run/current-system/sw/bin/env") == 0
 
+    with subtest("a domain that may write nearly every file cannot replace a link in /etc"):
+        # most links there have etc_t, the ones to the unit files theirs
+        assert label("/etc/systemd/system").split(":")[2] == "systemd_unit_file_t"
+        machine.succeed("mkdir /tmp/link-probe && chcon -t tmp_t /tmp/link-probe")
+        rm = "/tmp/link-probe/rm"
+        machine.succeed(
+            f"cp $(readlink -f /run/current-system/sw/bin/rm) {rm}"
+            f" && chcon -t abrt_dump_oops_exec_t {rm}"
+        )
+        probe = "/etc/selinux-lab-link"
+        for setype in ("etc_t", "systemd_unit_file_t"):
+            machine.succeed(f"ln -s /etc/systemd/system {probe} && chcon -h -t {setype} {probe}")
+            refused(
+                f"setsid -w runcon system_u:system_r:abrt_dump_oops_t:s0 {rm} -f {probe}"
+                " </dev/null >/dev/null 2>&1",
+                expect("abrt_dump_oops_t", setype, "lnk_file", "unlink", name="selinux-lab-link"),
+            )
+            machine.succeed(f"test -L {probe} && rm {probe}")
+        machine.succeed("rm -r /tmp/link-probe")
+
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
 
@@ -2211,6 +2231,31 @@ def checks_core():
                 " </dev/null >/dev/null 2>&1",
                 expect("systemd_sleep_t", "unconfined_service_t", "process", "transition"),
             )
+
+    with subtest("the system bus has systemd start a service, and enters no other domain"):
+        # (the service takes no name, so the call itself fails)
+        machine.execute(
+            "timeout 60 busctl call org.freedesktop.DBus /org/freedesktop/DBus"
+            " org.freedesktop.DBus StartServiceByName su org.example.SelinuxLab 0"
+        )
+        ran = machine.wait_until_succeeds("grep . /run/bus-service", timeout=60).strip()
+        assert ran == "system_u:system_r:unconfined_service_t:s0", ran
+        probe = "/tmp/bus-probe"
+        machine.succeed(
+            f"mkdir {probe} && chcon -t tmp_t {probe}"
+            f" && cp $(readlink -f /run/current-system/sw/bin/bash) {probe}/bash"
+            f" && chcon -t dbusd_exec_t {probe}/bash"
+        )
+        bus = (
+            "SHELL=/bin/sh setsid -w runcon system_u:system_r:system_dbusd_t:s0"
+            f" {probe}/bash -c '%s' </dev/null >/dev/null 2>&1"
+        )
+        machine.succeed(bus % ":")
+        refused(
+            bus % "exec /run/current-system/sw/bin/env",
+            expect("system_dbusd_t", "unconfined_service_t", "process", "transition"),
+        )
+        machine.succeed(f"rm -r {probe}")
 
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let
@@ -4863,7 +4908,10 @@ def package_module_checks():
             machine.succeed(f"test -s {acme}/web.test/key.pem")
             for path in machine.succeed(f"find {acme}").split():
                 private = path.startswith((f"{acme}/.lego", f"{acme}/.minica"))
-                want = "certmonger_var_lib_t" if private else "cert_t"
+                key = path.endswith(("/key.pem", "/full.pem"))
+                want = (
+                    "certmonger_var_lib_t" if private else "nixos_acme_key_t" if key else "cert_t"
+                )
                 assert label(path).split(":")[2] == want, (path, label(path))
 
         def serial(cert):
@@ -4924,6 +4972,16 @@ def package_module_checks():
                     "mysqld_t": ("file", "read open"),
                 }[domain]
                 w.expect(expect(domain, "certmonger_var_lib_t", tclass, perms))
+        # a domain that is not in secretReaders reads the certificate, not its key
+        with stand_ins("/tmp/acme-probe", "chronyc_t") as attempt:
+            chain, key = (f"{acme}/web.test/{name}.pem" for name in ("fullchain", "key"))
+            assert attempt("chronyc_t", "read", chain, user="acme") == 0
+            w = audit_window()
+            assert attempt("chronyc_t", "read", key, user="acme") == 13
+            w.expect(expect("chronyc_t", "nixos_acme_key_t", "file", "read open"))
+        # a relabel leaves the keys as they were created
+        out = machine.succeed(f"restorecon -Rnv {acme}")
+        assert not out, out
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(
