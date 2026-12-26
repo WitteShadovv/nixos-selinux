@@ -70,6 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
     labels = os.path.join(tmp, "labels")
     open(labels, "w").close()
     store_state = os.path.join(tmp, "store-state")
+    roots_links = os.path.join(tmp, "roots-links")
     journal = os.path.join(tmp, "journal")
     os.makedirs(journal)
     # relabel.py with /.autorelabel, the journal and the labels of homes
@@ -110,8 +111,13 @@ with tempfile.TemporaryDirectory() as tmp:
             "    real_fsync(fd)\n"
             "os.fsync = fsync\n"
             "relabel.has_label = lambda p: p.endswith('labelled')\n"
+            # (the links that count as root's: here all are the user's)
+            f"roots = lambda: open({roots_links!r}).read().split()\n"
+            "real_linked = relabel.linked\n"
+            "relabel.linked = lambda p: None if p in roots() else real_linked(p)\n"
             "sys.exit(relabel.main())\n"
         )
+    open(roots_links, "w").close()
     mountinfo = f"2 1 8:1 / /sysroot{tree} rw,relatime shared:1 - ext4 /dev/x rw\n"
     new_home = os.path.join(tree, "home", "new")
     old_home = os.path.join(tree, "home", "labelled")
@@ -399,6 +405,17 @@ with tempfile.TemporaryDirectory() as tmp:
         own = mountinfo + f"3 2 8:3 / /sysroot{state} rw shared:2 - {fs}\n"
         out = boot(state, extra=[first], mounts=own)[2]
         assert "is not kept across boots" in out and not permissive(state)[0], (name, out)
+    # (kept, but its disk is at a second place too, where the homes are: that
+    # is where its files are labelled)
+    state = fresh("second-place")
+    data = os.path.join(tree, "data")
+    both = mountinfo + "".join(
+        f"{i} 2 8:3 / /sysroot{at} rw shared:2 - ext4 /dev/z rw\n"
+        for i, at in enumerate((state, data), 3)
+    )
+    out = boot(state, extra=[first, f"--user-home={data}/home/alice"], mounts=both)[2]
+    assert f"{state}: shows files that are labelled at another path" in out, out
+    assert "is not kept" not in out and permissive(state)[0], out
     # an enforcing machine whose files came back without labels (a backup):
     # each of its records tells
     for name in ("boots", "applied", "relabel-gave-up"):
@@ -643,6 +660,53 @@ with tempfile.TemporaryDirectory() as tmp:
     assert r.returncode == 0, r.stderr
     shown_src = src.replace("\n", "\\x0a")
     assert f"{target} (from {shown_src})" in r.stdout, r.stdout
+    # one made later from a symbolic link: the aliases know the link, not what
+    # it leads to. Homes are not labelled as the other place, all else is
+    os.symlink("home", os.path.join(tree, "homes"))
+    os.symlink("a", os.path.join(tree, "link-a"))
+    exports = {x: os.path.join(tree, "export", x) for x in ("homes", "link-a")}
+    linked = [x for k, v in exports.items() for x in ("--bind", os.path.join(tree, k), v)]
+    linked.append(f"--user-home={new_home}")
+
+    def planned(extra, mounts):
+        """the paths --plan names"""
+        cmd = [sys.executable, "-I", wrapped, relabel_py, "--plan", "--file-contexts", fc]
+        cmd += ["--setfiles", fake, *extra]
+        r = subprocess.run(cmd, input=mounts, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        return [x.split(" ")[0] for x in r.stdout.splitlines()]
+
+    with open(roots_links, "w") as f:
+        f.write("\n".join(os.path.join(tree, x) for x in ("homes", "link-a")))
+    walks = planned(linked, mountinfo)
+    assert exports["link-a"] in walks and exports["homes"] not in walks, walks
+    with open(roots_links, "w") as f:
+        f.write(os.path.join(tree, "homes"))
+    full, runs, out = boot(os.path.join(tmp, "s-linked"), extra=linked)
+    assert full and f"{exports['homes']}: shows files that are labelled at another" in out, out
+    assert not [x for x in runs if exports["homes"] in x and not x.startswith("F ")], runs
+    print("ok   homes mounted later from a symbolic link are left alone")
+    # a disk at two places, with the homes seen at the second: what is made
+    # from the first one later is walked where it will be, but for homes
+    persist, data, log, srv = (os.path.join(tree, x) for x in ("persist", "data", "log", "srv"))
+    both = mountinfo + "".join(
+        f"{i} 2 8:3 / /sysroot{at} rw shared:2 - ext4 /dev/z rw\n"
+        for i, at in enumerate((persist, data), 3)
+    )
+    binds = ["--bind", f"{persist}/log", log, "--bind", f"{persist}/home", srv]
+    walks = planned([*binds, f"--user-home={data}/home/alice"], both)
+    assert sorted(walks) == sorted([tree, data, log]), walks
+    print("ok   ... and what else a disk with homes holds is labelled where it is used")
+    # a home whose source another user swapped for a link to a mount of its own:
+    # that mount is labelled all the same
+    os.makedirs(log)
+    swapped = os.path.join(tree, "swapped")
+    os.symlink(log, swapped)
+    apart = mountinfo + f"3 2 8:4 / /sysroot{log} rw shared:3 - ext4 /dev/l rw\n"
+    bob = os.path.join(tree, "home", "bob")
+    walks = planned(["--bind", swapped, bob, f"--user-home={bob}"], apart)
+    assert log in walks, walks
+    print("ok   a user's link keeps no other mount from being labelled")
     spec = importlib.util.spec_from_file_location("relabel", relabel_py)
     relabel = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(relabel)

@@ -604,7 +604,8 @@ rec {
   # has to reach: /srv (btrfs, mounted in the initrd) with nested subvolumes
   # that are not mount points, one of them read-only; /home (ext4) and /data
   # (btrfs, a nested subvolume in it) mounted only after the initrd, as a
-  # /home partition usually is. alice logs in with the key in her home.
+  # /home partition usually is. alice logs in with the key in her home. media is
+  # no home: a service's directory on that disk.
   # tests/lab.py: relabel_mounts_checks.
   relabelMountsImages =
     pkgs.runCommand "relabel-mounts-images"
@@ -615,8 +616,8 @@ rec {
         ];
       }
       ''
-        mkdir -p $out srv/plain srv/sub/deeper srv/machines srv/snap data/dir data/vol home/alice/.ssh
-        for f in srv/plain srv/sub srv/sub/deeper srv/machines srv/snap data/dir data/vol; do
+        mkdir -p $out srv/plain srv/sub/deeper srv/machines srv/snap data/dir data/vol home/alice/.ssh home/media
+        for f in srv/plain srv/sub srv/sub/deeper srv/machines srv/snap data/dir data/vol home/media; do
           echo data > $f/file
         done
         truncate -s 256M $out/srv.img $out/data.img
@@ -632,6 +633,10 @@ rec {
         sif / uid 0
         sif / gid 0
         sif / mode 040755
+        sif media uid 0
+        sif media gid 0
+        sif media/file uid 0
+        sif media/file gid 0
         sif alice uid 1000
         sif alice gid 100
         sif alice/.ssh uid 1000
@@ -646,7 +651,7 @@ rec {
   mkRelabelMounts =
     name:
     mkLab name (
-      { pkgs, ... }:
+      { lib, pkgs, ... }:
       {
         security.selinux.mode = "enforcing";
         users.users.alice.uid = 1000;
@@ -670,7 +675,33 @@ rec {
             device = "/dev/disk/by-label/home";
             fsType = "ext4";
           };
-        };
+        }
+        # directories shown a second time (an export): their files keep their
+        # labels, also where the mount point has a blank, and a home where the
+        # policy knows the place for something else. And a service's directory
+        # on the disk with the homes: labelled as the service's
+        //
+          lib.mapAttrs
+            (_: device: {
+              inherit device;
+              fsType = "none";
+              options = [ "bind" ];
+            })
+            {
+              "/export/home" = "/home";
+              "/export/my alice" = "/home/alice";
+              "/var/ftp" = "/root";
+              "/var/lib/media" = "/home/media";
+            };
+        systemd.mounts = [
+          {
+            what = "/var/log";
+            where = "/export/log";
+            type = "none";
+            mountConfig.Options = "rbind";
+            wantedBy = [ "local-fs.target" ];
+          }
+        ];
         environment.systemPackages = [ pkgs.btrfs-progs ];
         # a live switch (NixOS tests leave switch-to-configuration out)
         system.switch.enable = true;

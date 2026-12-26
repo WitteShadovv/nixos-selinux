@@ -293,6 +293,121 @@ walks = relabel.plan(
 assert ("/var/lib/machines/c1", [], [], "/persistent/var/lib/machines/c1") in walks, walks
 print("ok   ... made for its run, from where it is now")
 
+# A standard directory shown a second time, at a mount point that
+# file_contexts.subs cannot name (a blank): it is walked where it is, not at
+# that mount point, whose labels would be those of any directory there
+HOMES = INITRD + [
+    ("8:1", "/", "/sysroot", "ext4"),
+    ("8:1", "/nix/store", "/sysroot/nix/store", "ext4"),
+]
+SHOWN = "/export/my homes"
+relabel.Mount.elsewhere = frozenset([SHOWN])
+check(
+    "--not-at: /home on the root file system, shown a second time after the initrd",
+    HOMES,
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN])},
+    binds=[("/home", SHOWN)],
+)
+check(
+    "... mounted already",
+    [*HOMES, ("8:1", "/home", "/sysroot/export/my\\040homes", "ext4")],
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN])},
+)
+check(
+    "... with a btrfs subvolume in it, walked where /home is",
+    INITRD
+    + [
+        ("0:50", "/", "/sysroot", "btrfs"),
+        ("0:50", "/nix/store", "/sysroot/nix/store", "btrfs"),
+    ],
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN]), "/home/alice": []},
+    binds=[("/home", SHOWN)],
+    subvols={"0:50": [("/home/alice", None)]},
+)
+relabel.Mount.elsewhere = frozenset()
+
+# Homes mounted a second time in a way the module does not see (by hand, or
+# from a symbolic link): labelled as homes, not as what the other place holds.
+# The contexts know no alias for that path then.
+SUBS = ["/var/home /home\n", "/export/declared /home\n/data/home /home\n"]
+
+
+def elsewhere(name, mounts, want, homes=("/home/alice",)):
+    mounts = relabel.parse_mountinfo(mountinfo(*mounts))
+    relabel.leave_homes(mounts, homes, SUBS)
+    got = [m.path for m in mounts if m.fixed == relabel.ELSEWHERE]
+    assert got == want, f"{name}: {got}, not {want}"
+    walks = {path: excludes for path, excludes, *_ in relabel.plan(mounts)}
+    for path in want:
+        assert path not in walks, (name, walks)
+    print(f"ok   {name}")
+    return walks
+
+
+for where in ("/srv/x", "/var/ftp"):
+    walks = elsewhere(
+        f"/home mounted at {where} by hand",
+        [*HOMES, ("8:1", "/home", f"/sysroot{where}", "ext4")],
+        [where],
+    )
+    assert walks == {"/": sorted([*ROOT_EXCLUDES, where])}, walks
+elsewhere(
+    "... one home, and /root",
+    [
+        *HOMES,
+        ("8:1", "/home/alice", "/sysroot/srv/a", "ext4"),
+        ("8:1", "/root", "/sysroot/srv/r", "ext4"),
+    ],
+    ["/srv/a", "/srv/r"],
+)
+for first, second in (("/home", "/export/home"), ("/export/home", "/home")):
+    walks = elsewhere(
+        f"a disk with the homes mounted at {first}, then at {second}",
+        [
+            *HOMES,
+            ("8:2", "/", f"/sysroot{first}", "ext4"),
+            ("8:2", "/", f"/sysroot{second}", "ext4"),
+        ],
+        ["/export/home"],
+    )
+    assert walks["/home"] == [], walks
+elsewhere(
+    "homes outside /home",
+    [*HOMES, ("8:1", "/data/users", "/sysroot/export/users", "ext4")],
+    ["/export/users"],
+    homes=["/data/users/alice"],
+)
+elsewhere(
+    "not where an alias names the homes",
+    [
+        *HOMES,
+        ("8:1", "/home", "/sysroot/export/declared", "ext4"),
+        ("8:1", "/home", "/sysroot/var/home", "ext4"),
+    ],
+    [],
+)
+walks = elsewhere(
+    "not a persisted directory: its mount point is where it is used",
+    [
+        *HOMES,
+        ("8:1", "/persist/home", "/sysroot/home", "ext4"),
+        ("8:1", "/persist/root", "/sysroot/root", "ext4"),
+        ("8:1", "/persist/var/lib/postgresql", "/sysroot/var/lib/postgresql", "ext4"),
+        ("8:1", "/home/log", "/sysroot/var/log", "ext4"),
+    ],
+    [],
+)
+assert set(walks) == {"/", "/home", "/root", "/var/lib/postgresql", "/var/log"}, walks
+elsewhere(
+    "not what another disk's homes hide",
+    [
+        *HOMES,
+        ("8:2", "/", "/sysroot/home", "ext4"),
+        ("8:1", "/home", "/sysroot/mnt/old", "ext4"),
+    ],
+    [],
+)
+
 # The machine of the report: tmpfs root, a LUKS ext4 volume at /persistent,
 # and impermanence's bind mounts out of it, the store among them (also
 # mounted at /persistent/nix/store). Before, /persistent was walked whole:
@@ -610,6 +725,9 @@ assert r == ["/opt/x", "/srv/web", "/var/lib/newd"], r
 assert broad == ["/(.*/)?\\.ssh(/.*)?"], broad
 # nothing changed
 assert roots({"file_contexts": OLD}, {"file_contexts": OLD}) == ([], [])
+# an alias with a blank in its path, which earlier versions wrote: libselinux
+# read two words of it (/home as /export/my), so that all homes were labelled
+assert roots({"file_contexts.subs": "/home /export/my homes\n"}, {}) == ([], ["/home"])
 # the same spec in .local counts too; a file type of its own is another spec
 r, _ = roots(
     {"file_contexts": OLD},

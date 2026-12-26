@@ -43,7 +43,11 @@ Two files in `/run` tell about the running boot only. `/run/selinux-first-boot` 
 labelled the files for the first time. `/run/selinux-label-failed` is there if the store could
 not be labelled.
 
-The store's labels have records of their own, in `/nix/var/nix/selinux`:
+The store's labels have records of their own, in `/nix/var/nix/selinux`. Only root can
+open this directory. It is also the labeller's lock, so two runs never overlap. A run waits up
+to 30 minutes for the lock and says so. `sudo lslocks` shows the process that holds it. The
+directory was once open to every user. A process that took the lock at that time keeps it
+until you end it or reboot.
 
 | File | What |
 |---|---|

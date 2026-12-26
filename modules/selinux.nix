@@ -183,6 +183,11 @@ let
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
 
+  # A mount's options, one by one, written as a list or as mount(8) takes them,
+  # and whether they make it a bind mount.
+  mountOptions = options: lib.splitString "," (lib.concatStringsSep "," (lib.toList options));
+  isBind = options: lib.any (o: o == "bind" || o == "rbind") (mountOptions options);
+
   # File systems that keep labels across a reboot, of the kinds the one-off
   # relabel walks (the same list as LABELLED in tools/relabel.py).
   labelledFsTypes = [
@@ -1370,11 +1375,13 @@ let
         if gid == null then 4294967294 else gid;
       members = membersOf g;
     }) loginGroupNames;
-    extraSubs = lib.concatStrings (
-      lib.mapAttrsToList (from: to: "${from} ${to}\n") (
-        lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to)) bindAliases // aliases
-      )
-    );
+    extraSubs = lib.concatStrings (lib.mapAttrsToList (from: to: "${from} ${to}\n") aliases);
+    bindMounts = aliasedBinds;
+    # (only those that a mount can show, so that another user makes no other
+    # policy elsewhere)
+    userHomes = lib.filter (
+      home: lib.any (b: lib.any (path: covers path home || covers home path) (lib.take 2 b)) aliasedBinds
+    ) userHomes;
     # NixOS declaring "/etc/<x> lives in <state path>" (environment.etc with a
     # source outside the store, e.g. cups' /etc/cups -> /var/lib/cups): the state
     # path holds what upstream keeps in /etc/<x>. The policy build keeps the
@@ -1908,14 +1915,14 @@ let
         esac
       done
     ''}
-    # One labeller at a time: activation, the optimiser's ExecStartPost and
-    # selinux-pre-switch can overlap, and each rewrites the state files and
-    # /nix/store/.links. The lock is the state directory itself, so that no
-    # new (unlabelled, in the initrd) file is created for it. The descriptor
-    # stays open across exec, so the lock is held until the labeller exits.
-    ${pkgs.coreutils}/bin/mkdir -p /nix/var/nix/selinux
-    exec 9</nix/var/nix/selinux
-    ${pkgs.util-linux}/bin/flock 9
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.util-linux
+      ]
+    }:$PATH
+    ${builtins.readFile ../tools/state-lock.sh}
+    lock_state /nix/var/nix/selinux 1800 || exit
     exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
@@ -1969,9 +1976,7 @@ let
           fs = deepestCovering "mountPoint" (lib.attrValues config.fileSystems) path;
           source = toString fs.device;
         in
-        if
-          fs != null && depth < 4 && lib.elem "bind" fs.options && lib.hasPrefix "/" source && source != path
-        then
+        if fs != null && depth < 4 && isBind fs.options && lib.hasPrefix "/" source && source != path then
           on (depth + 1) (source + lib.removePrefix fs.mountPoint path)
         else
           fs;
@@ -2221,6 +2226,8 @@ let
       --file-contexts ${policyRoot}/contexts/files/file_contexts \
       --setfiles ${setfiles} \
       --state ${stateDir} ${lib.optionalString permissiveFirstBoot "--permissive-first-boot"} \
+      --not-at ${policy}/relabel-not-at \
+      ${lib.escapeShellArgs (map (home: "--user-home=${home}") userHomes)} \
       ${
         lib.concatMapStringsSep " " (
           b:
@@ -2249,8 +2256,9 @@ let
 
   # Bind mounts of directories and files: from fileSystems, and from
   # systemd.mounts, where impermanence declares them (some in both). `later`:
-  # made only after the initrd. A directory bound onto itself (to make it a
-  # mount point of its own) shows nothing new and is left out.
+  # made only after the initrd. `recursive`: with what is mounted below the
+  # source. A directory bound onto itself (to make it a mount point of its own)
+  # shows nothing new and is left out.
   bindMounts =
     let
       norm = p: if p == "/" then p else lib.removeSuffix "/" p;
@@ -2258,18 +2266,15 @@ let
         what = fs.device;
         where = fs.mountPoint;
         later = !utils.fsNeededForBoot fs;
-      }) (lib.filter (fs: lib.elem "bind" fs.options) (lib.attrValues config.fileSystems));
-      fromUnits =
-        map
-          (m: {
-            inherit (m) what where;
-            later = true;
-          })
-          (
-            lib.filter (
-              m: lib.elem "bind" (lib.splitString "," (toString (m.options or "")))
-            ) config.systemd.mounts
-          );
+        recursive = lib.elem "rbind" (mountOptions fs.options);
+      }) (lib.filter (fs: isBind fs.options) (lib.attrValues config.fileSystems));
+      # (`options` ends up in mountConfig.Options, which can be set by itself)
+      unitOptions = m: m.mountConfig.Options or "";
+      fromUnits = map (m: {
+        inherit (m) what where;
+        later = true;
+        recursive = lib.elem "rbind" (mountOptions (unitOptions m));
+      }) (lib.filter (m: isBind (unitOptions m)) config.systemd.mounts);
     in
     lib.filter (b: b.what != b.where) (
       map (
@@ -2292,27 +2297,79 @@ let
     )
   );
 
-  # The source of a bind mount is labelled as its mount point
-  # (file_contexts.subs): it is the same inode, so a lookup by either path
-  # must give the same label, whoever looks it up. tmpfiles' `z`/`Z` on the
+  # All paths of a bind mount show the same inodes, so a lookup by any of them
+  # must give the same label, whoever looks it up: tmpfiles' `z`/`Z` on the
   # source (an impermanence setup fixing the owner of /persistent/home/<user>)
-  # restores the source's label, and without this gave the home default_t; so
-  # did a restorecon of the persistent volume. Not the store or what holds it,
-  # on either side (its labels are the module's own; `/` bound a second time
-  # would make every path an alias), not a source bound to two places, and
-  # pathAliases win.
-  bindAliases =
+  # or a restorecon of the persistent volume, which without an alias
+  # (file_contexts.subs) gave the home default_t. Which path is the alias of
+  # the other depends on what the policy says of them: the source of a
+  # persisted directory, the mount point of a standard directory shown a second
+  # time. Homes stay homes wherever they are shown (/home at /export/home, whose
+  # label would let every domain read them). So the policy build decides
+  # (pkgs/selinux-policy/bind-subs.py). Not the store or what holds it, on
+  # either side: its labels are the module's own, and `/` bound a second time
+  # would make every path an alias.
+  aliasedBinds =
     let
       store = builtins.storeDir;
-      ok =
-        b: !(covers store b.where || covers b.where store || covers store b.what || covers b.what store);
-      targets = what: lib.unique (map (b: b.where) (lib.filter (b: b.what == what) bindMounts));
+      holdsStore = path: covers store path || covers path store;
     in
-    lib.listToAttrs (
-      map (b: lib.nameValuePair b.what b.where) (
-        lib.filter (b: ok b && lib.length (targets b.what) == 1) bindMounts
-      )
+    lib.unique (
+      map (b: [
+        b.what
+        b.where
+        b.recursive
+      ]) (lib.filter (b: !(holdsStore b.what || holdsStore b.where)) (bindMounts ++ sameFileSystem))
     );
+  # A disk or a subvolume mounted at two places shows the same files too: the
+  # first place and each other one, like a bind mount.
+  sameFileSystem =
+    let
+      # (what the mount shows of the disk)
+      part =
+        o:
+        lib.optional (lib.any (p: lib.hasPrefix p o) [
+          "subvol="
+          "subvolid="
+          "X-mount.subdir="
+        ]) (lib.replaceStrings [ "=/" ] [ "=" ] o);
+      # (groupBy takes no key that refers to the store: an image in it)
+      key =
+        fs:
+        builtins.unsafeDiscardStringContext (
+          lib.concatStringsSep "," (
+            [ (toString fs.device) ] ++ lib.sort lib.lessThan (lib.concatMap part (mountOptions fs.options))
+          )
+        );
+      onDisk =
+        fs:
+        lib.elem fs.fsType ([ "auto" ] ++ labelledFsTypes)
+        && fs.device != null
+        && !isBind fs.options
+        && !covers fs.mountPoint builtins.storeDir;
+      places = lib.mapAttrsToList (_: map (fs: noSlash fs.mountPoint)) (
+        lib.groupBy key (lib.filter onDisk (lib.attrValues config.fileSystems))
+      );
+    in
+    lib.concatMap (
+      at:
+      map (where: {
+        what = lib.head at;
+        inherit where;
+        recursive = false;
+      }) (lib.tail at)
+    ) places;
+  # Where users who log in have their homes: these keep the label of a home
+  # wherever else a mount shows them.
+  userHomes = lib.unique (
+    lib.filter (home: home != "/" && home != "/var/empty") (
+      map (u: noSlash u.home) (
+        lib.attrValues (
+          lib.filterAttrs (n: u: n == "root" || u.isNormalUser || cfg.logins ? ${n}) config.users.users
+        )
+      )
+    )
+  );
   # Where the module's state directory is while the initrd runs: the source
   # of the bind mount that will cover it, if there is one (impermanence
   # persisting /var/lib/selinux). The initrd reads and writes the record of
@@ -2957,11 +3014,12 @@ in
         is not confined and its builds may do more than a confined login, so with
         `true` such a user can get around their confinement.
 
-        With `false` the daemon refuses them. {option}`nix.settings.allowed-users`
-        is set to every other user declared in {option}`users.users`, so users that
-        are not declared there and `DynamicUser=` services are refused too.
-        Confined users can still run what is in the store. A confined administrator
-        upgrades as root, with `sudo nixos-rebuild switch` or
+        With `false` the daemon refuses them. When {option}`security.selinux.logins`
+        confines anyone, {option}`nix.settings.allowed-users` defaults to every other
+        user declared in {option}`users.users`. Users that are not declared there and
+        `DynamicUser=` services are then refused too. A list of your own replaces this
+        default. Confined users can still run what is in the store. A confined
+        administrator upgrades as root, with `sudo nixos-rebuild switch` or
         `sudo nh os switch -R`.
 
         With {option}`nixDaemonDomain` (the default) the policy also keeps the
@@ -3471,11 +3529,18 @@ in
         }
         (lib.mkIf (!cfg.nixForConfinedLogins && config.nix.enable) {
           # The daemon only knows lists of who may connect, so everyone else
-          # is named. Merged with what other modules add (nix-serve, hydra);
-          # the assertion below catches an entry that lets a confined login in.
-          nix.settings.allowed-users = lib.filter (name: !lib.elem name confinedLogins) (
-            lib.attrNames config.users.users
-          );
+          # is named. In place of the option's own default only (so weaker
+          # than mkDefault): merged with a list of the owner's it would let in
+          # whom that list leaves out. The assertion below catches an entry
+          # that lets a confined login in. Only where a mapping confines
+          # someone, declared in users.users or not.
+          nix.settings.allowed-users =
+            lib.mkIf (lib.any (u: u != "unconfined_u") (lib.attrValues (removeAttrs cfg.logins [ "root" ])))
+              (
+                lib.mkOverride 1400 (
+                  lib.filter (name: !lib.elem name confinedLogins) (lib.attrNames config.users.users)
+                )
+              );
           assertions = map (name: {
             assertion =
               let
@@ -4150,7 +4215,7 @@ in
                     fs:
                     covers fs.mountPoint "/var/lib/selinux"
                     && fs.mountPoint != "/"
-                    && !lib.elem "bind" fs.options
+                    && !isBind fs.options
                     && !utils.fsNeededForBoot fs
                   ) (lib.attrValues config.fileSystems)
                 )

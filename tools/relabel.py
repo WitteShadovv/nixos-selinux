@@ -37,6 +37,11 @@ it sees the mounts as they are below /sysroot.
    after it, as a run of its own; one made after that is listed in
    relabel-failures. (bcachefs gives its subvolumes the
    file system's device number: setfiles walks into them.)
+   A mount point named in --not-at is not walked: its files are labelled at
+   the other path that shows them (a bind mount of a standard directory at a
+   path that file_contexts.subs cannot name). Nor is a mount that shows users'
+   homes at a path without an alias (made by hand, or from a symbolic link):
+   those are labelled where they are homes, not as what the other place holds.
    A mount of a tree that another mount already shows in full is not run
    twice. Where two mounts show the same files, the deeper directory of the
    file system wins (a bind mount's target, as with impermanence: /var/log,
@@ -371,15 +376,21 @@ def plain(name):
     return not any(ord(c) < 32 or ord(c) == 127 for c in name)
 
 
+ELSEWHERE = "shows files that are labelled at another path"
+
+
 class Mount:
+    # the mount points of --not-at
+    elsewhere = frozenset()
+
     def __init__(self, dev, root, path, fstype, source=None, parent=None, fixed=False):
         self.dev = dev  # major:minor of the file system
         self.root = root  # the directory of that file system that is mounted
         self.path = path  # where (inside the system being booted)
         self.fstype = fstype
-        # why none of its files can be relabelled, or False: mounted with
-        # context= (one label for every file) or read-only
-        self.fixed = fixed
+        # why none of its files can be relabelled here, or False: mounted with
+        # context= (one label for every file) or read-only, or ELSEWHERE
+        self.fixed = fixed or (path in self.elsewhere and ELSEWHERE)
         # a bind mount the system makes later, from this path: not mounted yet
         self.source = source
         # a nested btrfs subvolume, not mounted itself: the mount it is seen in
@@ -446,11 +457,55 @@ def later_mounts(mounts, binds):
             continue
         rest = source[len(src.path) :] if src.path != "/" else source
         # (read-only too when the mount it is made from is: a bind mount
-        # keeps that)
+        # keeps that. ELSEWHERE is said of that mount's own path only)
+        fixed = src.fixed if src.fixed != ELSEWHERE else False
         later.append(
-            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=src.fixed)
+            Mount(src.dev, join(src.root, rest or "/"), target, src.fstype, source, fixed=fixed)
         )
     return later
+
+
+def aliased(path, subs):
+    """path as the file contexts look it up. subs: the text of
+    file_contexts.subs_dist and of file_contexts.subs. libselinux follows one
+    alias of the second, then one of the first, each time the last line that
+    fits."""
+    for text in reversed(subs):
+        for alias, original in reversed(selinux_lib.parse_subs(text)):
+            if under(path, alias):
+                path = original.rstrip("/") + path[len(alias) :] or "/"
+                break
+    return path
+
+
+def leave_homes(mounts, homes, subs):
+    """Marks the mounts that are not to be walked because their files are
+    users' homes, seen at another path without an alias (subs). homes:
+    the homes the system declares, besides /home and /root. Only homes: of
+    other files seen twice, the second place may be the one they are used at,
+    as with a persisted directory."""
+    homes = ["/home", "/root", *homes]
+
+    def holds(path):
+        return any(under(home, path) for home in homes)
+
+    for m in mounts:
+        if m.fstype not in LABELLED or m.fixed or holds(aliased(m.path, subs)):
+            continue
+        for n in mounts:
+            if n is m or n.dev != m.dev or not under(m.root, n.root):
+                continue
+            path = join(n.path, m.root[len(n.root) :] if n.root != "/" else m.root)
+            if (
+                holds(path)
+                and aliased(path, subs) != aliased(m.path, subs)
+                # (not below a mount that hides it there)
+                and not any(
+                    o.path != n.path and under(o.path, n.path) and under(path, o.path)
+                    for o in mounts
+                )
+            ):
+                m.fixed = ELSEWHERE
 
 
 def subvolume_mounts(mounts, subvols):
@@ -464,6 +519,8 @@ def subvolume_mounts(mounts, subvols):
     for dev, vols in subvols.items():
         for root, why in vols:
             seen = [m for m in mounts if m.dev == dev and under(root, m.root)]
+            # (labelled at the other path, and so is what is below it)
+            seen = [m for m in seen if m.fixed != ELSEWHERE] or seen
             # (one that is mounted is walked as that mount)
             if not seen or any(m.root == root for m in seen):
                 continue
@@ -859,6 +916,13 @@ def linked(path):
         return e.strerror or str(e)
 
 
+def real_source(path):
+    """The real path of a bind mount's source. As written if it is reached
+    through a link that is not root's: that mount is not made (detached), and
+    what a user's link leads to is no reason to leave anything else alone."""
+    return path if linked(path) else os.path.realpath(path)
+
+
 def detached(paths, bind=None):
     """For the child about to run setfiles: a mount namespace of its own,
     private (so that nothing below propagates back), without these mounts,
@@ -983,6 +1047,18 @@ def main():
         nargs=2,
         metavar=("SOURCE", "TARGET"),
         help="a bind mount the system makes after the initrd",
+    )
+    ap.add_argument(
+        "--not-at",
+        metavar="FILE",
+        help="a JSON list of mount points whose files are labelled at another path",
+    )
+    ap.add_argument(
+        "--user-home",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a home directory the system declares, besides those in /home",
     )
     ap.add_argument("--sysroot", default="/sysroot", help="where mountinfo shows the system")
     ap.add_argument("--plan", action="store_true", help="print the plan and stop")
@@ -1126,8 +1202,20 @@ def run(args):
             os.unlink(relabelled)
 
     binds = [tuple(b) for b in args.bind]
+    if args.not_at:
+        Mount.elsewhere = frozenset(load(args.not_at, list) or ())
     # (as bytes: a carriage return in a mount point's name ends no line)
     mounts = parse_mountinfo(sys.stdin.buffer.read().decode(errors="surrogateescape"), args.sysroot)
+    contexts = read_contexts(os.path.dirname(args.file_contexts))
+    # (those made later too, by the real path of what they show: the aliases
+    # know a symbolic link as the configuration writes it)
+    later = later_mounts(mounts, [(real_source(source), target) for source, target in binds])
+    leave_homes(
+        mounts + later,
+        args.user_home,
+        [contexts["file_contexts.subs_dist"], contexts["file_contexts.subs"]],
+    )
+    Mount.elsewhere |= {m.path for m in later if m.fixed == ELSEWHERE}
     if full and args.boot and args.permissive_first_boot:
         first_labelling(args, mounts)
     if not args.plan:
@@ -1359,7 +1447,7 @@ def first_labelling(args, mounts):
         key=lambda m: len(m.path),
         default=None,
     )
-    if on is None or on.fstype not in LABELLED or on.fixed:
+    if on is None or on.fstype not in LABELLED or on.fixed not in (False, ELSEWHERE):
         print(f"SELinux: {args.state} is not kept across boots, so this boot enforces")
         return
     # (the store's directory can be mounted at a second place too, as
