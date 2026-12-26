@@ -46,9 +46,6 @@ Each release has a section here. The git history has the details.
 - Dovecot, squid and the NFS server could not write some of their own files.
 - A service with `confinement.enable = true` or a `RootDirectory=` didn't start while
   enforcing. systemd may now bind the journal's sockets into it.
-
-### Fixed
-
 - `selinux-why --service` finds units with a dot in their name and instances of a template.
 - `selinux-why` no longer suggests `restorecon` on a file system where the mount gives every
   file its label.
