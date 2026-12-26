@@ -93,40 +93,46 @@ class Policy:
                     self.trans[str(s)][str(t)] = str(r.default)
                     if str(s) in ("init_t", "initrc_t"):
                         self.daemon_entry[str(t)].add(str(r.default))
-        self._allow = {}
+        # The allow rules on what is asked below, by their class and by source
+        # and target as written, a type or an attribute. A query of setools
+        # walks all rules of the policy, which takes minutes for a system with
+        # many services.
+        self.rules = collections.defaultdict(list)
+        for r in setools.TERuleQuery(
+            self.p, ruletype=["allow"], tclass=["file", "process"]
+        ).results():
+            self.rules[str(r.tclass), str(r.source), str(r.target)].append(r.perms)
+        self._names = {}
 
-    def allowed(self, source, target, tclass, perms):
-        key = (source, target, tclass, tuple(perms))
-        if key not in self._allow:
-            q = self.setools.TERuleQuery(
-                self.p,
-                ruletype=["allow"],
-                source=source,
-                target=target,
-                tclass=[tclass],
-                perms=perms,
-                perms_subset=True,
-            )
-            granted = set()
-            for r in q.results():
-                granted |= set(r.perms)
-            self._allow[key] = set(perms) <= granted
-        return self._allow[key]
+    def names(self, name):
+        """The type `name` and its attributes: what a rule on it may say."""
+        if name not in self._names:
+            t = self.p.lookup_type(name)
+            self._names[name] = [str(t), *map(str, t.attributes())]
+        return self._names[name]
+
+    def allowed(self, source, target, tclass, perm):
+        return any(
+            perm in perms
+            for s in self.names(source)
+            for t in self.names(target)
+            for perms in self.rules.get((tclass, s, t), ())
+        )
 
     def exec_(self, domain, ftype):
         """Domain after `domain` executes a file of type `ftype`, and a list of
         problems (missing permissions)."""
         problems = []
-        if not self.allowed(domain, ftype, "file", ["execute"]):
+        if not self.allowed(domain, ftype, "file", "execute"):
             problems.append(f"{domain} may not execute {ftype}")
         new = self.trans.get(domain, {}).get(ftype)
         if new is None:
-            if not self.allowed(domain, ftype, "file", ["execute_no_trans"]):
+            if not self.allowed(domain, ftype, "file", "execute_no_trans"):
                 problems.append(f"{domain} may not execute {ftype} without a transition")
             return domain, problems
-        if not self.allowed(domain, new, "process", ["transition"]):
+        if not self.allowed(domain, new, "process", "transition"):
             problems.append(f"{domain} may not transition to {new}")
-        if not self.allowed(new, ftype, "file", ["entrypoint"]):
+        if not self.allowed(new, ftype, "file", "entrypoint"):
             problems.append(f"{ftype} is not an entrypoint of {new}")
         return new, problems
 
@@ -135,11 +141,11 @@ class Policy:
         domain it asked for (setexeccon: pam_selinux, SELinuxContext=), not
         one a type_transition chose."""
         problems = []
-        if not self.allowed(domain, ftype, "file", ["execute"]):
+        if not self.allowed(domain, ftype, "file", "execute"):
             problems.append(f"{domain} may not execute {ftype}")
-        if not self.allowed(domain, new, "process", ["transition"]):
+        if not self.allowed(domain, new, "process", "transition"):
             problems.append(f"{domain} may not transition to {new}")
-        if not self.allowed(new, ftype, "file", ["entrypoint"]):
+        if not self.allowed(new, ftype, "file", "entrypoint"):
             problems.append(f"{ftype} is not an entrypoint of {new}")
         return problems
 
@@ -491,7 +497,7 @@ def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=(), forced=Non
         ireal = resolve(interp, sw)
         if ireal:
             itype = labels.type_of(ireal)
-            if not pol.allowed(dom, itype, "file", ["execute"]):
+            if not pol.allowed(dom, itype, "file", "execute"):
                 problems.append(f"{dom} may not execute its interpreter ({itype})")
     steps.append((dom, problems, real, ftype))
     if interp and depth < 1:

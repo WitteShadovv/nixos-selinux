@@ -170,9 +170,59 @@ let
   # A path as file_contexts.subs needs it: libselinux matches one that ends
   # in "/" nothing below it.
   noSlash = p: if p == "/" then p else lib.removeSuffix "/" p;
-  # pathAliases and fileAliases, so written
-  aliases = lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to)) (
-    cfg.pathAliases // cfg.fileAliases
+  # The module's own aliases for directories that NixOS gives another name than
+  # Fedora. Not in fileAliases: a line of the user's for the same path counts,
+  # and the warning about container volumes looks at the user's lines only.
+  serviceAliases =
+    let
+      inherit (config) services;
+    in
+    # NixOS keeps all of Postfix below /var/lib/postfix, which Fedora has for its
+    # data only: the queue and the configuration (/etc/postfix, here a link to
+    # conf) are there too.
+    lib.optionalAttrs services.postfix.enable {
+      "/var/lib/postfix/queue" = "/var/spool/postfix";
+      # (as the files in it: Fedora gives the directory the type of all of
+      # /run, whose mode the master would then be allowed to change)
+      "/var/lib/postfix/queue/pid" = "/var/spool/postfix/pid/pid";
+      "/var/lib/postfix/conf" = "/etc/postfix";
+    }
+    // lib.optionalAttrs services.dovecot2.enable { "/run/dovecot2" = "/run/dovecot"; }
+    // lib.optionalAttrs services.openldap.enable { "/var/lib/openldap" = "/var/lib/ldap"; }
+    # (tmpfiles looks up the name NixOS gives it, /var/lock/samba)
+    // lib.optionalAttrs services.samba.enable {
+      "/run/lock/samba" = "/var/lib/samba/lock";
+      "/var/lock/samba" = "/var/lib/samba/lock";
+    }
+    # The UPS drivers' sockets and pid files (for Fedora's policy: nixosFc)
+    // lib.optionalAttrs (config.power.ups.enable && !isFedora) { "/var/lib/nut" = "/run/nut"; }
+    # haproxy's socket and pid file, which Fedora has directly in /run.
+    # haproxy_t gives them the right type itself, but a restorecon would not.
+    // lib.optionalAttrs services.haproxy.enable { "/run/haproxy" = "/run"; }
+    # usbguard's rules and IPC access files, which Fedora has in /etc/usbguard,
+    # where usbguard-selinux (policy.packageModules) labels them for usbguard_t.
+    # The files only: the directories are systemd's to set up (StateDirectory=),
+    # which it may not do in usbguard_conf_t.
+    // lib.optionalAttrs services.usbguard.enable {
+      "/var/lib/usbguard/rules.conf" = "/etc/usbguard/rules.conf";
+      "/var/lib/usbguard/rules.d" = "/etc/usbguard/rules.d";
+      "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
+    }
+    # A Redis server with a name has directories of its own, redis-<name>.
+    // lib.concatMapAttrs (
+      name: server:
+      lib.optionalAttrs (server.enable && name != "") {
+        "/var/lib/redis-${name}" = "/var/lib/redis";
+        "/run/redis-${name}" = "/run/redis";
+      }
+    ) services.redis.servers;
+  # All aliases, so written. For the same path the last of the three counts.
+  aliases = lib.mergeAttrsList (
+    map (lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to))) [
+      serviceAliases
+      cfg.pathAliases
+      cfg.fileAliases
+    ]
   );
   # what file_contexts.subs can hold (pathAliases, fileAliases)
   absolutePath = types.strMatching "/[^[:space:]]*" // {
@@ -707,6 +757,19 @@ let
     # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
     # links of /etc but not of its own run directory.
     /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
+    ${lib.optionalString (isFedora && config.services.samba.enable) ''
+      # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run
+      /run/samba/samba-(dcerpcd|bgqd)\.pid	--	gen_context(system_u:object_r:samba_dcerpcd_var_run_t,s0)
+    ''}
+    ${lib.optionalString (isFedora && config.power.ups.enable) ''
+      # NixOS has NUT's sockets and pid files in /var/lib/nut. Only the
+      # configuration with the passwords is in /run/nut, where a script of the
+      # units writes it: NUT's daemons may read it, as in /etc/ups, but neither
+      # change it nor put another directory in its place.
+      /var/lib/nut(/.*)?	gen_context(system_u:object_r:nut_var_run_t,s0)
+      /run/nut	-d	gen_context(system_u:object_r:nut_conf_t,s0)
+      /run/nut/.*	gen_context(system_u:object_r:nut_conf_t,s0)
+    ''}
 
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
@@ -3772,18 +3835,13 @@ in
             );
           };
         })
-        # usbguard keeps its rules and IPC access files in /var/lib/usbguard
-        # (services.usbguard.ruleFile, ruleFolder, StateDirectory=), Fedora in /etc/usbguard,
-        # which usbguard-selinux (policy.packageModules) labels for usbguard_t;
-        # in var_lib_t usbguard_t may not read them and the daemon does not
-        # start. The files only: the directories are systemd's to set up
-        # (StateDirectory=), which it may not do in usbguard_conf_t.
-        (lib.mkIf config.services.usbguard.enable {
-          security.selinux.fileAliases = {
-            "/var/lib/usbguard/rules.conf" = "/etc/usbguard/rules.conf";
-            "/var/lib/usbguard/rules.d" = "/etc/usbguard/rules.d";
-            "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
-          };
+        # The setup unit makes Postfix' directories anew, with the right types from
+        # the policy (the transitions below). It is one script, so what it left
+        # with another label is put right after it.
+        (lib.mkIf config.services.postfix.enable {
+          systemd.services.postfix-setup.serviceConfig.ExecStartPost = lib.mkIf cfg.relabelAfterSetup [
+            "+${relabelSetup} /var/lib/postfix /var/lib/postfix/queue /var/lib/postfix/conf /var/spool/mail /var/mail"
+          ];
         })
         # Only the daemon runs in nix_daemon_t (see the policy text).
         (lib.mkIf nixDomain {
@@ -3824,15 +3882,6 @@ in
         # no umask the socket is 0777 from the start; nsncd creates no other file.
         (lib.mkIf (config.services.nscd.enable && config.services.nscd.enableNsncd) {
           systemd.services.nscd.serviceConfig.UMask = lib.mkDefault "0000";
-        })
-        # Fedora's file contexts know haproxy's runtime files directly in /run
-        # (/run/haproxy.sock, /run/haproxy.pid: haproxy_var_run_t); NixOS keeps
-        # them in the unit's RuntimeDirectory. haproxy_t creates them with the
-        # right type all the same (a type transition), but restorecon would give
-        # the socket var_run_t (found by the label audit of the VM test).
-        # systemd creates and removes the directory: a lookup alias only.
-        (lib.mkIf config.services.haproxy.enable {
-          security.selinux.fileAliases."/run/haproxy" = "/run";
         })
         # When sops-nix's and agenix' secrets get their label (nixosFc), or the
         # one the user gave their directory (docs/recipes.md, "Secrets").
@@ -4001,6 +4050,21 @@ in
               ')
               dontaudit init_t kernel_t:netlink_kobject_uevent_socket getattr;
             ''
+            (lib.mkIf isFedora ''
+              # A service with a root directory of its own (RootDirectory=, so also
+              # `confinement` and Tor) gets the journal's sockets bound into it.
+              # Fedora lets PID 1 do that with sockets marked as mount points only,
+              # and these are not: the service would not start.
+              gen_require(`
+              	type devlog_t, syslogd_var_run_t;
+              	attribute pidfile;
+              ')
+              allow init_t { devlog_t syslogd_var_run_t }:sock_file mounton;
+              # When a service stops, systemd removes its RuntimeDirectory= with all
+              # that is in it. Fedora lets it delete files, sockets and pipes there,
+              # but not links (Dovecot has one to its configuration).
+              allow init_t pidfile:lnk_file delete_lnk_file_perms;
+            '')
             (lib.mkIf config.security.auditd.enable ''
               # NixOS' auditd unit has systemd create /var/log/audit (LogsDirectory=).
               gen_require(`
@@ -4023,6 +4087,73 @@ in
               allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
               allow init_t cert_t:{ file lnk_file } setattr;
               allow init_t certmonger_var_lib_t:file setattr;
+            '')
+            (lib.mkIf (isFedora && config.services.openldap.enable) ''
+              # systemd makes the database's directory inside slapd's
+              # (StateDirectory=openldap openldap/ldap).
+              gen_require(`
+              	type slapd_db_t;
+              ')
+              allow init_t slapd_db_t:dir add_name;
+            '')
+            (lib.mkIf (isFedora && config.services.samba.enable) ''
+              # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
+              gen_require(`
+              	type nmbd_t, nmbd_var_run_t, smbd_var_run_t;
+              	type samba_dcerpcd_t, samba_dcerpcd_var_run_t, samba_spool_t;
+              	type urandom_device_t;
+              ')
+              filetrans_pattern(nmbd_t, smbd_var_run_t, nmbd_var_run_t, file, "nmbd.pid")
+              filetrans_pattern(samba_dcerpcd_t, smbd_var_run_t, samba_dcerpcd_var_run_t,
+              	file, "samba-dcerpcd.pid")
+              # The printing helper. rpcd_spoolss and rpcd_classic, in the same
+              # domain, look it up by its pid file.
+              filetrans_pattern(samba_dcerpcd_t, smbd_var_run_t, samba_dcerpcd_var_run_t,
+              	file, "samba-bgqd.pid")
+              # smbd writes a print job to the spool directory, or rpcd_spoolss does
+              # for a client that prints over RPC. rpcd_spoolss then prints it and
+              # deletes it. Fedora's policy still has smbd do all of that, and
+              # hides the denial. The same rights as smbd_t has there.
+              manage_files_pattern(samba_dcerpcd_t, samba_spool_t, samba_spool_t)
+              # The helpers open it for writing as they start, and go on without.
+              # Fedora hides the same denial of smbd_t.
+              dontaudit samba_dcerpcd_t urandom_device_t:chr_file write;
+            '')
+            (lib.mkIf (isFedora && config.power.ups.enable) ''
+              # A driver gives its socket to the group of the UPS users.
+              gen_require(`
+              	type nut_upsdrvctl_t;
+              ')
+              allow nut_upsdrvctl_t self:capability chown;
+              # (only to keep a setgid bit, and there is none)
+              dontaudit nut_upsdrvctl_t self:capability fsetid;
+            '')
+            (lib.mkIf (isFedora && config.services.postfix.enable) ''
+              # postfix-setup deletes and makes its directories on every start and
+              # uses them at once, so mkdir itself has to give them their types.
+              gen_require(`
+              	type initrc_t, var_lib_t, var_spool_t, mail_spool_t;
+              	type postfix_data_t, postfix_etc_t, postfix_spool_t, postfix_public_t;
+              	type postfix_master_t, postfix_map_t, postfix_private_t, postfix_var_run_t;
+              	type sendmail_t, dovecot_t, dovecot_auth_t, postgrey_t, procmail_t;
+              	type mailman_mail_t, nagios_mail_plugin_t, mail_munin_plugin_t, spamd_t, spamc_t;
+              	type mailman_cgi_t, pppd_t, redis_t;
+              	attribute postfix_domain, user_mail_domain, userdomain;
+              ')
+              filetrans_pattern(initrc_t, var_lib_t, postfix_data_t, dir, "postfix")
+              filetrans_pattern(initrc_t, postfix_data_t, postfix_etc_t, dir, "conf")
+              filetrans_pattern(initrc_t, postfix_data_t, postfix_spool_t, dir, "queue")
+              filetrans_pattern(initrc_t, postfix_spool_t, postfix_public_t, dir, "public")
+              filetrans_pattern(initrc_t, postfix_spool_t, postfix_var_run_t, dir, "pid")
+              filetrans_pattern(initrc_t, var_spool_t, mail_spool_t, dir, "mail")
+              # The queue and the configuration are below the data directory, so
+              # who may use them has to get through it. Fedora hides this denial.
+              allow { postfix_domain postfix_map_t user_mail_domain userdomain sendmail_t dovecot_t dovecot_auth_t postgrey_t procmail_t mailman_mail_t nagios_mail_plugin_t mail_munin_plugin_t spamd_t spamc_t mailman_cgi_t pppd_t redis_t } postfix_data_t:dir search;
+              # `postfix set-permissions` runs on every start. On Fedora the package
+              # manager sets them, unconfined.
+              allow postfix_master_t self:capability fowner;
+              dontaudit postfix_master_t self:capability fsetid;
+              allow postfix_master_t { postfix_etc_t postfix_private_t postfix_public_t postfix_var_run_t }:dir setattr;
             '')
             (lib.mkIf (config.networking.networkmanager.enable && config.networking.resolvconf.enable) (
               ''
@@ -4124,48 +4255,108 @@ in
             ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
           '';
 
-          # openresolv keeps its state below /run/resolvconf; have it exist (and be
-          # labelled by tmpfiles) before the first client creates it with a generic type.
-          systemd.tmpfiles.rules =
-            lib.optional config.networking.resolvconf.enable "d /run/resolvconf 0755 root root -"
-            # avahi's unit has systemd create this (ConfigurationDirectory=), which
-            # init_t may not do inside avahi_conf_t; tmpfiles may
-            ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
-            # plymouthd records how long the boot took in /var/lib/plymouth,
-            # which Fedora's package ships (plymouthd_var_lib_t). The plymouthd
-            # that would create it comes from the initrd and runs unconfined
-            # (kernel_t), so it would get /var/lib's type; Z fixes one made so.
-            ++ lib.optionals config.boot.plymouth.enable [
-              "d /var/lib/plymouth 0755 root root -"
-              "Z /var/lib/plymouth - - - -"
-            ]
-            # see the file context entry for this directory
-            ++ [ "d /run/nixos/network 0755 root root -" ]
-            # The Nix daemon creates its build-log directory with the first build,
-            # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
-            # Created by tmpfiles it is labelled, and the logs inherit that.
-            ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
-            # Nix's database: made by the first Nix that runs, or restored from
-            # a backup, it would keep the type of /nix/var
-            ++ lib.optionals config.nix.enable [
-              "d /nix/var/nix/db 0755 ${config.nix.daemonUser} ${config.nix.daemonGroup} -"
-              "Z /nix/var/nix/db - - - -"
-            ]
-            # A build-dir of its own choosing (nixpkgs creates the default
-            # one): the daemon would create it with the type of what holds it,
-            # and one made before nixBuildDomain keeps the type it has.
-            ++ lib.optionals (nixBuildDomain && nixBuildDir != "/nix/var/nix/builds") [
-              "d ${nixBuildDir} 0755 root root -"
-              "z ${nixBuildDir} - - - -"
-            ]
-            # programs.ccache creates its directory: one made before gets
-            # its label here (a switch relabels what is in it)
-            ++ lib.optional (nixBuildCache != null) "z ${nixBuildCache} - - - -"
-            # A relocated state directory should exist, labelled, before the service's
-            # own setup script gets to `mkdir` it with an inherited generic type.
-            # tmpfiles looks the label up (through the alias); "-" leaves mode and
-            # owner of an existing directory alone.
-            ++ map (path: "d ${path} - - - -") (lib.attrNames cfg.pathAliases);
+          # Fedora's packages ship these directories, or its units make them. Here
+          # the first to need one makes it, with a type the others may not write
+          # to: nmbd (smbd and winbindd follow), winbindd, the script that installs NUT's
+          # passwords, the script that also runs squid once, Dovecot, and PID 1
+          # for the mount in /var/lib/nfs. The z and Z lines fix what was made so
+          # before. In a file that comes last: a line of yours for the same
+          # directory, with another mode or owner, counts.
+          systemd.tmpfiles = {
+            settings."zz-selinux-services" =
+              let
+                root = {
+                  mode = "0755";
+                  user = "root";
+                  group = "root";
+                };
+              in
+              lib.mkMerge [
+                (lib.mkIf config.services.samba.enable {
+                  "/run/samba" = {
+                    d = root;
+                    Z = { };
+                  };
+                  "/run/lock/samba".Z = { };
+                })
+                (lib.mkIf (config.services.samba.enable && config.services.samba.winbindd.enable) {
+                  # (the mode winbindd asks for; the group may be another one,
+                  # of the programs that use its privileged pipe)
+                  "/var/lib/samba/winbindd_privileged" = {
+                    d.mode = "0750";
+                    Z = { };
+                  };
+                })
+                (lib.mkIf config.power.ups.enable {
+                  "/run/nut" = {
+                    d = root;
+                    Z = { };
+                  };
+                })
+                (lib.mkIf config.services.squid.enable {
+                  "/var/log/squid" = {
+                    d = { };
+                    Z = { };
+                  };
+                })
+                (lib.mkIf config.services.dovecot2.enable {
+                  "/var/lib/dovecot" = {
+                    d = { };
+                    Z = { };
+                  };
+                })
+                (lib.mkIf config.services.nfs.server.enable {
+                  "/var/lib/nfs" = {
+                    d = root;
+                    z = { };
+                  };
+                  "/var/lib/nfs/nfsdcld".Z = { };
+                })
+              ];
+
+            # openresolv keeps its state below /run/resolvconf; have it exist (and be
+            # labelled by tmpfiles) before the first client creates it with a generic type.
+            rules =
+              lib.optional config.networking.resolvconf.enable "d /run/resolvconf 0755 root root -"
+              # avahi's unit has systemd create this (ConfigurationDirectory=), which
+              # init_t may not do inside avahi_conf_t; tmpfiles may
+              ++ lib.optional config.services.avahi.enable "d /etc/avahi/services 0755 root root -"
+              # plymouthd records how long the boot took in /var/lib/plymouth,
+              # which Fedora's package ships (plymouthd_var_lib_t). The plymouthd
+              # that would create it comes from the initrd and runs unconfined
+              # (kernel_t), so it would get /var/lib's type; Z fixes one made so.
+              ++ lib.optionals config.boot.plymouth.enable [
+                "d /var/lib/plymouth 0755 root root -"
+                "Z /var/lib/plymouth - - - -"
+              ]
+              # see the file context entry for this directory
+              ++ [ "d /run/nixos/network 0755 root root -" ]
+              # The Nix daemon creates its build-log directory with the first build,
+              # inheriting var_lib_t from /nix/var; the file contexts say var_log_t.
+              # Created by tmpfiles it is labelled, and the logs inherit that.
+              ++ lib.optional config.nix.enable "d /nix/var/log/nix/drvs 0755 root root -"
+              # Nix's database: made by the first Nix that runs, or restored from
+              # a backup, it would keep the type of /nix/var
+              ++ lib.optionals config.nix.enable [
+                "d /nix/var/nix/db 0755 ${config.nix.daemonUser} ${config.nix.daemonGroup} -"
+                "Z /nix/var/nix/db - - - -"
+              ]
+              # A build-dir of its own choosing (nixpkgs creates the default
+              # one): the daemon would create it with the type of what holds it,
+              # and one made before nixBuildDomain keeps the type it has.
+              ++ lib.optionals (nixBuildDomain && nixBuildDir != "/nix/var/nix/builds") [
+                "d ${nixBuildDir} 0755 root root -"
+                "z ${nixBuildDir} - - - -"
+              ]
+              # programs.ccache creates its directory: one made before gets
+              # its label here (a switch relabels what is in it)
+              ++ lib.optional (nixBuildCache != null) "z ${nixBuildCache} - - - -"
+              # A relocated state directory should exist, labelled, before the service's
+              # own setup script gets to `mkdir` it with an inherited generic type.
+              # tmpfiles looks the label up (through the alias); "-" leaves mode and
+              # owner of an existing directory alone.
+              ++ map (path: "d ${path} - - - -") (lib.attrNames cfg.pathAliases);
+          };
 
           warnings =
             # None for vixie cron, which cannot set a job's context (a crontab runs as

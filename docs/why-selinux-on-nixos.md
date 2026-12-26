@@ -149,7 +149,7 @@ and `containers` the `nixos_secret_t` row. The other rows come from the policy o
 |---|---|---|---|
 | systemd sandboxing alone | the unit's own options | what each module, or you, set for each unit | low |
 | AppArmor on NixOS | a profile per program, matched by path | a handful of nixpkgs modules ship a profile | low to moderate. You write the profiles you need |
-| SELinux with this project | a domain per service from Fedora's policy, rules by file type | about 120 units predicted confined. 30 services checked in VMs, 25 of them confined ([list](tested-services.md)) | moderate. First-boot relabel, denials to sort out, rebuilt core packages |
+| SELinux with this project | a domain per service from Fedora's policy, rules by file type | about 120 units predicted confined. 45 services checked in VMs, 40 of them confined ([list](tested-services.md)) | moderate. First-boot relabel, denials to sort out, rebuilt core packages |
 | Fedora or RHEL | the same policy on the distribution it was written for | what Fedora has policy for, used by many people for years | you leave NixOS |
 
 Keep systemd's sandboxing on, since the two work together. SELinux and AppArmor can't both

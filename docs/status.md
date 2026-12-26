@@ -46,7 +46,7 @@ weekly, before a release and on demand. It does not block a merge.
 
 - Fedora's policy builds unmodified in the Nix sandbox and loads on the stock x86_64 kernel.
 - The first boot labels everything automatically with no failed units. The next one enforces.
-- 30 services are checked in VMs, 25 of them in a confining domain
+- 45 services are checked in VMs, 40 of them in a confining domain
   ([the list](tested-services.md)). The build predicted a
   domain for over 200 units, and about 120 of those domains are confining.
 - ssh, sudo, su, passwd, cron, nginx and unprivileged `nix-build` work while enforcing.
@@ -121,6 +121,11 @@ does with the default options (`store.labeling = "uniform"`, `store.trust = "sys
 | A unit file that is a store path of its own, as Home Manager builds them, is labelled `systemd_unit_file_t`. Fedora labels `~/.config/systemd/user` and `/usr/lib/systemd/user` that way | a confined login may manage its Home Manager user units | none |
 | A login's session bus starts its services without `AT_SECURE`, and may follow `~/.nix-profile` | GLib ignores the bus address under `AT_SECURE`. NixOS puts the profile in `XDG_DATA_DIRS` | none |
 | The service manager may delete files of every temporary type. systemd-tmpfiles may set the immutable flag | a unit's private `/tmp` is removed when it stops. NixOS marks `/var/empty` immutable | none |
+| The service manager may bind the journal's sockets into a service's root directory, and delete links in runtime directories | `confinement` and `RootDirectory=`. A stopped service's `RuntimeDirectory=` is removed with all that is in it | none |
+| With Postfix on, its master may change the mode of the queue's and the configuration's directories, and logins, mail programs and the mail plugins of Nagios and Munin may pass through its data directory. So may Mailman's web pages, pppd and Redis | NixOS sets the modes on every start and keeps the queue and the configuration below the data directory | none |
+| With Samba on, its RPC helpers (`samba_dcerpcd_t`) may manage the print jobs in `/var/spool/samba` | the helper `rpcd_spoolss` receives and prints them. Fedora's policy lets only smbd use them | none |
+| With OpenLDAP on, the service manager may create the database's directory inside slapd's | NixOS has the unit create both | none |
+| With `power.ups` on, a UPS driver may give its socket to another group | NixOS has a group of the UPS users | none |
 | `journalctl` may log as a log client. Login programs may read the lastlog directory | `systemd-run --wait` (nh). nixpkgs' SQLite syncs directories | none |
 | The Nix daemon and its build hook run unconfined, in domains of their own | so that the policy can say who may connect to the daemon | `nixDaemonDomain` |
 | Nix builds (`nix_build_t`) are confined, but may do a lot. They may bind and connect to any port. A fixed-output build uses the host's network, so it reaches local services but cannot bind below 1024. Builds may use `execmem`, `/dev/kvm`, and `execmod` on their own new store paths. They have every capability inside their own user namespaces and may read every program and unit file | fixed-output builds fetch, test suites run servers and sandboxes | `nixBuildDomain` |
