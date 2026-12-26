@@ -49,8 +49,13 @@ What changes for her:
   names them. System users without a login shell get no line: a service's sudo would ask for
   `system_u` with `sysadm_r`, which the policy refuses, so it would fail completely. The
   same holds for a service that runs as a `staff_u` user (or as root mapped to `staff_u`)
-  and calls sudo: its sudo fails. A system user with a login shell (a deploy account in
-  `wheel`) gets the line like a normal user.
+  and calls sudo: its sudo fails. A system user with a login shell that may use
+  sudo gets the line like a normal user. That is a deploy account in `wheel` or one that a
+  sudo rule names. A service account that only has a shell (`postgres`) gets none. The
+  module can't read rules by uid, rules for `ALL` and sudo's `extraConfig`. Map such an
+  account by name in `security.selinux.logins`.
+- Mapping root or a system user to `staff_u` by name gives a warning. Sudo then fails when a
+  service runs it as that user, for root also `sudo -u <user>`.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step with
   sudo) or `sudo nh os switch -R` (nh refuses root without `-R`). VM test `enforcing` runs
   the first two the way they run as root.

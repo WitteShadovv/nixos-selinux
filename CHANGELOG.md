@@ -15,9 +15,13 @@ Each release has a section here. The git history has the details.
   ones may. `labelSecrets = false` turns the label off.
 - Confined services can read the certificates of `security.acme`. They can't read the
   account keys.
+- `selinux-why` has advice for containers, secrets, sockets and programs that don't belong to
+  the system. `selinux-why --all` looks at every boot in the audit log.
 
 ### Changed
 
+- `selinux-why` shows known and harmless denials first, in two lines each. If the mode or a
+  boolean differs from your configuration, it says how to go back.
 - A confined login can't read a secret of sops-nix or agenix any more, even one it owns.
   Label that secret `user_home_t` with a line in `policy.extraFileContexts`
   ([recipe](docs/recipes.md#secrets)).
@@ -30,6 +34,12 @@ Each release has a section here. The git history has the details.
 - Your own `nix.settings.allowed-users` is used as you wrote it. The module used to add every
   declared user who is not confined. If someone loses Nix after the update, add them to your
   list.
+
+### Fixed
+
+- `selinux-why --service` finds units with a dot in their name and instances of a template.
+- `selinux-why` no longer suggests `restorecon` on a file system where the mount gives every
+  file its label.
 
 ### Security
 

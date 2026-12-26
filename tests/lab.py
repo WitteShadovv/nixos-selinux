@@ -1,5 +1,6 @@
 # NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, EXTRA_DISKS (images for
-# the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts),
+# the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts), BREAK_IN
+# (examples/break-in.sh),
 # PART (one part of the enforcing test, see checks), NEW_PATH_TYPE (the type a
 # store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
 # (security.selinux.nixForConfinedLogins), ALICE_SEUSER (the SELinux user alice
@@ -606,8 +607,9 @@ def records(since=0):
     would then prove nothing."""
     audit_not_rotated()
     log = "/var/log/audit/audit.log"
-    # The test driver's shell sometimes loses part of a long output under load:
-    # one record then ends in the middle of another (seen as
+    # The test driver's shell is a virtio console, whose output QEMU drops
+    # (hw/char/virtio-console.c, flush_buf) while the driver is slow to read
+    # it: one record then ends in the middle of another (seen as
     # "tcontext=system_u:system_r:unconfpid=..."), while the log itself is
     # whole. The guest sends the checksum of what it read first; a read that
     # does not match it is done again. grep exits 1 when nothing matches, 2 on
@@ -1671,13 +1673,14 @@ def checks_core():
             assert "initrc_exec_t" not in label(p), f"{p}: {label(p)}"
 
     with subtest("a compromised web server cannot read secrets (docs/why-selinux-on-nixos.md)"):
-        # A copy of bash labelled as nginx's program stands in for nginx run
-        # by an attacker: it runs as root in httpd_t. Each file is world
-        # readable and its directory searchable, so the file modes allow the
-        # read: only SELinux refuses it (httpd_t may search every directory,
-        # and reads home directories only with httpd_read_user_content).
+        # examples/break-in.sh, the demo VM's `break-in`: a copy of bash
+        # labelled as nginx's program stands in for nginx run by an attacker;
+        # systemd starts it as root in httpd_t. Each file is world readable
+        # and its directory searchable for the try, so the file modes allow
+        # the read: only SELinux refuses it (httpd_t may search every
+        # directory, and reads home directories only with
+        # httpd_read_user_content).
         assert machine.succeed("getsebool httpd_read_user_content").strip().endswith("off")
-        attack = "/tmp/httpd-attack"
         key = machine.succeed("ls /etc/ssh/ssh_host_*_key | head -n 1").strip()
         secrets = {
             "/etc/shadow": "shadow_t",
@@ -1686,56 +1689,26 @@ def checks_core():
             "/home/alice/httpd-probe": "user_home_t",
             "/home/alice/.ssh/httpd-probe": "ssh_home_t",
         }
+        machine.copy_from_host(BREAK_IN, "/tmp/break-in.sh")
+        modes = machine.succeed(f"stat -c '%a %n' /etc/shadow {key} /root /home/alice")
         had_ssh = machine.execute("test -d /home/alice/.ssh")[0] == 0
-        machine.succeed(
-            "install -d -o alice -m 700 /home/alice/.ssh && restorecon /home/alice/.ssh"
-            " && for f in /root/httpd-probe /home/alice/httpd-probe /home/alice/.ssh/httpd-probe;"
-            " do echo secret > $f; chmod 644 $f; restorecon $f; done"
-            " && chown alice /home/alice/httpd-probe /home/alice/.ssh/httpd-probe"
-            f" && mkdir -p {attack} && cp $(readlink -f /run/current-system/sw/bin/bash)"
-            f" {attack}/nginx && chcon -t httpd_exec_t {attack}/nginx"
-        )
-        # the probe: exit 13 when the read is refused with EACCES, 0 when it
-        # reads; it writes nothing, so it needs no access to the test's output
-        probe = (
-            'err=$( { : < "$1"; } 2>&1 ) && exit 0;'
-            ' case $err in *"Permission denied"*) exit 13;; esac; exit 1'
-        )
-        machine.succeed(
-            f"echo '{probe}' > {attack}/read && echo 'case $(< /proc/self/attr/current) in"
-            f" *:httpd_t:*) exit 0;; esac; exit 1' > {attack}/domain"
-            f" && chcon -t httpd_exec_t {attack}/read {attack}/domain"
-        )
-
-        def as_nginx(script, *args):
-            return machine.execute(
-                f"runcon system_u:system_r:httpd_t:s0 {attack}/nginx {attack}/{script}"
-                f" {' '.join(args)} </dev/null >/dev/null 2>&1"
-            )[0]
-
-        dirs = "/root /home/alice /home/alice/.ssh"
-        modes = machine.succeed(f"stat -c '%a %n' /etc/shadow {key} {dirs}")
-        try:
-            machine.succeed(f"chmod o+r /etc/shadow {key} && chmod o+x {dirs}")
-            assert as_nginx("domain") == 0, "the probe does not run in httpd_t"
-            for path, ftype in secrets.items():
-                assert label(path).split(":")[2] == ftype, (path, label(path))
-                w = audit_window()
-                status = as_nginx("read", path)
-                assert status == 13, f"httpd_t reading {path} ({ftype}): exit {status}"
-                w.expect(expect("httpd_t", ftype, "file", "read open", name=os.path.basename(path)))
-        finally:
-            # the modes as they were
-            for line in modes.split("\n"):
-                if line.strip():
-                    mode, path = line.split(" ", 1)
-                    machine.succeed(f"chmod {mode} {path}")
-            machine.succeed(
-                f"rm -rf {attack} /root/httpd-probe /home/alice/httpd-probe"
-                " /home/alice/.ssh/httpd-probe"
+        w = audit_window()
+        status, out = machine.execute("bash /tmp/break-in.sh alice 2>&1")
+        print(out)
+        assert status == 0, f"break-in exited {status}"
+        for path, ftype in secrets.items():
+            assert f"  {path} ({ftype}): refused by SELinux" in out, (path, out)
+        w.expect(
+            *(
+                expect("httpd_t", ftype, "file", "read open", name=os.path.basename(path))
+                for path, ftype in secrets.items()
             )
-            if not had_ssh:
-                machine.succeed("rmdir /home/alice/.ssh")
+        )
+        # it leaves things as they were
+        assert machine.succeed(f"stat -c '%a %n' /etc/shadow {key} /root /home/alice") == modes
+        assert (machine.execute("test -d /home/alice/.ssh")[0] == 0) == had_ssh
+        machine.succeed("! ls -d /tmp/break-in.?????? /root/httpd-probe /home/alice/httpd-probe")
+        machine.succeed("rm /tmp/break-in.sh")
 
     with subtest("the Nix database: its own label, and no confined daemon creates anything in it"):
         db = "/nix/var/nix/db"
@@ -2695,7 +2668,9 @@ def checks_switches():
         for _ in range(2):
             out = machine.succeed(f"{rebuild} {launcher}{stc} 2>&1")
             assert "relabelling /etc failed" not in out, out
-        machine.succeed("test ! -e /usr/bin")
+        # (nixpkgs after 2026-12-13 keeps sh there, and /bin is a link to it)
+        machine.succeed("test ! -e /usr/bin/env")
+        machine.succeed("test ! -e /usr/bin || test -e /usr/bin/sh")
         out = machine.succeed("/run/booted-system/bin/switch-to-configuration test 2>&1")
         assert "relabelling /etc failed" not in out, out
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -3029,8 +3004,9 @@ def checks_switches():
         out = machine.succeed("semanage port -l -C")
         assert re.search(r"ssh_port_t\s+tcp\s+2222", out), out
         assert "tftpd_t" in machine.succeed("semanage permissive -l")
-        out = machine.succeed("semanage fcontext -l")
-        assert re.search(r"^/etc/shadow.*shadow_t", out, re.M), out[:2000]
+        # filtered in the guest: the whole list (thousands of lines) can lose a
+        # part on its way to the driver (see records())
+        machine.succeed("semanage fcontext -l | grep '^/etc/shadow.*:shadow_t:'")
         out = machine.succeed("sepolicy booleans -b httpd_can_network_connect_db")
         assert "databases" in out, out
         # what would change the store says what to declare instead
@@ -4834,14 +4810,11 @@ def package_module_checks():
         machine.succeed(f"{root} usbguard list-devices")
         out = machine.succeed("matchpathcon -n /var/lib/usbguard/rules.conf")
         assert ":usbguard_rules_t:" in out, out
-        # (nixpkgs has the daemon read rules.d as well since the end of 2026)
-        # labelled as Fedora's /etc/usbguard/rules.d; which type that is depends
-        # on the version of usbguard's module (older ones do not name it)
-        ours, fedora = (
-            machine.succeed(f"matchpathcon -n {p}").strip()
-            for p in ("/var/lib/usbguard/rules.d", "/etc/usbguard/rules.d")
-        )
-        assert ours == fedora, (ours, fedora)
+        # nixpkgs has the daemon read rules.d as well since the end of 2026.
+        # Asked for a directory: without a type, a path that does not exist
+        # matches the module's rule for links in /etc too, and gets etc_t
+        out = machine.succeed("matchpathcon -m dir -n /var/lib/usbguard/rules.d")
+        assert ":usbguard_rules_t:" in out, out
 
     with subtest(
         "ACME: confined daemons serve the certificate, the account key stays with the client"

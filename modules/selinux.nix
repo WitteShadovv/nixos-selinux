@@ -419,8 +419,9 @@ let
   # line for that group or for ALL, with every declared user and every mapping
   # that resolves to another SELinux user taken out: sudo would refuse an
   # unconfined_u or user_u login the role, and so fail completely. Declared
-  # system users without a login shell get no line: a daemon's sudo runs from
-  # system_u, which may not have sysadm_r. A named line still fails for sudo
+  # system users get no line unless they have a login shell and may use sudo
+  # (wheel, a sudo rule): a daemon's sudo runs from system_u, which may not
+  # have sysadm_r. A named line still fails for sudo
   # run by a service as that user (root mapped to staff_u, a service with
   # User= a staff_u login). Root stays unconfined_u unless named (Fedora's
   # seusers maps it).
@@ -438,10 +439,17 @@ let
       role = "role=sysadm_r, type=sysadm_t";
       isStaff = s: s == "staff_u";
       declared = config.users.users;
-      # (system users with a login shell count: a deploy account in wheel)
+      # (a system user with a login shell counts when it may use sudo: a
+      # deploy account in wheel or named by a sudo rule; not a service
+      # account that merely has a shell, such as postgres)
+      sudoNames = adminNames "users";
+      sudoGroups = [ "wheel" ] ++ adminNames "groups";
+      mayUseSudo = n: u: lib.elem n sudoNames || lib.any (g: lib.elem g sudoGroups) (groupsOf n u);
       declaredStaff = lib.attrNames (
         lib.filterAttrs (
-          n: u: (cfg.logins ? ${n} || u.isNormalUser || loginShell u) && isStaff (sudoSeuserOf n u)
+          n: u:
+          (cfg.logins ? ${n} || u.isNormalUser || (loginShell u && mayUseSudo n u))
+          && isStaff (sudoSeuserOf n u)
         ) declared
       );
       # everyone else, system users too: a daemon's sudo would ask for
@@ -3426,6 +3434,23 @@ in
             ++
               lib.optional (loginGroupShadows != { })
                 "security.selinux.logins: ${describeClashes loginGroupShadows}, which map to different SELinux users. The first by name wins (the order of seusers). Map such a login by name (with a uid) to choose."
+            # A by-name staff_u line for root or a system user: sudo run by a
+            # service as that user (system_u, without sysadm_r) fails.
+            ++
+              map
+                (
+                  n:
+                  "security.selinux.logins.${n} = \"staff_u\": sudo takes ${n} to sysadm_r, so sudo run by a service as ${n} fails (a service runs as system_u, which may not have sysadm_r)${
+                    lib.optionalString (n == "root") ": every `sudo -u <user>` in a root service or timer"
+                  }. Leave ${n} unmapped if a service as ${n} uses sudo."
+                )
+                (
+                  lib.optionals config.security.sudo.enable (
+                    lib.filter (n: n == "root" || !(config.users.users.${n}.isNormalUser or true)) (
+                      lib.attrNames staffLogins
+                    )
+                  )
+                )
             ++ lib.optionals (!lockout) (map lockoutMessage lockedOutAdmins);
 
           security.lsm = [ "selinux" ];
