@@ -2804,13 +2804,12 @@ def checks_switches():
             out = machine.succeed(psql_run_program(tool))
             assert ":postgresql_t:" in out, out
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
-        # what ran until this switch keeps its label (the next subtest)
+        # what ran until this switch keeps its label, until the next switch to
+        # another system (the next two subtests)
         assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         # the program of the type that the policy loaded now does not know
         # (it would read as unlabeled_t): reset, as it is on record
         assert label(probe) == "system_u:object_r:bin_t:s0", label(probe)
-        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
-        assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         assert label(sshd) == "system_u:object_r:sshd_exec_t:s0"
 
@@ -2818,9 +2817,11 @@ def checks_switches():
         # Home Manager's sd-switch stops the units that changed after the
         # activation: the user manager asks the policy about the label of the
         # unit file, which is the old one until then.
-        gen2 = "/run/booted-system/specialisation/gen2/bin/switch-to-configuration test"
+        booted = "/run/booted-system/bin/switch-to-configuration test"
+        gen2 = "/run/booted-system/specialisation/gen2"
+        gen2_system = machine.succeed(f"readlink -f {gen2}").strip()
         unit_type = "system_u:object_r:systemd_unit_file_t:s0"
-        logins = {"bob": 1001, "carol": 1002}
+        logins = ("bob", "carol")
         lingering = [
             u for u in logins if machine.execute(f"test -e /var/lib/systemd/linger/{u}")[0] == 0
         ]
@@ -2847,36 +2848,42 @@ def checks_switches():
             "systemctl --user status selinux-lab-hm.service >/dev/null",
             "systemctl --user stop selinux-lab-hm.service",
         )
-        for user, uid in logins.items():
+        # (a switch reloads the managers that run: not one that is half gone)
+        managers_gone()
+        for user in logins:
+            uid = machine.succeed(f"id -u {user}").strip()
             machine.succeed(f"loginctl enable-linger {user}")
             machine.wait_until_succeeds(f"test -S /run/user/{uid}/bus", timeout=300)
         old = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
         as_logins(*install(old))
-        machine.succeed(f"{rebuild} {gen2}")
+        machine.succeed(f"{rebuild} {gen2}/bin/switch-to-configuration test")
         new = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
         print("the old unit and the new one:", old, label(old), new, label(new))
         assert old != new and label(new) == unit_type, (old, new, label(new))
+        assert label(old) == unit_type, label(old)
         as_logins(*stop)
-        as_logins(*install(new), *stop)
-        assert label(old) == unit_type, label(old)
-        # The kernel's modules are the booted system's until the next boot,
-        # also after more switches: every domain but unconfined_t may load a
-        # file of their type only.
-        machine.succeed(f"{rebuild} {gen2}")
-        assert label(old) == unit_type, label(old)
+        as_logins(*install(new))
+        # The kernel's modules are the booted system's until the next boot:
+        # every domain but unconfined_t may load a file of their type only.
         machine.succeed("test ! -e /sys/module/v4l2loopback")
         w = audit_window()
         machine.succeed("systemctl start modprobe@v4l2loopback.service")
+        machine.succeed("test -e /sys/module/v4l2loopback")
+        # (udev looks at the new device, and the module is in use until then)
+        machine.succeed("udevadm settle")
         w.clean()
-        machine.succeed("test -e /sys/module/v4l2loopback && modprobe -r v4l2loopback")
-        # back: gen2's unit is what still runs, until the switch after that
-        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
-        assert label(old) == label(new) == unit_type, (label(old), label(new))
-        machine.succeed(f"grep -F {new} /nix/var/nix/selinux/applied")
-        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
-        assert label(old) == unit_type, label(old)
-        assert label(new) == "system_u:object_r:bin_t:s0", label(new)
-        machine.fail(f"grep -F {new} /nix/var/nix/selinux/applied")
+        machine.wait_until_succeeds("modprobe -r v4l2loopback", timeout=60)
+        # Back, and gen2's unit is the one that still runs. The same switch
+        # done again, as after a Home Manager activation that failed, and a
+        # run by hand in between, as after the store optimiser: the unit can
+        # still be stopped.
+        for again in (booted, "selinux-relabel-store", booted):
+            machine.succeed(again)
+            assert label(old) == label(new) == unit_type, (again, label(old), label(new))
+            machine.succeed(f"grep -F {new} /nix/var/nix/selinux/applied")
+            left = machine.succeed("readlink /run/selinux-switched-from").strip()
+            assert left == gen2_system, (again, left, gen2_system)
+        as_logins(*stop)
         for user in logins:
             machine.succeed(f"rm /home/{user}/.config/systemd/user/selinux-lab-hm.service")
             if user not in lingering:
@@ -2889,8 +2896,13 @@ def checks_switches():
         # (each switch starts the self-check's minute again)
         timer = "systemctl show -P InvocationID selinux-self-check.timer"
         before = machine.succeed(timer)
+        postgres = postgres_bin()
+        assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         machine.succeed(f"{rebuild} {launcher}{stc}")
         assert machine.succeed("getenforce").strip() == "Permissive"
+        # a switch to a third system: what only gen2 labelled is reset
+        assert label(postgres) == f"system_u:object_r:{STORE_TYPE}:s0", label(postgres)
+        machine.fail(f"grep -F {postgres} /nix/var/nix/selinux/applied")
         after = machine.succeed(timer)
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -3378,6 +3390,7 @@ def checks_boots():
         relabel_log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in relabel_log, relabel_log
         assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
+        machine.succeed("test ! -L /run/selinux-switched-from")
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         machine.fail("systemctl is-active postgresql.service")
         wait_running()

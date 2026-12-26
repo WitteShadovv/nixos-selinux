@@ -2218,15 +2218,23 @@ let
     lock_state /nix/var/nix/selinux 1800 || exit
     # SELINUX_IN_USE: systems still in use, whose labels stay (relabelStore).
     # Read with the lock held: the run waited for may have been a switch's.
-    for system in ''${SELINUX_IN_USE:-}; do
-      [ -e "$system/selinux/labels/manifest.tsv" ] || continue
-      args+=(--in-use "$system/selinux/labels/manifest.tsv")
+    ${builtins.readFile ../tools/in-use.sh}
+    # (no <( ): this also runs in the initrd's chroot, which has no /dev/fd)
+    for manifest in $(in_use_manifests ''${SELINUX_IN_USE:-}); do
+      args+=(--in-use "$manifest")
     done
     ${lib.optionalString (!twoTier) ''
       # (what the system itself contains, which it wants the default for)
       [ -z "''${SELINUX_IN_USE:-}" ] || args+=(--trusted-paths "$labels/trusted-paths")
     ''}
     exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
+  '';
+
+  # At activation: which system it switches from (relabelStore)
+  rememberSwitch = pkgs.writeShellScript "selinux-remember-switch" ''
+    PATH=${lib.makeBinPath [ pkgs.coreutils ]}
+    ${builtins.readFile ../tools/in-use.sh}
+    remember_switch "$1"
   '';
 
   # The store is mounted read-only; work in a private mount namespace, like the
@@ -2242,14 +2250,14 @@ let
     Usage: selinux-relabel-store [TOPLEVEL [APPLY-LABELS OPTIONS]]
 
     Apply the store labels of a system generation (default: the running one,
-    /run/current-system) to the Nix store. Labels that the running and the booted
-    system gave stay, the others are reset. Activation and the store optimiser
-    run it. Run it by hand as root after `nix-store --optimise` or
-    `nix-store --repair-path`. Without arguments it checks every file of the
-    running system. Options after TOPLEVEL go to its selinux/apply-labels
-    (TOPLEVEL/selinux/apply-labels --help lists them. With two tiers, --deep
-    checks every file of the trusted paths instead of only the paths that are
-    new).
+    /run/current-system) to the Nix store. The labels of the running system stay, and
+    so do those of the booted one and of the one before the last switch. The others
+    are reset. Activation and the store optimiser run it. Run it by hand as root
+    after `nix-store --optimise` or `nix-store --repair-path`. Without arguments it
+    checks every file of the running system. Options after TOPLEVEL go to its
+    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them. With two
+    tiers, --deep checks every file of the trusted paths instead of only the paths
+    that are new).
 
     Examples:
       sudo selinux-relabel-store
@@ -2264,13 +2272,15 @@ let
     [ $# -gt 0 ] || set -- /run/current-system --deep
     toplevel=$1
     shift
-    # What the running system and the booted one labelled keeps its label until
-    # they are no longer in use (tools/apply-labels.py, step 2). While a switch
-    # activates, /run/current-system is the system it switches from: Home
-    # Manager stops the units that changed only after that. The booted system
-    # has the running kernel's modules, and units that no switch restarts.
+    # What these systems labelled keeps its label until they are no longer in
+    # use (tools/apply-labels.py, step 2). While a switch activates,
+    # /run/current-system is the system it switches from: Home Manager stops
+    # the units that changed only after that. After the activation, and when
+    # the same switch is done again, the link in /run names that system
+    # (tools/in-use.sh). The booted system has the running kernel's modules,
+    # and units that no switch restarts.
     # In the environment, as a system from before this has no such option.
-    export SELINUX_IN_USE="/run/current-system /run/booted-system"
+    export SELINUX_IN_USE="/run/current-system /run/booted-system /run/selinux-switched-from"
     exec ${withWritableStore ''"$0/selinux/apply-labels" "$0" "$@"''} "$toplevel" "$@"
   '';
 
@@ -5275,6 +5285,10 @@ in
                   # boot entry is written before activation, so it stays; nh runs
                   # `test` first and adds no boot entry then.)
                   _selinux_failed=
+                  ${lib.optionalString labelStore ''
+                    # also if the policy does not load: /run/current-system moves then too
+                    ${rememberSwitch} "$systemConfig" || echo "SELinux: /run/selinux-switched-from was not written. Labels that programs still use can go with the next labelling" >&2
+                  ''}
                   # Set when this generation's booleans are not applied (the policy
                   # did not load, or setsebool failed): /run/current-system names
                   # it all the same, so the next switch must not compare with it.
