@@ -1762,6 +1762,40 @@ def checks_core():
             machine.fail(f"nix-store --check-validity {path}")
         in_db()
 
+    with subtest("the Nix database: logins that may use Nix read it, and write nothing in it"):
+        # as nh does for its package comparison (its crate dix): SQLite itself,
+        # read-only, with the write-ahead log and its index
+        query = (
+            "import sqlite3\n"
+            "db = sqlite3.connect('file:/nix/var/nix/db/db.sqlite?mode=ro', uri=True)\n"
+            "db.execute('PRAGMA mmap_size=268435456')\n"
+            "print(db.execute('PRAGMA journal_mode').fetchone()[0],"
+            " db.execute('SELECT count(*) FROM ValidPaths').fetchone()[0] > 100)\n"
+        )
+        # what file modes would allow, so that the policy is what refuses it
+        machine.succeed(f"touch {db}/db-probe && chmod 666 {db}/db-probe")
+        python = vm_python()
+        for user, domain in (("bob", "user_t"), ("carol", "staff_t")):
+            user_file(user, f"/home/{user}/query.py", query)
+            run = f"{SSH} {user}@localhost '{python}/bin/python3 -I ~/query.py 2>&1'"
+            append = f"{SSH} {user}@localhost 'echo x >> {db}/db-probe'"
+            if CONFINED_NIX:
+                # with the daemon at work, and with nobody who has it open
+                machine.succeed("nix-store --add /etc/hostname")
+                machine.succeed(f"{SSH} alice@localhost 'nix-store --add /etc/hostname'")
+                assert allowed(run).split() == ["wal", "True"]
+                machine.succeed("systemctl stop nix-daemon.service")
+                assert allowed(run).split() == ["wal", "True"]
+                allowed(f"{SSH} {user}@localhost 'ls {db} >/dev/null'")
+                refused(append, expect(domain, "nix_db_t", "file", "append", name="db-probe"))
+            else:
+                search = expect(domain, "nix_db_t", "dir", "search", name="db")
+                refused(run, search)
+                refused(append, search)
+        assert machine.succeed(f"cat {db}/db-probe") == ""
+        machine.succeed(f"rm {db}/db-probe")
+        in_db()
+
     with subtest("a domain that may write nearly every file cannot change the store's"):
         with stand_ins("/tmp/store-probe", "chronyc_t") as attempt:
             for setype, code in {
