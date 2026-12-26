@@ -134,8 +134,7 @@ rec {
       OLD_SYSTEM = ""
       NEW_SYSTEM = ""
       PART = "${part}"
-      NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else store.defaultType}"
-      STORE_TYPE = "${store.defaultType}"
+      NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else "bin_t"}"
       # security.selinux.nixForConfinedLogins
       CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
       # the SELinux user alice logs in as (security.selinux.logins)

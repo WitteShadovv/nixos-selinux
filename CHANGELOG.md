@@ -8,6 +8,8 @@ Each release has a section here. The git history has the details.
 
 - `policy.flavor` and `type`. The policy is always Fedora's targeted policy. The build of the
   Reference Policy is gone.
+- `store.labeling`, `store.defaultType` and `store.extraFunctionalTypes`. The store is always
+  labelled as with the old default `"uniform"`.
 - `store.allowSuidMount`. The store is always mounted without `nosuid`, so that programs in it
   enter their domains.
 - The directories `prototype/` and `experiments/`, the research log and the raw survey notes

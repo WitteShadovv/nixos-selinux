@@ -130,8 +130,6 @@ Pitfalls found by building it (all handled in the derivation):
   derivation hands it the entries of the system being built through `nss_wrapper`
   (log §17).
 
-The same derivation builds the Reference Policy (`policy.flavor = "refpolicy"`).
-
 ### 3.2 Store labels: a manifest computed at build time
 
 `tools/compute-labels.py`, driven from `modules/selinux.nix`
@@ -214,10 +212,10 @@ runs a program keeps the domain the policy gives the program, `unconfined_servic
 none, as on Fedora: a login's domain may enter `bin_t`, `shell_exec_t` and a few more,
 not a daemon's program, so the program would fail to start (log §37).
 
-This is the "uniform" mode. A "faithful" mode (every entry gets exactly upstream's type:
-`bin_t`, `lib_t`, `usr_t`, `etc_t`, ...) exists and works equally well on denials; it is
-not the default because it is fragile with hard links and because new store paths would
-not be born correct (see 5).
+Up to 0.1.0 there was a second mode in which every entry got exactly upstream's type
+(`bin_t`, `lib_t`, `usr_t`, `etc_t`, ...). It worked equally well on denials. It is gone
+because it is fragile with hard links and because new store paths would not be born
+correct (see 5).
 
 ### 3.3 Applying labels
 
@@ -471,14 +469,13 @@ waiting for another labeller, can take longer.
 
 The rules themselves are in `modules/selinux.nix` (the modules `nixos`, `nixos_builds`
 and `nixos_sysctl_user`, and per-service rules near the end); that file is what counts.
-This section groups them and gives the reason; it is not complete. For the Fedora
-flavour:
+This section groups them and gives the reason; it is not complete.
 
 ```
 # NixOS units set NoNewPrivileges= far more often than upstream's
 # (policy.nnpTransitions = "services"; login users' domains excluded)
 allow { domain -userdomain } domain:process2 nnp_transition;
-# uniform labelling: libraries carry the store type
+# libraries carry the store type
 allow domain bin_t:file { execute map };
 allow domain bin_t:dir watch;
 # NixOS marks /var/empty immutable from tmpfiles
@@ -818,8 +815,8 @@ label it, so the image writer does, from the same manifest (log §34):
   labels across a reboot, the initrd no longer asks to persist `/var/lib/selinux`:
   there is nothing to persist it on).
 
-The whole image carries `store.defaultType` (two tiers included): everything in it was
-put there by whoever built the system, which is what `bin_t` stands for. `/nix/store`
+The whole image carries `bin_t` (two tiers included): everything in it was
+put there by whoever built the system, which is what that type stands for. `/nix/store`
 itself still gets `newPathType`, as the policy says.
 
 ## 4. Where NixOS differs from Fedora, and what each difference cost
@@ -934,7 +931,7 @@ it reset those that the new system did not label, and a daemon restarted before 
 reboot ran as `unconfined_service_t` (log §56).
 
 **Executing and mapping `bin_t`.** The add-on lets every domain execute and `mmap` with
-`PROT_EXEC` any `bin_t` file, because uniform labelling gives libraries that type (on
+`PROT_EXEC` any `bin_t` file, because libraries have that type here (on
 Fedora they are `lib_t`). With one tier, every file a user adds to the store is `bin_t`
 too, so a confined domain may load user-supplied code as a library, where on Fedora
 `lib_t` is only what root installed. Two tiers narrow this to the system closure. Keeping
@@ -1211,7 +1208,7 @@ sudo.
 | Fedora's policy builds unmodified in the Nix sandbox | derivation | `pkgs/selinux-policy` |
 | labels for 48k-70k entries from unmodified contexts in ~2 s | derivation | `selinux-labels` |
 | nothing NixOS-specific hidden by `dontaudit` | policy linked with `-D` | results `04-*`; since log §48 automated (group 15) |
-| refpolicy and faithful mode under the same mechanism | permissive | results `05-*`, `06-*` |
+| the Reference Policy, and upstream's type for every store entry, under the same mechanism (both are gone after 0.1.0) | permissive | results `05-*`, `06-*` |
 | 13 more services: per-service needs as in 3.8 | permissive, then enforcing | results `07-*`, `09-*` to `11-*`, `15-*` to `17-*` |
 | broad system (25 services) under enforcement: 0 denials at boot after the fixes of log §21 (observed; the last raw log kept, `17-*`, predates those fixes and shows 5); function checks and a restart of eleven services; mail delivered by postfix | enforcing | log §16, §21 |
 | label audit of the broad system: 3 harmless differences outside the store | enforcing | results `15b-*` |

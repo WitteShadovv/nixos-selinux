@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The types uniform labelling keeps (modules/selinux.nix, labels): every type
+# The types a store file may keep (modules/selinux.nix, labels): every type
 # of the functional attributes and the extra types, less the generic ones.
 #   keep-types.sh POLICY OUT --generic-attr G [--attr A]... [--extra T]...
 #                 [--anchor T]...

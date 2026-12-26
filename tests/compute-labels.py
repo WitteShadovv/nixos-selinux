@@ -190,11 +190,4 @@ with tempfile.TemporaryDirectory() as top:
         f.write(f"[Service]\nExecStart={sshd} {script}\nExecStart=\n")
     check("an argument is no unit script", cl.unit_start_scripts(units, "/usr/bin/bash") == [])
 
-    faithful = cl.Labeller(fake, equiv, keep, "bin_t", mode="faithful")
-    tconf = os.lstat(conf)
-    check(
-        "faithful mode: upstream's type for every entry",
-        faithful.decide(conf, False, False, conf, tconf.st_mode)[0] == CTX.format("etc_t"),
-    )
-
 print("OK")

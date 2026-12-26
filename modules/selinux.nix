@@ -33,7 +33,8 @@ let
   inherit (lib) mkOption mkEnableOption types;
   cfg = config.security.selinux;
 
-  storeType = cfg.store.defaultType;
+  # The type of store content that needs no label of its own: installed software.
+  storeType = "bin_t";
   storeContext = "system_u:object_r:${storeType}:s0";
 
   # Two tiers: what Nix creates is born with a type of its own, and only the
@@ -55,6 +56,11 @@ let
   removedOptions = {
     "policy.flavor" = "The policy is always Fedora's now. Delete this line.";
     "store.allowSuidMount" = "The store is always mounted without nosuid now. Delete this line.";
+    "store.defaultType" =
+      "Store content without a label of its own is always bin_t now. Delete this line.";
+    "store.extraFunctionalTypes" =
+      "Delete this line, because entrypoints, unit files and kernel modules always keep their types. A type of your own is kept if a policy module declares it an entrypoint, for example with init_daemon_domain.";
+    "store.labeling" = "The store is always labelled as with \"uniform\" now. Delete this line.";
     type = "The policy is always \"targeted\" now. Delete this line.";
   };
 
@@ -819,17 +825,13 @@ let
         }
         .${cfg.policy.nnpTransitions}
       }
-    ''
-    + lib.optionalString (cfg.store.labeling == "uniform") ''
 
-      # Uniform store labelling: shared libraries carry the store type too, and
-      # upstream lets every domain map libraries (libs_use_shared_libs(domain)).
+      # Shared libraries carry the store type too, and upstream lets every
+      # domain map libraries (libs_use_shared_libs(domain)).
       allow domain ${storeType}:file { execute map };
       # Watching immutable directories is harmless (dbus-broker watches its
       # configuration directories, which are store paths here).
       allow domain ${storeType}:dir watch;
-    ''
-    + ''
 
       ########################################
       # Two tiers of store content. ${storeType} is installed software: the
@@ -961,25 +963,13 @@ let
       # home directory, where selinuxuser_execmod (on by default) lets user_t
       # and staff_t do this (user_home_type); on NixOS what a login installs is
       # in the store. The same boolean, for the store's types.
-      # Libraries are lib_t in the store only under faithful labelling;
-      # uniform labelling gives them store.defaultType.
+      # (Libraries have the store's types too.)
       gen_require(`
-      	type user_t, staff_t, bin_t${lib.optionalString (cfg.store.labeling == "faithful") ", lib_t"};
+      	type user_t, staff_t, bin_t;
       	bool selinuxuser_execmod;
       ')
       tunable_policy(`selinuxuser_execmod',`
-      	allow { user_t staff_t } { ${
-         lib.concatStringsSep " " (
-           lib.unique (
-             [
-               "bin_t"
-               "nix_store_t"
-               storeType
-             ]
-             ++ lib.optional (cfg.store.labeling == "faithful") "lib_t"
-           )
-         )
-       } }:file execmod;
+      	allow { user_t staff_t } { ${storeType} nix_store_t }:file execmod;
       ')
 
       ########################################
@@ -1041,14 +1031,7 @@ let
       gen_require(`
       	attribute login_userdomain;
       ')
-      allow login_userdomain { ${
-        lib.concatStringsSep " " (
-          lib.unique [
-            "nix_store_t"
-            storeType
-          ]
-        )
-      } }:{ dir file lnk_file } watch;
+      allow login_userdomain { nix_store_t ${storeType} }:{ dir file lnk_file } watch;
 
       ########################################
       # journalctl may log, as a log client: systemd-run --wait --output=cat
@@ -1439,15 +1422,12 @@ let
       (typeattribute nixos_store_file)
       (typeattributeset nixos_store_file (or
         (${
-          toString (
-            lib.unique [
-              storeType
-              "bin_t"
-              "nix_store_t"
-              "modules_object_t"
-              "systemd_unit_file_type"
-            ]
-          )
+          toString [
+            storeType
+            "nix_store_t"
+            "modules_object_t"
+            "systemd_unit_file_type"
+          ]
         })
         (and (entry_type) (not (
           usr_t nfs_t cifs_t httpd_sys_content_t httpd_script_exec_type
@@ -1885,9 +1865,7 @@ let
         bash ${../tools/keep-types.sh} "$policy" $out/keep-types \
           ${lib.concatMapStringsSep " " (a: "--attr ${a}") functionalAttributes} \
           ${lib.concatMapStringsSep " " (t: "--anchor ${t}") anchorTypes} \
-          ${
-            lib.concatMapStringsSep " " (t: "--extra ${lib.escapeShellArg t}") cfg.store.extraFunctionalTypes
-          } \
+          --extra modules_object_t \
           --generic-attr base_ro_file_type
 
         python3 -I ${tool "compute-labels.py"} \
@@ -1903,7 +1881,6 @@ let
               n: "--program-unit ${lib.escapeShellArg "${n}.service"}"
             ) scriptsAsPrograms
           } \
-          --mode ${cfg.store.labeling} \
           --default-type ${storeType} \
           --keep-types $out/keep-types \
           --manifest-tsv $out/manifest.tsv \
@@ -3215,43 +3192,6 @@ in
     };
 
     store = {
-      labeling = mkOption {
-        type = types.enum [
-          "uniform"
-          "faithful"
-        ];
-        default = "uniform";
-        description = ''
-          How store content is labelled.
-
-          `uniform`: directories, symlinks and plain data all get
-          {option}`security.selinux.store.defaultType`. A regular file only gets a
-          type of its own when that type has a function, such as an entrypoint, a
-          unit file or a kernel module. This is safe with the hard links of
-          `nix-store --optimise`, and new store paths get the right default when Nix
-          creates them.
-
-          `faithful`: every entry gets the type upstream gives its path on another
-          distribution (`bin_t`, `lib_t`, `usr_t`, `etc_t`, ...). The next version
-          removes this value.
-        '';
-      };
-      defaultType = mkOption {
-        type = types.str;
-        default = if cfg.store.labeling == "uniform" then "bin_t" else "usr_t";
-        defaultText = ''"bin_t" for uniform, "usr_t" for faithful labelling'';
-        description = "Type of store content that needs no specific label. The next version removes this option.";
-      };
-      extraFunctionalTypes = mkOption {
-        type = types.listOf types.str;
-        default = [ "modules_object_t" ];
-        description = ''
-          Types to keep under uniform labelling, besides entrypoints and unit files.
-          The kernel checks a module's file type when it loads the module.
-
-          The next version removes this option.
-        '';
-      };
       trust = mkOption {
         type = types.enum [
           "everything"
@@ -3259,8 +3199,7 @@ in
         ];
         default = "system";
         description = ''
-          Which store content counts as installed software and gets
-          {option}`security.selinux.store.defaultType`.
+          Which store content counts as installed software (`bin_t`).
 
           `system` (the default): only the closure of system generations that were
           activated on this machine. Everything else is `nix_store_t` until a
@@ -3468,10 +3407,6 @@ in
               # by their own mapping, a `%group` or __default__.
               assertion = sudoRoleConfig != "" -> !(config.security.sudo-rs.enable or false);
               message = "security.selinux.logins needs sudo, not sudo-rs, when it maps a login to staff_u (by its own entry, a `%group` or __default__): sudo-rs cannot change SELinux roles, so that login's sudo would stay staff_t and could not administer the system.";
-            }
-            {
-              assertion = twoTier -> cfg.store.labeling == "uniform";
-              message = "security.selinux.store.trust = \"system\" is only implemented with uniform labelling.";
             }
             {
               assertion = nixBuildDomain -> !(nixConfBool "allow-new-privileges" false);

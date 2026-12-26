@@ -581,7 +581,6 @@
           # checks.assertions.)
           optionMatrix =
             let
-              everything.security.selinux.store.trust = "everything";
               variants = {
                 mode-permissive = [ { security.selinux.mode = "permissive"; } ];
                 no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
@@ -592,11 +591,7 @@
                 no-nix-build-domain = [ { security.selinux.nixBuildDomain = false; } ];
                 no-relabel-after-setup = [ { security.selinux.relabelAfterSetup = false; } ];
                 nix-for-confined-logins = [ { security.selinux.nixForConfinedLogins = true; } ];
-                trust-everything = [ everything ];
-                labeling-faithful = [
-                  everything
-                  { security.selinux.store.labeling = "faithful"; }
-                ];
+                trust-everything = [ { security.selinux.store.trust = "everything"; } ];
                 no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
                 read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
                 domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
@@ -705,7 +700,7 @@
           # prints the report it links (once a loop: the report depends on the
           # labels, which depend on what the activation script refers to).
           # It lists what runs unconfined anyway (libvirt-guests) in domains/unconfined.
-          # It also stands on the types kept under uniform labelling: if Fedora
+          # It also stands on the types kept in the store: if Fedora
           # renames an attribute, or a type the module relies on leaves it,
           # every program would fold into bin_t and every daemon would run
           # unconfined. tools/keep-types.sh must fail then, naming what is gone.
@@ -2308,6 +2303,12 @@
                 "targeted"
                 "mls"
               ]
+              && lib.all (gone "store.labeling" "as with \"uniform\"") [
+                "uniform"
+                "faithful"
+              ]
+              && gone "store.defaultType" "always bin_t" "bin_t"
+              && gone "store.extraFunctionalTypes" "always keep their types" [ "modules_object_t" ]
               && lib.all (gone "store.allowSuidMount" "always mounted without nosuid") [
                 true
                 false

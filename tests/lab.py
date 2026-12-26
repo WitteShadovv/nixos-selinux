@@ -2,10 +2,9 @@
 # the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts), BREAK_IN
 # (examples/break-in.sh),
 # PART (one part of the enforcing test, see checks), NEW_PATH_TYPE (the type a
-# store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
-# (security.selinux.nixForConfinedLogins), ALICE_SEUSER (the SELinux user alice
-# logs in as) and DESKTOP (run the desktop checks
-# instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
+# store path is born with), CONFINED_NIX (security.selinux.nixForConfinedLogins),
+# ALICE_SEUSER (the SELinux user alice logs in as) and DESKTOP (run the desktop
+# checks instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
 # and "etc-overlay-immutable" those of NixOS' /etc overlay, with "nixos-init"
 # those of nixos-init, with "image" those of an image-based system, with
 # "upgrade" those of an upgrade from the previous release, OLD_SYSTEM, to
@@ -86,6 +85,8 @@ def answers():
 # software until a system generation containing them has been activated.
 TWO_TIER = NEW_PATH_TYPE == "nix_store_t"
 BORN = f"system_u:object_r:{NEW_PATH_TYPE}:s0"
+# installed software, and store content without a label of its own
+STORE_TYPE = "bin_t"
 BOOT_TIMEOUT = int(os.environ.get("SELINUX_BOOT_TIMEOUT", "3600"))
 # Without KVM (TCG: aarch64 in CI, a local run without /dev/kvm) everything
 # takes several times as long. With it, what hangs is given up sooner.
