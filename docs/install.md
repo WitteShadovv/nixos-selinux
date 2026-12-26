@@ -75,7 +75,8 @@ nix.settings = {
 };
 ```
 
-The cache has builds for the nixpkgs revisions CI tested. Your machine builds the rest.
+These settings work from the next rebuild on. Step 3 shows how to use the cache for the first
+one. The cache has builds for the nixpkgs revisions CI tested. Your machine builds the rest.
 
 If you trust the key, you trust it for everything you fetch from that cache. That includes
 packages that run as root. [SECURITY.md](../SECURITY.md#what-you-trust-when-you-use-this)
@@ -83,14 +84,18 @@ says who can upload.
 
 ## 3. Rebuild and reboot
 
-SELinux has to be on when the kernel boots, so use `boot` and not `switch`. The cache
-setting only works after this rebuild, so pass it on the command line this once:
+SELinux has to be on when the kernel boots, so use `boot` and not `switch`. Pass the cache on
+the command line this once:
 
 ```sh
 sudo nixos-rebuild boot --flake .#myhost \
   --option extra-substituters https://nixos-selinux.cachix.org \
   --option extra-trusted-public-keys nixos-selinux.cachix.org-1:wWf/bzd9aI5cugC+gBQiiQVGjwT9FEQwBQdTUmIVLxA=
 ```
+
+The build stops if a service would run unconfined although the policy has a domain for its
+program, or if it would be refused. The message lists these services and says how to accept
+them.
 
 Then reboot. The first boot labels every file before the login screen. A boot splash or
 `quiet` hides the progress. Press Esc to see it, and don't power off while it runs.
@@ -109,7 +114,11 @@ sudo selinux-audit              # services in an unexpected domain, booleans not
 
 ## 5. Enforce
 
-You're ready when each denial for the services you use is one of these:
+First check that the files have their labels. `sudo selinux-why` must show no line that starts
+with `relabel:`. If it does, [find out what failed](first-boot.md#how-to-check-that-it-finished).
+`sudo selinux-audit` should find no service in an unexpected domain.
+
+Then look at the denials. You're ready when each one for the services you use is one of these:
 
 - marked `known and harmless`
 - marked `never refused` because the policy keeps that domain permissive
@@ -118,6 +127,9 @@ You're ready when each denial for the services you use is one of these:
 On a remote machine, also log in over SSH once while it is permissive. `sudo selinux-why`
 must succeed and show no denial and no SELinux error for sshd or your login. Otherwise you
 can [lock yourself out](recipes.md#ssh-keys-in-another-place).
+
+If an enforcing boot fails, `enforcing=0` on the kernel command line gets you back in. With
+lanzaboote you can't edit that line, so [keep another way in](recipes.md#nobody-can-log-in).
 
 Remove the `mode` line. Enforcing is the default. Run
 `sudo nixos-rebuild boot --flake .#myhost` and reboot. Once SELinux is on, `switch` also

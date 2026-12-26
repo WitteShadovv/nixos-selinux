@@ -41,8 +41,8 @@ shows no denial and no SELinux error for sshd or your login. An sshd that
   same. Look at
   `sudo journalctl -b -u selinux-label -u selinux-relabel -u selinux-relabel-mounts` before
   you reboot.
-- If that boot gets stuck, add `enforcing=0` to the kernel command line in the boot menu. On a
-  machine without a console you can't do that. If the labelling failed there, set
+- If that boot gets stuck, add `enforcing=0` to the kernel command line in the boot menu. You
+  can't do that without a console or with lanzaboote. If the labelling failed there, set
   `mode = "permissive"` and rebuild with `boot` before you reboot.
 - A first boot that can't write its notes to `/var/lib/selinux`, for example on a full disk,
   enforces.
@@ -98,12 +98,15 @@ label yet show up as denials, but nothing is blocked.
 
 ## How to check that it finished
 
-The state files are readable by root only.
+`sudo selinux-why` starts with a few lines about the system. One that starts with `relabel:`
+says what is missing and what to do. To look yourself, read the state files as root:
 
 ```sh
-sudo test -e /var/lib/selinux/.relabelled && echo done   # a full pass went through
 sudo cat /var/lib/selinux/relabel-report.json            # "went_through": true, and how long
-sudo journalctl -b -o cat -u selinux-relabel -u selinux-relabel-mounts   # the lines of this boot
+sudo cat /var/lib/selinux/relabel-gave-up                # there only if it failed for good
+ls /run/selinux-label-failed                             # there only if labelling the store failed
+# the lines of this boot
+sudo journalctl -b -o cat -u selinux-label -u selinux-relabel -u selinux-relabel-mounts
 sudo cat /var/lib/selinux/relabel-failures               # files it could not label, if any
 ```
 

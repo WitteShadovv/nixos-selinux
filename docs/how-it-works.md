@@ -11,7 +11,7 @@ and no kernel patch.
 
 The NixOS-specific policy is small: a few dozen rule statements for the base system and a
 few services, about a dozen giving the Nix daemon a domain of its own, about 70 confining
-its builds (`nix_build_t`, `nix_hook_t`), and about 15 file-context lines (more with some
+its builds (`nix_build_t`, `nix_hook_t`), and about 20 file-context lines (more with some
 options).
 
 ## What differs from Fedora
