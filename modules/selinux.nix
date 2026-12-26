@@ -56,7 +56,8 @@ let
   removedOptions = {
     "policy.flavor" = "The policy is always Fedora's now. Delete this line.";
     relabelBeforeStart = "relabelAfterSetup, which is on by default, relabels the paths that the service's preStart script names. For other paths add \"+\${pkgs.policycoreutils}/bin/restorecon -R <path>\" to the service's serviceConfig.ExecStartPre with lib.mkAfter (docs/recipes.md, \"State that a setup command creates\").";
-    "store.allowSuidMount" = "The store is always mounted without nosuid now. Delete this line.";
+    "store.allowSuidMount" =
+      "The store is always mounted without nosuid now. Delete this line. If it was false, build with `nixos-rebuild boot` and reboot. After a switch, logins and some services would fail until the reboot.";
     "store.defaultType" =
       "Store content without a label of its own is always bin_t now. Delete this line.";
     "store.extraFunctionalTypes" =

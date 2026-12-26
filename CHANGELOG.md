@@ -17,7 +17,8 @@ is still set, even to its old default, the build stops with a message that says 
 - `store.labeling`, `store.defaultType` and `store.extraFunctionalTypes`. The store is always
   labelled as with the old default `"uniform"`.
 - `store.allowSuidMount`. The store is always mounted without `nosuid`, so that programs in it
-  enter their domains.
+  enter their domains. If you had set it to `false`, build with `nixos-rebuild boot` and
+  reboot. After a switch, logins and some services would fail until the reboot.
 - The option `--untrusted-type` of `selinux-relabel-store`. Nothing used it.
 - The directories `prototype/` and `experiments/`, the research log and the raw survey notes
   are gone. You find them under the tag
