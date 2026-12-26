@@ -1937,6 +1937,45 @@ def checks_core():
         status, out = machine.execute(f"{SSH} bob@localhost 'busctl --user list 2>&1 | tail -3'")
         print(f"bob: busctl --user list -> {status}: {out}")
 
+    with subtest("the Nix database: logins that may use Nix read it, and write nothing in it"):
+        # (here, as the logins' ssh keys are made above.) As nh does for its
+        # package comparison (its crate dix): SQLite itself, read-only, with
+        # the write-ahead log and its index
+        query = (
+            "import sqlite3\n"
+            "db = sqlite3.connect('file:/nix/var/nix/db/db.sqlite?mode=ro', uri=True)\n"
+            "db.execute('PRAGMA mmap_size=268435456')\n"
+            "print(db.execute('PRAGMA journal_mode').fetchone()[0],"
+            " db.execute('SELECT count(*) FROM ValidPaths').fetchone()[0] > 100)\n"
+        )
+        # what file modes would allow, so that the policy is what refuses it
+        machine.succeed(f"touch {db}/db-probe && chmod 666 {db}/db-probe")
+        python = vm_python()
+        for user, domain in (("bob", "user_t"), ("carol", "staff_t")):
+            user_file(user, f"/home/{user}/query.py", query)
+            run = f"{SSH} {user}@localhost '{python}/bin/python3 -I ~/query.py 2>&1'"
+            append = f"{SSH} {user}@localhost 'echo x >> {db}/db-probe'"
+            if CONFINED_NIX:
+                # with the daemon at work, and with nobody who has it open
+                machine.succeed(f"{SSH} alice@localhost 'echo {user} > q && nix-store --add q'")
+                machine.succeed("systemctl is-active nix-daemon.service")
+                assert allowed(run).split() == ["wal", "True"]
+                machine.succeed("systemctl stop nix-daemon.service")
+                assert allowed(run).split() == ["wal", "True"]
+                allowed(f"{SSH} {user}@localhost 'ls {db} >/dev/null'")
+                refused(append, expect(domain, "nix_db_t", "file", "append", name="db-probe"))
+            else:
+                # (one window: SQLite may try more than once)
+                w = audit_window()
+                machine.fail(run)
+                machine.fail(append)
+                w.expect(expect(domain, "nix_db_t", "dir", "search", name="db"))
+        if CONFINED_NIX:
+            machine.succeed("systemctl start nix-daemon.service")
+        assert machine.succeed(f"cat {db}/db-probe") == ""
+        machine.succeed(f"rm {db}/db-probe")
+        in_db()
+
     with subtest("a login's user units may sandbox themselves (PrivateTmp, ProtectSystem)"):
         # What systembus-notify's unit asks for (services.systembus-notify): on
         # a staff_u desktop the user manager was refused the mounts that need
@@ -2009,7 +2048,7 @@ def checks_core():
         provoked = [
             expect(d, "bin_t", "file", "execmod", comm="python3") for d in ("user_t", "staff_t")
         ]
-        other = denials(exclude=[], expected=provoked, since=start)
+        other = denials(exclude=KNOWN["exclude"], expected=provoked, since=start)
         SKIP.append((start, audit_offset()))
         assert seen == {
             ("bob", "off"): "execmod refused 13",
@@ -2167,7 +2206,7 @@ def checks_core():
         # Fedora's ~/.config/systemd/user and /usr/lib/systemd/user); bin_t,
         # the user manager refused the login start, stop and status. A
         # transient unit's file is in /run/user/<uid>/systemd (user_tmp_t).
-        unit = machine.succeed("selinux-lab-hm-unit").strip()
+        unit = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
         assert label(unit) == "system_u:object_r:systemd_unit_file_t:s0", label(unit)
         script = " && ".join(
             (
@@ -2770,12 +2809,99 @@ def checks_switches():
             out = machine.succeed(psql_run_program(tool))
             assert ":postgresql_t:" in out, out
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
-        assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
+        # what ran until this switch keeps its label, until the next switch to
+        # another system (the next two subtests)
+        assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         # the program of the type that the policy loaded now does not know
         # (it would read as unlabeled_t): reset, as it is on record
         assert label(probe) == "system_u:object_r:bin_t:s0", label(probe)
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         assert label(sshd) == "system_u:object_r:sshd_exec_t:s0"
+
+    with subtest("a switch leaves the labels of what still runs (Home Manager's units, modules)"):
+        # Home Manager's sd-switch stops the units that changed after the
+        # activation: the user manager asks the policy about the label of the
+        # unit file, which is the old one until then.
+        booted = "/run/booted-system/bin/switch-to-configuration test"
+        gen2 = "/run/booted-system/specialisation/gen2"
+        gen2_system = machine.succeed(f"readlink -f {gen2}").strip()
+        unit_type = "system_u:object_r:systemd_unit_file_t:s0"
+        logins = ("bob", "carol")
+        lingering = [
+            u for u in logins if machine.execute(f"test -e /var/lib/systemd/linger/{u}")[0] == 0
+        ]
+
+        def as_logins(*steps):
+            """Each login runs `steps`, without a denial."""
+            w = audit_window()
+            script = " && ".join((*steps, "echo steps-ok"))
+            seen = {u: machine.execute(f'{SSH} {u}@localhost "{script} 2>&1"') for u in logins}
+            print(seen)
+            w.clean()
+            for user, (status, out) in seen.items():
+                assert status == 0 and "steps-ok" in out, (user, out)
+
+        def install(unit):
+            """Root places the links (this step is about status and stop), and
+            each login starts the unit."""
+            as_logins("mkdir -p ~/.config/systemd/user")
+            for user in logins:
+                link = f"/home/{user}/.config/systemd/user/selinux-lab-hm.service"
+                machine.succeed(f"ln -sf {unit} {link} && chown -h {user}: {link}")
+                machine.succeed(f"restorecon {link}")
+            as_logins(
+                "systemctl --user daemon-reload",
+                "systemctl --user start selinux-lab-hm.service",
+            )
+
+        stop = (
+            "systemctl --user status selinux-lab-hm.service >/dev/null",
+            "systemctl --user stop selinux-lab-hm.service",
+        )
+        # (a switch reloads the managers that run: not one that is half gone)
+        managers_gone()
+        try:
+            for user in logins:
+                uid = machine.succeed(f"id -u {user}").strip()
+                machine.succeed(f"loginctl enable-linger {user}")
+                machine.wait_until_succeeds(f"test -S /run/user/{uid}/bus", timeout=300)
+            old = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
+            install(old)
+            machine.succeed(f"{rebuild} {gen2}/bin/switch-to-configuration test")
+            new = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
+            print("the old unit and the new one:", old, label(old), new, label(new))
+            assert old != new and label(new) == unit_type, (old, new, label(new))
+            assert label(old) == unit_type, label(old)
+            as_logins(*stop)
+            install(new)
+            # The kernel's modules are the booted system's until the next boot:
+            # every domain but unconfined_t may load a file of their type only.
+            machine.succeed("test ! -e /sys/module/v4l2loopback")
+            w = audit_window()
+            machine.succeed("systemctl start modprobe@v4l2loopback.service")
+            machine.succeed("test -e /sys/module/v4l2loopback")
+            # (udev looks at the new device, and the module is in use until then)
+            machine.succeed("udevadm settle")
+            w.clean()
+            machine.wait_until_succeeds("modprobe -r v4l2loopback", timeout=60)
+            # Back, and gen2's unit is the one that still runs. The same switch
+            # done again, as after a Home Manager activation that failed, and a
+            # run by hand in between, as after the store optimiser: the unit can
+            # still be stopped.
+            for again in (booted, "selinux-relabel-store", booted):
+                machine.succeed(again)
+                assert label(old) == label(new) == unit_type, (again, label(old), label(new))
+                machine.succeed(f"grep -F {new} /nix/var/nix/selinux/applied")
+                left = machine.succeed("readlink /run/selinux-switched-from").strip()
+                assert left == gen2_system, (again, left, gen2_system)
+            as_logins(*stop)
+        finally:
+            # (the steps after this one wait for the managers to stop)
+            for user in logins:
+                machine.succeed(f"rm -f /home/{user}/.config/systemd/user/selinux-lab-hm.service")
+                if user not in lingering:
+                    machine.succeed(f"loginctl disable-linger {user}")
+        managers_gone()
 
     with subtest("switching applies the mode the generation declares"):
         stc = "/run/current-system/specialisation/permissive/bin/switch-to-configuration test"
@@ -2783,8 +2909,13 @@ def checks_switches():
         # (each switch starts the self-check's minute again)
         timer = "systemctl show -P InvocationID selinux-self-check.timer"
         before = machine.succeed(timer)
+        postgres = postgres_bin()
+        assert label(postgres) == "system_u:object_r:postgresql_exec_t:s0", label(postgres)
         machine.succeed(f"{rebuild} {launcher}{stc}")
         assert machine.succeed("getenforce").strip() == "Permissive"
+        # a switch to a third system: what only gen2 labelled is reset
+        assert label(postgres) == f"system_u:object_r:{STORE_TYPE}:s0", label(postgres)
+        machine.fail(f"grep -F {postgres} /nix/var/nix/selinux/applied")
         after = machine.succeed(timer)
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -3272,6 +3403,7 @@ def checks_boots():
         relabel_log = machine.succeed("journalctl -b -o cat -u selinux-relabel")
         assert "relabelling all file systems" not in relabel_log, relabel_log
         assert label(postgres) == "system_u:object_r:bin_t:s0", label(postgres)
+        machine.succeed("test ! -L /run/selinux-switched-from")
         assert machine.succeed("getsebool httpd_can_network_connect").strip().endswith("off")
         machine.fail("systemctl is-active postgresql.service")
         wait_running()
@@ -4334,9 +4466,12 @@ def desktop_checks():
         returns what it printed."""
         cursor = machine.succeed("journalctl -n 0 --show-cursor | sed -n 's/^-- cursor: //p'")
         machine.succeed("systemctl start home-activation-alice.service")
-        out = machine.succeed(
+        log = (
             f"journalctl -o cat -u home-activation-alice.service --after-cursor='{cursor.strip()}'"
         )
+        # the unit can be done before journald has read its last line
+        machine.wait_until_succeeds(f"{log} | grep -q '^jaq: '", timeout=30)
+        out = machine.succeed(log)
         print(out)
         return out
 

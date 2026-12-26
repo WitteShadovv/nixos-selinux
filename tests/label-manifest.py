@@ -390,6 +390,13 @@ with tempfile.TemporaryDirectory() as top:
         repr(sets),
     )
     check("... and warns of every line it drops", err.count("rejected line") == len(hostile), err)
+    # the same generation as the one a switch leaves (--in-use): its labels are
+    # kept where the record has them, its bad lines are dropped
+    empty = os.path.join(top, "empty.tsv")
+    open(empty, "w").close()
+    rc, sets, out, err = apply_labels(empty, S, top, f"--in-use={m}")
+    check("... also as the system switched from", rc == 0 and " specials=0 " in out, out + err)
+    check("... with the same warnings", err.count("rejected line") == len(hostile), err)
 
 # -- the tools leave their own directory alone ----------------------------------
 

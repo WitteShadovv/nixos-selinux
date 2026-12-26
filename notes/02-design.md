@@ -453,10 +453,34 @@ boot. So the pre-switch only adds labels (`--add-only`): it resets none (step 2 
 skipped, and step 1 leaves a path alone that still carries the label on record), and
 leaves the running system's labels on record. The activation that follows a `switch` or `test`, and
 the initrd at the next boot, label with the whole manifest of the system that then runs
-and reset what is stale. A label the two systems give one path differently is set to the
-new system's by the pre-switch (the old system's program then runs in the new type's
-domain until the switch); not seen in practice, where an update gives a program a new
-store path. A system without the module (it is turned off, or a generation from before
+and reset what is stale. The activation leaves two more sets of labels in place and on
+record (`--in-use`, `selinux-relabel-store`): those of the system it switches from, whose
+user units Home Manager's sd-switch asks for and stops only after the activation (the user
+manager checks the label of the unit file), and those of the booted system, whose kernel
+loads modules from its closure (a confined domain may load `modules_object_t` only). The
+manifests are those of `/run/current-system`, still the old system then, and
+`/run/booted-system`. A later run for the same system (the switch done again after Home Manager
+failed, `nix-optimise.service`, by hand) has to know the old system too. So the activation
+writes the link `/run/selinux-switched-from` before it labels, and only if the system changes
+(`tools/in-use.sh`). `/run` is root's and new at each boot, and Nix looks for garbage collector
+roots elsewhere, so the link neither outlives the boot nor holds the system: one that is
+collected has no manifest and keeps nothing. `boot` and `dry-activate` run no activation and
+leave the link alone. A kept file can be one inode with a file of the new system, which wants
+the default then. The link count tells whether an inode has names nobody has looked at. They
+are looked for in `.links` and in the store paths of the same package (any version), and only
+if one is still missing is the closure walked. In a made-up store with a closure of 550000
+entries and 6200 kept files, that is 1 s for the run in place of 3.4 s, and 3.8 s with the
+walk (all of it cached). A path on record can also be one inode with a file of the new system
+that has a label there. It gets that label and stays on record, because the booted system may
+still need it after the next switch. The old system can be collected before the next run while
+its inode lives on in a user's copy or in another system. The optimiser makes such links through
+`.links`, and Nix keeps an entry there for as long as the inode has another name. So the entry of
+each kept file is on record as well. If the file has none, it is entered then, like the files of
+the new system (`canonicalLinks`). To an older labeller, after a rollback, an entry is a path on
+record like any other: it is reset with the rest. A label the two systems give one path
+differently is set to the new system's by the pre-switch (the old system's program then runs in
+the new type's domain until the switch); not seen in practice, where an update gives a program a
+new store path. A system without the module (it is turned off, or a generation from before
 it) has no labels of its own; its closure (`nix-store -qR`) is raised all the same, so
 that PID 1 executes its `switch-to-configuration`. The drop-in sets
 `TimeoutStartSec=infinity`: the pre-switch counts against the unit's start timeout

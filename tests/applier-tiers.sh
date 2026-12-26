@@ -120,21 +120,23 @@ want "$S"/aaa-sys/bin/tool default_t
 # step, with that type known, also works where this runs with SELinux on.
 loaded() {
   CHECK=$1 REFUSE=$2 python3 -I - "$AP" --store "$S" --state "$PWD"/state \
-    --tiers-state "$PWD"/tiers --manifest manifest --default-context "$T" <<'PY'
+    --tiers-state "$PWD"/tiers --manifest manifest --default-context "$T" "${@:3}" <<'PY'
 import errno, os, runpy, sys
 
 refuse = os.environ["REFUSE"].encode()
 known = os.environ.get("KNOWN", "").encode()
 vanish = os.environ.get("VANISH", "")
+raw = os.environ.get("RAW", "")
 real_getxattr, real_setxattr = os.getxattr, os.setxattr
 real_open, real_write, real_exists = os.open, os.write, os.path.exists
 checks = set()
 
 
 def getxattr(path, name, *a, **kw):
-    # a context the policy does not know reads as unlabeled_t (no mac_admin)
+    # a context the policy does not know reads as unlabeled_t (no mac_admin;
+    # RAW: with it, as it is on disk)
     value = real_getxattr(path, name, *a, **kw)
-    if name == "security.selinux" and refuse in value:
+    if name == "security.selinux" and refuse in value and not raw:
         return b"system_u:object_r:unlabeled_t:s0\0"
     return value
 
@@ -498,6 +500,383 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 PY
 }
+# A switch (--in-use: the manifest of the system switched from, and of the
+# booted one): what those labelled is still used, Home Manager's user units
+# until its sd-switch has stopped them, the running kernel's modules until the
+# next boot.
+stat_is() { # LINE NAME VALUE
+  case "$1" in *" $2=$3 "*) ;; *)
+    echo "FAIL: not $2=$3: $1"
+    exit 1
+    ;;
+  esac
+}
+on_record() { grep -q "	$1$" state || {
+  echo "FAIL: $1 is not on record"
+  exit 1
+}; }
+off_record() { if grep -q "	$1$" state; then
+  echo "FAIL: $1 is still on record"
+  exit 1
+fi; }
+UNIT=system_u:object_r:systemd_unit_file_t:s0
+KO=system_u:object_r:modules_object_t:s0
+# apply SYSTEM OPTIONS: SYSTEM's manifest and closure, as its apply-labels
+apply() {
+  local system=$1
+  shift
+  python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers --register-links \
+    --manifest "$system".m --trusted-paths "$system".c --default-context "$T" "${TIER[@]}" "$@" 2> err | tail -1
+}
+for tier in two one; do
+  TIER=()
+  [ $tier = one ] || TIER=(--untrusted-context "$U" --deep)
+  echo "== $tier tier(s): a switch keeps the labels of the system it switches from"
+  rm -rf "$S" state state.links state.redo tiers
+  mkdir -p "$S"/q1-unit "$S"/q2-unit "$S"/q1-mod "$S"/q3-pkg "$S"/.links
+  echo unit1 > "$S"/q1-unit/hm.service
+  echo unit2 > "$S"/q2-unit/hm.service
+  echo ko > "$S"/q1-mod/x.ko
+  echo both > "$S"/q3-pkg/other
+  echo gone > "$S"/q3-pkg/plain
+  echo hook > "$S"/q1-hook # (a store path that is a file)
+  # A's manifest and closure, and B's, which has no label for q3-pkg/plain and
+  # another one for q3-pkg/other
+  printf '%s\t%s\n' "$UNIT" "$S"/q1-unit/hm.service "$KO" "$S"/q1-mod/x.ko "$HOOK" "$S"/q1-hook \
+    "$PG" "$S"/q3-pkg/other "$PG" "$S"/q3-pkg/plain > A.m
+  printf '%s\n' "$S"/q1-unit "$S"/q1-mod "$S"/q1-hook "$S"/q3-pkg > A.c
+  printf '%s\t%s\n' "$UNIT" "$S"/q2-unit/hm.service "$SSHD" "$S"/q3-pkg/other > B.m
+  printf '%s\n' "$S"/q2-unit "$S"/q3-pkg > B.c
+  apply A > /dev/null
+  [ $tier = one ] || apply B --add-only > /dev/null # the pre-switch
+  out=$(apply B --in-use A.m --in-use A.m)
+  echo "$out"
+  stat_is "$out" in_use_kept 3
+  stat_is "$out" stale_reset 1
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  want "$S"/q1-mod/x.ko modules_object_t
+  want "$S"/q1-hook xdm_exec_t
+  want "$S"/q2-unit/hm.service systemd_unit_file_t
+  # B's closure has these two, so B says what label they get
+  want "$S"/q3-pkg/other sshd_exec_t
+  want "$S"/q3-pkg/plain bin_t
+  for f in q1-unit/hm.service q1-mod/x.ko q1-hook q2-unit/hm.service; do on_record "$S"/$f; done
+  off_record "$S"/q3-pkg/plain
+
+  echo "== ... B again, where A is the booted system: still kept"
+  out=$(apply B --in-use B.m --in-use A.m)
+  stat_is "$out" in_use_kept 3
+  stat_is "$out" links_adopted 0
+  want "$S"/q1-mod/x.ko modules_object_t
+
+  echo "== ... back to A: B's label stays until the next run"
+  out=$(apply A --in-use B.m --in-use A.m)
+  stat_is "$out" in_use_kept 1
+  want "$S"/q2-unit/hm.service systemd_unit_file_t
+  want "$S"/q3-pkg/other postgresql_exec_t
+  want "$S"/q3-pkg/plain postgresql_exec_t
+  apply A --in-use A.m --in-use A.m > /dev/null
+  want "$S"/q2-unit/hm.service bin_t
+  off_record "$S"/q2-unit/hm.service
+
+  echo "== ... a boot into B, or a switch from a system without the module: all reset"
+  apply B --in-use A.m > /dev/null
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  out=$(apply B)
+  stat_is "$out" in_use_kept 0
+  for f in q1-unit/hm.service q1-mod/x.ko q1-hook; do
+    want "$S"/$f bin_t
+    off_record "$S"/$f
+  done
+
+  echo "== ... cut off, then again: kept, and reset later"
+  apply A > /dev/null
+  CUT=1 broken "" --manifest B.m --trusted-paths B.c --in-use A.m "${TIER[@]}" > /dev/null 2>&1 || :
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  # (A's label for it, which B's run replaces when it is done)
+  on_record "$S"/q2-unit/hm.service
+  grep -qxF "$PG	$S/q3-pkg/other" state || {
+    echo "FAIL: a cut-off run replaced a line on record"
+    exit 1
+  }
+  apply B --in-use A.m > /dev/null
+  grep -qxF "$SSHD	$S/q3-pkg/other" state
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  want "$S"/q3-pkg/other sshd_exec_t
+  apply B > /dev/null
+  want "$S"/q1-unit/hm.service bin_t
+
+  echo "== ... cut off after any of its labels, then the other system: none is left"
+  n=0 cut=9
+  while [ $cut = 9 ]; do
+    n=$((n + 1)) cut=0
+    apply B > /dev/null
+    CUT=$n broken "" --manifest A.m --trusted-paths A.c "${TIER[@]}" > /dev/null 2>&1 || cut=$?
+    apply B > /dev/null
+    for f in q1-unit/hm.service q1-mod/x.ko q1-hook q3-pkg/plain; do
+      want "$S"/$f bin_t
+      off_record "$S"/$f
+    done
+    want "$S"/q3-pkg/other sshd_exec_t
+  done
+  [ $cut = 0 ] && [ $n -gt 5 ] || {
+    echo "FAIL: exit $cut after $n rounds"
+    exit 1
+  }
+
+  echo "== ... --force and --deep leave them alone too"
+  apply A > /dev/null
+  apply B --in-use A.m --force --deep > /dev/null
+  want "$S"/q1-hook xdm_exec_t
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+
+  echo "== ... one inode with a file of B: B's; with a user's copy: kept"
+  apply A > /dev/null
+  ln "$S"/q1-mod/x.ko "$S"/q2-unit/copy
+  ln "$S"/q1-unit/hm.service "$S"/u-copy
+  apply B --in-use A.m > /dev/null
+  want "$S"/q2-unit/copy bin_t
+  off_record "$S"/q1-mod/x.ko
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  rm "$S"/q2-unit/copy "$S"/u-copy
+
+  echo "== ... also without an entry in .links (canonicalLinks off, or .links deleted)"
+  apply A > /dev/null
+  rm -r "$S"/.links # (the record of what was entered stays)
+  mkdir "$S"/.links
+  ln "$S"/q1-mod/x.ko "$S"/q2-unit/copy
+  python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers --manifest B.m \
+    --trusted-paths B.c --default-context "$T" "${TIER[@]}" --in-use A.m > /dev/null
+  want "$S"/q2-unit/copy bin_t
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  rm "$S"/q2-unit/copy
+
+  # C was built and not switched to (`nixos-rebuild boot`: the pre-switch), and
+  # has A's unit under another store path. Then the switch to B.
+  echo "== ... one inode with a path on record that no system in use has: kept, both on record"
+  apply A > /dev/null
+  mkdir "$S"/q0-unit
+  ln "$S"/q1-unit/hm.service "$S"/q0-unit/hm.service
+  printf '%s\t%s\n' "$UNIT" "$S"/q0-unit/hm.service > C.m
+  echo "$S"/q0-unit > C.c
+  apply C --add-only > /dev/null
+  apply B --in-use A.m > /dev/null
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  on_record "$S"/q0-unit/hm.service
+  # (A is collected, and the inode lives on under C's name)
+  rm "$S"/q1-unit/hm.service
+  apply B > /dev/null
+  want "$S"/q0-unit/hm.service bin_t
+  off_record "$S"/q0-unit/hm.service
+  rm -r "$S"/q0-unit
+  echo unit1 > "$S"/q1-unit/hm.service
+
+  echo "== ... collected: no longer on record"
+  apply A > /dev/null
+  rm -r "$S"/q1-unit
+  apply B --in-use A.m > /dev/null
+  off_record "$S"/q1-unit/hm.service
+  on_record "$S"/q1-mod/x.ko
+  mkdir "$S"/q1-unit
+  echo unit1 > "$S"/q1-unit/hm.service
+
+  echo "== ... a manifest that cannot be read: labelled all the same, nothing kept"
+  apply A > /dev/null
+  apply B --in-use "$PWD"/no-such-manifest > /dev/null
+  grep -q "no-such-manifest: No such file or directory; its labels are not kept" err || {
+    cat err
+    echo "FAIL: not reported"
+    exit 1
+  }
+  want "$S"/q1-unit/hm.service bin_t
+  want "$S"/q2-unit/hm.service systemd_unit_file_t
+done
+
+# Which files of the new system are one inode with one that is kept: looked up
+# by the names of their packages first. With one tier nothing else walks the
+# closure, which has some 500000 files. (q9-big/deep fails the run that does.)
+echo "== ... the new system's closure is walked only if nothing else says where a link is"
+mkdir -p "$S"/q9-big/deep "$S"/q0-unit
+echo "$S"/q9-big >> B.c
+switch_unwalked() { # the switch from A to B
+  broken /q9-big/deep --manifest B.m --trusted-paths B.c --in-use A.m > /dev/null 2> err || {
+    cat err
+    echo "FAIL: walked"
+    exit 1
+  }
+}
+u="$S"/q1-unit/hm.service
+apply A > /dev/null
+switch_unwalked
+want "$u" systemd_unit_file_t
+# an older generation has the same unit
+apply A > /dev/null
+ln "$u" "$S"/q0-unit/hm.service
+switch_unwalked
+want "$u" systemd_unit_file_t
+rm "$S"/q0-unit/hm.service
+# ... in another version of its package
+apply A > /dev/null
+mkdir "$S"/q0-unit-1.2
+ln "$u" "$S"/q0-unit-1.2/hm.service
+switch_unwalked
+want "$u" systemd_unit_file_t
+rm -r "$S"/q0-unit-1.2
+# the new system has it as well, with the same label
+apply A > /dev/null
+ln "$u" "$S"/q9-big/same.service
+cp B.m B.m.before
+printf '%s\t%s\n' "$UNIT" "$S"/q9-big/same.service >> B.m
+switch_unwalked
+want "$u" systemd_unit_file_t
+mv B.m.before B.m
+rm "$S"/q9-big/same.service
+# ... under the same name, without a label of its own: the default, at once
+apply A > /dev/null
+ln "$u" "$S"/q0-unit/hm.service
+cp B.c B.c.before
+echo "$S"/q0-unit >> B.c
+switch_unwalked
+want "$u" bin_t
+off_record "$u"
+mv B.c.before B.c
+rm -r "$S"/q0-unit
+# an empty file is one inode with every other, and never has a label
+apply A > /dev/null
+: > "$S"/q1-unit/empty
+for i in 1 2 3; do ln "$S"/q1-unit/empty "$S"/u-empty$i; done
+setfattr -h -n security.selinux -v "$T" "$S"/q1-unit/empty
+printf '%s\t%s\n' "$UNIT" "$S"/q1-unit/empty >> A.m
+printf '%s\t%s\n' "$UNIT" "$S"/q1-unit/empty >> state
+switch_unwalked
+want "$u" systemd_unit_file_t
+sed -i '/empty/d' A.m
+rm "$S"/q1-unit/empty "$S"/u-empty?
+
+echo "== ... a label the loaded policy does not know: reset at once"
+apply A > /dev/null
+cp B.m manifest
+# (it reads as unlabeled_t, or as it is where the labeller has mac_admin, which
+# only the policy check tells from a label to keep)
+for how in "kernel " "denied " "kernel raw"; do
+  setfattr -h -n security.selinux -v "$HOOK" "$S"/q1-hook
+  cp A.m state
+  RAW=${how#* } loaded "${how% *}" :xdm_exec_t: --in-use A.m > /dev/null
+  want "$S"/q1-hook bin_t
+  off_record "$S"/q1-hook
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+done
+
+# The optimiser makes identical files of several systems one inode, and a
+# user's copy as well. What is on record has to outlive each of its names.
+for tier in two one; do
+  TIER=()
+  [ $tier = one ] || TIER=(--untrusted-context "$U" --deep)
+  new_modules() { # systems 1 to 4 with a module each, those of 1 and 2 identical
+    rm -rf "$S" state state.links state.redo tiers
+    mkdir -p "$S"/.links "$S"/u-dir # (a user's store path)
+    for n in 1 2 3 4; do
+      mkdir "$S"/r$n-mod
+      echo ko$n > "$S"/r$n-mod/x.ko
+      printf '%s\t%s\n' "$KO" "$S"/r$n-mod/x.ko > $n.m
+      echo "$S"/r$n-mod > $n.c
+    done
+    echo ko1 > "$S"/r2-mod/x.ko
+    entry="$S"/.links/$(python3 -I "$AP" --hash-file "$S"/r1-mod/x.ko)
+  }
+
+  echo "== $tier tier(s): the booted system's file is one inode with the next system's: kept until the boot"
+  new_modules
+  apply 1 > /dev/null
+  ln -f "$S"/r1-mod/x.ko "$S"/r2-mod/x.ko
+  apply 2 --in-use 1.m --in-use 1.m > /dev/null
+  on_record "$S"/r1-mod/x.ko
+  apply 3 --in-use 2.m --in-use 1.m > /dev/null
+  apply 4 --in-use 3.m --in-use 1.m > /dev/null
+  want "$S"/r1-mod/x.ko modules_object_t
+  want "$S"/r3-mod/x.ko modules_object_t
+  apply 4 > /dev/null
+  want "$S"/r1-mod/x.ko bin_t
+  want "$S"/r3-mod/x.ko bin_t
+  want "$S"/r4-mod/x.ko modules_object_t
+  [ "$(wc -l < state)" = 1 ] || {
+    cat state
+    echo "FAIL: more on record than the system's label"
+    exit 1
+  }
+
+  echo "== ... the next system is collected, the file of the one before it lives on: reset"
+  new_modules
+  apply 1 > /dev/null
+  ln -f "$S"/r1-mod/x.ko "$S"/r2-mod/x.ko
+  apply 2 --in-use 1.m --in-use 4.m > /dev/null
+  apply 3 --in-use 2.m --in-use 4.m > /dev/null
+  want "$S"/r1-mod/x.ko modules_object_t
+  rm -r "$S"/r2-mod
+  apply 3 --in-use 4.m > /dev/null
+  want "$S"/r1-mod/x.ko bin_t
+  off_record "$S"/r1-mod/x.ko
+  off_record "$entry"
+
+  echo "== ... a system is collected, a user's copy of its file lives on: reset"
+  new_modules
+  apply 1 --in-use 4.m > /dev/null
+  ln "$S"/r1-mod/x.ko "$S"/u-dir/copy
+  out=$(apply 4 --in-use 1.m --in-use 4.m)
+  stat_is "$out" in_use_kept 1
+  want "$S"/u-dir/copy modules_object_t
+  on_record "$entry"
+  out=$(apply 4 --in-use 1.m --in-use 4.m) # (the same switch again)
+  stat_is "$out" in_use_kept 1
+  on_record "$entry"
+  rm -r "$S"/r1-mod
+  apply 4 --in-use 4.m > /dev/null
+  want "$S"/u-dir/copy bin_t
+  off_record "$entry"
+
+  echo "== ... a system is collected and Nix has deleted the entry in .links: nothing left"
+  apply 3 > /dev/null
+  apply 4 --in-use 3.m > /dev/null
+  entry="$S"/.links/$(python3 -I "$AP" --hash-file "$S"/r3-mod/x.ko)
+  on_record "$entry"
+  rm -r "$S"/r3-mod "$entry"
+  apply 4 --in-use 4.m > /dev/null
+  [ ! -s err ] && [ "$(wc -l < state)" = 1 ] || {
+    cat err state
+    echo "FAIL: reported, or still on record"
+    exit 1
+  }
+
+  echo "== ... the entry in .links is another file's: not on record, its label left alone"
+  new_modules
+  apply 1 > /dev/null
+  rm "$entry"
+  echo ko1 > "$entry"
+  setfattr -h -n security.selinux -v "$HOOK" "$entry"
+  apply 4 --in-use 1.m > /dev/null
+  off_record "$entry"
+  want "$S"/r1-mod/x.ko modules_object_t
+  apply 4 > /dev/null
+  want "$entry" xdm_exec_t
+  want "$S"/r1-mod/x.ko bin_t
+
+  echo "== ... there is no entry in .links: made with --register-links only"
+  apply 1 > /dev/null
+  ln "$S"/r1-mod/x.ko "$S"/u-dir/copy
+  rm "$S"/.links/*
+  python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers --manifest 4.m \
+    --trusted-paths 4.c --default-context "$T" "${TIER[@]}" --in-use 1.m > /dev/null
+  want "$S"/r1-mod/x.ko modules_object_t
+  off_record "$entry"
+  [ ! -e "$entry" ]
+  apply 4 --in-use 1.m > /dev/null
+  on_record "$entry"
+  [ "$entry" -ef "$S"/r1-mod/x.ko ]
+  rm -r "$S"/r1-mod
+  apply 4 > /dev/null
+  want "$S"/u-dir/copy bin_t
+done
+
 echo "== entries that fail: the others are labelled, exit 1, the path done again later"
 rm -rf "$S" state state.links state.redo tiers
 mkdir -p "$S"/h1-sys/bin "$S"/h1-sys/lost "$S"/h2-sys/bin

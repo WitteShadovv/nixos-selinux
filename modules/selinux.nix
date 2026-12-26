@@ -929,7 +929,8 @@ let
       # domains could create entries in it, and nfsd_t and rpcd_t write its
       # files. Root's unconfined domains (the daemon, its hooks, services,
       # unconfined_t, sysadm_t) have every file type and need no rule. A
-      # confined login reaches the database through the daemon only.
+      # confined login has no access, unless it may use the Nix daemon
+      # (nixForConfinedLogins): then it may read, below.
       # Not Fedora's rpm_var_lib_t: logins, containers and snmpd_t may read
       # that, and Red Hat's tools write it. A security file, as
       # semanage_store_t is, so that rules and booleans for every ordinary
@@ -941,6 +942,17 @@ let
       # (ReadWritePaths=, BindPaths=, as nixpkgs' harmonia has it): a security
       # file is left out of the rule for those.
       allow init_t nix_db_t:{ dir file } mounton;
+      ${lib.optionalString cfg.nixForConfinedLogins ''
+        # Programs that compare systems read it themselves (nh, dix), which the
+        # daemon would tell them too, only slower. For SQLite's write-ahead log
+        # a reader maps and locks the log's index (db.sqlite-shm), read-only as
+        # the file modes have it for everyone but root.
+        gen_require(`
+        	attribute user_usertype, staff_usertype;
+        ')
+        allow { user_usertype staff_usertype } nix_db_t:dir list_dir_perms;
+        allow { user_usertype staff_usertype } nix_db_t:file { read_file_perms map };
+      ''}
 
       ########################################
       # The secrets of sops-nix and agenix (labelSecrets), read by the domains
@@ -2204,7 +2216,25 @@ let
     ''}
     ${builtins.readFile ../tools/state-lock.sh}
     lock_state /nix/var/nix/selinux 1800 || exit
+    # SELINUX_IN_USE: systems still in use, whose labels stay (relabelStore).
+    # Read with the lock held: the run waited for may have been a switch's.
+    ${builtins.readFile ../tools/in-use.sh}
+    # (no <( ): this also runs in the initrd's chroot, which has no /dev/fd)
+    for manifest in $(in_use_manifests ''${SELINUX_IN_USE:-}); do
+      args+=(--in-use "$manifest")
+    done
+    ${lib.optionalString (!twoTier) ''
+      # (what the system itself contains, which it wants the default for)
+      [ -z "''${SELINUX_IN_USE:-}" ] || args+=(--trusted-paths "$labels/trusted-paths")
+    ''}
     exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
+  '';
+
+  # At activation: which system it switches from (relabelStore)
+  rememberSwitch = pkgs.writeShellScript "selinux-remember-switch" ''
+    PATH=${lib.makeBinPath [ pkgs.coreutils ]}
+    ${builtins.readFile ../tools/in-use.sh}
+    remember_switch "$1"
   '';
 
   # The store is mounted read-only; work in a private mount namespace, like the
@@ -2220,13 +2250,14 @@ let
     Usage: selinux-relabel-store [TOPLEVEL [APPLY-LABELS OPTIONS]]
 
     Apply the store labels of a system generation (default: the running one,
-    /run/current-system) to the Nix store. Activation and the store optimiser
-    run it. Run it by hand as root after `nix-store --optimise` or
-    `nix-store --repair-path`. Without arguments it checks every file of the
-    running system. Options after TOPLEVEL go to its selinux/apply-labels
-    (TOPLEVEL/selinux/apply-labels --help lists them. With two tiers, --deep
-    checks every file of the trusted paths instead of only the paths that are
-    new).
+    /run/current-system) to the Nix store. The labels of the running system stay, and
+    so do those of the booted one and of the one before the last switch. The others
+    are reset. Activation and the store optimiser run it. Run it by hand as root
+    after `nix-store --optimise` or `nix-store --repair-path`. Without arguments it
+    checks every file of the running system. Options after TOPLEVEL go to its
+    selinux/apply-labels (TOPLEVEL/selinux/apply-labels --help lists them. With two
+    tiers, --deep checks every file of the trusted paths instead of only the paths
+    that are new).
 
     Examples:
       sudo selinux-relabel-store
@@ -2241,6 +2272,15 @@ let
     [ $# -gt 0 ] || set -- /run/current-system --deep
     toplevel=$1
     shift
+    # What these systems labelled keeps its label until they are no longer in
+    # use (tools/apply-labels.py, step 2). While a switch activates,
+    # /run/current-system is the system it switches from: Home Manager stops
+    # the units that changed only after that. After the activation, and when
+    # the same switch is done again, the link in /run names that system
+    # (tools/in-use.sh). The booted system has the running kernel's modules,
+    # and units that no switch restarts.
+    # In the environment, as a system from before this has no such option.
+    export SELINUX_IN_USE="/run/current-system /run/booted-system /run/selinux-switched-from"
     exec ${withWritableStore ''"$0/selinux/apply-labels" "$0" "$@"''} "$toplevel" "$@"
   '';
 
@@ -3296,7 +3336,8 @@ in
       type = types.bool;
       default = false;
       description = ''
-        Let logins mapped to a confined SELinux user use the Nix daemon. The daemon
+        Let logins mapped to a confined SELinux user use the Nix daemon and read
+        Nix's database, as `nh` does to compare two systems. The daemon
         is not confined and its builds may do more than a confined login, so with
         `true` such a user can get around their confinement.
 
@@ -5244,6 +5285,10 @@ in
                   # boot entry is written before activation, so it stays; nh runs
                   # `test` first and adds no boot entry then.)
                   _selinux_failed=
+                  ${lib.optionalString labelStore ''
+                    # also if the policy does not load: /run/current-system moves then too
+                    ${rememberSwitch} "$systemConfig" || echo "SELinux: /run/selinux-switched-from was not written. Labels that programs still use can go with the next labelling" >&2
+                  ''}
                   # Set when this generation's booleans are not applied (the policy
                   # did not load, or setsebool failed): /run/current-system names
                   # it all the same, so the next switch must not compare with it.
