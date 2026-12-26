@@ -716,7 +716,10 @@ let
       # certmonger's state, which few domains may read: the account keys and
       # the client's own copies of the certificates' keys (.lego), and the key
       # of the authority for the first, self-signed certificates (.minica).
+      # The certificates' own keys have a type of their own (nixos_acme_key_t
+      # in the policy text).
       ${acmeDir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)
+      ${acmeDir}/[^/]+/(key|full)\.pem	--	gen_context(system_u:object_r:nixos_acme_key_t,s0)
       ${acmeDir}/\.lego(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
       ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
     ''}
@@ -903,6 +906,17 @@ let
       allow { ${toString secretReaders} } nixos_secret_t:dir list_dir_perms;
       allow { ${toString secretReaders} } nixos_secret_t:file { read_file_perms map };
       allow { ${toString secretReaders} } nixos_secret_t:lnk_file read_lnk_file_perms;
+
+      ########################################
+      # The keys of security.acme's certificates (key.pem, and full.pem with the
+      # certificate in it). In cert_t, as the certificates are, confined logins,
+      # virtual machines and builds could read them too, as far as the file modes
+      # allow. The same domains read them as the secrets above. Not the same
+      # type: a label or a boolean for one of the two is not for the other.
+      type nixos_acme_key_t;
+      files_security_file(nixos_acme_key_t)
+      allow init_t nixos_acme_key_t:file mounton;
+      allow { ${toString secretReaders} } nixos_acme_key_t:file { read_file_perms map };
     ''
     + lib.optionalString twoTier ''
 
@@ -3032,6 +3046,8 @@ in
       ++ [
         "httpd_sys_script_t"
         "ipsec_mgmt_t"
+        # postmap -F, which copies keys into a map (tls_server_sni_maps)
+        "postfix_map_t"
         "vpnc_t"
         # sendmail and msmtp, as services call them
         "sendmail_t"
@@ -3045,9 +3061,10 @@ in
         "postgresql_t"
       ];
       description = ''
-        The confined domains that may read the secrets of sops-nix and agenix. A
-        name that ends in `_t` is a domain, any other a group of domains (an
-        attribute of the policy). A list of your own replaces this one. systemd,
+        The confined domains that may read the secrets of sops-nix and agenix, and
+        the keys of `security.acme`. A name that ends in `_t` is a domain, any
+        other a group of domains (an attribute of the policy). A list of your own
+        replaces this one, so name your web and mail servers in it too. systemd,
         services that are not confined and a few system tools that may read
         nearly every file can always read them.
       '';
@@ -4202,11 +4219,26 @@ in
               # Fedora lets it create such directories, but not add them to one
               # of these types, nor change the owner of files in them.
               gen_require(`
-              	type cert_t, certmonger_var_lib_t;
+              	type cert_t, certmonger_var_lib_t, initrc_t;
               ')
               allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
               allow init_t cert_t:{ file lnk_file } setattr;
-              allow init_t certmonger_var_lib_t:file setattr;
+              allow init_t { certmonger_var_lib_t nixos_acme_key_t }:file setattr;
+              # The units' scripts create the keys under these names, next to
+              # the certificates. A renewal writes into the same files.
+              type_transition initrc_t cert_t:file nixos_acme_key_t "key.pem";
+              type_transition initrc_t cert_t:file nixos_acme_key_t "full.pem";
+            '')
+            (lib.mkIf (acmeLabels && isFedora) ''
+              # The boolean that lets containers read certificates, for a volume
+              # with one of security.acme.
+              gen_require(`
+              	attribute container_domain;
+              	bool container_read_certs;
+              ')
+              tunable_policy(`container_read_certs',`
+              	allow container_domain nixos_acme_key_t:file read_file_perms;
+              ')
             '')
             (lib.mkIf (isFedora && config.services.openldap.enable) ''
               # systemd makes the database's directory inside slapd's

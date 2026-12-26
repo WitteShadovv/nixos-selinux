@@ -4905,7 +4905,10 @@ def package_module_checks():
             machine.succeed(f"test -s {acme}/web.test/key.pem")
             for path in machine.succeed(f"find {acme}").split():
                 private = path.startswith((f"{acme}/.lego", f"{acme}/.minica"))
-                want = "certmonger_var_lib_t" if private else "cert_t"
+                key = path.endswith(("/key.pem", "/full.pem"))
+                want = (
+                    "certmonger_var_lib_t" if private else "nixos_acme_key_t" if key else "cert_t"
+                )
                 assert label(path).split(":")[2] == want, (path, label(path))
 
         def serial(cert):
@@ -4966,6 +4969,16 @@ def package_module_checks():
                     "mysqld_t": ("file", "read open"),
                 }[domain]
                 w.expect(expect(domain, "certmonger_var_lib_t", tclass, perms))
+        # a domain that is not in secretReaders reads the certificate, not its key
+        with stand_ins("/tmp/acme-probe", "chronyc_t") as attempt:
+            chain, key = (f"{acme}/web.test/{name}.pem" for name in ("fullchain", "key"))
+            assert attempt("chronyc_t", "read", chain, user="acme") == 0
+            w = audit_window()
+            assert attempt("chronyc_t", "read", key, user="acme") == 13
+            w.expect(expect("chronyc_t", "nixos_acme_key_t", "file", "read open"))
+        # a relabel leaves the keys as they were created
+        out = machine.succeed(f"restorecon -Rnv {acme}")
+        assert not out, out
 
     with subtest("flatpak's system helper, started over D-Bus, in flatpak_helper_t"):
         machine.succeed(

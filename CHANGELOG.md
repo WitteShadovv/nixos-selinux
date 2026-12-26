@@ -14,7 +14,8 @@ Each release has a section here. The git history has the details.
 - Confined services can read the secrets of sops-nix and agenix. `secretReaders` says which
   ones may. `labelSecrets = false` turns the label off.
 - Confined services can read the certificates of `security.acme`. They can't read the
-  account keys.
+  account keys. `secretReaders` also says who may read the keys of the certificates. Confined
+  logins, virtual machines and builds may not.
 - `selinux-why` has advice for containers, secrets, sockets and programs that don't belong to
   the system. `selinux-why --all` looks at every boot in the audit log.
 

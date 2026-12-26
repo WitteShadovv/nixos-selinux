@@ -205,14 +205,28 @@ Certificates from `security.acme` need no setup. When a certificate is declared,
 PostgreSQL, MariaDB, Redis and most other confined services may then read them, as far as
 the file modes allow.
 
+The keys have a type of their own, `nixos_acme_key_t`. These are `key.pem`, and `full.pem`
+with the key in it. The domains in [`secretReaders`](#secrets) may read them. Confined
+logins, virtual machines and builds may not. If you set that list, name each server that
+reads a key:
+
+```nix
+# nginx and Postfix
+security.selinux.secretReaders = [ "httpd_t" "postfix_domain" ];
+```
+
+Containers read certificates and these keys only with
+`security.selinux.booleans.container_read_certs = true;`.
+
 The account keys in `/var/lib/acme/.lego` get `certmonger_var_lib_t`, which none of these
 services may read.
 
-A line of your own for `/var/lib/acme` itself turns both labels off. That is
+A line of your own for `/var/lib/acme` itself turns all these labels off. That is
 `/var/lib/acme` in `pathAliases` or `fileAliases`, or `/var/lib/acme(/.*)?` in
 `policy.extraFileContexts`. A line for one certificate or file in it changes only that one.
 
-**Check:** `sudo ls -Z /var/lib/acme/<name>` shows `cert_t`.
+**Check:** `sudo ls -Z /var/lib/acme/<name>` shows `nixos_acme_key_t` for the keys and `cert_t`
+for the rest.
 
 ## Container volumes
 

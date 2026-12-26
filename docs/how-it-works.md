@@ -58,6 +58,8 @@ Details: `notes/02-design.md` §6.
 - **The secrets of sops-nix and agenix have a type of their own** (`nixos_secret_t`).
   Services may read them. Confined logins, virtual machines, containers and builds may not
   ([more](recipes.md#secrets)).
+- **So have the keys of `security.acme`** (`nixos_acme_key_t`). The same domains may read
+  them ([more](recipes.md#certificates-from-acme)).
 
 ## What differs from NixOS without SELinux
 

@@ -61,7 +61,8 @@ they read? This is what the policy says:
 | `~/public_html` | `httpd_user_content_t` | only with the boolean `httpd_enable_homedirs` (or `httpd_unified`), both off by default |
 | PostgreSQL's data (`/var/lib/postgresql`) | `postgresql_db_t` | no: no rule allows it |
 | `/var/lib/<a service Fedora does not know>` | `var_lib_t` | **yes**, as far as the file modes allow |
-| certificates and keys in `/etc/pki` and from ACME | `cert_t` | **yes**, as far as the file modes allow |
+| certificates and keys in `/etc/pki`, certificates from ACME | `cert_t` | **yes**, as far as the file modes allow |
+| keys from ACME | `nixos_acme_key_t` | **yes**, as far as the file modes allow, unless you leave it out of `secretReaders` |
 | [secrets of sops-nix and agenix](recipes.md#secrets) | `nixos_secret_t` | **yes**, as far as the file modes allow, unless you leave it out of `secretReaders` |
 
 `httpd_t` has the `dac_override` capability, so as root it may skip Unix permissions. It
@@ -100,7 +101,7 @@ The VM test `enforcing` checks part of the table. It runs a program as root in `
 That program is refused `/etc/shadow`, an sshd host key and files in `/root`, in a user's
 home and in its `~/.ssh`. The test doesn't exploit nginx itself. The demo VM runs the same
 script as `sudo break-in`. With `--compare` it runs again without SELinux enforcing for a
-moment, and then every read succeeds. The VM test `package-modules` covers the `cert_t` row
+moment, and then every read succeeds. The VM test `package-modules` covers the two ACME rows
 and `containers` the `nixos_secret_t` row. The other rows come from the policy only.
 
 ## Where it stops
