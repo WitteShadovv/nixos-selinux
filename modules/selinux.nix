@@ -774,6 +774,10 @@ let
     # setuid wrappers: transparent launchers. The real program in the store carries
     # the entrypoint type, so the domain transition happens there.
     /run/wrappers(/.*)?		gen_context(system_u:object_r:bin_t,s0)
+    ${lib.optionalString isFedora ''
+      # systemd-sleep's hooks (nixos_sleep_hook_exec_t in the policy text)
+      /etc/systemd/system-sleep/.+	--	gen_context(system_u:object_r:nixos_sleep_hook_exec_t,s0)
+    ''}
     ${cfg.policy.extraFileContexts}
   '';
 
@@ -1310,6 +1314,21 @@ let
       	type lastlog_t;
       ')
       allow login_pgm lastlog_t:dir read;
+
+      ########################################
+      # The hooks systemd-sleep runs before and after a suspend. Fedora lets
+      # systemd_sleep_t start any bin_t program as an unconfined service, and
+      # in the store that is nearly every program. Here only what is declared
+      # as a hook (environment.etc."systemd/system-sleep/<name>") leaves the
+      # domain, for the one in which the scripts of NixOS' units run,
+      # powerManagement.resumeCommands and its siblings among them.
+      # nixos_sleep_hooks.cil takes Fedora's transition away.
+      type nixos_sleep_hook_exec_t;
+      gen_require(`
+      	type systemd_sleep_t;
+      ')
+      domain_entry_file(initrc_t, nixos_sleep_hook_exec_t)
+      domtrans_pattern(systemd_sleep_t, nixos_sleep_hook_exec_t, initrc_t)
     ''
     + ''
 
@@ -1372,6 +1391,16 @@ let
     }
   '';
 
+  # Fedora's rule that systemd-sleep starts any program as an unconfined service
+  # (unconfined_server_domtrans). The hooks have a rule of their own (nixosTe).
+  # A program that is not labelled as a hook does not run: the type_transition
+  # is still there, and the domain it names is refused.
+  # A CIL module: `deny` takes away what the policy allows, whichever module
+  # the rule is in, so Fedora's policy stays as it is.
+  sleepHooks = pkgs.writeTextDir "nixos_sleep_hooks.cil" ''
+    (deny systemd_sleep_t unconfined_service_t (process (transition)))
+  '';
+
   # /proc/sys/user: the limits of the user namespaces (max_user_namespaces,
   # ...), each a namespace's own, set by a process only in a namespace it
   # owns. bubblewrap's --disable-userns lowers max_user_namespaces to 1 in
@@ -1408,7 +1437,10 @@ let
     extraLinkModules =
       cfg.policy.extraModules
       ++ lib.optional nixDomain "${nixBuilds}/nixos_builds.cil"
-      ++ lib.optional isFedora "${sysctlUser}/nixos_sysctl_user.cil";
+      ++ lib.optionals isFedora [
+        "${sysctlUser}/nixos_sysctl_user.cil"
+        "${sleepHooks}/nixos_sleep_hooks.cil"
+      ];
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
     # (two modules may declare the same entry)

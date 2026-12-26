@@ -2174,6 +2174,24 @@ def checks_core():
             assert status == 0, (what, out, explain(unexpected))
         assert not unexpected, explain(unexpected)
 
+    with subtest("a hook of systemd-sleep runs, and systemd-sleep starts nothing else unconfined"):
+        hook = machine.succeed("readlink -f /etc/systemd/system-sleep/selinux-lab").strip()
+        assert label(hook) == "system_u:object_r:nixos_sleep_hook_exec_t:s0", label(hook)
+        # all of a suspend but the sleep itself: the kernel freezes every
+        # process and thaws it after five seconds
+        machine.succeed("echo freezer > /sys/power/pm_test")
+        allowed("systemctl start systemd-suspend.service")
+        machine.succeed("echo none > /sys/power/pm_test")
+        ran = machine.succeed("cat /run/sleep-hook").splitlines()
+        assert ran == [f"{when} system_u:system_r:initrc_t:s0" for when in ("pre", "post")], ran
+        with stand_ins("/tmp/sleep-probe", "systemd_sleep_t"):
+            refused(
+                "SHELL=/bin/sh setsid -w runcon system_u:system_r:systemd_sleep_t:s0"
+                " /tmp/sleep-probe/systemd_sleep_t -c 'exec /run/current-system/sw/bin/env'"
+                " </dev/null >/dev/null 2>&1",
+                expect("systemd_sleep_t", "unconfined_service_t", "process", "transition"),
+            )
+
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let
         # user_t message (sesearch -A -s user_t -t systemd_importd_t -c dbus)

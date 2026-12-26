@@ -70,6 +70,9 @@ Each release has a section here. The git history has the details.
 - Any user could hold the store labeller's lock and so block every `nixos-rebuild switch`.
   Only root can open it now. Reboot once after the update, or end the process that
   `sudo lslocks` shows on `/nix/var/nix/selinux`.
+- systemd-sleep could start any program unconfined. Now only its hooks run that way. Declare
+  each one as `environment.etc."systemd/system-sleep/<name>"`. A hook that is linked into
+  that directory by hand does not run any more.
 - About 190 confined domains could create files in the folder of Nix's database. The
   database now has a type of its own that confined services can't write.
 

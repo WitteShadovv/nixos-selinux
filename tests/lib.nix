@@ -933,6 +933,10 @@ rec {
         };
         environment = {
           etc = {
+            # A hook of systemd-sleep, which says when it ran and in which context
+            "systemd/system-sleep/selinux-lab".source = pkgs.writeShellScript "selinux-lab-sleep-hook" ''
+              echo "$1 $(${pkgs.coreutils}/bin/tr -d '\0' < /proc/self/attr/current)" >> /run/sleep-hook
+            '';
             # What builds are run with in the confined-build subtest: a C
             # compiler, make and coreutils.
             "selinux-lab-cc".text = ''
