@@ -126,15 +126,17 @@ import errno, os, runpy, sys
 refuse = os.environ["REFUSE"].encode()
 known = os.environ.get("KNOWN", "").encode()
 vanish = os.environ.get("VANISH", "")
+raw = os.environ.get("RAW", "")
 real_getxattr, real_setxattr = os.getxattr, os.setxattr
 real_open, real_write, real_exists = os.open, os.write, os.path.exists
 checks = set()
 
 
 def getxattr(path, name, *a, **kw):
-    # a context the policy does not know reads as unlabeled_t (no mac_admin)
+    # a context the policy does not know reads as unlabeled_t (no mac_admin;
+    # RAW: with it, as it is on disk)
     value = real_getxattr(path, name, *a, **kw)
-    if name == "security.selinux" and refuse in value:
+    if name == "security.selinux" and refuse in value and not raw:
         return b"system_u:object_r:unlabeled_t:s0\0"
     return value
 
@@ -747,10 +749,12 @@ rm "$S"/q1-unit/empty "$S"/u-empty?
 echo "== ... a label the loaded policy does not know: reset at once"
 apply A > /dev/null
 cp B.m manifest
-for check in kernel denied; do
+# (it reads as unlabeled_t, or as it is where the labeller has mac_admin, which
+# only the policy check tells from a label to keep)
+for how in "kernel " "denied " "kernel raw"; do
   setfattr -h -n security.selinux -v "$HOOK" "$S"/q1-hook
   cp A.m state
-  loaded $check :xdm_exec_t: --in-use A.m > /dev/null
+  RAW=${how#* } loaded "${how% *}" :xdm_exec_t: --in-use A.m > /dev/null
   want "$S"/q1-hook bin_t
   off_record "$S"/q1-hook
   want "$S"/q1-unit/hm.service systemd_unit_file_t
