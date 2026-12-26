@@ -453,7 +453,13 @@ boot. So the pre-switch only adds labels (`--add-only`): it resets none (step 2 
 skipped, and step 1 leaves a path alone that still carries the label on record), and
 leaves the running system's labels on record. The activation that follows a `switch` or `test`, and
 the initrd at the next boot, label with the whole manifest of the system that then runs
-and reset what is stale. A label the two systems give one path differently is set to the
+and reset what is stale. The activation leaves two more sets of labels in place and on
+record (`--in-use`, `selinux-relabel-store`): those of the system it switches from, whose
+user units Home Manager's sd-switch asks for and stops only after the activation (the user
+manager checks the label of the unit file), and those of the booted system, whose kernel
+loads modules from its closure (a confined domain may load `modules_object_t` only). No
+state is kept for it: the manifests are those of `/run/current-system`, still the old system
+then, and `/run/booted-system`. A label the two systems give one path differently is set to the
 new system's by the pre-switch (the old system's program then runs in the new type's
 domain until the switch); not seen in practice, where an update gives a program a new
 store path. A system without the module (it is turned off, or a generation from before

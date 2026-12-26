@@ -2204,6 +2204,16 @@ let
     ''}
     ${builtins.readFile ../tools/state-lock.sh}
     lock_state /nix/var/nix/selinux 1800 || exit
+    # SELINUX_IN_USE: systems still in use, whose labels stay (relabelStore).
+    # Read with the lock held: the run waited for may have been a switch's.
+    for system in ''${SELINUX_IN_USE:-}; do
+      [ -e "$system/selinux/labels/manifest.tsv" ] || continue
+      args+=(--in-use "$system/selinux/labels/manifest.tsv")
+    done
+    ${lib.optionalString (!twoTier) ''
+      # (what the system itself contains, which it wants the default for)
+      [ -z "''${SELINUX_IN_USE:-}" ] || args+=(--trusted-paths "$labels/trusted-paths")
+    ''}
     exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
   '';
 
@@ -2220,7 +2230,8 @@ let
     Usage: selinux-relabel-store [TOPLEVEL [APPLY-LABELS OPTIONS]]
 
     Apply the store labels of a system generation (default: the running one,
-    /run/current-system) to the Nix store. Activation and the store optimiser
+    /run/current-system) to the Nix store. Labels that the running and the booted
+    system gave stay, the others are reset. Activation and the store optimiser
     run it. Run it by hand as root after `nix-store --optimise` or
     `nix-store --repair-path`. Without arguments it checks every file of the
     running system. Options after TOPLEVEL go to its selinux/apply-labels
@@ -2241,6 +2252,13 @@ let
     [ $# -gt 0 ] || set -- /run/current-system --deep
     toplevel=$1
     shift
+    # What the running system and the booted one labelled keeps its label until
+    # they are no longer in use (tools/apply-labels.py, step 2). While a switch
+    # activates, /run/current-system is the system it switches from: Home
+    # Manager stops the units that changed only after that. The booted system
+    # has the running kernel's modules, and units that no switch restarts.
+    # In the environment, as a system from before this has no such option.
+    export SELINUX_IN_USE="/run/current-system /run/booted-system"
     exec ${withWritableStore ''"$0/selinux/apply-labels" "$0" "$@"''} "$toplevel" "$@"
   '';
 
