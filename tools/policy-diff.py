@@ -7,15 +7,21 @@ policy-update pull request):
 OLD and NEW are built policy packages (packages.<system>.policy: etc/selinux/
 <name>/ and the booleans file). Reported:
 
+- first, and never cut, because they decide whether a service is confined:
+  the policy modules added and removed, the programs that get a domain or lose
+  it (their label is an entrypoint's, *_exec_t, or no longer is), and the
+  domains that become permissive or unconfined, or no longer are (with
+  setools; it says when they were not compared);
 - the file-context specs added, removed and changed, and so what the next
   switch or boot relabels: the directories tools/relabel.py --since walks
   (selinux_lib.changed_roots(), the function it uses, so that this says what
   machines will do), and the changes it leaves to a full pass (touch
   /var/lib/selinux/autorelabel) because they can match too much;
 - the booleans added and removed, and those whose default changed;
-- the types added and removed (with setools; left out without it).
+- the types added and removed (the same).
 
-Lists are cut at --max items each, so that the text fits a pull request.
+The other lists are cut at --max items each, so that the text fits a pull
+request.
 """
 
 import argparse
@@ -35,6 +41,8 @@ def policy_root(package):
     roots = glob.glob(os.path.join(package, "etc", "selinux", "*", "contexts", "files"))
     if len(roots) != 1:
         sys.exit(f"{package}: expected one etc/selinux/<name>/contexts/files, found {len(roots)}")
+    if not os.path.isfile(os.path.join(roots[0], "file_contexts")):
+        sys.exit(f"policy-diff: no {roots[0]}/file_contexts")
     return os.path.dirname(os.path.dirname(roots[0]))
 
 
@@ -47,21 +55,42 @@ def read_booleans(package):
                 name, sep, value = line.strip().partition("=")
                 if sep:
                     out[name] = value
-    except FileNotFoundError:
-        pass  # skip-ok: a package without booleans has none to compare
+    except OSError as e:
+        sys.exit(f"policy-diff: cannot read the booleans: {e}")
     return out
 
 
 def read_types(root):
-    """the set of type names of the compiled policy; None without setools"""
+    """(types, permissive domains, unconfined domains) of the compiled policy,
+    three sets of names; None without setools"""
     try:
         import setools
     except ImportError:
-        return None  # skip-ok: None: the caller says the type check needs setools
+        return None  # skip-ok: None: report() says that the types are not compared
     policies = sorted(glob.glob(os.path.join(root, "policy", "policy.*")))
     if not policies:
         return None
-    return {str(t) for t in setools.SELinuxPolicy(policies[-1]).types()}
+    policy = setools.SELinuxPolicy(policies[-1])
+    types = list(policy.types())
+    return (
+        {str(t) for t in types},
+        {str(t) for t in types if t.ispermissive},
+        {
+            str(t)
+            for a in policy.typeattributes()
+            if str(a) == "unconfined_domain_type"
+            for t in a.expand()
+        },
+    )
+
+
+def read_modules(package):
+    """the names of the policy modules in the package's module store; None
+    when it has no store"""
+    stores = glob.glob(os.path.join(package, "var/lib/selinux/*/active/modules"))
+    if not stores:
+        return None
+    return {os.path.basename(d) for s in stores for d in glob.glob(os.path.join(s, "*", "*"))}
 
 
 def spec_changes(old, new):
@@ -92,6 +121,43 @@ def sub_changes(old, new):
 
     a, b = subs(old), subs(new)
     return sorted(b - a), sorted(a - b)
+
+
+def is_program(ctx):
+    """whether a file with this context starts a domain, by its type's name"""
+    return (selinux_lib.ctx_type(ctx) or "").endswith("_exec_t")
+
+
+def confinement(changes, old_modules, new_modules, old_types, new_types):
+    """what decides whether a service is confined, as markdown lines: before
+    the long lists, where it would be overlooked, and never cut"""
+    out = []
+
+    def say(title, names):
+        if names:
+            out.extend([f"{title}: " + ", ".join(code(n) for n in sorted(names)), ""])
+
+    if old_modules is not None and new_modules is not None:
+        say(
+            "**Modules removed** (what only they confined is unconfined)", old_modules - new_modules
+        )
+        say("Modules added", new_modules - old_modules)
+    lost = [c for c in changes if is_program(c[3]) and not is_program(c[4])]
+    got = [c for c in changes if is_program(c[4])]
+    for title, specs in (
+        ("**Programs that lose their domain** (unconfined, unless their path only moved)", lost),
+        ("Programs that get a domain, or another one (confined by it from now on)", got),
+    ):
+        if specs:
+            out.extend([f"{title}:", "", *bullets([spec_line(c) for c in specs], len(specs)), ""])
+    if old_types is not None and new_types is not None:
+        (ot, op, ou), (nt, np, nu) = old_types, new_types
+        say("**No longer confined** (permissive: refused nothing, only logged)", (np - op) & ot)
+        say("**No longer confined** (unconfined: allowed nearly everything)", (nu - ou) & ot)
+        say("New domains that are permissive for now", np - ot)
+        say("No longer permissive (enforced from now on)", (op - np) & nt)
+        say("No longer unconfined (confined from now on)", (ou - nu) & nt)
+    return out
 
 
 def code(s):
@@ -125,9 +191,11 @@ def report(old_pkg, new_pkg, limit=50):
     old_root, new_root = policy_root(old_pkg), policy_root(new_pkg)
     old = selinux_lib.read_contexts(os.path.join(old_root, "contexts", "files"))
     new = selinux_lib.read_contexts(os.path.join(new_root, "contexts", "files"))
-    out = ["### What changes on machines", ""]
-
     changes = spec_changes(old, new)
+    ot, nt = read_types(old_root), read_types(new_root)
+    out = ["### What changes on machines", ""]
+    out += confinement(changes, read_modules(old_pkg), read_modules(new_pkg), ot, nt)
+
     added = [c for c in changes if c[3] is None]
     removed = [c for c in changes if c[4] is None]
     changed = [c for c in changes if c[3] is not None and c[4] is not None]
@@ -200,8 +268,14 @@ def report(old_pkg, new_pkg, limit=50):
         out += bullets([f"{code(n)}: {ob[n]} -> {nb[n]}" for n in b_default], limit)
         out.append("")
 
-    ot, nt = read_types(old_root), read_types(new_root)
-    if ot is not None and nt is not None:
+    if ot is None or nt is None:
+        out += [
+            "**Types**, and which domains are refused nothing: not compared (needs setools,"
+            " and a compiled policy in both packages).",
+            "",
+        ]
+    else:
+        ot, nt = ot[0], nt[0]
         t_added, t_removed = sorted(nt - ot), sorted(ot - nt)
         out.append(f"**Types**: {len(t_added)} added, {len(t_removed)} removed.")
         out.append("")

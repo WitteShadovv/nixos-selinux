@@ -11,6 +11,7 @@ sudo selinux-audit                         # services not in the predicted domai
 sudo ausearch -m avc,user_avc -ts recent   # what was denied, by whom, on what
 sudo ausearch -m selinux_err,user_selinux_err -ts recent   # contexts the policy refused
 sudo selinux-why                           # this boot's denials: wrong label, boolean, or policy
+sudo selinux-why --all                     # the same for every boot in the audit log
 ps -eZ | grep <service>                    # the domain the service runs in
 ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (see Recovery)
@@ -35,10 +36,11 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 - As a stopgap, the `security.selinux.permissiveDomains` line for that domain alone.
 
 Each denial ends with a next step. The last line counts the denials by fix. Denials reviewed
-as harmless (`tools/known-denials.txt`) are marked "known and harmless". If it can't check
-something, it says that too.
+as harmless (`tools/known-denials.txt`) are marked "known and harmless" and come first, in two
+lines each. If it can't check something, it says that too.
 
-Without `sudo` it can't read the audit log. It says so and exits with an error.
+Without `sudo` it can't read the audit log. It says so, tells you if your login is confined,
+and exits with an error.
 
 For this boot's log, a header shows the mode, a pending or failed relabel and booleans set at
 run time, with the Nix line that keeps each.

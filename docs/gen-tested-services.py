@@ -7,7 +7,7 @@ Inputs:
     wait_unit_context("<unit>", "<domain>") calls), by the function they are in;
   * .github/workflows/ci.yml: the VM tests CI runs, and for which nixpkgs;
   * the service matrix's domain report (report.json of
-    `nix build ./prototype#service-matrix-domains`): the domain the build
+    `nix build .#checks.x86_64-linux.service-matrix`): the domain the build
     predicts for every unit of about 75 service modules, none of them booted;
   * what the built policy says of its domains: the members of the attribute
     unconfined_domain_type (`seinfo -a unconfined_domain_type -x`) and the
@@ -16,12 +16,12 @@ Inputs:
 
 Usage, from the repository's root:
 
-  (cd prototype && nix build .#service-matrix-domains)
+  nix build .#checks.x86_64-linux.service-matrix -o matrix
   nix build .#packages.x86_64-linux.policy -o policy
   pol=$(echo policy/etc/selinux/targeted/policy/policy.*)
   nix shell nixpkgs#setools -c sh -c "seinfo -a unconfined_domain_type -x $pol > unconfined.txt;
       seinfo --permissive $pol > permissive.txt"
-  python3 -I docs/gen-tested-services.py prototype/result/report.json unconfined.txt \\
+  python3 -I docs/gen-tested-services.py matrix/report.json unconfined.txt \\
       permissive.txt > docs/tested-services.md
 
 The page names the commit it was made from. Rerun it after a change to any
@@ -326,8 +326,8 @@ def main():
         f"  {' and '.join(nixpkgs)}.\n"
         "- **Predicted**: the build follows each unit's `ExecStart=` through the policy's\n"
         "  rules and the computed labels, and names the domain it would start in. Nothing\n"
-        "  is booted. This covers the service matrix (`prototype/nixos/service-matrix.nix`,\n"
-        "  built on the nixpkgs version pinned in `prototype/`): about 75 service modules\n"
+        "  is booted. This covers the service matrix (`tests/service-matrix.nix`, built in\n"
+        "  CI as check `service-matrix`): about 75 service modules\n"
         "  with their defaults, which start more units than that. A prediction says where\n"
         "  the service starts, not that it works there: the policy may still refuse\n"
         "  something it needs.\n"

@@ -105,7 +105,7 @@ jobs:
             ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions" \
             ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
             ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers" \
-            ".#checks.$SYSTEM.login-notice" 2>&1 | tee "$RUNNER_TEMP/build.log"
+            ".#checks.$SYSTEM.service-matrix" ".#checks.$SYSTEM.login-notice" 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: What failed
         if: failure()
         run: .github/what-failed.sh

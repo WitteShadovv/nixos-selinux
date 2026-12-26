@@ -33,8 +33,8 @@ Three levels of evidence, strongest first:
   unstable and 26.11.
 - **Predicted**: the build follows each unit's `ExecStart=` through the policy's
   rules and the computed labels, and names the domain it would start in. Nothing
-  is booted. This covers the service matrix (`prototype/nixos/service-matrix.nix`,
-  built on the nixpkgs version pinned in `prototype/`): about 75 service modules
+  is booted. This covers the service matrix (`tests/service-matrix.nix`, built in
+  CI as check `service-matrix`): about 75 service modules
   with their defaults, which start more units than that. A prediction says where
   the service starts, not that it works there: the policy may still refuse
   something it needs.
