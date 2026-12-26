@@ -15,7 +15,8 @@ If it boots but nobody can log in, see [Nobody can log in](recipes.md#nobody-can
 3. Fix the configuration, and `sudo nixos-rebuild switch`.
 
 Or boot the previous generation. If it has SELinux, `sudo selinux-why --all` also reads the
-denials of the failed boot, as far as they reached the audit log.
+denials of the failed boot, as far as they reached the audit log. Versions before 0.1.0 have
+no `--all`. Use `enforcing=0` there.
 
 If it has no SELinux, there is no `selinux-why` in it. The next boot with SELinux then relabels
 every file again, as the first one did. It finds that boot in the journal. If your journal is

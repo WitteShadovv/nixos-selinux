@@ -13,7 +13,8 @@
     # Then `sudo nixos-rebuild boot --flake .` and reboot. If something breaks,
     # the previous generation in the boot menu is permissive again. When
     # unsure, stay permissive and open an issue with
-    # `sudo selinux-why --report`. More: docs/install.md, section 5.
+    # `sudo selinux-why --report`. More:
+    # https://github.com/WitteShadovv/nixos-selinux/blob/main/docs/install.md#5-enforce
     mode = "permissive";
   };
 

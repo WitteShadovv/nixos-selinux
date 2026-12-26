@@ -24,8 +24,9 @@ in
 {
   security.selinux = {
     enable = true;
-    # Permissive first. docs/install.md, section 5, says when to delete this
-    # line. Check the label of sshd's keys too (below).
+    # Permissive first. See
+    # https://github.com/WitteShadovv/nixos-selinux/blob/main/docs/install.md#5-enforce
+    # for when to delete this line. Check the label of sshd's keys too (below).
     mode = "permissive";
   };
 

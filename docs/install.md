@@ -85,7 +85,7 @@ says who can upload.
 ## 3. Rebuild and reboot
 
 SELinux has to be on when the kernel boots, so use `boot` and not `switch`. Pass the cache on
-the command line this once:
+the command line this once, if you [trust it](#2-use-the-binary-cache):
 
 ```sh
 sudo nixos-rebuild boot --flake .#myhost \
