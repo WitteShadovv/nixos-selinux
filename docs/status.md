@@ -104,13 +104,13 @@ its files or run as root:
 ## Rules beyond Fedora
 
 The NixOS module adds rules to Fedora's policy. These allow more than Fedora or stock NixOS
-does with the default options (`store.labeling = "uniform"`, `store.trust = "system"`):
+does with the default options (`store.trust = "system"` among them):
 
 | What | Why | Option |
 |---|---|---|
-| The store is mounted without `nosuid`, like Fedora's `/usr`. Stock NixOS mounts it with `nosuid`. A build without the sandbox could make its output setuid to its build user while it runs | programs in the store enter their domains, as from `/usr` | `store.allowSuidMount` |
+| The store is mounted without `nosuid`, like Fedora's `/usr`. Stock NixOS mounts it with `nosuid`. A build without the sandbox could make its output setuid to its build user while it runs | programs in the store enter their domains, as from `/usr` | none |
 | Every process outside a login, confined daemons included, keeps the domain transitions the policy gives it under `NoNewPrivileges=` | NixOS sets it on far more units than the policy was written for | `policy.nnpTransitions` (`"init"`: the service manager only) |
-| Every domain may read and map all store content (`bin_t`, and `nix_store_t`, what users added), and watch store directories. Libraries, data and generated configuration share one type, so Fedora's per-service configuration types do not apply in the store. Running a program still needs Fedora's rules for it | libraries and data share one type in the store. The store is world-readable anyway | `store.labeling` |
+| Every domain may read and map all store content (`bin_t`, and `nix_store_t`, what users added), and watch store directories. Libraries, data and generated configuration share one type, so Fedora's per-service configuration types do not apply in the store. Running a program still needs Fedora's rules for it | libraries and data share one type in the store. The store is world-readable anyway | none |
 | Confined logins may use text relocations (`execmod`) on every store file, libraries included, and on other `bin_t` files | Fedora allows it on home-directory files, where such programs live there | the boolean `selinuxuser_execmod` |
 | Logins may run store paths that are not part of a system generation (`nix_store_t`), as Fedora lets them run their own home-directory files | `nix run`, `nix-shell`, a `result` link | the booleans `user_exec_content`, `staff_exec_content`, ... |
 | Confined logins may watch store files with inotify | Fedora lets them watch `/usr` and `/etc`, which are in the store here | none |
@@ -143,5 +143,5 @@ The rules are in `modules/selinux.nix` (search for `nixos.te`) with comments tha
 ## Security fixes
 
 The newest version and `main` get security fixes. Several landed in December 2026, so update
-if your `flake.lock` pins an older revision. They are listed with their commits in
-`notes/00-research-log.md` §68. [SECURITY.md](../SECURITY.md) says how to report a problem.
+if your `flake.lock` pins an older revision. They are listed with their commits in the
+[research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md), §68. [SECURITY.md](../SECURITY.md) says how to report a problem.

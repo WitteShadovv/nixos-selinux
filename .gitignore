@@ -5,10 +5,6 @@ result-*
 __pycache__/
 /.gcroots/
 /.lab/
-/prototype/ssh-key.pub
-/experiments/bench/flake.lock
 
 # direnv
 /.direnv/
-/experiments/user-flake/root-key.pub
-/experiments/user-flake/flake.lock

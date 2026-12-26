@@ -136,7 +136,7 @@ jobs:
   # pushes only with CACHIX_NAME set, and on a pull request only to the CI-only
   # cache; the kernel alone takes about an hour) is
   # built first, within the same 6 h. Not a merge gate until seen passing:
-  # ci-result does not list it (notes/00-research-log.md §55).
+  # ci-result does not list it.
   vm-tests-aarch64:
     needs: build-aarch64
     if: >-

@@ -5,7 +5,10 @@ requirements written by a second, independent review by an LLM agent, checked ag
 repository (where that list was wrong: "Disagreements" below).
 Each item says whether it is **done**, **in this repository now**, or **planned** (with
 what it needs). Status is kept up to date in this file; the evidence is in
-`00-research-log.md` and `experiments/results/`.
+the [research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md)
+(cited as "log §n") and in
+[`experiments/results/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/experiments/results), both under
+the tag v0.1.0.
 
 ## A. Foundations (before anything goes upstream)
 
@@ -21,7 +24,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 
 | # | Item | Status |
 |---|---|---|
-| B1 | systemd initrd | **done** (the prototype requires it; the scripted initrd is gone in 26.11) |
+| B1 | systemd initrd | **done** (the module requires it; the scripted initrd is gone in 26.11) |
 | B2 | `system.etc.overlay`, `nixos-init` | **done** (2026-12-13): the overlay's image is built with every entry labelled as its `/etc` path (NixOS' steps plus one, the build compares the unlabelled result with NixOS' own image and stops when nixpkgs changes); the upper directory labelled as `/etc`; userborn's and systemd-sysusers' files labelled where they are; nixos-init: the initrd units find the system themselves, systemd labels `/bin/sh` and `/usr/bin/env` after the policy load, the store is mounted without `nosuid`. VM tests `etc-overlay` (mutable, the whole enforcing test on it), `etc-overlay-immutable`, `nixos-init` (design 3.12, log §33). Not covered: systemd-sysusers is untested (it creates no normal users, the test system has some); an immutable `/etc` needs sshd's host keys elsewhere, with `/etc/ssh`'s labels (`pathAliases`) |
 | B3 | Image-based systems (`image.repart`, erofs/composefs) | **done for an erofs store** (design 3.13, log §34): `image.repart` labels the store partition from the policy's file contexts and the manifest (`mkfs.erofs --file-contexts`, an erofs-utils with SELinux through `image.repart.package`), alone or as the dm-verity `/usr`; the module recognises the read-only store (`store.readOnlyImage`) and labels nothing in it at run time. VM tests `image-store`, `image-store-verity`. Not covered: squashfs (no file contexts in mksquashfs; refused), specialisations inside an image, a composefs store; with the `/etc` overlay (B2) untested |
 | B4 | Labelling in `stage-2`/`initrd.nix` proper; the label of the wrapper mount | the wrapper directory is labelled by `restorecon /run/wrappers` before the wrappers are created, **not** by `rootcontext=` on the mount (a kernel without SELinux refuses that option, and then there are no wrappers, results 28); the move into nixpkgs' own files is part of upstreaming |
@@ -32,7 +35,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 |---|---|---|
 | C1 | Domain prediction as a gate | **done**: the option (`checks.domains = "error"`) and the service matrix (~75 modules, 216 services counting the instances of template units; `tests/service-matrix.nix`, built in CI as check `service-matrix`). It found the missing container module and an unconfined slapd (log §25). It reports tomcat, unconfined on purpose (log §35), and two programs it cannot resolve: haproxy's (started through a symlink in `/run`), which runs in `haproxy_t` (VM test), and `lvm-devices-import`'s `/usr/sbin/vgimportdevices`, absent on NixOS: 3 warnings (2026-12-13; rabbitmq, reported until then, runs in `rabbitmq_t`). With Fedora's per-package modules built in (2026-12-14) eight units of the matrix move into Fedora's domains, and no new warnings; the matrix now also has cockpit, flatpak, frr and tpm2-abrmd, 224 units (log §45). Until 2026-12-22 the matrix lived only in the research flake, on an old nixpkgs, and CI did not build it, so the gate guarded nothing. Now CI builds it against the flake's nixpkgs with `checks.domains = "error"`, so a new UNCONFINED or DENIED service fails the pull request. On nixos-unstable (2026-12-22) it has 225 units, no problems, and the same 3 warnings (tomcat, haproxy, `lvm-devices-import`). `checks.domains = "warn"` did not evaluate from 2026-12-08 to 2026-12-13 (log §35; now in check `domain-check`). Template units are checked through their named instances (check `domain-templates`) |
 | C2 | Derive equivalences automatically (match unit names and ExecStart programs against upstream units and entrypoint types) | **started**: the checker's `MISPLACED` warning looks a program up by name in distributions' install locations and prints the equivalence (`suggested-equivalences.json`); its one finding is applied. Next: match unit *names* against Fedora's units, and run it over all of nixpkgs' service modules in CI |
-| C3 | Enforcing VM test with a denial check across a reboot, per confined service module | **planned** for nixpkgs; the prototype's `tests/lab.py` is the template |
+| C3 | Enforcing VM test with a denial check across a reboot, per confined service module | **planned** for nixpkgs; `tests/lab.py` is the template |
 | C4 | Single-script `ExecStart=` as init scripts | **done** (firewall, log §22) |
 | C5 | Policy module for the Nix daemon and builders | builders **done** (log §53): everything the daemon executes for a build runs in `nix_build_t` (store, output, build directory, sandbox devices, network; 67 lines of policy and 11 constraints, 4 of them new or changed), told apart from the daemon's own hooks by Nix's `no_new_privs`, without changing Nix; VM subtest in `enforcing`. The daemon itself stays unconfined (**planned**: its domain needs the store, `/nix/var`, substituters' network, build users, namespaces and mounts) |
 
