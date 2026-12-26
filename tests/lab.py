@@ -2602,7 +2602,7 @@ def checks_core():
         ).strip()
         refused(
             "systemd-run --wait --collect --quiet -E PATH -E NIX_REMOTE= " + script,
-            expect("systemd_hwdb_t", "nix_store_t", "dir", "write"),
+            expect("systemd_hwdb_t", NEW_PATH_TYPE, "dir", "write"),
         )
         allowed(f"systemctl start --wait {upgrade}")
         # Files outside the store, readable as far as the file modes go (the
