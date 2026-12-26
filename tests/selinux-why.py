@@ -1467,6 +1467,15 @@ named[0] |= {"fields": {"name": "tmp.500"}, "reason": "reviewed"}
 res = why.run(gone, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=named)
 assert [(r["count"], r.get("known")) for r in res] == [(1, "reviewed"), (199, None)], res
 assert "stopgap" not in res[0] and "stopgap" in res[1], res
+# a list of the user's own (--known) can hold bytes that are not UTF-8
+with tempfile.NamedTemporaryFile() as f:
+    f.write(b"user_t shadow_t file read name=gr\xfcn : f\xfcr uns\n")
+    f.flush()
+    latin1 = why.read_known(f.name)
+out = io.StringIO()
+line = avc(2005, "read", "user_t", "shadow_t", "file", "name=6772FC6E")
+why.run([line], FakeFiles(), FakePolicy([]), out=out, known=latin1)
+assert "nothing to do: f\\xfcr uns\n" in out.getvalue(), out.getvalue()
 print("ok   known and harmless denials, next steps, the summary line")
 
 # --- the status header ------------------------------------------------------------

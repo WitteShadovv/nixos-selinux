@@ -1254,7 +1254,7 @@ def read_known(path):
     a warning."""
     found = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
             lines = f.read().split("\n")
     except OSError:
         return found

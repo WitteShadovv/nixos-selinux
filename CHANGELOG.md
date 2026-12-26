@@ -9,6 +9,9 @@ Each release has a section here. The git history has the details.
 - The check for a mapping that leaves no administrator also finds one with `staff_u` who can
   only use doas, because doas changes no role. Its message names `staff_u` only if sudo gives
   that login the role.
+- `selinux-audit` and the check after each boot no longer stop at a program whose name was cut
+  inside a character. They show such a name escaped. `selinux-why --known` also reads a list
+  that is not UTF-8.
 
 ## 0.1.0
 
