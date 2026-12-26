@@ -1401,6 +1401,60 @@ let
     (deny systemd_sleep_t unconfined_service_t (process (transition)))
   '';
 
+  # The store's files, and the domains Fedora lets change every file that holds
+  # no secret (non_security_file_type). Some of these rules are meant for files
+  # another program hands over open, but every domain may open what is in the
+  # store. On Fedora only root's ownership protects /usr from them, here also
+  # the read-only mount. None of them has a use for programs, unit files or
+  # kernel modules, whether in the store or in /run/wrappers. They keep reading.
+  #
+  # `deny` takes the right away whichever rule gives it, also from a rule in
+  # policy.extraRules. So this names the domains, and a program with a policy
+  # of its own may still update itself.
+  # A few types are left out: Fedora counts files on NFS and CIFS, web content
+  # and CGI scripts as programs, and file servers share those.
+  storeFiles =
+    let
+      deny =
+        classes: perms:
+        lib.concatMapStrings (c: ''
+          (deny nixos_store_no_write nixos_store_file (${c} (${perms})))
+        '') classes;
+    in
+    pkgs.writeTextDir "nixos_store_files.cil" ''
+      (typeattribute nixos_store_file)
+      (typeattributeset nixos_store_file (or
+        (${
+          toString (
+            lib.unique [
+              storeType
+              "bin_t"
+              "nix_store_t"
+              "modules_object_t"
+              "systemd_unit_file_type"
+            ]
+          )
+        })
+        (and (entry_type) (not (
+          usr_t nfs_t cifs_t httpd_sys_content_t httpd_script_exec_type
+          mock_tmp_t mock_var_lib_t shorewall_var_lib_t)))))
+      (typeattribute nixos_store_no_write)
+      (typeattributeset nixos_store_no_write (
+        abrt_dump_oops_t automount_t chronyc_t cupsd_t ftpd_t glusterd_t neutron_t nmbd_t
+        pegasus_t rpmdb_t samba_dcerpcd_t sandbox_t smbd_t system_dbusd_t tmpreaper_t xdm_t))
+      ${deny [
+        "file"
+        "lnk_file"
+        "sock_file"
+        "fifo_file"
+        "chr_file"
+        "blk_file"
+      ] "append create link relabelfrom relabelto rename setattr unlink write"}
+      ${deny [
+        "dir"
+      ] "add_name create relabelfrom relabelto remove_name rename reparent rmdir setattr write"}
+    '';
+
   # /proc/sys/user: the limits of the user namespaces (max_user_namespaces,
   # ...), each a namespace's own, set by a process only in a namespace it
   # owns. bubblewrap's --disable-userns lowers max_user_namespaces to 1 in
@@ -1440,6 +1494,7 @@ let
       ++ lib.optionals isFedora [
         "${sysctlUser}/nixos_sysctl_user.cil"
         "${sleepHooks}/nixos_sleep_hooks.cil"
+        "${storeFiles}/nixos_store_files.cil"
       ];
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;

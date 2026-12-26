@@ -70,6 +70,11 @@ Each release has a section here. The git history has the details.
 - Any user could hold the store labeller's lock and so block every `nixos-rebuild switch`.
   Only root can open it now. Reboot once after the update, or end the process that
   `sudo lslocks` shows on `/nix/var/nix/selinux`.
+- The policy let a few confined domains write the files of the store, such as `chronyc_t` and
+  the system bus. Only the files' owner and the read-only mount protected them. The policy
+  refuses it now. This also holds for GlusterFS, and for FTP and Samba servers with the boolean
+  for full access. They can't change files labelled as programs, unit files or kernel modules
+  any more, wherever these lie.
 - systemd-sleep could start any program unconfined. Now only its hooks run that way. Declare
   each one as `environment.etc."systemd/system-sleep/<name>"`. A hook that is linked into
   that directory by hand does not run any more.

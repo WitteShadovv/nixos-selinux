@@ -1762,6 +1762,26 @@ def checks_core():
             machine.fail(f"nix-store --check-validity {path}")
         in_db()
 
+    with subtest("a domain that may write nearly every file cannot change the store's"):
+        with stand_ins("/tmp/store-probe", "chronyc_t") as attempt:
+            for setype, code in {
+                "var_lib_t": 0,
+                "bin_t": 13,
+                "nix_store_t": 13,
+                "sshd_exec_t": 13,
+                "systemd_unit_file_t": 13,
+            }.items():
+                probe = f"/tmp/store-probe/{setype}"
+                machine.succeed(f"touch {probe} && chcon -t {setype} {probe}")
+                w = audit_window()
+                got = attempt("chronyc_t", "append", probe)
+                assert got == code, (setype, got)
+                if code:
+                    w.expect(expect("chronyc_t", setype, "file", "append open"))
+                else:
+                    w.clean()
+            assert attempt("chronyc_t", "read", "/run/current-system/sw/bin/env") == 0
+
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
 
