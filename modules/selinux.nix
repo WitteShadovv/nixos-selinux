@@ -929,7 +929,8 @@ let
       # domains could create entries in it, and nfsd_t and rpcd_t write its
       # files. Root's unconfined domains (the daemon, its hooks, services,
       # unconfined_t, sysadm_t) have every file type and need no rule. A
-      # confined login reaches the database through the daemon only.
+      # confined login has no access, unless it may use the Nix daemon
+      # (nixForConfinedLogins): then it may read, below.
       # Not Fedora's rpm_var_lib_t: logins, containers and snmpd_t may read
       # that, and Red Hat's tools write it. A security file, as
       # semanage_store_t is, so that rules and booleans for every ordinary
@@ -941,6 +942,17 @@ let
       # (ReadWritePaths=, BindPaths=, as nixpkgs' harmonia has it): a security
       # file is left out of the rule for those.
       allow init_t nix_db_t:{ dir file } mounton;
+      ${lib.optionalString cfg.nixForConfinedLogins ''
+        # Programs that compare systems read it themselves (nh, dix), which the
+        # daemon would tell them too, only slower. For SQLite's write-ahead log
+        # a reader maps and locks the log's index (db.sqlite-shm), read-only as
+        # the file modes have it for everyone but root.
+        gen_require(`
+        	attribute user_usertype, staff_usertype;
+        ')
+        allow { user_usertype staff_usertype } nix_db_t:dir list_dir_perms;
+        allow { user_usertype staff_usertype } nix_db_t:file { read_file_perms map };
+      ''}
 
       ########################################
       # The secrets of sops-nix and agenix (labelSecrets), read by the domains
@@ -3314,7 +3326,8 @@ in
       type = types.bool;
       default = false;
       description = ''
-        Let logins mapped to a confined SELinux user use the Nix daemon. The daemon
+        Let logins mapped to a confined SELinux user use the Nix daemon and read
+        Nix's database, as `nh` does to compare two systems. The daemon
         is not confined and its builds may do more than a confined login, so with
         `true` such a user can get around their confinement.
 

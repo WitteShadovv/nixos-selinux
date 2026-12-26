@@ -16,6 +16,9 @@ Each release has a section here. The git history has the details.
   or boot.
 - After a switch to a system with another kernel, the running kernel can still load its modules.
   The labels of the booted system stay until the next boot.
+- Logins with `nixForConfinedLogins = true` can read Nix's database again, but not write it. `nh`
+  reads it to compare two systems. Without that access it printed two warnings and asked the Nix
+  daemon.
 - Sandboxes such as flatnix start for `staff_u` and `user_u` logins when they replace a file in
   `~/.config`, or hide `~/.local/share/flatpak`, `~/.gnupg` or the Nix daemon's socket.
 - A user's `.path` unit works for `staff_u` and `user_u` logins with a file that a service

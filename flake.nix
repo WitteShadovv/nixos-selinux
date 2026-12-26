@@ -1674,6 +1674,22 @@
               who nix_db_t file open read > readers
               cat readers
               if grep -E '^(user|staff|guest|xguest)_t' readers; then exit 1; fi
+              # unless they may use Nix: then they read it, and nobody writes more
+              (
+                p=$(echo ${
+                  (selinux [ { security.selinux.nixForConfinedLogins = true; } ]).policy.package
+                }/etc/selinux/targeted/policy/policy.*)
+                who nix_db_t file getattr ioctl lock map open read > nix-readers
+                for d in user_t staff_t; do grep -qx $d nix-readers; done
+                if grep -E '^x?guest_t' nix-readers; then exit 1; fi
+                who nix_db_t dir open read search > nix-readers
+                for d in user_t staff_t; do grep -qx $d nix-readers; done
+                for a in "dir add_name" "dir remove_name" "file open write" "file append" "file create" \
+                  "file setattr" "file unlink"; do
+                  who nix_db_t $a > nix-writers
+                  if grep -E '^(user|staff|guest|xguest)_t' nix-writers; then exit 1; fi
+                done
+              )
               # the certificates, and what only the ACME client uses
               who cert_t file open read > cert
               who certmonger_var_lib_t file open read > account
