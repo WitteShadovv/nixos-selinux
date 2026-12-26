@@ -1783,9 +1783,11 @@ def checks_core():
             assert attempt("chronyc_t", "read", "/run/current-system/sw/bin/env") == 0
 
     with subtest("a domain that may write nearly every file cannot replace a link in /etc"):
-        assert label("/etc/static").split(":")[2] == "etc_t", label("/etc/static")
+        units = "/etc/systemd/system"  # a link, also with NixOS' /etc overlay
+        machine.succeed(f"test -L {units}")
+        assert label(units).split(":")[2] == "etc_t", label(units)
         probe = "/etc/selinux-lab-link"
-        machine.succeed(f"ln -s /etc/static {probe} && chcon -h -t etc_t {probe}")
+        machine.succeed(f"ln -s {units} {probe} && chcon -h -t etc_t {probe}")
         machine.succeed("mkdir /tmp/link-probe && chcon -t tmp_t /tmp/link-probe")
         rm = "/tmp/link-probe/rm"
         machine.succeed(
