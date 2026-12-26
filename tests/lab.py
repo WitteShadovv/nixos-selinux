@@ -1800,23 +1800,24 @@ def checks_core():
             assert attempt("chronyc_t", "read", "/run/current-system/sw/bin/env") == 0
 
     with subtest("a domain that may write nearly every file cannot replace a link in /etc"):
-        units = "/etc/systemd/system"  # a link, also with NixOS' /etc overlay
-        machine.succeed(f"test -L {units}")
-        assert label(units).split(":")[2] == "etc_t", label(units)
-        probe = "/etc/selinux-lab-link"
-        machine.succeed(f"ln -s {units} {probe} && chcon -h -t etc_t {probe}")
+        # most links there have etc_t, the ones to the unit files theirs
+        assert label("/etc/systemd/system").split(":")[2] == "systemd_unit_file_t"
         machine.succeed("mkdir /tmp/link-probe && chcon -t tmp_t /tmp/link-probe")
         rm = "/tmp/link-probe/rm"
         machine.succeed(
             f"cp $(readlink -f /run/current-system/sw/bin/rm) {rm}"
             f" && chcon -t abrt_dump_oops_exec_t {rm}"
         )
-        refused(
-            f"setsid -w runcon system_u:system_r:abrt_dump_oops_t:s0 {rm} -f {probe}"
-            " </dev/null >/dev/null 2>&1",
-            expect("abrt_dump_oops_t", "etc_t", "lnk_file", "unlink", name="selinux-lab-link"),
-        )
-        machine.succeed(f"test -L {probe} && rm {probe} && rm -r /tmp/link-probe")
+        probe = "/etc/selinux-lab-link"
+        for setype in ("etc_t", "systemd_unit_file_t"):
+            machine.succeed(f"ln -s /etc/systemd/system {probe} && chcon -h -t {setype} {probe}")
+            refused(
+                f"setsid -w runcon system_u:system_r:abrt_dump_oops_t:s0 {rm} -f {probe}"
+                " </dev/null >/dev/null 2>&1",
+                expect("abrt_dump_oops_t", setype, "lnk_file", "unlink", name="selinux-lab-link"),
+            )
+            machine.succeed(f"test -L {probe} && rm {probe}")
+        machine.succeed("rm -r /tmp/link-probe")
 
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")

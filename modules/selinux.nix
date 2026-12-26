@@ -1401,8 +1401,9 @@ let
   # The links in /etc lead to the store: unit files, /etc/static and most of the
   # configuration. Who replaces one chooses what root's programs read. So the
   # same domains, and five tools that nixpkgs does not have, change no
-  # link there and rename no directory. All links in /etc are etc_t
-  # (localFileContexts below). Files that a service writes in /etc are not
+  # link there and rename no directory. Links in /etc are etc_t
+  # (localFileContexts below), but for /etc/systemd/system and .../user, which
+  # have the label of unit files. Files that a service writes in /etc are not
   # affected.
   #
   # `deny` takes the right away whichever rule gives it, also from a rule in

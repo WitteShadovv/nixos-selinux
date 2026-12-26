@@ -42,8 +42,8 @@ Details: `notes/02-design.md` §6.
   give it the label of the share.
 - **They can't replace the links in `/etc` either.** On NixOS most names there are links into
   the store, `/etc/systemd/system` among them. These domains can't change a link labelled
-  `etc_t` or rename a directory with that label. Files that a service writes in `/etc` are
-  not affected.
+  `etc_t` or as a unit file. They can't rename a directory with these labels. Files that a
+  service writes in `/etc` are not affected.
 - **systemd-sleep only runs its hooks unconfined** (`nixos_sleep_hook_exec_t`). Fedora lets
   it start any ordinary program that way. Declare a hook as
   `environment.etc."systemd/system-sleep/<name>"`, so that it gets this label. Use one entry
