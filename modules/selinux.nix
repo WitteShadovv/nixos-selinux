@@ -1038,6 +1038,15 @@ let
       	attribute login_userdomain;
       ')
       allow login_userdomain { config_home_t cache_home_t gconf_home_t }:dir mounton;
+      # The same for everything in the home that user_t and staff_t may write
+      # (user_home_type), files too: a sandbox such as flatnix puts a file of its
+      # own over ~/.config/user-dirs.dirs and hides ~/.local/share/flatpak or
+      # ~/.gnupg.
+      gen_require(`
+      	attribute user_home_type;
+      	type user_t, staff_t;
+      ')
+      allow { user_t staff_t } user_home_type:{ dir file } mounton;
 
       ########################################
       # A confined login's transient and generated user units
@@ -1069,6 +1078,12 @@ let
           ]
         )
       } }:{ dir file lnk_file } watch;
+      # Also what services leave in /run, which Fedora lets a login read
+      # (pidfile): a user's .path unit with PathChanged= on such a file.
+      gen_require(`
+      	attribute pidfile;
+      ')
+      allow login_userdomain pidfile:{ dir file } watch;
 
       ########################################
       # journalctl may log, as a log client: systemd-run --wait --output=cat
@@ -1159,6 +1174,9 @@ let
 
       type nix_var_run_t;
       files_pid_file(nix_var_run_t)
+      # A login's sandbox may hide the socket's directory with a mount in its
+      # own mount namespace, as on every directory of a generic type.
+      allow { user_t staff_t } nix_var_run_t:dir mounton;
 
       gen_require(`
       	attribute userdomain, user_usertype, staff_usertype, sysadm_usertype;

@@ -1080,6 +1080,12 @@ rec {
               };
               script = "${context}; date";
             };
+            # A file that a unit's script leaves in /run (tests/lab.py: the
+            # subtest on inotify).
+            selinux-lab-run-file = {
+              serviceConfig.Type = "oneshot";
+              script = "echo ran > /run/selinux-lab-run-file";
+            };
             # nix run by a unit's script (tests/lab.py: the confined-build
             # subtest)
             selinux-lab-nix-client = {

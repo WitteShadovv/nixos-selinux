@@ -2084,9 +2084,13 @@ def checks_core():
         assert status == 0 and "admin rebuild: ok" in out, (status, out, explain(unexpected))
         assert not unexpected, explain(unexpected)
 
-    with subtest("a login's program may watch what is in the store (inotify)"):
+    with subtest("a login's program may watch the store and what services leave in /run (inotify)"):
         # Fedora lets a login watch /usr and /etc (an editor its configuration,
-        # a desktop program the time zone); here those are in the store
+        # a desktop program the time zone); here those are in the store. The
+        # file in /run is for a user's .path unit with PathChanged=.
+        machine.succeed("systemctl start selinux-lab-run-file.service")
+        run_file = "/run/selinux-lab-run-file"
+        assert label(run_file).split(":")[2] == "initrc_var_run_t", label(run_file)
         probe = (
             "import ctypes, os, sys\n"
             "libc = ctypes.CDLL(None, use_errno=True)\n"
@@ -2100,6 +2104,7 @@ def checks_core():
             machine.succeed("readlink -f /run/current-system/sw/bin/true").strip(),
             machine.succeed("readlink -f /etc/os-release").strip(),
             machine.succeed("readlink -f /etc/zoneinfo").strip(),
+            run_file,
         ]
         print({p: label(p) for p in paths})
         python = vm_python()
@@ -2180,7 +2185,7 @@ def checks_core():
             assert status == 0 and "units-ok" in out, (user, out, explain(unexpected))
         assert not unexpected, explain(unexpected)
 
-    with subtest("a login may mount on its ~/.config, ~/.cache and ~/.local/state"):
+    with subtest("a login may mount on what is its own in the home"):
         # A bubblewrap sandbox binding ~/.config/x (a Flatpak-like app's
         # dconf), and a user unit's CacheDirectory=, StateDirectory= and
         # LogsDirectory= under ProtectHome=read-only, which systemd binds
@@ -2195,7 +2200,24 @@ def checks_core():
         types = {d: label(f"/home/carol/{d}").split(":")[2] for d in dirs}
         print("types:", types)
         assert list(types.values()) == ["config_home_t", "cache_home_t", "gconf_home_t"], types
-        binds = " ".join(f"--bind ~/{d} ~/{d}" for d in dirs)
+        # What a sandbox such as flatnix hides or replaces besides: files, and
+        # directories with a label of their own. All are the login's own, but
+        # the last, the directory of the Nix daemon's socket.
+        own = {
+            ".config/selinux-lab/file": "config_home_t",
+            ".cache/selinux-lab/file": "cache_home_t",
+            ".local/share/flatpak": "flatpak_home_t",
+            ".gnupg": "gpg_secret_t",
+        }
+        for user in ("bob", "carol"):
+            for path in own:
+                make = "touch" if path.endswith("/file") else "mkdir -p"
+                machine.succeed(f"{SSH} {user}@localhost '{make} {path}'")
+                machine.succeed(f"restorecon -R /home/{user}/{path}")
+        found = {path: label(f"/home/carol/{path}").split(":")[2] for path in own}
+        assert found == own, found
+        binds = " ".join(f"--bind ~/{d} ~/{d}" for d in (*dirs, *own))
+        binds += " --tmpfs /nix/var/nix/daemon-socket"
         bwrap = f"bwrap --unshare-user --dev-bind / / {binds} true"
         unit = (
             "systemd-run --user --wait --collect --quiet -p ProtectHome=read-only"

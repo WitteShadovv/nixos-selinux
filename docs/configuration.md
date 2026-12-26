@@ -85,7 +85,8 @@ What the module allows a confined login beyond Fedora, and why:
   the store, so the module extends the same boolean to the store's types. Set
   `booleans.selinuxuser_execmod = false;` to take it away from both.
 - Fedora lets a login watch `/usr` and `/etc` with inotify. Here those files are in
-  the store, so a login may watch the store.
+  the store, so a login may watch the store. She may also watch what services leave in
+  `/run`, which Fedora only lets her read. A user's `.path` unit needs that.
 - bubblewrap's `--disable-userns` (as Flatpak uses it) lowers `max_user_namespaces` inside
   its own user namespace, which the kernel allows only there. Fedora has no type for
   `/proc/sys/user`. It gets the general `sysctl_t`, which a login may not write. Here it has a type
@@ -96,9 +97,10 @@ What the module allows a confined login beyond Fedora, and why:
   steps of that to a confined login, and the module allows them to `staff_t`. For `user_t`
   it stays as on Fedora, so a `user_u` login's own sandboxed units do not start
   (`notes/00-research-log.md` §66).
-- A login may mount on her `~/.config`, `~/.cache` and `~/.local`, in her own mount
-  namespace. Fedora allows `~` and `~/.local/share` only. A bubblewrap sandbox that binds
-  `~/.config/dconf` needs it. So do `CacheDirectory=`, `StateDirectory=` and
+- A login may mount on everything in her home that she may write, and on the directory of
+  the Nix daemon's socket, in her own mount namespace. Fedora allows `~` and
+  `~/.local/share` only. A bubblewrap sandbox such as flatnix needs it to bind
+  `~/.config/dconf` or to hide `~/.gnupg`. So do `CacheDirectory=`, `StateDirectory=` and
   `LogsDirectory=` with `ProtectHome=read-only` in user units.
 - `user_t` and `staff_t` may start, stop, reload and ask the status of units in
   `/run/user/<uid>/systemd` (`systemd-run --user`, a desktop's `app-*.scope`). Fedora allows

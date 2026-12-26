@@ -10,6 +10,10 @@ Each release has a section here. The git history has the details.
   when it had to build `hwdb.bin` or run another program that has a domain of its own. If you
   build as root in a unit of your own, see
   [the recipe](docs/recipes.md#a-unit-that-builds-with-nix-as-root).
+- Sandboxes such as flatnix start for `staff_u` and `user_u` logins when they replace a file in
+  `~/.config`, or hide `~/.local/share/flatpak`, `~/.gnupg` or the Nix daemon's socket.
+- A user's `.path` unit works for `staff_u` and `user_u` logins with a file that a service
+  leaves in `/run`.
 
 ## 0.1.0
 
