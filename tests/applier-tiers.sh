@@ -597,6 +597,24 @@ for tier in two one; do
   apply B > /dev/null
   want "$S"/q1-unit/hm.service bin_t
 
+  echo "== ... cut off after any of its labels, then the other system: none is left"
+  n=0 cut=9
+  while [ $cut = 9 ]; do
+    n=$((n + 1)) cut=0
+    apply B > /dev/null
+    CUT=$n broken "" --manifest A.m --trusted-paths A.c "${TIER[@]}" > /dev/null 2>&1 || cut=$?
+    apply B > /dev/null
+    for f in q1-unit/hm.service q1-mod/x.ko q1-hook q3-pkg/plain; do
+      want "$S"/$f bin_t
+      off_record "$S"/$f
+    done
+    want "$S"/q3-pkg/other sshd_exec_t
+  done
+  [ $cut = 0 ] && [ $n -gt 5 ] || {
+    echo "FAIL: exit $cut after $n rounds"
+    exit 1
+  }
+
   echo "== ... --force and --deep leave them alone too"
   apply A > /dev/null
   apply B --in-use A.m --force --deep > /dev/null

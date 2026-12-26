@@ -552,6 +552,16 @@ def main():
     for p in [p for p in old if not below(args.store, p)]:
         print(f"warning: {args.state}: {p} is not in {args.store}; dropped", file=sys.stderr)
         del old[p]
+
+    def save_record(entries):
+        save(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(entries.items())))
+
+    # The manifest's paths go on record before the first label is set: a run
+    # that is cut off leaves none that a later run does not know of. (The
+    # record names paths to look at. Step 2 goes by the label a path has.)
+    # The end of the run writes what it really did.
+    if not args.dry_run and not manifest.keys() <= old.keys():
+        save_record({**manifest, **old})
     # paths on record that a system still in use labels (step 2)
     in_use = set()
     for m in args.in_use:
@@ -1018,7 +1028,7 @@ def main():
         applied.update(
             (p, ctx) for p, ctx in old.items() if p not in manifest and (args.add_only or p in kept)
         )
-        save(args.state, "".join(f"{ctx}\t{p}\n" for p, ctx in sorted(applied.items())))
+        save_record(applied)
         if again or redo:
             if args.add_only:
                 # (it leaves the running system's own labels alone: done
