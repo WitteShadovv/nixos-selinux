@@ -1674,6 +1674,12 @@
                 who etc_t $a > writers
                 printf '%s\n' init_t kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
               done
+              # unit files: two programs that nixpkgs does not have
+              who systemd_unit_file_t file open write > writers
+              grep -qx init_t writers
+              for d in certmonger_t pegasus_openlmi_admin_t; do
+                if grep "^$d\b" writers; then echo "$d may write unit files" >&2; exit 1; fi
+              done
               # the system bus enters no other domain (dbus-broker)
               for t in unconfined_service_t initrc_t semanage_t NetworkManager_t; do
                 who $t process transition > starts

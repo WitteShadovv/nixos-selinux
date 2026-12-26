@@ -1431,6 +1431,8 @@ let
   # `deny` takes the right away whichever rule gives it, also from a rule in
   # policy.extraRules. So this names the domains, and a program with a policy
   # of its own may still update itself.
+  # Two of them may write every unit file on Fedora: certmonger and a part of
+  # OpenLMI. nixpkgs has neither, and on NixOS units come from the configuration.
   # A few types are left out: Fedora counts files on NFS and CIFS, web content
   # and CGI scripts as programs, and file servers share those.
   storeFiles =
@@ -1460,8 +1462,9 @@ let
           mock_tmp_t mock_var_lib_t shorewall_var_lib_t)))))
       (typeattribute nixos_store_no_write)
       (typeattributeset nixos_store_no_write (
-        abrt_dump_oops_t automount_t chronyc_t cupsd_t ftpd_t glusterd_t neutron_t nmbd_t
-        pegasus_t rpmdb_t samba_dcerpcd_t sandbox_t smbd_t system_dbusd_t tmpreaper_t xdm_t))
+        abrt_dump_oops_t automount_t certmonger_t chronyc_t cupsd_t ftpd_t glusterd_t neutron_t
+        nmbd_t pegasus_openlmi_admin_t pegasus_t rpmdb_t samba_dcerpcd_t sandbox_t smbd_t
+        system_dbusd_t tmpreaper_t xdm_t))
       ; not in nixpkgs: insights-client, rhc, ricci, system-config-kdump, Likewise
       (typeattribute nixos_etc_no_link)
       (typeattributeset nixos_etc_no_link (or (nixos_store_no_write) (

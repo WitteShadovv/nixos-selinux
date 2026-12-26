@@ -77,6 +77,8 @@ Each release has a section here. The git history has the details.
   `samba_export_all_rw`. If a share holds such a file, give it the label of the share.
 - Some of these services could also replace links in `/etc`, such as the one to your unit files.
   The policy refuses it now. They can still write their own files there.
+- The policy let certmonger and OpenLMI write every unit file. nixpkgs has neither, so the
+  right is gone.
 - systemd-sleep could start any program unconfined. Now only its hooks run that way. Declare
   each one as `environment.etc."systemd/system-sleep/<name>"`. A hook that is linked into
   that directory by hand does not run any more.
