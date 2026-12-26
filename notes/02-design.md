@@ -5,8 +5,10 @@ repository (`modules/`, `pkgs/`, `tools/`), automated VM tests (section 7), and 
 Their raw logs are in
 [`experiments/results/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/experiments/results) under the tag v0.1.0
 (files are cited as "results `nn`"). Section 7 says exactly what was verified and section 8 what was
-not. The chronological record, including dead ends and my own bugs, is
-`00-research-log.md` (sections are cited as "log §n").
+not. The chronological record, including dead ends and my own bugs, is the
+[research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md) under the same tag (sections are cited as
+"log §n"). "Prior art" is the
+[comparison of the existing attempts](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/01-prior-art.md) there.
 
 ## 1. What you get
 

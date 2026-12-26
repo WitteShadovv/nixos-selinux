@@ -6,9 +6,10 @@ Each release has a section here. The git history has the details.
 
 ### Removed
 
-- The directories `prototype/` and `experiments/` are gone. You find them under the tag
-  [v0.1.0](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0). The scripts for a lab VM are now in
-  `tests/lab/`.
+- The directories `prototype/` and `experiments/`, the research log and the raw survey notes
+  are gone. You find them under the tag
+  [v0.1.0](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0). The scripts for a lab
+  VM are now in `tests/lab/`.
 
 ## 0.1.0
 

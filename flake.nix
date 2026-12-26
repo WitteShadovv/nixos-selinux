@@ -40,7 +40,8 @@
     # Unmodified: a release tag of the project where it has one, else the
     # rawhide branch of Fedora's package (dist-git), where the policy lives.
     # Locked in flake.lock; the weekly policy update moves them.
-    # notes/00-research-log.md lists the others and why they are left out.
+    # The others and why they are left out:
+    # https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md §45.
     mysql-selinux = {
       url = "github:devexp-db/mysql-selinux/1.0.18";
       flake = false;
@@ -700,7 +701,7 @@
           # and evaluates (apply and evaluate only, no package build)
           upstream-drafts = import ./upstream-proposals/nixpkgs/check.nix { inherit pkgs nixpkgs; };
           # The build probes' system call numbers (tests/lab.py), against the
-          # kernel headers of both architectures the VM tests run on (log §61).
+          # kernel headers of both architectures the VM tests run on.
           syscall-numbers =
             pkgs.runCommand "selinux-syscall-numbers" { nativeBuildInputs = [ pkgs.python3 ]; }
               ''

@@ -1,6 +1,6 @@
 """The system call numbers tests/lab.py's build probes use, against each
 architecture's kernel headers: a number taken from another architecture's
-table calls something else, or nothing (ENOSYS), as on aarch64 (log §61).
+table calls something else, or nothing (ENOSYS), as on aarch64.
 
 usage: syscall-numbers.py tests/lab.py ARCH=HEADERS_DIR..."""
 

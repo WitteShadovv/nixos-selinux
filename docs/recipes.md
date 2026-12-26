@@ -406,7 +406,7 @@ The table is about the rest: daemons, file labels and the boot.
 | Setup | Status |
 |---|---|
 | Docker, podman (rootful) | tested in CI (VM test `containers`). Host volumes need `:z`/`:Z`, see [above](#container-volumes) |
-| Rootless podman | tested by hand once (`notes/00-research-log.md` §25) |
+| Rootless podman | tested by hand once ([research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md) §25) |
 | Flatpak | its system helper is tested in CI (VM test `package-modules`). Apps run as your login |
 | flatnix and bubblewrap sandboxes | bubblewrap's `--disable-userns` is tested in CI, flatnix itself is not |
 | AppArmor (`security.apparmor`) | not together with SELinux: the evaluation refuses both |

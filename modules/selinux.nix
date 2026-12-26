@@ -1,6 +1,6 @@
 # `security.selinux` for NixOS.
 #
-# Principles (see ../notes for the reasoning and the experiments behind them):
+# Principles (see ../notes/02-design.md for the reasoning behind them):
 #
 #  * The upstream policy (Fedora's selinux-policy or the Reference Policy) is
 #    built unmodified. NixOS adds one small module of its own.
@@ -4380,7 +4380,7 @@ in
             # openresolv's first update of a boot copies the resolv.conf it did
             # not write to resolv.conf.bak; created by this unit, the copy gets
             # etc_runtime_t instead of the net_conf_t its name has (Fedora has no
-            # openresolv). Seen on a real machine (results 28). (-i: until then
+            # openresolv). Seen on a real machine. (-i: until then
             # there is no copy, and restorecon would fail on it.)
             (lib.mkIf config.networking.resolvconf.enable {
               resolvconf.serviceConfig.ExecStartPost = [
@@ -4409,7 +4409,7 @@ in
           # in it inherits that. Label it before the wrappers are created. Not with
           # `rootcontext=` on the mount: a kernel without SELinux (selinux=0, or one
           # built without it) refuses that option, and then there are no wrappers,
-          # no sudo and no PAM logins (seen on aarch64, results 28).
+          # no sudo and no PAM logins (seen on aarch64).
           systemd.services.suid-sgid-wrappers.preStart = lib.mkBefore ''
             ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
           '';

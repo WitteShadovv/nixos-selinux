@@ -143,5 +143,5 @@ The rules are in `modules/selinux.nix` (search for `nixos.te`) with comments tha
 ## Security fixes
 
 The newest version and `main` get security fixes. Several landed in December 2026, so update
-if your `flake.lock` pins an older revision. They are listed with their commits in
-`notes/00-research-log.md` §68. [SECURITY.md](../SECURITY.md) says how to report a problem.
+if your `flake.lock` pins an older revision. They are listed with their commits in the
+[research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md), §68. [SECURITY.md](../SECURITY.md) says how to report a problem.

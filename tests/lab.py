@@ -794,7 +794,7 @@ def explain(lines):
 # the errno it got.
 # System call numbers the probes need, per architecture: below 424 they differ
 # (x86_64 has a table of its own, aarch64 the generic one). The check
-# syscall-numbers compares them with both kernels' headers (log §61).
+# syscall-numbers compares them with both kernels' headers.
 SYSCALL_NUMBERS = {
     "x86_64": {"userfaultfd": 323, "keyctl": 250, "add_key": 248},
     "aarch64": {"userfaultfd": 282, "keyctl": 219, "add_key": 217},
@@ -984,7 +984,7 @@ KNOWN = dict(
         # the same denial.
         expect("rabbitmq_t", "rabbitmq_t", "process", "execmem", comm="beam.smp"),
         # nixpkgs builds MariaDB with liburing and without libaio, Fedora with
-        # libaio and without liburing (log §51). At start nixpkgs' asks for an
+        # libaio and without liburing. At start nixpkgs' asks for an
         # io_uring, which neither mysql-selinux nor selinux-policy grants
         # mysqld_t, and InnoDB goes on without native AIO
         # (innodb_use_native_aio=OFF, checked below). The program is mariadbd,
@@ -994,7 +994,7 @@ KNOWN = dict(
         # The programs of a GNOME session (GTK applications, GNOME Shell,
         # libcamera's camera manager) open /dev/udmabuf, which the seat's user
         # may open, and work without it. Fedora's policy does not let a
-        # confined login (staff_t) use it and logs the refusal (log §38).
+        # confined login (staff_t) use it and logs the refusal.
         expect("staff_t", "dma_device_t", "chr_file", "read write", name="udmabuf"),
         # After the reboot, ibus in a confined session probes (signal 0) the
         # process ID it recorded for its daemon before, by then another
@@ -1051,7 +1051,7 @@ BUILD_HOOK_NO_TRANS = expect(
 )
 
 # What the policy linked without dontaudit rules logs on top of KNOWN (the
-# nodontaudit subtest, log §48), reviewed: each is a probe or a check whose
+# nodontaudit subtest), reviewed: each is a probe or a check whose
 # refusal changes nothing, as its comment says. Most are what Fedora's rules
 # hide on Fedora too; Nix's /dev/kvm probe and nscd on the test's console are
 # particular to NixOS or to the test.
@@ -1130,7 +1130,7 @@ HIDDEN = [
     # at the attributes of every device node they get to know, the flash
     # memory of QEMU's aarch64 machine (virt: /dev/mtd0, fixed_disk_device_t)
     # among them; a confined login may not, and needs nothing from it. Only on
-    # aarch64 (x86_64's machine has no such device; seen in CI, log §62).
+    # aarch64 (x86_64's machine has no such device; seen in CI).
     expect(
         "user_t", "fixed_disk_device_t", "chr_file", "getattr", comm="systemd", path="/dev/mtd0"
     ),
@@ -2717,7 +2717,7 @@ def checks_switches():
             refused(psql_run_program(tool), POSTGRES_USER_TOOL)
         else:
             # With one tier every store path is installed software, so this
-            # works, in the daemon's domain (the cost described in the notes).
+            # works, in the daemon's domain (the cost described in notes/02-design.md).
             out = machine.succeed(psql_run_program(tool))
             assert ":postgresql_t:" in out, out
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
@@ -3158,7 +3158,7 @@ def checks_switches():
             exercise_again()
             # sshd's refused noatsecure (HIDDEN) starts each login shell with
             # AT_SECURE (auxv entry 23), which makes nixpkgs' glibc ignore
-            # LOCALE_ARCHIVE and drop TZDIR (log §48). The shell itself (the
+            # LOCALE_ARCHIVE and drop TZDIR. The shell itself (the
             # file is sourced, not run) must still find the locale archive, by
             # glibc's fallback, and its programs the time zones. Without
             # TZDIR, as the shell had it before /etc/set-environment set it
@@ -4291,8 +4291,7 @@ def desktop_checks():
         print(out)
         return out
 
-    # notes/00-research-log.md §30, §36, §37: home-manager's activation as a
-    # system unit started a session bus that ran as the system bus
+    # home-manager's activation as a system unit started a session bus that ran as the system bus
     # (system_dbusd_t), which read alice's ~/.nix-profile on a permissive
     # desktop and timed out in enforcing mode; now it runs as hers.
     with subtest("alice's ~/.nix-profile, and home-manager's activation"):
@@ -4322,8 +4321,8 @@ def desktop_checks():
         # the session bus it starts is hers (unconfined_dbusd_t, staff_dbusd_t).
         # As an init script (initrc_t) that bus became the system bus'
         # system_dbusd_t, which can enter no home: dconf load timed out. In
-        # unconfined_service_t (until log §37) jaq was refused mapping its pipe;
-        # a user's domain may.
+        # unconfined_service_t jaq was refused mapping its pipe; a user's domain
+        # may.
         since = audit_offset()
         out = home_activation()
         assert f":{session}:" in out, out
@@ -4331,7 +4330,7 @@ def desktop_checks():
         assert any(line.startswith("bus: ") and bus in line for line in out.splitlines()), out
         # a confined login's bus starts dconf's service in the login's domain,
         # and reads ~/.nix-profile, which takes two rules of the module's own
-        # (modules/selinux.nix: a login's session buses; log §38)
+        # (modules/selinux.nix: a login's session buses)
         assert "dconf load: ok" in out and "jaq: ok" in out, out
         # the known ones (KNOWN) aside: GNOME's programs open /dev/udmabuf
         # whenever they like, also during this step

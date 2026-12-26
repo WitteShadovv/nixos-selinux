@@ -5,8 +5,10 @@ requirements written by a second, independent review by an LLM agent, checked ag
 repository (where that list was wrong: "Disagreements" below).
 Each item says whether it is **done**, **in this repository now**, or **planned** (with
 what it needs). Status is kept up to date in this file; the evidence is in
-`00-research-log.md` and, under the tag v0.1.0, in
-[`experiments/results/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/experiments/results).
+the [research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md)
+(cited as "log §n") and in
+[`experiments/results/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/experiments/results), both under
+the tag v0.1.0.
 
 ## A. Foundations (before anything goes upstream)
 

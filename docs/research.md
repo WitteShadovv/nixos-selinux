@@ -1,15 +1,15 @@
 # The research behind it
 
 This project started with a question. Can SELinux on NixOS be switched on like on other
-distributions, with the policies that already exist? The notes record the answer, the
-experiments and what is still open.
+distributions, with the policies that already exist? The notes record the answer and
+what is still open.
 
 ## Related work
 
 The closest earlier work is [nix-selinux](https://github.com/alisonjenkins/nix-selinux)
 (exact store paths, labels written from the initrd). [SENix](https://github.com/Naxdy/SENix)
-takes a different route (labels in a FUSE layer, policy written for NixOS). Both are
-compared in `notes/01-prior-art.md`.
+takes a different route (labels in a FUSE layer, policy written for NixOS). The
+[survey](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/01-prior-art.md) compares both with the other attempts.
 
 ## Where things are
 
@@ -17,9 +17,6 @@ compared in `notes/01-prior-art.md`.
 |---|---|
 | `notes/03-roadmap.md` | **Status**: what is done, what is planned and what each item needs |
 | `notes/02-design.md` | The design: how it works, why, what was verified, what was not, path to nixpkgs |
-| `notes/01-prior-art.md` | The existing attempts (SENix and at least five others) compared |
-| `notes/00-research-log.md` | Chronological log: everything looked at and tried, including dead ends and bugs |
-| `notes/prior-art-*-raw.md` | Raw survey reports written by research subagents with their own verified and unverified marks. The claims the design rests on were re-checked |
 | `flake.nix`, `modules/`, `pkgs/`, `tools/`, `tests/` | The module, the policy build, the label tools and the VM tests (what users import) |
 | `upstream-proposals/` | Drafts for nixpkgs, Fedora's policy and Nix. Most would remove a workaround here. None is posted yet, and the one for Nix is a sketch |
 
@@ -27,6 +24,9 @@ These parts of the research are kept under the tag v0.1.0:
 
 | Path | What |
 |---|---|
+| [`notes/00-research-log.md`](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md) | Chronological log of everything looked at and tried, dead ends and bugs included |
+| [`notes/01-prior-art.md`](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/01-prior-art.md) | The existing attempts compared |
+| [`notes/prior-art-nix-raw.md`](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/prior-art-nix-raw.md), [`notes/prior-art-other-distros-raw.md`](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/prior-art-other-distros-raw.md) | Raw survey reports with their own verified and unverified marks. The claims the design rests on were checked again |
 | [`prototype/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/prototype) | The research flake: lab VMs and the configurations of the real machines |
 | [`experiments/`](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0/experiments) | Scripts used along the way, and the raw logs behind most numbers in `results/` |
 
