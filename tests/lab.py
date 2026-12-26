@@ -2621,6 +2621,9 @@ def checks_core():
             "systemd-run --wait --collect --quiet -E PATH -E NIX_REMOTE= " + script,
             expect("systemd_hwdb_t", NEW_PATH_TYPE, "dir", "write"),
         )
+        # its log got the type of a unit's script (initrc_var_log_t), which a
+        # later boot would find to relabel
+        machine.succeed("restorecon -R /nix/var/log/nix")
         allowed(f"systemctl start --wait {upgrade}")
         # Files outside the store, readable as far as the file modes go (the
         # build user reads them outside the build): not in the sandbox, and
