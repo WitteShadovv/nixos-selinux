@@ -457,9 +457,15 @@ and reset what is stale. The activation leaves two more sets of labels in place 
 record (`--in-use`, `selinux-relabel-store`): those of the system it switches from, whose
 user units Home Manager's sd-switch asks for and stops only after the activation (the user
 manager checks the label of the unit file), and those of the booted system, whose kernel
-loads modules from its closure (a confined domain may load `modules_object_t` only). No
-state is kept for it: the manifests are those of `/run/current-system`, still the old system
-then, and `/run/booted-system`. A label the two systems give one path differently is set to the
+loads modules from its closure (a confined domain may load `modules_object_t` only). The
+manifests are those of `/run/current-system`, still the old system then, and
+`/run/booted-system`. A later run for the same system (the switch done again after Home Manager
+failed, `nix-optimise.service`, by hand) has to know the old system too. So the activation
+writes the link `/run/selinux-switched-from` before it labels, and only if the system changes
+(`tools/in-use.sh`). `/run` is root's and new at each boot, and Nix looks for garbage collector
+roots elsewhere, so the link neither outlives the boot nor holds the system: one that is
+collected has no manifest and keeps nothing. `boot` and `dry-activate` run no activation and
+leave the link alone. A label the two systems give one path differently is set to the
 new system's by the pre-switch (the old system's program then runs in the new type's
 domain until the switch); not seen in practice, where an update gives a program a new
 store path. A system without the module (it is turned off, or a generation from before

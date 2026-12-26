@@ -39,9 +39,10 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 | `boot-without` | the last boot without SELinux that a full relabel was asked for, so that each such boot asks only once |
 | `targeted/` (the policy's name) | the policy store's locks and a link to the running generation's policy |
 
-Two files in `/run` tell about the running boot only. `/run/selinux-first-boot` is there if it
+Three names in `/run` tell about the running boot only. `/run/selinux-first-boot` is there if it
 labelled the files for the first time. `/run/selinux-label-failed` is there if the store could
-not be labelled.
+not be labelled. After a switch `/run/selinux-switched-from` is a link to the system before it,
+whose labels stay for now. The link does not keep that system from being garbage collected.
 
 The store's labels have records of their own, in `/nix/var/nix/selinux`. Only root can
 open this directory. It is also the labeller's lock, so two runs never overlap. A run waits up
@@ -82,4 +83,4 @@ the module labels the new system's store paths before that unit starts.
 | `sudo selinux-why --report` | the same as a Markdown block for a [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml). It leaves out paths, file, host and account names unless you add `--include-paths` |
 | `sudo selinux-why --service <unit>` | what the unit's domain may do: ports it may bind, file types it may write, and the booleans that give it more, each with the Nix line. Reads no audit log |
 | `sudo selinux-audit` | services that do not run in the domain the build predicted |
-| `sudo selinux-relabel-store` | check every store file of the running generation and apply its labels again. The labels of the booted system stay |
+| `sudo selinux-relabel-store` | check every store file of the running generation and apply its labels again. The labels of the booted system stay, and those of the system before the last switch |

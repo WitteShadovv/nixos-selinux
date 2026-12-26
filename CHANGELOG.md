@@ -12,8 +12,9 @@ Each release has a section here. The git history has the details.
   [The recipe](docs/recipes.md#a-unit-that-builds-with-nix-as-root) has the details, also for
   units of your own that build as root.
 - Home Manager can stop and restart the user units that a switch changed, also for `staff_u` and
-  `user_u` logins. A switch now keeps the labels of the system before it until the next switch
-  or boot.
+  `user_u` logins. A switch now keeps the labels of the system before it until the next switch to
+  another system or the next boot. So they can also do it if the first try failed and you switch
+  again.
 - After a switch to a system with another kernel, the running kernel can still load its modules.
   The labels of the booted system stay until the next boot.
 - Logins with `nixForConfinedLogins = true` can read Nix's database again, but not write it. `nh`
