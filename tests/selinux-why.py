@@ -1545,7 +1545,10 @@ with tempfile.TemporaryDirectory() as root:
     # given up, but asked for again (by hand, or by that boot): not "not
     # tried again"
     put("var/lib/selinux/autorelabel", "")
-    assert not any(x.startswith("relabel: failed") for x in why.status(root)), why.status(root)
+    head = why.status(root)
+    assert not any(x.startswith("relabel: failed") for x in head), head
+    # (it is still to run, so the files may lack labels until then)
+    assert any(x.startswith("relabel: asked for") for x in head), head
     os.unlink(os.path.join(root, "var/lib/selinux/autorelabel"))
     put("var/lib/selinux/relabel-failures", "/srv/x\n")
     head = why.status(root)

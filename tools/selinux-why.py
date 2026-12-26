@@ -1865,6 +1865,10 @@ def status(root="/", boot=True, every=False):
             "relabel: failed and not tried again (files may lack labels)."
             " To retry: sudo touch /var/lib/selinux/autorelabel and reboot"
         )
+    if asked:
+        out.append(
+            "relabel: asked for, and runs at the next boot (files may lack labels until then)"
+        )
     # (a directory only root may look into: no marker is seen without that)
     if enforce is not None and os.access(state, os.X_OK):
         if not os.path.exists(os.path.join(state, ".relabelled")):
