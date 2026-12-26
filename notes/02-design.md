@@ -470,10 +470,17 @@ the default then. The link count tells whether an inode has names nobody has loo
 are looked for in `.links` and in the store paths of the same package (any version), and only
 if one is still missing is the closure walked. In a made-up store with a closure of 550000
 entries and 6200 kept files, that is 1 s for the run in place of 3.4 s, and 3.8 s with the
-walk (all of it cached). A label the two systems give one path differently is set to the
-new system's by the pre-switch (the old system's program then runs in the new type's
-domain until the switch); not seen in practice, where an update gives a program a new
-store path. A system without the module (it is turned off, or a generation from before
+walk (all of it cached). A path on record can also be one inode with a file of the new system
+that has a label there. It gets that label and stays on record, because the booted system may
+still need it after the next switch. The old system can be collected before the next run while
+its inode lives on in a user's copy or in another system. The optimiser makes such links through
+`.links`, and Nix keeps an entry there for as long as the inode has another name. So the entry of
+each kept file is on record as well. If the file has none, it is entered then, like the files of
+the new system (`canonicalLinks`). To an older labeller, after a rollback, an entry is a path on
+record like any other: it is reset with the rest. A label the two systems give one path
+differently is set to the new system's by the pre-switch (the old system's program then runs in
+the new type's domain until the switch); not seen in practice, where an update gives a program a
+new store path. A system without the module (it is turned off, or a generation from before
 it) has no labels of its own; its closure (`nix-store -qR`) is raised all the same, so
 that PID 1 executes its `switch-to-configuration`. The drop-in sets
 `TimeoutStartSec=infinity`: the pre-switch counts against the unit's start timeout
