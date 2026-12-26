@@ -362,6 +362,52 @@ other store programs itself. The same program works from a unit's `script =`.
 
 **Check:** `systemctl status <unit>` is running.
 
+## A unit that builds with Nix as root
+
+**What you see:** a build fails without a useful message when a unit runs it, for example
+your own upgrade script. The same build works from your shell. `sudo selinux-why` shows a
+denial with `nix_store_t`, such as `systemd_hwdb_t` for `hwdb.bin`.
+
+**Why:** root's `nix` writes the store itself and doesn't ask the Nix daemon. The build then
+runs in the domain of the unit. Some programs leave that for the domain they have as a
+service, and that one may not write the build's files.
+
+**Fix:** send the unit's builds through the daemon:
+
+```nix
+systemd.services.my-upgrade.environment.NIX_REMOTE = "daemon";
+```
+
+The module does this for `system.autoUpgrade`. The unit's limits and environment, such as
+`Nice=`, `MemoryMax=` or credentials for a binary cache, then no longer reach the builds and
+downloads. Set them on `nix-daemon.service`. If you use `--build-host`, keep root in
+`nix.settings.trusted-users`, as it is by default. To go back, set `NIX_REMOTE = "local"`.
+
+If you log in as `staff_u`, the same can happen under `sudo`. Use
+`sudo NIX_REMOTE=daemon nixos-rebuild switch` there.
+
+**Check:** the unit's build finishes, and `sudo selinux-why` has no new denial.
+
+## "path ... is not valid" while the labels are built
+
+**What you see:** `nixos-rebuild` stops with `error: path '/nix/store/...' is not valid`
+before it builds `selinux-labels`.
+
+**Why:** an installed package keeps a reference to a `.drv` file. The module needs the list of
+all installed store paths (`closureInfo`). For a `.drv` in it Nix also wants what that file
+would build. If that was never built, Nix stops. Disk images made with nixpkgs fail the same
+way.
+
+**Fix:** find the package and update or remove it. This prints the store paths of a package
+that refer to a `.drv` file:
+
+```sh
+nix-store -qR $(nix-build '<nixpkgs>' --no-out-link -A mypackage) | grep -v '\.drv$' |
+  while read -r p; do nix-store -q --references "$p" | grep -q '\.drv$' && echo "$p"; done
+```
+
+The launchers that deferred-apps v0.6.1 makes for unfree apps are an example.
+
 ## pathAliases creates directories
 
 Every left-hand path in `pathAliases` is created as a directory at boot and on each

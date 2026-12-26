@@ -1080,6 +1080,12 @@ rec {
               };
               script = "${context}; date";
             };
+            # A file that a unit's script leaves in /run (tests/lab.py: the
+            # subtest on inotify).
+            selinux-lab-run-file = {
+              serviceConfig.Type = "oneshot";
+              script = "echo ran > /run/selinux-lab-run-file";
+            };
             # nix run by a unit's script (tests/lab.py: the confined-build
             # subtest)
             selinux-lab-nix-client = {
@@ -1090,7 +1096,38 @@ rec {
                   /etc/selinux-lab-nix-client.nix > /run/selinux-lab-nix-client
               '';
             };
+            # The unit of system.autoUpgrade with a build of its own in place of
+            # nixos-rebuild. The build runs a program that has a domain of its own
+            # as a service: hwdb.bin is built like this (tests/lab.py: the
+            # confined-build subtest).
+            nixos-upgrade.script = lib.mkForce ''
+              ${config.nix.package}/bin/nix-build --no-out-link \
+                --argstr nonce "$(date +%s%N)" ${pkgs.writeText "root-build.nix" ''
+                  { nonce }:
+                  derivation {
+                    name = "root-build";
+                    system = "${pkgs.stdenv.hostPlatform.system}";
+                    builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
+                    PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin:''${builtins.storePath "${config.systemd.package}"}/bin";
+                    inherit nonce;
+                    args = [
+                      "-c"
+                      '''
+                        mkdir -p etc/udev/hwdb.d
+                        printf 'lab:*\n LAB=1\n' > etc/udev/hwdb.d/1.hwdb
+                        systemd-hwdb --root=$PWD update && cp etc/udev/hwdb.bin $out
+                      '''
+                    ];
+                  }
+                ''}
+            '';
           };
+        system.autoUpgrade = {
+          enable = true;
+          # only when the test starts it
+          dates = "2100-01-01";
+          persistent = false;
+        };
         nix.optimise.automatic = true;
         specialisation = lib.mkMerge [
           # With two tiers: the same system with one, to boot and back (a change
@@ -1317,6 +1354,9 @@ rec {
       systemd.services.home-activation-alice.serviceConfig = {
         Type = "oneshot";
         User = "alice";
+        # Now and then gvfsd-fuse, started on the bus of this unit, did not end
+        # at SIGTERM, and the unit failed after 90 s. The steps do not need it.
+        Environment = "GVFS_DISABLE_FUSE=1";
         ExecStart = pkgs.writeScript "hm-setup-env" ''
           #! ${pkgs.runtimeShell} -el
           source /etc/home-activation-steps
