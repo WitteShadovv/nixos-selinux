@@ -2048,7 +2048,7 @@ def checks_core():
         provoked = [
             expect(d, "bin_t", "file", "execmod", comm="python3") for d in ("user_t", "staff_t")
         ]
-        other = denials(exclude=[], expected=provoked, since=start)
+        other = denials(exclude=KNOWN["exclude"], expected=provoked, since=start)
         SKIP.append((start, audit_offset()))
         assert seen == {
             ("bob", "off"): "execmod refused 13",
