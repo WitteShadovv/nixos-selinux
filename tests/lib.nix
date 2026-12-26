@@ -1354,6 +1354,9 @@ rec {
       systemd.services.home-activation-alice.serviceConfig = {
         Type = "oneshot";
         User = "alice";
+        # Now and then gvfsd-fuse, started on the bus of this unit, did not end
+        # at SIGTERM, and the unit failed after 90 s. The steps do not need it.
+        Environment = "GVFS_DISABLE_FUSE=1";
         ExecStart = pkgs.writeScript "hm-setup-env" ''
           #! ${pkgs.runtimeShell} -el
           source /etc/home-activation-steps
