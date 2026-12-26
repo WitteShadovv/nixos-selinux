@@ -1,6 +1,9 @@
 # Monthly, grouped updates of the pinned versions, each held back seven days
 # after a release so a broken release has time to be pulled. Merging is manual:
-# CI boots the result first.
+# CI boots the result first. Every pull request goes into development, like
+# every other change, and reaches main with the next release. Dependabot reads
+# this file from the default branch (main), so this takes effect from the
+# release that brings it there.
 #   - the GitHub Actions in the workflows (pinned by commit)
 #   - flake.lock: nixpkgs only. Every policy input (Fedora's policy, its
 #     packages' policy modules, container-selinux, usbguard, ...) moves only
@@ -10,6 +13,7 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "development"
     schedule:
       interval: "monthly"
     cooldown:
@@ -23,6 +27,7 @@ updates:
 
   - package-ecosystem: "nix"
     directory: "/"
+    target-branch: "development"
     schedule:
       interval: "monthly"
     cooldown:
@@ -43,6 +48,7 @@ updates:
 
   - package-ecosystem: "pre-commit"
     directory: "/"
+    target-branch: "development"
     schedule:
       interval: "monthly"
     cooldown:

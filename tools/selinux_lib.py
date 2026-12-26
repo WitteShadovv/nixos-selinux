@@ -30,11 +30,13 @@ like a line break and the fields of another entry. Therefore:
 
 import collections
 import ctypes
+import errno
 import fcntl
 import os
 import re
 import stat
 import struct
+import sys
 
 STORE = "/nix/store"
 
@@ -62,6 +64,22 @@ def pname(top):
     name = os.path.basename(top).split("-", 1)[-1]
     m = re.match(r"(.*?)-[^a-zA-Z]", name)
     return m.group(1) if m else name
+
+
+_WORD = re.compile(r"""\s*((?:"[^"]*"|'[^']*'|[^\s"'])+)""")
+
+
+def exec_program(command):
+    """(program, whether a shell runs it) of an Exec*= line's value, as systemd
+    reads it: the first word, its quotes removed (nixpkgs' escapeSystemdExecArgs
+    quotes every word), then the prefixes, which may be inside the quotes. With
+    `|` the shell of User= starts the program (`sh -c`), or alone is the
+    program. The program is None if there is none."""
+    m = _WORD.match(command)
+    word = re.sub("[\"']", "", m.group(1)) if m else ""
+    program = word.lstrip("-@:+!|")
+    shell = "|" in word[: len(word) - len(program)]
+    return program or ("sh" if shell else None), shell
 
 
 def shown(s):
@@ -194,8 +212,9 @@ CONTEXT_FILES = (
     "file_contexts.subs",
     "file_contexts.subs_dist",
 )
-# a changed spec below one of these, or more roots than MAX_ROOTS, is too
-# broad to walk on its own (a stall of minutes at boot): a full pass is asked for
+# a changed spec below one of these, or more directories to walk than
+# MAX_ROOTS (of those a machine has: relabel.py --since), is too much for a
+# boot (a stall of minutes): a full pass is asked for
 BROAD = {"/", "/home", "/var", "/var/lib", "/nix", "/srv", "/mnt", "/media", "/opt"}
 MAX_ROOTS = 50
 METACHARS = set(".*+?[]()|^${}")
@@ -274,11 +293,12 @@ def parse_specs(text):
 
 
 def parse_subs(text):
-    """[(alias, original)] of file_contexts.subs text"""
+    """[(alias, original)] of file_contexts.subs text, as libselinux reads it:
+    the first two words of a line, whatever follows them"""
     subs = []
     for line in text.splitlines():
         f = line.split()
-        if len(f) == 2 and not f[0].startswith("#"):
+        if len(f) >= 2 and not f[0].startswith("#"):
             subs.append((f[0], f[1]))
     return subs
 
@@ -352,15 +372,12 @@ def changed_roots(old, new):
                 roots.add(alias)
     # the outermost only
     roots = {r for r in roots if not any(o != r and under(r, o) for o in roots)}
-    if len(roots) > MAX_ROOTS:
-        broad.append(f"({len(roots)} directories)")
-        roots = set()
     return sorted(roots), broad
 
 
 # --- /proc/self/mountinfo ----------------------------------------------------------
 
-Mountinfo = collections.namedtuple("Mountinfo", "dev root path fstype source")
+Mountinfo = collections.namedtuple("Mountinfo", "dev root path fstype source options")
 
 
 def _unescape(field):
@@ -371,44 +388,64 @@ def _unescape(field):
     return os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), raw))
 
 
+def mountinfo_fields(text):
+    """The fields of each line of mountinfo text (str, surrogateescape-decoded,
+    its line ends as they are) that has the "-" separator, in order. Split at
+    "\\n" and " " only, where the kernel escapes: whoever names a mount point
+    (a file system label, say) can put in it what else splitlines() and split()
+    split at (U+00A0, U+2028, a carriage return), and so forge a line."""
+    for line in text.split("\n"):
+        f = line.split(" ")
+        if "-" in f[6:]:
+            yield f
+
+
 def parse_mountinfo(text):
-    """[Mountinfo] of mountinfo text (str, surrogateescape-decoded), in order"""
+    """[Mountinfo] of mountinfo text (see mountinfo_fields), in order"""
     out = []
-    for line in text.splitlines():
-        f = line.split()
-        if "-" not in f[6:]:
-            continue
+    for f in mountinfo_fields(text):
         sep = f.index("-", 6)
-        rest = f[sep + 1 : sep + 3] + ["", ""]
-        out.append(Mountinfo(*map(_unescape, (f[2], f[3], f[4], rest[0], rest[1]))))
+        rest = f[sep + 1 : sep + 4] + ["", "", ""]
+        out.append(Mountinfo(*map(_unescape, (f[2], f[3], f[4], *rest[:3]))))
     return out
 
 
 # --- services and their processes ---------------------------------------------
 
 
-def units(cgroot):
+def units(cgroot, unread=None):
     """{unit: [pid, ...]} for every service below cgroot, nested slices
     included. A unit's processes are those of its cgroup and of every cgroup
-    below it (a unit may delegate sub-cgroups)."""
+    below it (a unit may delegate sub-cgroups). The cgroups it cannot read
+    (cgroot itself also if there is none) go into the list unread; one that
+    went away meanwhile does not."""
     found = {}
-    for dirpath, dirnames, _ in os.walk(cgroot):
-        dirnames.sort()
+
+    def failed(e):
+        # (a threaded cgroup lists its processes in the one above it)
+        gone = e.errno in (errno.ENOENT, errno.ENODEV, errno.EOPNOTSUPP)
+        if unread is not None and (not gone or e.filename == cgroot):
+            unread.append(e.filename)
+
+    for dirpath, dirnames, _ in os.walk(cgroot, onerror=failed):
+        # a unit is in slices only: below a scope or a service, a container or
+        # a service of its own names cgroups as it likes
+        dirnames[:] = sorted(d for d in dirnames if d.endswith((".slice", ".service")))
         name = os.path.basename(dirpath)
         if not name.endswith(".service"):
             continue
         pids = []
-        for sub, subdirs, _ in os.walk(dirpath):
+        for sub, subdirs, _ in os.walk(dirpath, onerror=failed):
             subdirs.sort()
             try:
                 with open(os.path.join(sub, "cgroup.procs")) as f:
                     pids += [int(p) for p in f.read().split()]
-            except OSError:
-                pass  # the cgroup went away meanwhile
+            except OSError as e:
+                failed(e)
         # walk no further below a service: its sub-cgroups are its own
         dirnames.clear()
         if pids:
-            found[name] = sorted(pids)
+            found[name] = sorted(found.get(name, []) + pids)
     return found
 
 
@@ -418,7 +455,7 @@ def domain_of(proc, pid):
         with open(os.path.join(proc, str(pid), "attr", "current")) as f:
             ctx = f.read().strip("\0\n ")
     except OSError:
-        return None
+        return None  # skip-ok: gone, or refused (selinux-audit tells them apart)
     return ctx_type(ctx) or ctx
 
 
@@ -592,12 +629,47 @@ def bind_fd(source, target, syscall):
 
 FIELD = re.compile(r"""(\w+)=("[^"]*"|'[^']*'|\S+)""")
 DENIED = re.compile(r"avc:\s+denied\s+\{([^}]*)\}\s+for\s+(.*)")
+NO_DENIAL = re.compile(r"avc:\s+granted\s")
+# a denial in a record of a type written another way (type=1400, UNKNOWN[1107])
+OTHER_AVC = re.compile(
+    r"(?i)^(?:node=\S+\s+)?type=(?:(?:unknown\[)?\d+\]?|avc|user_avc)\s+msg=audit\([^)]*\)\s*:"
+    r"\s*(?:avc:|.*?msg='avc:)\s+denied"
+)
+HALF = re.compile(r"avc:\s+denied")
 EVENT = re.compile(r"msg=audit\(([^)]*)\)")
 TYPE = re.compile(r"^(?:node=\S+\s+)?type=(\w+)")
 HEADER = re.compile(r"^(?:node=\S+\s+)?type=\w+\s+msg=audit\([^)]*\)\s*:\s*")
+# a raw record's time is seconds; ausearch -i writes a date there, as the
+# locale has it (12/22/2026, 22.12.2026, 2026-12-22), and names as they are
+RAW = re.compile(r"\d+\.\d+:\d+")
+# The contexts come last in a denial. Before them, the kernel writes names
+# (quoted or in hex in a raw record, as they are in ausearch -i output), and
+# systemd writes the path and command line of the refused caller as they are
+# (path="...", cmdline="..."): any of these can hold contexts and fields too
+LAST = re.compile(r"(?:(.*)\s)?(scontext=\S+ tcontext=\S+ tclass=.*)")
+# what a USER_AVC holds of the caller's choice
+CALLER = re.compile(r"(?<!\S)(?:path|cmdline)=")
+# libselinux' buffer for all of that (AVC_AUDIT_BUFSIZE, with a final 0): in a
+# record that fills it, the contexts can be cut off, and others be the last
+USER_AVC_MAX = 1024 - 1
 # fields auditd writes quoted, or in hex when the value holds characters that
 # would break the record (a space, a quote); other values are written as they are
 UNTRUSTED = {"name", "path", "cwd", "comm", "exe"}
+# the fields of a denial before its contexts, and of a PATH record, in the
+# order the kernel writes them (named_fields)
+AVC_ORDER = (
+    "pid comm capability kmod path name dev ino ioctlcmd"
+    " laddr lport faddr fport saddr src daddr dest netif"
+).split()
+# classes that have no file and no port, and the fields of those
+NO_OBJECT = re.compile(
+    r"process2?|cap(ability)?2?(_userns)?|key|bpf|perf_event|ipc|sem|msgq?|shm|security"
+)
+OBJECT = {"path", "name", "dev", "ino", "src", "dest", "kmod"}
+PATH_ORDER = (
+    "item name inode dev mode ouid ogid rdev obj objtype nametype"
+    " cap_fp cap_fi cap_fe cap_fver cap_frootid"
+).split()
 
 
 def unhex(k, v):
@@ -607,15 +679,32 @@ def unhex(k, v):
         try:
             return bytes.fromhex(v).decode("utf-8", "surrogateescape")
         except ValueError:
-            pass
+            pass  # skip-ok: not hex: the value as it is
     return v
 
 
-def fields(text):
+def fields(text, interpreted=False):
     out = {}
     for k, v in FIELD.findall(text):
-        out.setdefault(k, unhex(k, v))
+        # (ausearch -i has decoded the names, and writes them without quotes)
+        out.setdefault(k, v.strip("\"'") if interpreted else unhex(k, v))
     return out
+
+
+def named_fields(text, order):
+    """The fields of a record in ausearch -i, which writes names decoded and
+    without quotes, so that one can hold spaces and fields of its own: a value
+    goes up to the next field. Only when the fields are those the kernel
+    writes (`order`), in its order, each once; else {}: which of them a name
+    holds is not to be told."""
+    at = list(re.finditer(r"(?:^|\s)([\w-]+)=", text))
+    keys = [m.group(1) for m in at]
+    left = iter(order)
+    if not all(k in left for k in keys):
+        return {}
+    ends = [m.start() for m in at[1:]] + [len(text)]
+    values = [text[m.end() : end].rstrip(" ") for m, end in zip(at, ends, strict=True)]
+    return {k: v if k in UNTRUSTED else v.strip("\"'") for k, v in zip(keys, values, strict=True)}
 
 
 def events(lines):
@@ -626,7 +715,9 @@ def events(lines):
     for n, line in enumerate(lines):
         # auditd appends its enriched fields (names for the IDs) after a 0x1d
         # byte: nothing here reads them, and they would tell records apart
-        line = line.split("\x1d", 1)[0].rstrip("\n")
+        # (one inside msg='...' is of a command line, see USER_AVC)
+        head, _, enriched = line.rpartition("\x1d")
+        line = (head if head and "'" not in enriched else line).rstrip("\n")
         m = EVENT.search(line)
         t = TYPE.search(line)
         if not m or not t:
@@ -636,29 +727,102 @@ def events(lines):
     return list(grouped.values())
 
 
-def denials(lines):
+def no_records(lines):
+    """The lines that events() takes no record from, but for what ausearch
+    writes between events"""
+    return [
+        x
+        for x in lines
+        if x.strip()
+        and not (EVENT.search(x) and TYPE.search(x))
+        and not re.match(r"----\s*$|time->", x)
+    ]
+
+
+def denials(lines, cut=None):
     """Every AVC and USER_AVC denial: a dict of the denial's fields and the
-    file hints of its event (PATH records, CWD)."""
+    file hints of its event (PATH records, CWD). A USER_AVC record that may be
+    cut off (see USER_AVC_MAX), or any whose contexts cannot be read, says not
+    who was denied: it is no denial here, but appended to the list `cut` as
+    logged (without a list: a warning)."""
     found = []
+
+    def unread(line):
+        if cut is None:
+            who = f"audit({EVENT.search(line).group(1)})"
+            print(f"warning: {who}: cut off, does not say who was denied", file=sys.stderr)
+        else:
+            cut.append(line)
+
     for records in events(lines):
         paths = []
         cwd = None
+        # (the header's time; the record's text can hold others)
+        interpreted = not RAW.fullmatch(EVENT.search(records[0][1]).group(1))
         for rtype, line in records:
+            # (only the header's msg=audit(...): a name can hold one too)
+            text = HEADER.sub("", line)
             if rtype == "PATH":
-                f = fields(EVENT.sub("", line))
+                f = fields(EVENT.sub("", line, count=1), interpreted)
+                if interpreted:
+                    f = named_fields(text, PATH_ORDER)
                 if "name" in f:
                     paths.append((f["name"], f.get("inode"), f.get("nametype")))
             elif rtype == "CWD":
-                cwd = fields(EVENT.sub("", line)).get("cwd")
+                cwd = fields(EVENT.sub("", line, count=1), interpreted).get("cwd")
+                if interpreted and text.startswith("cwd="):
+                    cwd = text[4:].rstrip(" ")  # (its only field)
         for rtype, line in records:
             if rtype not in ("AVC", "USER_AVC"):
+                if OTHER_AVC.match(line):
+                    unread(line)
                 continue
             m = DENIED.search(line)
             if not m:
+                # (dbus and systemd log other notices as USER_AVC too)
+                if not NO_DENIAL.search(line) if rtype == "AVC" else HALF.search(line):
+                    unread(line)
                 continue
-            f = fields(m.group(2).rstrip("'\""))
-            if "scontext" not in f or "tcontext" not in f or "tclass" not in f:
+            last = LAST.match(m.group(2).rstrip("'\""))
+            if rtype == "USER_AVC":
+                said = line[m.start() :].rpartition(" exe=")[0] or line[m.start() :]
+                # (ausearch -i writes the record shorter than it was logged:
+                # what the caller wrote can no longer be measured)
+                caller = interpreted and last and CALLER.search(last.group(1) or "")
+                if not last or caller or len(os.fsencode(said)) >= USER_AVC_MAX:
+                    unread(line)
+                    continue
+                # only the contexts, and what libaudit writes after the message
+                f = fields(last.group(2), interpreted)
+            elif last:
+                # the fields of the names, and the contexts over any they hold
+                text = (last.group(1) or "").strip(" ")
+                f = named_fields(text, AVC_ORDER) if interpreted else fields(text)
+                if interpreted and "path" in f and "name" in f:
+                    f = {}  # (the kernel writes one of them: the other is comm's)
+                if interpreted and {"create", "add_name"} & set(m.group(1).split()):
+                    # (what is to be made has no inode yet: a name's own)
+                    f.pop("ino", None)
+                tail = fields(last.group(2), interpreted)
+                tclass = tail.get("tclass", "")
+                # the kernel writes the device beside a file's name, but for
+                # a socket's: another one is of comm's making
+                loose = {"path", "name"} & set(f) and "dev" not in f
+                loose = loose and not tclass.startswith("unix_")
+                if interpreted and (loose or NO_OBJECT.fullmatch(tclass) and OBJECT & set(f)):
+                    f = {}
+                f |= tail
+            else:
+                unread(line)
                 continue
+            if not (f.get("tclass") and ctx_type(f["scontext"]) and ctx_type(f["tcontext"])):
+                unread(line)
+                continue
+            # (a number and a name, or not what the kernel writes)
+            if not re.fullmatch("[0-9]+", f.get("ino", "")):
+                f.pop("ino", None)
+            if "/" in f.get("dev", ""):
+                del f["dev"]
             found.append(
                 {
                     "perms": sorted(m.group(1).split()),

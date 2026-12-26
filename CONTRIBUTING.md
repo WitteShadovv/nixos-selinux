@@ -1,0 +1,87 @@
+# Contributing
+
+## Development shell
+
+The flake's dev shell has every tool the checks use, `just` and
+`pre-commit`:
+
+```sh
+nix develop        # or, with direnv: direnv allow
+just               # lists the tasks
+```
+
+On first entry the shell installs the git hooks (`pre-commit`,
+`commit-msg`, `pre-push`). They call tools from the shell, so run
+`git commit` and `git push` inside it, or with direnv active.
+
+## Git hooks
+
+| Hook | What it runs |
+|---|---|
+| pre-commit | linters, formatters and detect-secrets over the staged files |
+| commit-msg | checks that the subject is a Conventional Commit |
+| pre-push | `just check`, which runs every linter over the whole tree, the labeller's tests and `just flake-check` |
+
+Do not bypass the hooks with `--no-verify`. CI runs the linters and the labeller's tests
+again, then the builds and the VM tests. `just flake-check` runs only here.
+
+## Memory of the flake check
+
+`just flake-check` checks the same outputs as `nix flake check --no-build`. That command needs
+more than 7 GB in one process. `tests/flake-check.sh` therefore runs one process after another,
+each for a share of the outputs. The share with the `assertions` check needs about 4 GB, the
+others at most about 3 GB. `FLAKE_CHECK_SHARES` sets the number of shares (8 by default).
+
+## Evaluating on another machine
+
+To run `nix flake check --no-build` on another machine, set `FLAKE_CHECK_NIX` to a command that
+runs `nix` there with the arguments it is given. It has to work in a copy of the working tree.
+For example, a wrapper can copy the tree over SSH and run `nix "$@"` in it:
+
+```sh
+FLAKE_CHECK_NIX=/path/to/remote-nix git push
+```
+
+The variable may contain arguments, separated by spaces. The linters and the labeller's tests still run locally.
+
+- With `FLAKE_CHECK_NIX` set, the working tree must be clean, with no changes and no
+  untracked files. In the pre-push
+  hook, HEAD must be the commit you are pushing. `just flake-check` refuses to run otherwise,
+  so that it evaluates what you push.
+- The other machine must evaluate for the same system, such as x86_64-linux.
+- Copy only the tracked files. A path flake sees every file it is given.
+
+## Releasing
+
+1. In a pull request into `development`, add the version's section to `CHANGELOG.md` and
+   change the version in the flake URL of the README and of `templates/default/flake.nix`.
+2. Create the branch `release/0.1.0` from `development`. Open a pull request from it into `main`
+   and merge that with a merge commit once CI is green. Nobody pushes to the release branch after
+   that, so `development` can move on while the release waits. If the release needs a fix, merge it
+   into `development` first and start again from a new release branch.
+3. Wait for green CI on `main`. Then tag the merge commit with a signed tag. A `v` tag can't be
+   moved or deleted on GitHub, so this checks the commit, the changelog, the README and CI
+   first and stops at the first mismatch. Set `pr` to the number of the release pull request:
+
+   ```sh
+   v=0.1.0 pr=123
+   git fetch origin main &&
+     c=$(gh pr view "$pr" --json state,baseRefName,mergeCommit \
+       --jq 'select(.state == "MERGED" and .baseRefName == "main").mergeCommit.oid') &&
+     test -n "$c" && test "$c" = "$(git rev-parse origin/main)" &&
+     test -n "$(git show "$c:CHANGELOG.md" | grep -Fx "## $v")" &&
+     test -n "$(git show "$c:README.md" | grep -F "nixos-selinux/v$v\"")" &&
+     test "$(gh run list --workflow ci.yml --branch main --event push --commit "$c" \
+       --json conclusion --jq '.[0].conclusion')" = success &&
+     git tag -s "v$v" -m "nixos-selinux $v" "$c" && git tag -v "v$v" &&
+     test "$(git rev-parse "v$v^{commit}")" = "$c" && echo "v$v is ready to push: $c"
+   ```
+
+4. If it says the tag is ready, push it and create the GitHub release:
+
+   ```sh
+   git push origin "refs/tags/v$v" &&
+     gh release create "v$v" --verify-tag --title "nixos-selinux $v" --notes-file notes.md
+   ```
+
+5. Merge `main` back into `development` through a pull request. Then delete the release branch.

@@ -1,7 +1,7 @@
 # Roadmap: from prototype to the way SELinux is done on NixOS
 
 Written 2026-12-07 from a review of what a complete solution would take: a list of
-requirements written by a second, independent AI review, checked against the state of the
+requirements written by a second, independent review by an LLM agent, checked against the state of the
 repository (where that list was wrong: "Disagreements" below).
 Each item says whether it is **done**, **in this repository now**, or **planned** (with
 what it needs). Status is kept up to date in this file; the evidence is in
@@ -30,7 +30,7 @@ what it needs). Status is kept up to date in this file; the evidence is in
 
 | # | Item | Status |
 |---|---|---|
-| C1 | Domain prediction as a gate | **done**: the option (`checks.domains = "error"`) and the service matrix (~75 modules, 216 services counting the instances of template units, `nix build .#service-matrix-domains`). It found the missing container module and an unconfined slapd (log §25). It reports tomcat, unconfined on purpose (log §35), and two programs it cannot resolve: haproxy's (started through a symlink in `/run`), which runs in `haproxy_t` (VM test), and `lvm-devices-import`'s `/usr/sbin/vgimportdevices`, absent on NixOS: 3 warnings (2026-12-13; rabbitmq, reported until then, runs in `rabbitmq_t`). With Fedora's per-package modules built in (2026-12-14) eight units of the matrix move into Fedora's domains, and no new warnings; the matrix now also has cockpit, flatpak, frr and tpm2-abrmd, 224 units (log §45). The matrix uses `checks.domains = "warn"`, which did not evaluate from 2026-12-08 to 2026-12-13 (log §35; now in check `domain-check`). Template units are checked through their named instances (check `domain-templates`) |
+| C1 | Domain prediction as a gate | **done**: the option (`checks.domains = "error"`) and the service matrix (~75 modules, 216 services counting the instances of template units; `tests/service-matrix.nix`, built in CI as check `service-matrix`). It found the missing container module and an unconfined slapd (log §25). It reports tomcat, unconfined on purpose (log §35), and two programs it cannot resolve: haproxy's (started through a symlink in `/run`), which runs in `haproxy_t` (VM test), and `lvm-devices-import`'s `/usr/sbin/vgimportdevices`, absent on NixOS: 3 warnings (2026-12-13; rabbitmq, reported until then, runs in `rabbitmq_t`). With Fedora's per-package modules built in (2026-12-14) eight units of the matrix move into Fedora's domains, and no new warnings; the matrix now also has cockpit, flatpak, frr and tpm2-abrmd, 224 units (log §45). Until 2026-12-22 the matrix lived only in the research flake, on an old nixpkgs, and CI did not build it, so the gate guarded nothing. Now CI builds it against the flake's nixpkgs with `checks.domains = "error"`, so a new UNCONFINED or DENIED service fails the pull request. On nixos-unstable (2026-12-22) it has 225 units, no problems, and the same 3 warnings (tomcat, haproxy, `lvm-devices-import`). `checks.domains = "warn"` did not evaluate from 2026-12-08 to 2026-12-13 (log §35; now in check `domain-check`). Template units are checked through their named instances (check `domain-templates`) |
 | C2 | Derive equivalences automatically (match unit names and ExecStart programs against upstream units and entrypoint types) | **started**: the checker's `MISPLACED` warning looks a program up by name in distributions' install locations and prints the equivalence (`suggested-equivalences.json`); its one finding is applied. Next: match unit *names* against Fedora's units, and run it over all of nixpkgs' service modules in CI |
 | C3 | Enforcing VM test with a denial check across a reboot, per confined service module | **planned** for nixpkgs; the prototype's `tests/lab.py` is the template |
 | C4 | Single-script `ExecStart=` as init scripts | **done** (firewall, log §22) |
@@ -40,11 +40,11 @@ what it needs). Status is kept up to date in this file; the evidence is in
 
 | # | Item | Status |
 |---|---|---|
-| D1 | Desktops enforcing | GNOME and KDE Plasma **done** (VM tests in CI, the desktop's timers run one by one; log §29, §31); Flatpak **done** on aarch64 (runs `unconfined_t`, as on Fedora; log §29); a browser **planned** |
+| D1 | Desktops enforcing | GNOME, KDE Plasma and Xfce **done**, GNOME also with a `staff_u` login (VM tests in CI, the desktop's timers run one by one; log §29, §31); Flatpak **done** on aarch64 (runs `unconfined_t`, as on Fedora; log §29); a browser **planned** |
 | D2 | Containers: podman/docker with container-selinux, libvirt/sVirt, nixos-container | podman, docker and libvirt **done** (enforcing: `container_t`/`svirt_t` with per-container MCS, `:Z`; podman rootless too; VM test `containers`, log §25, §42); nixos-container planned |
 | D5 | Confined users and the Nix daemon: keep logins mapped to a confined SELinux user out of `nix.settings.allowed-users` by default (config only, nothing to maintain; closes the gap of design §6) | **done**, the default since log §41 (`nixForConfinedLogins = false`, log §32; a confined administrator upgrades through `sudo`). VM test `enforcing` runs with it, `enforcing-trust-everything` with `true`; the "what a user builds" checks already build as an unconfined user |
 | D3 | Admin workflow (userspace 3.12, `semanage`/`setsebool -P`/`semodule -i` on a mutable overlay), packages' own policy modules, `staff_u` with sudo, two-tier cron | what those tools record is declared instead: booleans, logins, port labels, permissive domains, path equivalences, extra modules (**done**, log §40); `staff_u` with sudo **done** (log §38); changing them at run time **planned**: needs the userspace bump in nixpkgs first |
-| D4 | SELinux flags on by default in nixpkgs (coreutils, procps, util-linux, shadow, dbus-broker) so enabling never rebuilds the world | **planned**: a nixpkgs change; check closure size and the coreutils bootstrap issue |
+| D4 | SELinux flags on by default in nixpkgs (coreutils, procps, util-linux, shadow, dbus-broker) so enabling never rebuilds the world | **planned**: a nixpkgs change; check closure size and the coreutils bootstrap issue. Until then the module rebuilds coreutils with SELinux itself (`selinuxCoreutils`, on by default) |
 
 ## E. Not technical, but decisive
 

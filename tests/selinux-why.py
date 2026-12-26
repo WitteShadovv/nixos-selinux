@@ -2,14 +2,17 @@
 and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-applier)"""
 
 import argparse
+import contextlib
 import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 
 spec = importlib.util.spec_from_file_location("why", sys.argv[1])
 why = importlib.util.module_from_spec(spec)
@@ -40,6 +43,12 @@ class FakeFiles(why.Files):
         self.mani = manifest or {}
         self.fs = fs if fs is not None else {"vda": [[(p, f[0]) for p, f in self.files.items()]]}
         self.searched = []
+        self.points = {"/"}
+        self._mounts = []
+        self.other = "default_t"  # what the file contexts give any other path
+
+    def is_mount(self, path):
+        return path in self.points
 
     def search(self, ino, dev, name):
         self.searched.append((ino, dev, name))
@@ -64,6 +73,10 @@ class FakeFiles(why.Files):
     def expected(self, path):
         t = self.files[path][2]
         return ctx(t) if t else None
+
+    def usual(self, path):
+        hits = [(len(spec), t) for spec, _, t in self.fc if re.fullmatch(spec, path)]
+        return ctx(max(hits)[1]) if hits else self.other and ctx(self.other)
 
     def customizable(self, t):
         return t in self.custom
@@ -112,22 +125,22 @@ class FakePolicy(why.PolicyQuery):
         return dict(self.values)
 
     @staticmethod
-    def _rule(s, cond):
+    def _rule(s, t, cond):
         if cond is None:
-            return why.Rule(source=s)
+            return why.Rule(source=s, target=t)
         names, fn = cond
-        return why.Rule(names, lambda v: fn(*[v[n] for n in names]), source=s)
+        return why.Rule(names, lambda v: fn(*[v[n] for n in names]), source=s, target=t)
 
     def rules(self, source, target, tclass, perm):
         return [
-            self._rule(s, cond)
+            self._rule(s, t, cond)
             for s, t, c, p, cond in self.allow
             if (c, p) == (tclass, perm) and self._is(source, s) and self._is(target, t)
         ]
 
     def rules_from(self, source):
         return [
-            (t, c, frozenset([p]), self._rule(s, cond))
+            (t, c, frozenset([p]), self._rule(s, t, cond))
             for s, t, c, p, cond in self.allow
             if self._is(source, s)
         ]
@@ -145,13 +158,14 @@ def avc(serial, perms, s, t, tclass, rest="", sctx=None):
 
 
 def check(name, lines, files, policy, want_text, want_verdicts):
+    """want_text: what the text has, or, after a "!", has not"""
     out = io.StringIO()
     results = why.run(lines, files, policy, out=out)
     text = out.getvalue()
     jout = io.StringIO()
     why.run(lines, files, policy, as_json=True, out=jout)
     verdicts = [r["verdict"] for r in json.loads(jout.getvalue())]
-    missing = [w for w in want_text if w not in text]
+    missing = [w for w in want_text if (w[1:] in text if w[0] == "!" else w not in text)]
     if missing or verdicts != want_verdicts:
         print(f"FAIL {name}:\n{text}\n  missing {missing}\n  verdicts {verdicts}")
         sys.exit(1)
@@ -184,7 +198,7 @@ results = check(
         f"file: {PROBE}",
         "label: system_u:object_r:etc_t:s0, what the file contexts give it",
         "booleans: none would allow this",
-        "=> no label or boolean allows this; the policy denies it on purpose",
+        "=> no label or boolean allows this. The policy denies it on purpose",
         'stopgap: security.selinux.permissiveDomains = [ "user_t" ];',
     ],
     [["policy"]],
@@ -247,7 +261,7 @@ check(
     [avc(211, "add_name", "user_t", "etc_t", "dir", 'name="new" dev="vda"')],
     FakeFiles({"/etc": (3, "etc_t", "etc_t")}),
     FakePolicy([]),
-    ["the record names only the entry new", "the file's label was not checked"],
+    ["the record names only the entry new", "The file's label was not checked"],
     [["no-boolean"]],
 )
 
@@ -317,7 +331,7 @@ check(
     [avc(240, "read", "user_t", "shadow_t", "file", 'path="/etc/motd" ino=8')],
     FakeFiles({"/etc/motd": (8, "etc_t", "etc_t")}),
     FakePolicy([]),
-    ["label: system_u:object_r:etc_t:s0 now; it was system_u:object_r:shadow_t:s0 at the denial"],
+    ["label: system_u:object_r:etc_t:s0 now, was system_u:object_r:shadow_t:s0 at the denial"],
     [["policy"]],
 )
 
@@ -398,7 +412,7 @@ check(
     [
         "file: cannot resolve the path; no file with inode 1234 named gone on dev=vda:"
         " it is gone, or was renamed",
-        "=> no boolean allows this; the file's label was not checked",
+        "=> no boolean allows this. The file's label was not checked",
     ],
     [["no-boolean"]],
 )
@@ -462,8 +476,103 @@ check(
     ],
     FakeFiles({"/nix/store/bbbb-y/bin/y": (3, "nix_store_t", None)}),
     FakePolicy([]),
-    ["a store path the label manifest does not list"],
+    ["a store path the label manifest does not list", "belongs to no system", "Add it to"],
+    [["store"]],
+)
+
+init = ctx("init_t", "system_u", "system_r")
+check(
+    "a program of the store that is gone or not resolved: the same advice",
+    [avc(620, "execute", "", "nix_store_t", "file", 'name="y" ino=3', init)],
+    FakeFiles(),
+    FakePolicy([]),
+    ["belongs to no system", "!permissiveDomains"],
+    [["store"]],
+)
+
+# systemd refused a program outside the store: a permissive PID 1 is no
+# answer. The path is a file's name: one shell word in one Nix string
+for raw, want in (
+    ("/srv/app", 'script = "exec /srv/app";'),
+    ("/srv/a b", "script = \"exec '/srv/a b'\";"),
+    ('/srv/${x}"; y', 'script = "exec \'/srv/\\${x}\\"; y\'";'),
+    ("/srv/a\nb", "script = \"exec $'/srv/a\\\\x0ab'\";"),
+):
+    check(
+        f"systemd starting a program outside the store: {raw!r}",
+        [
+            avc(
+                630,
+                "execute",
+                "",
+                "var_t",
+                "file",
+                f"path={raw.encode().hex().upper()} ino=3",
+                init,
+            )
+        ],
+        FakeFiles({raw: (3, "var_t", "var_t")}),
+        FakePolicy([]),
+        ["systemd does not start programs from here", "!permissiveDomains", "!pathAliases", want],
+        [["start"]],
+    )
+check(
+    "any other denial of PID 1: no permissive line either",
+    [avc(631, "write", "", "shadow_t", "file", 'path="/x" ino=3', init)],
+    FakeFiles({"/x": (3, "shadow_t", "shadow_t")}),
+    FakePolicy([]),
+    ["denies it on purpose", "!permissiveDomains"],
     [["policy"]],
+)
+
+# a container reaches the host's files through volumes
+for t in ("var_lib_t", "user_home_t"):
+    check(
+        f"a container's volume without :z ({t})",
+        [avc(743, "read", "container_t", t, "file", 'path="/data/x" ino=9')],
+        FakeFiles(
+            {"/data/x": (9, t, t)},
+            contexts=[("/var/lib/container(/.*)?", None, "container_file_t")],
+        ),
+        FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
+        ["if its volume asks for that: with `:Z`", "a tmpfiles rule makes (which resets"]
+        + ['security.selinux.pathAliases."<directory>" = "/srv/containers";', '!/data/x" =']
+        + ["--security-opt label=disable", "!permissiveDomains"],
+        [["volume"]],
+    )
+# the rule is there, but the file has the categories of another container (:Z)
+for level, other, verdict in (
+    ("s0:c100,c200", "s0:c300,c400", "categories"),
+    ("s0:c100,c200", "s0:c100,c200", "allowed-now"),
+    ("s0:c100,c200", "s0", "allowed-now"),
+    ("s0-s0:c0.c1023", "s0:c300,c400", "allowed-now"),
+):
+    check(
+        f"a container at {level}, a file at {other}",
+        [
+            avc(744, "read", "container_t", "container_file_t", "file", 'path="/data/x" ino=9')
+            .replace("container_t:s0", f"container_t:{level}")
+            .replace("container_file_t:s0", f"container_file_t:{other}")
+        ],
+        FakeFiles({"/data/x": (9, "container_file_t", "container_file_t")}),
+        FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
+        ["another container's", "`:z`"] if verdict == "categories" else ["!another container"],
+        [[verdict]],
+    )
+
+check(
+    "a login, a container, a build: another way out than a permissive domain",
+    [
+        avc(746, "write", "nix_build_t", "var_t", "dir", 'name="ccache" ino=9'),
+        avc(747, "connectto", "container_t", "container_runtime_t", "unix_stream_socket"),
+        avc(748, "execute", "container_t", "nix_store_t", "file", 'name="sh" ino=9'),
+        avc(749, "open", "staff_t", "staff_t", "perf_event"),
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    ["nixBuildDomain = false;", "label=disable", "sudo -r unconfined_r -t unconfined_t <command>"]
+    + ["!permissiveDomains", "!ExecStart"],
+    [["no-boolean"], ["policy"], ["no-boolean"], ["policy"]],
 )
 
 check(
@@ -568,7 +677,7 @@ results = check(
     FakePolicy(PG_ALLOW),
     [
         'security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";',
-        'security.selinux.pathAliases."/data/pg" = "/var/log/postgresql";',
+        '!"/var/log/postgresql"',
         'stopgap: security.selinux.permissiveDomains = [ "postgresql_t" ];',
     ],
     [["alias"], ["policy"]],
@@ -591,7 +700,7 @@ results = check(
     FakeFiles(
         {"/srv/site/index.html": (43, "var_t", "var_t")},
         contexts=[
-            ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+            ("/var/lib/rt(/.*)?", None, "httpd_sys_rw_content_t"),
             ("/var/www(/.*)?", None, "httpd_sys_content_t"),
             ("/var/www/html(/.*)?", None, "httpd_sys_content_t"),
             ("/srv(/.*)?", None, "var_t"),
@@ -604,10 +713,169 @@ results = check(
             ("httpd_t", "httpd_sys_rw_content_t", "file", "write", None),
         ]
     ),
-    ['security.selinux.pathAliases."/srv/site" = "/var/www";'],
+    [
+        'security.selinux.pathAliases."/srv/site" = "/var/www";',
+        "everything below /srv/site gets this label",
+    ],
     [["alias"]],
 )
-assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/etc/rt"], results
+assert [a["like"] for a in results[0]["path_aliases"]] == ["/var/www", "/var/lib/rt"], results
+
+# on another disk, as nixpkgs' services keep their data there: the path with
+# the same name, not a directory for logs or sockets with a shorter one
+DATA_FC = [
+    ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/lib/dav(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/lib/nextcloud(/.*)?", None, "httpd_sys_rw_content_t"),
+    ("/var/log/glpi(/.*)?", None, "httpd_log_t"),
+    ("/var/lib/mysql(-files|-keyring)?(/.*)?", None, "mysqld_db_t"),
+    ("/run/mysql(/.*)?", None, "mysqld_var_run_t"),
+    ("/run/samba(/.*)?", None, "smbd_var_run_t"),
+]
+for s, path, t, expected, like in (
+    ("httpd_t", "/tank/nextcloud/data", "default_t", "default_t", "/var/lib/nextcloud"),
+    ("mysqld_t", "/tank/mysql", "default_t", "default_t", "/var/lib/mysql"),
+    # below /mnt/x the file contexts give no label
+    ("mysqld_t", "/mnt/x/mysql", "unlabeled_t", None, "/var/lib/mysql"),
+    ("smbd_t", "/tank/media", "default_t", "default_t", None),
+):
+    files = FakeFiles({path: (44, t, expected)}, contexts=DATA_FC)
+    files.expected = lambda p, t=expected: t and ctx(t)
+    check(
+        f"data on another disk: {path}",
+        [avc(1004, "write", "", t, "dir", f'path="{path}" ino=44', ctx(s, role="system_r"))],
+        files,
+        FakePolicy([(s, x, "dir", "write", None) for _, _, x in DATA_FC]),
+        [f'pathAliases."{path}" = "{like}";' if like else "!pathAliases"]
+        + ["!/var/log", "!/run/", "!/etc/rt"],
+        [["alias"] if like else ["policy"]],
+    )
+
+check(
+    "the socket of a service that runs unconfined: a port, no alias that cannot help",
+    [
+        avc(1005, "write", "", "var_run_t", "sock_file", 'path="/run/hedgedoc/s" ino=45', http),
+        avc(1006, "connectto", "", "unconfined_service_t", "unix_stream_socket", "", http),
+    ],
+    FakeFiles(
+        {"/run/hedgedoc/s": (45, "var_run_t", "var_run_t")},
+        contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
+    ),
+    FakePolicy([("httpd_t", "httpd_var_run_t", "sock_file", "write", None)]),
+    ["have it listen on a port", "!pathAliases", "!on purpose", "2 with advice of its own"],
+    [["socket"], ["socket"]],
+)
+
+# a secret below /run: the line for all generations, where the domain may read
+# keys; never one for the directory of this generation
+for path, reads, want in (
+    ("/run/secrets.d/7/key", True, 'fileAliases."/run/secrets.d" = "/etc/pki/tls/private";'),
+    ("/run/agenix.d/7/key", True, '"Z /run/agenix.d - - - -"'),
+    ("/run/secrets.d/7/key", False, "!fileAliases"),
+    ("/run/credentials/x.service/key", True, "!fileAliases"),
+):
+    check(
+        f"a secret: {path}, {'may' if reads else 'may not'} read cert_t",
+        [avc(1410, "read", "", "tmpfs_t", "file", f'path="{path}" ino=51', http)],
+        FakeFiles(
+            {path: (51, "tmpfs_t", "tmpfs_t")},
+            contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
+        ),
+        FakePolicy(
+            [("httpd_t", "httpd_var_run_t", "file", "read", None)]
+            + ([("httpd_t", "cert_t", "file", "read", None)] if reads else [])
+        ),
+        ["EnvironmentFile", "!pathAliases", want],
+        [["secret"]],
+    )
+
+# a service that makes temporary files, each under a new name and gone since
+gone = [
+    avc(3000 + n, "write", "user_t", "var_lib_t", "file", f'name="tmp.{n}" dev="vda" ino={n}')
+    for n in range(500, 700)
+]
+check(
+    "many files that are gone are one finding",
+    gone + [avc(3900, "read", "user_t", "var_lib_t", "file", 'name="other" dev="vda" ino=9')],
+    FakeFiles(),
+    FakePolicy([]),
+    ["denied 200x: ", "200 files, such as tmp.500, tmp.501, tmp.502", "named other on dev"],
+    [["no-boolean"], ["no-boolean"]],
+)
+
+PRIVATE_NAMES = (
+    "acme pki cert certs token tokens wireguard backup backups iwd tailscale step-ca bitwarden_rs"
+).split()
+# a whole volume, or a copy of a system directory on one: an alias would give
+# the service the keys and homes on it too. Said, with no line for it
+for path, points in (
+    ("/persist/x", ()),
+    ("/persist", ()),
+    ("/mnt/disk/x", ("/mnt/disk",)),
+    ("/persist/etc/x", ()),
+    ("/persist/var/lib/x", ()),
+    ("/persist/home/x", ()),
+    ("/persist/home/alice/x", ()),
+    ("/persist/root/x", ()),
+    # keys and secrets, and what is another domain's in its usual place
+    ("/persist/etc/ssh/x", ()),
+    ("/persist/etc/nixos/x", ()),
+    ("/persist/home/alice/.ssh/x", ()),
+    ("/persist/root/.ssh/x", ()),
+    ("/persist/secrets/x", ()),
+    ("/persist/var/lib/private/x", ()),
+    ("/persist/var/lib/pgsql/x", ()),
+    ("/persist/var/lib/pgsql/data/x", ()),
+    ("/persist/run/secrets.d/3/x", ()),
+    ("/srv/Vault/x", ()),
+    # (their entries are regular expressions)
+    ("/persist/var/lib/postgresql/16/base.x", ()),
+    ("/persist/var/lib/mysql/x", ()),
+    ("/persist/opt/x", ()),
+    ("/persist/srv/x", ()),
+    ("/persist/usr/x", ()),
+    *((f"/tank/{name}/data/x", ()) for name in PRIVATE_NAMES),
+    # below another mount point: the directory the data is in
+    ("/mnt/disk/site/x", ("/mnt/disk",)),
+    ("/persist/var/www/x", ()),
+):
+    tclass = "dir" if path == "/persist" else "file"
+    files = FakeFiles(
+        {path: (47, "default_t", "default_t")},
+        contexts=[
+            ("/var/www(/.*)?", None, "httpd_sys_content_t"),
+            ("/var/lib/pgsql(/.*)?", None, "postgresql_db_t"),
+            ("/var/lib/postgres(ql)?(/.*)?", None, "postgresql_db_t"),
+            ("/var/lib/mysql(-files|-keyring)?(/.*)?", None, "mysqld_db_t"),
+        ],
+    )
+    files.points |= set(points)
+    out = io.StringIO()
+    line = avc(1007, "read", "", "default_t", tclass, f'path="{path}" ino=47', http)
+    res = why.run(
+        [line],
+        files,
+        FakePolicy([("httpd_t", "httpd_sys_content_t", tclass, "read", None)]),
+        out=out,
+    )
+    text = out.getvalue()
+    if path in ("/mnt/disk/site/x", "/persist/var/www/x"):
+        assert f'pathAliases."{os.path.dirname(path)}" = "/var/www";' in text, text
+    else:
+        where = path if tclass == "dir" else os.path.dirname(path)
+        assert 'pathAliases."' not in text and res[0]["path_aliases"] == [], text
+        assert f"no alias for {where} itself" in text and res[0]["verdict"] == ["policy"], text
+        assert "directory of its own" in text and "on purpose" not in text, text
+# names that only hold such a word are no secret
+assert not why.PRIVATE.search("/srv/concert/turkey/pkis"), "a word in a word"
+# file contexts that cannot be asked: no alias for a copy
+files = FakeFiles({"/persist/var/www/x": (47, "default_t", "default_t")}, contexts=PG_FC)
+files.usual = lambda path: None
+assert why.shared("/persist/var/www", "httpd_t", files), "not known: no alias"
+files = why.Files()
+files.mountinfo = "/nonexistent"
+assert files.is_mount("/srv/site"), "not known: no alias"
+print("ok   a mount point, a top-level directory or a copy of /etc or /home: no alias for it")
 
 # the path is chosen by whoever made it: a Nix string that holds it as it is
 for raw, want in (
@@ -633,6 +901,7 @@ NSS = {"nsswitch_domain": {"httpd_t", "sshd_t", "postgresql_t", "named_t"}}
 PORT_ALLOW = [
     ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
     ("httpd_t", "http_cache_port_t", "tcp_socket", "name_bind", None),
+    ("httpd_t", "dns_port_t", "tcp_socket", "name_bind", None),
     ("httpd_t", "dns_port_t", "udp_socket", "name_connect", None),
     (
         "nsswitch_domain",
@@ -655,21 +924,47 @@ results = check(
         "(or http_cache_port_t)",
         "=> setsebool nis_enabled on would allow this",
         "broad: the rule is for nsswitch_domain (4 domains), not only httpd_t",
-        'security.selinux.ports = [ { port = 5353; protocol = "udp"; type = "dns_port_t"; } ];',
+        "=> if httpd_t is not meant to connect there, this can be an attack",
     ],
-    [["port", "boolean"], ["port"]],
+    [["port", "boolean"], ["policy"]],
 )
 text = why.render(results[0])
 assert text.index("security.selinux.ports") < text.index("setsebool nis_enabled"), text
 assert "ssh_port_t" not in text and "nis_enabled = true" in text, text
+# (dns_port_t: it may bind that too, but it is another service's)
+assert "dns_port_t" not in text, text
 assert results[0]["ports"][0] == {
     "port": "8888",
     "protocol": "tcp",
     "type": "http_port_t",
     "nix": 'security.selinux.ports = [ { port = 8888; type = "http_port_t"; } ];',
 }, results[0]
+assert "attack" not in text and "dns_port_t" not in why.render(results[1]), results
 nis = results[0]["booleans"][0]["nis_enabled"]
 assert nis["broad"] == [{"source": "nsswitch_domain", "domains": 4}], nis
+
+# a taken-over service calls out: no line lets it through under the name of
+# another service's port, and none at all to a port programs get at random
+CALLS = [
+    ("httpd_t", p, "tcp_socket", "name_connect", None)
+    for p in ("dns_port_t", "ocsp_port_t", "http_port_t")
+]
+for target, port, allow, nix in (
+    ("ephemeral_port_t", 45123, CALLS, None),
+    ("unreserved_port_t", 4444, CALLS[:2], None),
+    ("unreserved_port_t", 8081, CALLS, '{ port = 8081; type = "http_port_t"; }'),
+):
+    results = check(
+        f"an outgoing connection to {target} {port}: an attack, or a port named after the domain",
+        [avc(1110, "name_connect", "", target, "tcp_socket", f"dest={port}", http)],
+        FakeFiles(),
+        FakePolicy(allow, ports=[*PORTS, "ocsp_port_t", "ephemeral_port_t"]),
+        ["=> if httpd_t is not meant to connect there, this can be an attack"],
+        [["port"] if nix else ["policy"]],
+    )
+    text = why.render(results[0])
+    assert "dns_port_t" not in text and "ocsp_port_t" not in text, text
+    assert (nix in text) if nix else ("selinux.ports" not in text), text
 
 results = check(
     "a boolean whose rule is for an attribute: broad, with how many domains it covers",
@@ -723,6 +1018,55 @@ results = check(
 # a port the policy gives a service's type is that service's: not relabelled
 assert "broad" not in why.render(results[0]) and results[0]["ports"] == [], results
 assert results[0]["booleans"][0]["b"]["broad"] == [], results
+
+# nginx connecting to a cache port: two booleans allow it. relay's rule is for
+# that port type; connect's for an attribute of every port type, so it is
+# broad, listed after relay, and says what it allows
+PORT_TYPES = {f"p{i}_port_t" for i in range(8)} | {"http_cache_port_t"}
+results = check(
+    "a boolean whose rule is for an attribute of targets: broad, after the narrow one",
+    [avc(1310, "name_connect", "httpd_t", "http_cache_port_t", "tcp_socket", "dest=3128", http)],
+    FakeFiles(),
+    FakePolicy(
+        [
+            (
+                "httpd_t",
+                "port_type",
+                "tcp_socket",
+                "name_connect",
+                (["httpd_can_network_connect"], lambda a: a),
+            ),
+            (
+                "httpd_t",
+                "http_cache_port_t",
+                "tcp_socket",
+                "name_connect",
+                (["httpd_can_network_relay"], lambda a: a),
+            ),
+        ],
+        {"httpd_can_network_connect": False, "httpd_can_network_relay": False},
+        attrs={"port_type": PORT_TYPES},
+        ports=sorted(PORT_TYPES),
+    ),
+    [
+        "=> setsebool httpd_can_network_relay on would allow this",
+        "=> setsebool httpd_can_network_connect on would allow this",
+        "broad: it allows name_connect to every type of port_type (9 types),"
+        " not only http_cache_port_t",
+    ],
+    [["boolean"]],
+)
+text = why.render(results[0])
+assert text.index("httpd_can_network_relay on") < text.index("httpd_can_network_connect on"), text
+assert text.count("broad:") == 1, text
+fixes = results[0]["booleans"]
+assert [list(f) for f in fixes] == [["httpd_can_network_relay"], ["httpd_can_network_connect"]], (
+    fixes
+)
+assert fixes[0]["httpd_can_network_relay"]["broad"] == [], fixes
+assert fixes[1]["httpd_can_network_connect"]["broad"] == [{"target": "port_type", "types": 9}], (
+    fixes
+)
 
 results = check(
     "an unresolved denial ends with the stopgap for its domain, not the whole system",
@@ -793,10 +1137,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 f"printf '%s\\n' {shlex.quote(stderr)} >&2\nexit {status}\n"
             )
         os.chmod(exe, 0o755)
-        return argparse.Namespace(files=[], ausearch=exe)
+        return argparse.Namespace(all=False, files=[], ausearch=exe)
 
     # ausearch exits 1 both when nothing matches and when it cannot read the log
-    assert why.read_input(fake_ausearch("<no matches>", 1)) == [""]
+    why.AUDITD_PID = sys.argv[1]  # (any file: auditd runs, whatever this machine has)
+    assert why.read_input(fake_ausearch("<no matches>", 1)) == ([], [])
     print("ok   no matches: nothing to say")
     try:
         why.read_input(
@@ -805,10 +1150,73 @@ with tempfile.TemporaryDirectory() as tmp:
     except SystemExit as e:
         msg = str(e.code)
         assert isinstance(e.code, str) and "cannot read the audit log" in msg, msg
-        assert "sudo" in msg, msg
+        assert "sudo" in msg and "No sudo? Tell the administrator" in msg, msg
     else:
         raise AssertionError("an unreadable audit log was taken for no denials")
     print("ok   an unreadable audit log: says to run it with sudo, exits non-zero")
+
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        why.read_input(fake_ausearch("Warning - log 3 is missing\x1b", 0))
+    assert err.getvalue() == "ausearch: Warning - log 3 is missing\\x1b\n", err.getvalue()
+    print("ok   what ausearch warns of is passed on")
+
+    # whether SELinux can be the reason, for somebody who may not look
+    assert "confine" not in why.no_sudo(tmp), why.no_sudo(tmp)
+    os.makedirs(os.path.join(tmp, "self/attr"))
+    for mine, want in (("unconfined_t", "does not confine"), ("user_t", "confined (user_t)")):
+        with open(os.path.join(tmp, "self/attr/current"), "w") as f:
+            f.write(f"x_u:x_r:{mine}:s0-s0:c0.c1023\0")
+        assert want in why.no_sudo(tmp), (mine, why.no_sudo(tmp))
+    print("ok   without sudo: whom to tell, and whether SELinux confines this login")
+
+    # nothing, and no auditd that would have written it down: where to look
+    for pid_file, warns in ((sys.argv[1], False), (os.path.join(tmp, "none"), True)):
+        why.AUDITD_PID = pid_file
+        got, notes = why.read_input(fake_ausearch("<no matches>", 1))
+        assert got == [] and ("journalctl -k -b" in str(notes)) == warns, notes
+    why.AUDITD_PID = sys.argv[1]
+    print("ok   no auditd: says that the denials are in the kernel log")
+
+    # a machine is switched off every evening: "none" is about this boot
+    for every in (False, True):
+        args = fake_ausearch("<no matches>", 1)
+        args.all = every
+        why.read_input(args)
+        with open(os.path.join(tmp, "argv")) as f:
+            assert ("boot" in f.read().split()) == (not every)
+    for one_boot in (False, True):
+        out = io.StringIO()
+        why.run([""], FakeFiles(), FakePolicy([]), out=out, one_boot=one_boot)
+        assert ("in this boot. In every" in out.getvalue()) == one_boot, out.getvalue()
+        assert ("sudo selinux-why --all" in out.getvalue()) == one_boot, out.getvalue()
+    print("ok   --all: the denials of every boot; without it, none is about this boot")
+
+    # ausearch leaves out a record it cannot read, and says so with --debug only
+    damaged = avc(990, "read", "a_t", "b_t", "file").partition(" tcontext=")[0]
+    old = damaged.replace("1765530000", "1000000000")
+    other = "type=SYSCALL msg=audit(1765530000.100:991): arch=c000003e syscall=257 succ"
+    skipped = "\n".join(f"Malformed event skipped, rc=9. {x}" for x in (damaged, old, other))
+    btime = os.path.join(tmp, "stat")
+    with open(btime, "w") as f:
+        f.write("cpu 1 2\nbtime 1765000000\n")
+    why.PROC_STAT = btime
+    for status in (0, 1):
+        got, notes = why.read_input(fake_ausearch(skipped, status))
+        # (another type: an intact denial of the same event is left out with it)
+        assert [x for x in got if x] == [damaged], got
+        assert len(notes) == 1 and "2 events that ausearch cannot read" in notes[0][1], notes
+        assert "990)' /var/log/audit/audit.log" in notes[0][1], notes
+    with open(os.path.join(tmp, "argv")) as f:
+        assert "--debug" in f.read().split()
+    print("ok   a record of this boot that ausearch skips is not lost")
+    # what it prints that is no record is not passed over
+    exe = os.path.join(tmp, "odd")
+    with open(exe, "w") as f:
+        f.write("#!/bin/sh\necho odd\n")
+    os.chmod(exe, 0o755)
+    _, notes = why.read_input(argparse.Namespace(all=False, files=[], ausearch=exe))
+    assert notes == [("the audit log", "1 line that is no audit record")], notes
+    print("ok   output of ausearch that is no record: said")
 
     # the mount points of a dev=: mountinfo escapes space, tab, newline and
     # backslash as \ooo, and leaves every other byte (UTF-8 or not) as it is
@@ -818,11 +1226,12 @@ with tempfile.TemporaryDirectory() as tmp:
             b"22 1 0:21 / / rw - ext4 /dev/vda rw\n"
             b"30 22 0:31 / /media/j\xc3\xbcrgen\\040stick rw - tmpfs tmpfs rw\n"
             b"31 22 0:32 / /mnt/a\\134b\xff rw - tmpfs tmpfs rw\n"
+            b"32 22 0:33 / /mnt/c\xc2\xa0d\re rw - tmpfs tmpfs rw\n"
         )
     files = why.Files()
     files.mountinfo = mountinfo
     got = files.mounts("tmpfs")
-    want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff")]
+    want = ["/media/jürgen stick", os.fsdecode(b"/mnt/a\\b\xff"), "/mnt/c\u00a0d\re"]
     assert got == want, (got, want)
     print("ok   mount points: \\ooo unescaped, non-ASCII and non-UTF-8 names kept")
 
@@ -831,6 +1240,40 @@ with tempfile.TemporaryDirectory() as tmp:
     types = argv[argv.index("-m") + 1].lower().split(",")
     assert {"avc", "user_avc", "selinux_err", "user_selinux_err"} <= set(types), argv
     print("ok   ausearch is asked for SELinux errors too")
+    # or it reads our standard input where that is not a terminal (cron, CI,
+    # `... | selinux-why`), finds nothing there, and the answer is "no denials"
+    assert "--input-logs" in argv, argv
+    print("ok   ausearch reads the audit log, not our standard input")
+
+    # a carriage return in a record (a command line systemd wrote as it is) is
+    # no line end: it would start a record of the caller's choosing
+    forged = "x\rtype=AVC msg=audit(1.0:1): avc:  denied  { read } for scontext=a"
+    exe = os.path.join(tmp, "ausearch")
+    with open(exe, "w") as f:
+        f.write(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(forged)}; printf '\\377\\n'\n")
+    with open(os.path.join(tmp, "log"), "w", newline="") as f:
+        f.write(forged + "\n")
+    got, _ = why.read_input(argparse.Namespace(all=False, files=[], ausearch=exe))
+    assert got[0] == forged and got[1] == "\udcff", got
+    got, _ = why.read_input(
+        argparse.Namespace(all=False, files=[os.path.join(tmp, "log")], ausearch=exe)
+    )
+    assert got[0] == forged, got
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import argparse, importlib.util, sys; s = importlib.util.spec_from_file_location"
+            "('why', sys.argv[1]); w = importlib.util.module_from_spec(s); s.loader.exec_module(w);"
+            " print(ascii(w.read_input(argparse.Namespace(files=['-']))[0][0]))",
+            sys.argv[1],
+        ],
+        input=forged.encode() + b"\xff\n",
+        capture_output=True,
+    )
+    assert r.stdout.decode().strip() == ascii(forged + "\udcff"), r
+    print("ok   a carriage return or a byte that is no UTF-8 in a record ends no line")
 
 # --- SELinux errors that are not denials ----------------------------------------
 
@@ -875,9 +1318,23 @@ user_err2 = (
     ' res=failed\'\x1dUID="alice" AUID="alice"'
 )
 errs = why.selinux_errors(
-    [user_err2, user_err2.replace(":910)", ":911)").replace("pid=77 uid=1000", "pid=78 uid=0")]
+    [
+        user_err2,
+        user_err2.replace("0000.100:910)", "9000.1:911)").replace(
+            "pid=77 uid=1000", "pid=78 uid=0"
+        ),
+    ]
 )
 assert [e["count"] for e in errs] == [2], errs
+# with the time of the last: an old error is told from a new one
+at = time.strftime("%Y-%m-%d %H:%M", time.localtime(1765539000))
+assert f"SELinux error 2x (USER_SELINUX_ERR): last at {at}, not a" in why.render(errs[0]), errs
+for stamp, want in (
+    ("12/22/2026 07:00:00.100:9", "last at 12/22/2026 07:00:00, "),
+    (f"{'9' * 30}.1:9", "): not a denial"),
+):
+    (e,) = why.selinux_errors([user_err2.replace("1765530000.100:910", stamp)])
+    assert want in why.render(e), e
 assert "pid=77" in errs[0]["record"] and "\x1d" not in errs[0]["record"], errs
 assert "alice" not in errs[0]["record"], errs
 print("ok   USER_SELINUX_ERR from other processes and sessions: one group")
@@ -899,8 +1356,6 @@ with tempfile.TemporaryDirectory() as tmp:
             "a_t b_t file * : any permission\n"
         )
     err = io.StringIO()
-    import contextlib
-
     with contextlib.redirect_stderr(err):
         known = why.read_known(kf)
     assert len(known) == 2 and ":4: not a known denial" in err.getvalue(), (known, err.getvalue())
@@ -912,15 +1367,47 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stderr(err := io.StringIO()):
         shipped = why.read_known(why.KNOWN)
     assert len(shipped) > 30 and err.getvalue() == "", err.getvalue()
+    # nothing of a USER_AVC is taken before its contexts: no path or name can match
+    userland = [e for e in shipped if e["class"] in ("service", "system", "dbus")]
+    assert userland and not [e for e in userland if {"path", "name"} & set(e["fields"])], userland
     # no shipped line lets a field (comm= above all) do the work of a type
     assert all(e["source"] and e["target"] for e in shipped if e["fields"]), shipped
     assert all(e["class"] and e["perms"] for e in shipped), shipped
+    # nothing of a USER_AVC is taken before its contexts: no path or name can match
+    userland = [e for e in shipped if e["class"] in ("service", "system", "dbus")]
+    assert userland and not [e for e in userland if {"path", "name"} & set(e["fields"])], userland
+    # what a guest's emulated TPM inherits from libvirtd; not of another
+    # program or domain, nor of another file
+    for guest in ("svirt_t", "svirt_tcg_t"):
+        tpm = [
+            avc(2090, "write", guest, "virtd_t", "fifo_file", 'path="pipe:[9]" ino=9'),
+            avc(2091, "write", guest, "init_var_run_t", "sock_file", 'name="notify" ino=8'),
+        ]
+        tpm = [x.replace('comm="bash"', 'comm="swtpm"') for x in tpm]
+        others = [
+            tpm[0].replace("swtpm", "qemu").replace("9", "7"),
+            tpm[1].replace('"notify"', '"private"'),
+            tpm[1].replace(guest, "container_t"),
+        ]
+        res = why.run(tpm + others, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+        assert [bool(r.get("known")) for r in res] == [True, True, False, False, False], res
     # dhcpc_hook_t: the denials seen, not every denial of the domain
     hook = [e for e in shipped if e["source"] == "dhcpc_hook_t"]
     assert hook and all(e["target"] for e in hook), hook
     probe = avc(2100, "write", "dhcpc_hook_t", "shadow_t", "file", "", ctx("dhcpc_hook_t"))
     res = why.run([probe], FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
     assert "known" not in res[0], res
+    # the D-Bus half of the hook's nscd restart (dbus-broker checks the
+    # message to systemd): known, but only that permission to init_t
+    hook_ctx = ctx("dhcpc_hook_t", role="system_r")
+    bus = [
+        avc(2101, "send_msg", "", "init_t", "dbus", "", hook_ctx),
+        avc(2102, "acquire_svc", "", "init_t", "dbus", "", hook_ctx),
+        avc(2103, "send_msg", "", "systemd_logind_t", "dbus", "", hook_ctx),
+    ]
+    res = why.run(bus, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+    assert [bool(r.get("known")) for r in res] == [True, False, False], res
+    assert "D-Bus to restart nscd" in res[0]["known"], res
 
 beam = 'comm="beam.smp"'
 lines = [
@@ -946,7 +1433,17 @@ assert [r.get("known") for r in res] == [
     None,
     None,
 ], res
-assert "known and harmless: the JIT probes" in text and "=> nothing to do" in text, text
+assert "\n  known and harmless, nothing to do: the JIT probes\n" in text, text
+# in two lines each, above what somebody has to look at, wherever they were
+# logged; with the file, which can be all that tells two apart
+out = io.StringIO()
+back = why.run(lines[::-1], FakeFiles(), FakePolicy([]), out=out, known=known)
+parts = out.getvalue().split("\n\n")
+assert ["known and harmless" in x for x in parts[:4]] == [True, True, False, False], parts
+assert [x.count("\n") for x in parts[:2]] == [1, 1], parts
+assert "known" not in back[0] and "known" in back[3], back
+short = why.render(dict(res[3], known="reviewed"))
+assert short.endswith("\n  known and harmless, nothing to do: reviewed (/etc/shadow)"), short
 assert "stopgap" not in res[0] and "stopgap" in res[3], res
 assert "=> nothing to change now" in text, text
 assert text.rstrip().split("\n")[-1] == (
@@ -963,6 +1460,13 @@ assert why.summary([{"verdict": ["alias"]}, {"verdict": ["port"]}, {"verdict": [
     "3 kinds of denial: 1 fixable by alias, 1 by port, 1 unresolved"
 )
 assert why.summary([{"verdict": ["selinux-error"]}]) == "0 kinds of denial; 1 SELinux error"
+# a file whose name is a known one's hides no other: the known is told apart
+# before files that are gone become one finding
+named = [{"source": "user_t", "target": "var_lib_t", "class": "file", "perms": {"write"}}]
+named[0] |= {"fields": {"name": "tmp.500"}, "reason": "reviewed"}
+res = why.run(gone, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=named)
+assert [(r["count"], r.get("known")) for r in res] == [(1, "reviewed"), (199, None)], res
+assert "stopgap" not in res[0] and "stopgap" in res[1], res
 print("ok   known and harmless denials, next steps, the summary line")
 
 # --- the status header ------------------------------------------------------------
@@ -987,32 +1491,94 @@ with tempfile.TemporaryDirectory() as root:
     assert head[0] == "SELinux: enforcing", head
     assert not any("relabel" in x for x in head), head
     assert "audit log: read (this boot's denials)" in head, head
+    assert "audit log: read (every boot's denials)" in why.status(root, every=True)
     assert (
-        "boolean a is on, the configuration says off;"
-        " to keep it: security.selinux.booleans.a = true;" in head
+        "boolean a is on, the configuration says off. To go back: sudo setsebool a off."
+        " To keep it: security.selinux.booleans.a = true;" in head
     ), head
     assert any(x.startswith("boolean c is off") and "c = false;" in x for x in head), head
     assert not any(x.startswith("boolean b ") for x in head), head
     assert all(x.isprintable() for x in head) and any("d\\x1b" in x for x in head), head
+    assert not any(x.startswith("booleans:") for x in head), head
+    # a running value it cannot read (a directory: EISDIR, for root too) is
+    # named, not taken for "as configured"; one the loaded policy lacks is not
+    with open(os.path.join(root, "run/current-system/selinux/policy/booleans"), "a") as f:
+        f.write("e=1\nnot_loaded=1\n")
+    os.mkdir(os.path.join(root, "sys/fs/selinux/booleans/e"))
+    head = why.status(root)
+    assert "booleans: cannot read the running value of 1 (e): not compared" in head, head
+    # no list of the configured booleans: says that they were not compared
+    os.rename(
+        os.path.join(root, "run/current-system/selinux/policy/booleans"),
+        os.path.join(root, "booleans.away"),
+    )
+    head = why.status(root)
+    assert "booleans: no list of the configured ones: not compared" in head, head
+    os.rename(
+        os.path.join(root, "booleans.away"),
+        os.path.join(root, "run/current-system/selinux/policy/booleans"),
+    )
     put("sys/fs/selinux/enforce", "0")
     put("var/lib/selinux/relabel-pending", "")
     put("var/lib/selinux/relabel-gave-up", "")
     head = why.status(root)
     assert head[0] == (
-        "SELinux: permissive (the configuration says enforcing;"
-        ' to keep it: security.selinux.mode = "permissive";)'
+        "SELinux: permissive (the configuration says enforcing. To go back: sudo setenforce 1."
+        ' To keep it: security.selinux.mode = "permissive";)'
     ), head
     assert any(x.startswith("relabel: pending") for x in head), head
     assert any(x.startswith("relabel: failed") for x in head), head
     assert not any("relabel-failures" in x for x in head), head
+    # the boot that labelled the files for the first time: no advice to stay
+    # permissive, and none of it once the machine enforces
+    first = os.path.join(root, "run/selinux-first-boot")
+    os.makedirs(first)
+    head = why.status(root)
+    assert head[0] == (
+        "SELinux: permissive on this boot, which labelled the files for the first time."
+        " The next boot enforces"
+    ), head
+    put("sys/fs/selinux/enforce", "1")
+    assert why.status(root)[0] == "SELinux: enforcing", why.status(root)
+    put("sys/fs/selinux/enforce", "0")
+    os.rmdir(first)
+    # given up, but asked for again (by hand, or by that boot): not "not
+    # tried again"
+    put("var/lib/selinux/autorelabel", "")
+    head = why.status(root)
+    assert not any(x.startswith("relabel: failed") for x in head), head
+    # (it is still to run, so the files may lack labels until then)
+    assert any(x.startswith("relabel: asked for") for x in head), head
+    os.unlink(os.path.join(root, "var/lib/selinux/autorelabel"))
     put("var/lib/selinux/relabel-failures", "/srv/x\n")
     head = why.status(root)
     assert (
-        "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures);"
-        " they show up as denials. Once they are fixed, a full relabel clears the list:"
+        "relabel: could not label some files (listed in /var/lib/selinux/relabel-failures)."
+        " They show up as denials. Once they are fixed, a full relabel clears the list:"
         " sudo touch /var/lib/selinux/autorelabel and reboot" in head
     ), head
-print("ok   status header: mode, relabel, booleans that differ, with the Nix line")
+    # no pass has gone through, and the store's labelling failed: both said, so
+    # that a report does not claim that nothing is pending
+    for name in ("pending", "gave-up", "failures"):
+        os.unlink(os.path.join(root, f"var/lib/selinux/relabel-{name}"))
+    never = "relabel: no full relabel has gone through yet"
+    store = "relabel: labelling the store failed"
+    head = why.status(root)
+    assert any(x.startswith(never) for x in head), head
+    assert not any(x.startswith(store) for x in head), head
+    put("var/lib/selinux/.relabelled", "")
+    assert not any(x.startswith("relabel:") for x in why.status(root)), why.status(root)
+    put("run/selinux-label-failed", "")
+    head = why.status(root)
+    assert [x.startswith(store) for x in head if x.startswith("relabel:")] == [True], head
+    # SELinux is off: the next boot with it relabels, and nothing failed
+    os.unlink(os.path.join(root, "var/lib/selinux/.relabelled"))
+    os.unlink(os.path.join(root, "run/selinux-label-failed"))
+    os.unlink(os.path.join(root, "sys/fs/selinux/enforce"))
+    assert not any(x.startswith("relabel:") for x in why.status(root)), why.status(root)
+print(
+    "ok   status header: mode, relabel, booleans that differ or cannot be read, with the Nix line"
+)
 
 # --- the real Files: restorecon's rule, the search's limit -----------------------
 
@@ -1039,6 +1605,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert files.search(ino, "vda", "f9") == ([(target, True)], True), files.search(
         ino, "vda", "f9"
     )
+
+    # a mount point or a directory it cannot read: the search is not complete,
+    # so a file not found there is no "it is gone"
+    class Unread(why.Files):
+        def mounts(self, dev):
+            return [os.path.join(tmp, "no-such-mount"), tmp]
+
+    assert Unread().search(10**9, "vda", "x") == ([], False)
+    if os.geteuid() != 0:  # root reads it all the same
+        os.chmod(os.path.join(tmp, "d3"), 0)
+        try:
+            assert Walked().search(10**9, "vda", "x") == ([], False)
+        finally:
+            os.chmod(os.path.join(tmp, "d3"), 0o755)
+    print("ok   a search that could not read everything is not complete")
     why.SEARCH_LIMIT, limit = 100, why.SEARCH_LIMIT
     try:
         files = Walked()
@@ -1058,9 +1639,25 @@ with tempfile.TemporaryDirectory() as tmp:
         # the first search reads up to the limit; the rest read nothing more
         assert files._searched <= 100 + 31, files._searched
         assert all("not searched to the end" in n for n in notes), notes
+        # Files that are gone cost one walk together (330 entries), and leave
+        # enough of the limit for a file that is still there.
+        why.SEARCH_LIMIT = 400
+        files = Walked()
+        there = f'name="f9" dev="vda" ino={ino}'
+        res = why.run(
+            [*gone, avc(1700, "read", "user_t", "var_t", "file", there)],
+            files,
+            FakePolicy([]),
+            as_json=True,
+            out=io.StringIO(),
+        )
+        assert [r["path"] for r in res if r["target"] == "var_t"] == [target], res
+        notes = [r["path_note"] for r in res if r["target"] == "etc_t"]
+        assert len(notes) == 1 and "5 files" in notes[0] and "it is gone" in notes[0], notes
+        assert files._searched == 330, files._searched
     finally:
         why.SEARCH_LIMIT = limit
-print("ok   the search for gone files reads at most SEARCH_LIMIT entries a run")
+print("ok   the search for gone files reads at most SEARCH_LIMIT entries a run, each once")
 
 # --- --service: a unit's domain, what it may bind and write, what widens it ------
 
@@ -1086,10 +1683,13 @@ web = FakePolicy(
     [
         ("httpd_t", "http_port_t", "tcp_socket", "name_bind", None),
         ("httpd_t", "unreserved_port_t", "udp_socket", "name_bind", None),
-        ("httpd_t", "httpd_var_lib_t", "file", "write", None),
-        ("httpd_t", "var_t", "file", "write", None),
-        ("httpd_t", "httpd_log_t", "file", "write", None),
-        ("httpd_t", "tmp_t", "file", "write", None),
+        # another service's ports, through an attribute; one named directly
+        ("httpd_t", "web_ports", "tcp_socket", "name_bind", None),
+        ("httpd_t", "gopher_port_t", "tcp_socket", "name_bind", None),
+        *(("httpd_t", "httpd_var_lib_t", "file", p, None) for p in ("create", "open", "write")),
+        *(("httpd_t", "var_t", "file", p, None) for p in ("create", "open", "write")),
+        *(("httpd_t", "httpd_log_t", "file", p, None) for p in ("create", "open", "write")),
+        *(("httpd_t", "tmp_t", "file", p, None) for p in ("create", "open", "write")),
         ("httpd_t", "user_home_t", "file", "read", (["httpd_read_user_content"], lambda b: b)),
         (
             "httpd_t",
@@ -1106,26 +1706,41 @@ web = FakePolicy(
             (["nis_enabled"], lambda b: b),
         ),
         # already on: nothing to widen
-        ("httpd_t", "httpd_sys_rw_content_t", "file", "write", (["httpd_unified"], lambda b: b)),
+        *(
+            ("httpd_t", "httpd_sys_rw_content_t", "file", p, (["httpd_unified"], lambda b: b))
+            for p in ("create", "open", "write")
+        ),
+        # it may only write to what another process opened
+        ("httpd_t", "httpd_inherit_t", "file", "write", None),
+        # a boolean for networks that carry labels gives a machine without one nothing
+        ("httpd_t", "db_peer_t", "peer", "recv", (["httpd_labelled"], lambda b: b)),
+        ("httpd_t", "db_peer_t", "association", "recvfrom", (["httpd_labelled"], lambda b: b)),
+        ("httpd_t", "db_t", "tcp_socket", "recvfrom", (["httpd_labelled"], lambda b: b)),
     ],
     booleans={
         "httpd_read_user_content": False,
         "httpd_can_network_connect": False,
         "nis_enabled": False,
         "httpd_unified": True,
+        "httpd_labelled": False,
     },
     attrs={
         "nsswitch_domain": {"httpd_t", "sshd_t", "init_t"},
         "port_type": {"http_port_t", "unreserved_port_t", "ldap_port_t"},
+        "web_ports": {"jboss_port_t", "http_port_t"},
         "unconfined_domain_type": {"unconfined_service_t", "unconfined_t"},
     },
-    ports=("http_port_t", "unreserved_port_t", "ldap_port_t"),
+    ports=("http_port_t", "unreserved_port_t", "ldap_port_t", "jboss_port_t", "gopher_port_t"),
     portcons=[
         ("http_port_t", "tcp", 80, 80),
         ("http_port_t", "tcp", 443, 443),
         ("http_port_t", "tcp", 8008, 8009),
         ("unreserved_port_t", "udp", 1024, 32767),
         ("ldap_port_t", "tcp", 389, 389),
+        ("jboss_port_t", "tcp", 8080, 8080),
+        ("jboss_port_t", "tcp", 8443, 8443),
+        ("jboss_port_t", "tcp", 9990, 9990),
+        ("gopher_port_t", "tcp", 70, 70),
     ],
 )
 web_files = FakeFiles(
@@ -1133,8 +1748,12 @@ web_files = FakeFiles(
         ("/var/lib/httpd(/.*)?", None, "httpd_var_lib_t"),
         ("/var/www/lib/httpd(/.*)?", None, "httpd_var_lib_t"),
         ("/var/log/httpd(/.*)?", None, "httpd_log_t"),
+        ("/var/x(/.*)?", None, "httpd_inherit_t"),
         ("/var(/.*)?", None, "var_t"),
         ("/var/www/html(/.*)?", None, "httpd_sys_rw_content_t"),
+        # shorter, but neither named after the service nor for data
+        ("/etc/rt(/.*)?", None, "httpd_sys_rw_content_t"),
+        ("/var/lib/nginx(/.*)?", None, "httpd_var_lib_t"),
     ]
 )
 with tempfile.TemporaryDirectory() as root:
@@ -1158,8 +1777,9 @@ with tempfile.TemporaryDirectory() as root:
         "httpd_var_lib_t: /var/lib/httpd",
         "httpd_log_t: /var/log/httpd",
         "httpd_sys_rw_content_t: /var/www/html",
-        'security.selinux.pathAliases."<dir>" = "/var/www/html";',
-        "security.selinux.booleans.httpd_can_network_connect = true;",
+        'security.selinux.pathAliases."<dir>" = "/var/lib/httpd";',
+        "security.selinux.booleans.httpd_can_network_connect = true;"
+        " (broad: to every type of port_type, 3 types)",
         "security.selinux.booleans.httpd_read_user_content = true;",
         "security.selinux.booleans.nis_enabled = true;"
         " (broad: the rule is for nsswitch_domain, 3 domains)",
@@ -1169,13 +1789,38 @@ with tempfile.TemporaryDirectory() as root:
     # generic types (var_t) and types with no directory (tmp_t) are not listed;
     # a boolean already on widens nothing; the domain's own booleans first
     assert "var_t:" not in text.replace("lib_t:", "") and "tmp_t" not in text, text
-    assert "httpd_unified" not in text, text
+    assert "httpd_unified" not in text and "httpd_labelled" not in text, text
+    assert "httpd_inherit_t" not in text, text
     assert text.index("httpd_read_user_content") < text.index("nis_enabled"), text
-    assert [p["type"] for p in r["ports"]] == ["http_port_t", "unreserved_port_t"], r["ports"]
+    # the domain's own type, one named directly, one through an attribute,
+    # then the generic ones
+    assert [p["type"] for p in r["ports"]] == [
+        "http_port_t",
+        "gopher_port_t",
+        "jboss_port_t",
+        "unreserved_port_t",
+    ], r["ports"]
     assert "ldap_port_t" not in [p["type"] for p in r["ports"]], r
 
     r = why.service("stopped.service", web, web_files, root)
-    assert r["domain"] == "httpd_t" and r["how"] == "not running; the build predicts httpd_t", r
+    assert r["domain"] == "httpd_t" and r["how"] == "not running, the build predicts httpd_t", r
+    # a dot in the name; an instance the build knows as its template only;
+    # processes of the unit in another domain
+    fake_root(
+        root,
+        [
+            ("phpfpm-cloud.example.org.service", 51, "httpd_t"),
+            ("mixed.service", 52, "httpd_t"),
+            ("mixed.service", 53, "httpd_script_t"),
+        ],
+        {"job@.service": "httpd_t", "free.service": "unconfined_service_t"},
+    )
+    r = why.service("phpfpm-cloud.example.org", web, web_files, root)
+    assert r["domain"] == "httpd_t" and r["how"] == "runs as httpd_t (pid 51)", r
+    r = why.service("job@7", web, web_files, root)
+    assert r["how"] == "not running, the build predicts httpd_t", r
+    r = why.service("mixed", web, web_files, root)
+    assert r["how"] == "runs as httpd_t (pid 52), others of its processes as httpd_script_t", r
     r = why.service("gone", web, web_files, root)
     assert r["domain"] is None and "ports" not in r, r
     assert "does not list it" in why.render_service(r), r
@@ -1183,6 +1828,14 @@ with tempfile.TemporaryDirectory() as root:
     assert "not confined" in r["note"] and "ports" not in r, r
     r = why.service("x\x1b[2J", web, web_files, root)
     assert "\x1b" not in why.render_service(r) and "x\\x1b[2J" in why.render_service(r), r
+    # running, but its domain cannot be read (attr/current a directory: EISDIR):
+    # not "not running"
+    fake_root(root, [("hidden.service", 43, "httpd_t")], {"hidden.service": "httpd_t"})
+    cur = os.path.join(root, "proc/43/attr/current")
+    os.remove(cur)
+    os.mkdir(cur)
+    r = why.service("hidden", web, web_files, root)
+    assert r["how"] == "pid 43 runs, but its domain cannot be read, the build predicts httpd_t", r
 print("ok   --service: domain from the process or the prediction, ports, files, booleans")
 
 # --- --report: a block for the issue, without private paths and names -----------
@@ -1195,7 +1848,9 @@ with tempfile.TemporaryDirectory() as root:
         with open(p, "w") as f:
             f.write(text)
 
-    put("run/current-system/nixos-version", "26.11.20261220.1fbe61b\n")
+    # (nixos-version is system.nixos.label, which can hold any name)
+    put("run/current-system/nixos-version", "26.11-bobs-laptop\n")
+    put("etc/os-release", 'NAME=NixOS\nBUILD_ID="26.11.20261220.1fbe61b"\n')
     put("run/current-system/selinux/flavor", "fedora\n")
     put("etc/selinux/config", "SELINUX=enforcing\nSELINUXTYPE=targeted\n")
     head = why.facts(root)
@@ -1243,23 +1898,495 @@ for w in (
     "file: <path>",
     "run restorecon -v <path>",
     "invalid_context=staff_u:sysadm_r:sysadm_t:s0",
-    "hostname=<left out>",
-    "acct=<left out>",
+    "op=security_compute_sid",
+    "res=failed",
     "1 kind of denial: 1 fixable by relabel; 1 SELinux error",
     "--include-paths keeps the paths",
 ):
     assert w in text, f"{w} not in\n{text}"
 text = why.report(results, head, include_paths=True)
-assert SECRET in text and "check them before you post" in text, text
+assert SECRET in text and "Check them before you post" in text, text
 assert lines[2].endswith("text") and text.splitlines()[-3] == text.splitlines()[2][:-4], text
 assert why.report([], ["SELinux: permissive"]).count("no denials") == 1
 # a line with backticks (a hostile file name with --include-paths) cannot close the fence
 long = why.report([], ["x ```` y"]).splitlines()
 assert long[2] == "`````text" and long[-3] == "`````", long
 # a store path stays: it is the same on every machine
-store = why.redact({"verdict": ["relabel"], "path": "/nix/store/abc-x/bin/y", "name": "y"})
+tops = frozenset({"/nix/store/abc-x"})
+store = {"verdict": ["relabel"], "path": "/nix/store/abc-x/bin/y", "name": "y"}
+assert why.redact(store)["path"] == "/nix/store/<path>", store
+out_of_it = dict(store, path="/nix/store/abc-x/../../../srv/x")
+assert why.redact(out_of_it, tops=tops)["path"] == "<path>", out_of_it
+store = why.redact(store, tops=tops)
 assert store["path"] == "/nix/store/abc-x/bin/y" and store["name"] == "<name>", store
+
+# whatever a record or the system names that is not known to be public stays out
+with tempfile.TemporaryDirectory() as root:
+
+    def put(path, text):
+        p = os.path.join(root, path)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+
+    put("etc/passwd", "root:x:0:0::/root:/bin/sh\nalice:x:1000:100::/home/alice:/bin/sh\n")
+    with open(os.path.join(root, "etc/passwd"), "a") as f:
+        f.write("mac:x:501:20::/Users/mac:/run/current-system/sw/bin/zsh\n")
+        f.write("berta:x:70000:100::/home/berta:/run/current-system/sw/bin/nologin\n")
+        f.write("+::::::\nx:x:\u00b2:::/x:/bin/nologin\n\nbad\n")
+        f.write("postgres:x:71:71::/var/lib/postgresql:/run/current-system/sw/bin/bash\n")
+        f.write("nginx:x:60:60::/var/empty:/run/current-system/sw/bin/nologin\n")
+    put("proc/sys/kernel/hostname", "zeus\n")
+    os.makedirs(os.path.join(root, "run/current-system/sw/bin"))
+    for tool, target in (
+        ("bash", "/nix/store/b-bash/bin/bash"),
+        ("alice", "/nix/store/b-berta/bin/alice"),
+        ("postgres", "/nix/store/b-postgresql/bin/postgres"),
+        ("m", "/nix/store/b-mac-tools/bin/m"),
+    ):
+        os.symlink(target, os.path.join(root, "run/current-system/sw/bin", tool))
+    put(
+        "run/current-system/selinux/domains/report.json",
+        json.dumps({"nginx.service": {"program": "/nix/store/a-nginx/bin/nginx"}, "x": None}),
+    )
+    tax = "/home/alice/Tax [2025]/x.pdf"
+    zeus = "/nix/store/c-nixos-system-zeus-26.11/etc/x"
+    dots = "/nix/store/../../home/alice/Tax"
+
+    def named(serial, comm, path, ino):
+        rec = avc(serial, "read", "httpd_t", "user_home_t", "file", "")
+        hexed = path.encode().hex().upper()
+        return rec.replace('comm="bash"', f'comm="{comm}" path={hexed} ino={ino}')
+
+    spied = [
+        named(1710, "nginx", tax, 9),
+        named(1711, "Tax-backup.sh", zeus, 10),
+        named(1712, "bash", dots, 11),
+        # (a command named after a user; a path that leaves the store; packages
+        # named after users; a file somebody added to the store)
+        named(1723, "postgres", "/x", 19),
+        named(1717, "alice", "/nix/store/b-bash/../../../srv/Kuendigung", 14),
+        named(1718, "bash", "/nix/store/b-berta/x", 15),
+        named(1719, "bash", "/nix/store/b-mac-tools/x", 16),
+        named(1720, "bash", "/nix/store/k-Kuendigung-2026.pdf", 17),
+        named(1721, "bash", "/nix/store/b-bash/lib/y", 18),
+        "type=SELINUX_ERR msg=audit(1765530000.100:1722): op=security_compute_sid"
+        ' invalid_context="staff_u:sysadm_r:sysadm_t:s0" tclass=process',
+        "type=USER_AVC msg=audit(1765530000.100:1713): pid=1 uid=0 msg='avc:  denied  { start }"
+        ' for auid=1000 uid=1000 gid=100 path="/home/alice/a b" cmdline="mysqldump --user alice'
+        " --password hunter2 op=hunter2 tclass=hunter2 --out /home/alice/My Documents/dump.sql"
+        + "y" * 1100
+        + "'",
+        "type=SELINUX_ERR msg=audit(1765530000.100:1714): op=hunter2/x res=hunter2 tclass=file"
+        " invalid_context=hunter2 oldcontext=user_u:user_r:user_t:s0 note=hunter2 hunter2",
+    ]
+    # (systemd may not start a program of alice's; a secret below /run)
+    run_by_init = avc(1715, "execute", "", "var_t", "file", 'path="/srv/alice/x" ino=12', init)
+    key = avc(1716, "read", "", "tmpfs_t", "file", 'path="/run/secrets.d/7/alice" ino=13', http)
+    spied += [run_by_init, key]
+    files = FakeFiles(
+        {tax: (9, "user_home_t", "etc_t"), zeus: (10, "user_home_t", "user_home_t")}
+        | {"/srv/alice/x": (12, "var_t", "var_t")}
+        | {"/run/secrets.d/7/alice": (13, "tmpfs_t", "tmpfs_t")},
+        customizable=(),
+    )
+    for ino, p in ((15, "b-berta/x"), (16, "b-mac-tools/x"), (17, "k-Kuendigung-2026.pdf")):
+        files.files[f"/nix/store/{p}"] = (ino, "user_home_t", "user_home_t")
+    files.files["/nix/store/b-bash/lib/y"] = (18, "user_home_t", "user_home_t")
+    res = why.analyse(spied, files, FakePolicy([]))
+    text = why.report(res, ["SELinux: enforcing"], root=root)
+    for bad in (
+        "alice",
+        "Tax",
+        "hunter2",
+        "Documents",
+        "mysqldump",
+        "zeus",
+        "/home",
+        "berta",
+        "mac-",
+    ) + (
+        "Kuendigung",
+        "k-",
+    ):
+        assert bad not in text, f"{bad} in\n{text}"
+    for w in (
+        "systemd does not start programs from here",
+        "a secret: most confined",
+        "(by nginx)",
+        "(by <program>)",
+        "(by bash)",
+        "(by postgres)",
+        "/nix/store/b-bash/lib/y",
+        "/nix/store/<path>",
+        'invalid_context="staff_u:sysadm_r:sysadm_t:s0"',
+        "run restorecon -v <path>",
+        "avc:  denied  { start }",
+        "tclass=file oldcontext=user_u:user_r:user_t:s0 <left out>",
+    ):
+        assert w in text, f"{w} not in\n{text}"
+    # a field a later version adds is left out until redact() knows it
+    assert "new" not in why.redact(dict(res[0], new="/home/alice")), res[0]
+    text = why.report(res, ["SELinux: enforcing"], include_paths=True, root=root)
+    assert "hunter2" in text and "Tax-backup.sh" in text, text
 print("ok   --report: versions, status, denials in a fence nothing closes, no private paths")
+
+# --- what it cannot read -------------------------------------------------------
+
+# a USER_AVC that a long command line has filled: its contexts may be cut off,
+# and the last in it the caller's; not taken for anyone's denial, but not
+# left out either ("no denials" would read as leave to enforce)
+cmdline = "/nix/store/x-sd-switch --old-units " + "y" * 1100
+long = (
+    "type=USER_AVC msg=audit(1765530000.100:900): pid=1 uid=0 msg='avc:  denied  { start } for"
+    f' auid=1000 uid=1000 gid=100 cmdline="{cmdline}" function="f" scontext=a'
+    "' exe=\"/lib/systemd\" sauid=0 hostname=? addr=? terminal=?'"
+)
+res = check(
+    "a record cut off: shown as logged, counted unresolved",
+    [long, long.replace(":900)", ":901)")],
+    FakeFiles(),
+    FakePolicy([]),
+    ["cut off", "sd-switch", "1 kind of denial: 1 unresolved"],
+    [["cut-off"]],
+)
+assert res[0]["count"] == 2 and res[0]["source"] is None, res
+text = why.report(res, ["SELinux: permissive"])
+assert "cut off" in text and "uid=1000" not in text, text
+print("ok   --report: a cut-off record without the account's IDs")
+
+# an AVC without readable contexts is a denial, and shown
+check(
+    "an AVC without its contexts: shown as logged, counted unresolved",
+    [avc(910, "read", "a_t", "b_t", "file").partition(" scontext=")[0]],
+    FakeFiles(),
+    FakePolicy([]),
+    ["a record cut off (AVC)", "contexts cannot be read", "1 kind of denial: 1 unresolved"],
+    [["cut-off"]],
+)
+
+
+# input that is not audit records, or not all of it: never "no denials"
+def main(*args, stdin=b""):
+    """(exit status, stdout, stderr) of the command, with a policy that has nothing"""
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "setools.py"), "w") as f:
+            f.write(
+                "class SELinuxPolicy:\n"
+                "    def __init__(self, path=None): pass\n"
+                "    def bools(self): return []\n"
+                "    def types(self): return []\n"
+                "    def typeattributes(self): return []\n"
+                "    def terules(self): return []\n"
+                "class TERuleQuery:\n"
+                "    def __init__(self, *a, **k): pass\n"
+                "    def results(self): return []\n"
+            )
+        r = subprocess.run(
+            [sys.executable, "-I", sys.argv[1], "--setools", tmp, *args],
+            input=stdin,
+            capture_output=True,
+        )
+    return r.returncode, r.stdout.decode(), r.stderr.decode()
+
+
+KERNEL_LOG = (
+    b"Dec 24 10:00:00 h kernel: audit: type=1400 audit(1.5:7): avc:  denied  { read } for x\n"
+)
+# one damaged record does not take the others with it
+good = avc(920, "read", "user_t", "etc_t", "file", 'path="/etc/x" ino=3')
+for bad in (
+    "type=AVC msg=audit(1.0:2): avc:  denied  { read } for  pid=1 scontext=a:b:c_t:s0"
+    " tcontext=a:b:d_t:s0 tclass=",
+    "type=AVC msg=audit(1.0:2): avc:  denied  { read } for  pid=1 scontext=system_u"
+    " tcontext=a:b:d_t:s0 tclass=file",
+):
+    check(
+        "a good record before a damaged one: both shown",
+        [good, bad],
+        FakeFiles({"/etc/x": (3, "etc_t", "etc_t")}),
+        FakePolicy([]),
+        ["file: /etc/x", "a record cut off (AVC)", bad.partition("): ")[2].strip()],
+        [["policy"], ["cut-off"]],
+    )
+nul = avc(921, "read", "user_t", "etc_t", "file", "path=2F61006200 ino=3")
+status, out, err = main("-", stdin=f"{good}\n{nul}\n".encode())
+assert (status, err) == (0, "") and "says /a\\x00b\\x00" in out, (status, out, err)
+status, out, err = main("/nonexistent/log")
+assert (status, out) == (1, "") and err.count("\n") == 1, (status, out, err)
+assert err.startswith("selinux-why: cannot read /nonexistent/log: No such file"), err
+print("ok   a NUL in a path, a file that is not there: no traceback")
+
+OTHER = b"type=SYSCALL msg=audit(1.0:1): x=1\n"
+for name, text, says in (
+    ("empty", b"", "ausearch found nothing, or failed: sudo selinux-why tells which"),
+    ("the kernel log", KERNEL_LOG, "no audit records"),
+    ("compressed", b"\x1f\x8b\x08\x00\xff\n\x00", "no audit records"),
+    ("half of it the kernel log", OTHER + KERNEL_LOG, "1 line that is no audit record"),
+):
+    for mode in ([], ["--json"], ["--report"]):
+        status, out, err = main("-", *mode, stdin=text)
+        assert status == 1 and says in err, (name, mode, status, out, err)
+        assert "no denials" not in out, (name, mode, out)
+        assert mode == ["--json"] or "not read" in out, (name, mode, out)
+        assert ("kernel log" in err) == (KERNEL_LOG in text), (name, mode, err)
+    # a second file that is fine does not hide it, and no file name is in a report
+    with tempfile.TemporaryDirectory() as tmp:
+        good, bad = os.path.join(tmp, "good"), os.path.join(tmp, "alices.log")
+        for path, content in ((good, OTHER), (bad, text)):
+            with open(path, "wb") as f:
+                f.write(content)
+        status, out, err = main(good, bad, "--report")
+    assert status == 1 and "alices.log" in err and "alices.log" not in out, (name, out, err)
+status, out, err = main("-", stdin=b"----\ntime->Thu Dec 24 10:00:00 2026\n" + OTHER)
+assert (status, err) == (0, "") and "no denials and no SELinux errors" in out, (status, out, err)
+print("ok   input that is no audit record: said, exit status 1, never no denials")
+
+# the kernel writes name="/" for the root of any file system, and inode numbers
+# are each file system's own: a record's dev= says which one it is
+MOUNTS = (
+    "22 1 8:1 / / rw - ext4 /dev/root1 rw,seclabel\n"
+    "30 22 8:17 / /data rw - ext4 /dev/disk1 rw,seclabel\n"
+    "31 22 0:40 / /tmp rw - tmpfs tmpfs rw,seclabel\n"
+    "32 22 0:41 / /net rw - nfs4 srv:/x rw\n"
+    "33 22 8:18 / /boot rw - vfat /dev/disk2 rw\n"
+)
+
+
+class Mounted(FakeFiles):
+    """FakeFiles with the mounts above, and the block devices root1, disk1, ..."""
+
+    def mount_table(self):
+        return why.selinux_lib.parse_mountinfo(MOUNTS)
+
+    def block_device(self, dev):
+        return {"root1": "8:1", "disk1": "8:17", "disk2": "8:18"}.get(dev)
+
+    is_mount = why.Files.is_mount
+    mounts = why.Files.mounts
+
+
+ROOTS = {"/": (2, "root_t", "root_t"), "/data": (2, "default_t", "default_t")}
+SHADOW = {"/etc/shadow": (5, "shadow_t", "shadow_t"), "/tmp/x": (6, "tmp_t", "tmp_t")}
+for title, tclass, fields_, tree, want, verdict in (
+    ("the root of a disk", "dir", 'name="/" dev="disk1" ino=2', ROOTS, "file: /data\n", "policy"),
+    ("the root of /", "dir", 'name="/" dev="root1" ino=2', ROOTS, "file: /\n", "policy"),
+    (
+        "the root of a disk that is not mounted now",
+        "dir",
+        'name="/" dev="disk7" ino=2',
+        ROOTS,
+        "the record names the root of dev=disk7: no mounted file system of that name",
+        "no-boolean",
+    ),
+    (
+        "a path of another mount namespace",
+        "file",
+        'path="/etc/shadow" dev="tmpfs" ino=5',
+        SHADOW,
+        "/etc/shadow here is on another file system than dev=tmpfs",
+        "no-boolean",
+    ),
+    (
+        "a path on the disk",
+        "file",
+        'path="/etc/shadow" dev="root1" ino=5',
+        SHADOW,
+        "file: /etc/shadow\n",
+        "policy",
+    ),
+    (
+        "a path on a disk whose name nobody knows now",
+        "file",
+        'path="/etc/shadow" dev="dm-9" ino=5',
+        SHADOW,
+        "file: /etc/shadow\n",
+        "policy",
+    ),
+    ("a tmpfs", "file", 'path="/tmp/x" dev="tmpfs" ino=6', SHADOW, "file: /tmp/x\n", "policy"),
+):
+    t = "default_t" if tclass == "dir" else "shadow_t"
+    check(
+        f"dev=: {title}",
+        [avc(930, "write", "", t, tclass, fields_, http)],
+        Mounted(tree, fs={}),
+        FakePolicy([]),
+        [want],
+        [[verdict]],
+    )
+
+# a lookup that failed is no answer: neither file contexts nor manifest here
+files = why.Files("libnothing.so", "/nonexistent/manifest", "/nonexistent/file_contexts")
+files.mountinfo = "/nonexistent/mountinfo"
+files.inode = lambda path: 8
+files.current = lambda path: ctx("var_t")
+store_exe = "/nix/store/bbbb-y/bin/y"
+with contextlib.redirect_stderr(io.StringIO()) as err:
+    results = check(
+        "no file contexts and no label manifest to look in: said, no verdict on the label",
+        [
+            avc(950, "read", "", "var_t", "file", 'path="/etc" ino=8', http),
+            avc(951, "write", "", "var_t", "file", f'path="{store_exe}" ino=8', http),
+        ],
+        files,
+        FakePolicy([]),
+        [
+            "the file contexts could not be read: not compared",
+            "the label manifest could not be read: not compared",
+            "The file's label was not checked",
+        ],
+        [["no-boolean"], ["no-boolean"]],
+    )
+assert "/nonexistent/manifest" in err.getvalue(), err.getvalue()
+text = "\n".join(why.render(r) for r in results)
+assert "on purpose" not in text and "no label;" not in text and "does not list" not in text, text
+
+
+# a user chooses how many names there are: the policy is asked once for each
+# pair of types, and the text shows the first files only, and counts the others
+
+
+# a user chooses how many names there are: the policy is asked once for each
+# pair of types, and the text shows the first findings only, and counts the others
+class Counted(FakePolicy):
+    asked = 0
+
+    def rules(self, *a):
+        self.asked += 1
+        return super().rules(*a)
+
+    def has_type(self, name):
+        self.asked += 1
+        return super().has_type(name)
+
+    def permissive(self, name):
+        self.asked += 1
+        return super().permissive(name)
+
+
+asked = []
+for n in (30, 300):
+    files = FakeFiles(
+        {f"/data/app/{i}": (i, "default_t", "default_t") for i in range(1000, 1000 + n)},
+        contexts=PG_FC,
+    )
+    policy = Counted(PG_ALLOW + PORT_ALLOW, {"nis_enabled": False}, attrs=NSS, ports=PORTS)
+    lines = []
+    for i in range(1000, 1000 + n):
+        cut = f"type=AVC msg=audit(1.0:{i}): avc:  denied  {{ read }} for  pid={i} comm=x{i}"
+        lines += [
+            avc(i, "write", "", "default_t", "file", f'path="/data/app/{i}" ino={i}', pg),
+            avc(i, "name_bind", "", "unreserved_port_t", "tcp_socket", f"src={i}", http),
+            avc(i, "connectto", "", "init_t", "unix_stream_socket", f'path="/run/{i}"', http),
+            cut,
+            f"type=SELINUX_ERR msg=audit(1.0:{i}): op=x invalid_context=u:r:x{i}_t:s0",
+        ]
+    other = avc(9999, "read", "", "shadow_t", "file", 'name="s" ino=1', http)
+    out = io.StringIO()
+    res = why.run([*lines, other], files, policy, out=out)
+    asked.append(policy.asked)
+    text, rest = out.getvalue(), n - why.SHOW_ALIKE
+    assert len(res) == 5 * n + 1 and text.count("\n\n") < 120, (n, len(res))
+    assert text.count("denied 1x: postgresql_t") == why.SHOW_ALIKE, text
+    for w in (
+        f"and {rest} more: postgresql_t -> default_t file {{ write }}, {rest} fixable by alias",
+        f"and {rest} more: httpd_t -> unreserved_port_t tcp_socket",
+        f"and {rest} more: httpd_t -> init_t unix_stream_socket",
+        f"and {rest} more records cut off (AVC)",
+        f"and {rest} more SELinux errors (SELINUX_ERR)",
+        "httpd_t -> shadow_t file { read }",
+        "--json has them all",
+    ):
+        assert w in text, f"{w} not in\n{text[-3000:]}"
+    text = why.report(res, ["SELinux: enforcing"], root="/nonexistent")
+    assert text.count("denied 1x: postgresql_t") == why.SHOW_ALIKE, text
+assert asked[0] == asked[1], asked
+print("ok   many names: the policy is asked once, the text shows the first and counts the rest")
+
+# restorecon cannot set a label where the mount gives it (vfat, NFS, context=)
+for path, t, dev, want, verdict in (
+    ("/boot/loader/x", "dosfs_t", "disk2", "Its file system (vfat) keeps no labels", ["policy"]),
+    ("/net/x", "nfs_t", "0:41", "Its file system (nfs4) keeps no labels", ["policy"]),
+    ("/data/x", "tmp_t", "disk1", "run restorecon -v /data/x", ["relabel"]),
+):
+    results = check(
+        f"a label that is not the file contexts' on {path}",
+        [avc(940, "read", "", t, "file", f'path="{path}" dev="{dev}" ino=7', http)],
+        Mounted({path: (7, t, "boot_t")}, fs={}),
+        FakePolicy([]),
+        [want],
+        [verdict],
+    )
+    assert ("restorecon" in why.render(results[0])) == (verdict == ["relabel"]), results
+check(
+    "an SELinux error whose type is a number",
+    [
+        f"type={t} msg=audit(1.0:{i}): op=x{i} invalid_context=u:r:x_t:s0"
+        for i, t in enumerate(("1401", "UNKNOWN[1401]", "1122", "UNKNOWN[1122]", "selinux_err"))
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    ["5 SELinux errors", "(SELINUX_ERR)", "(USER_SELINUX_ERR)"],
+    [["selinux-error"]] * 5,
+)
+
+# denials on different sockets or paths are different findings: none stands for
+# another; the number of a nameless one says nothing
+sockets = [
+    avc(960 + i, "connectto", "", "init_t", "unix_stream_socket", f"path={p}", http)
+    for i, p in enumerate(
+        ['"/run/harmless.sock"', '"/run/docker.sock"', '"/run/docker.sock"', '"socket:[1]"']
+        + ['"socket:[2]"']
+    )
+]
+files_ = [
+    avc(970 + i, "read", "", "var_t", "file", f'path="{p}"', http)
+    for i, p in enumerate(["/a/one", "/a/two"])
+]
+results = check(
+    "the path of a socket is shown, and each has its own finding",
+    sockets + files_,
+    FakeFiles(),
+    FakePolicy([]),
+    ["denied 1x: httpd_t -> init_t", "at: /run/harmless.sock", "at: /run/docker.sock"]
+    + ["at: socket:[1]", "/a/one", "/a/two"],
+    [["policy"]] * 3 + [["no-boolean"]] * 2,
+)
+assert [r["count"] for r in results] == [1, 2, 2, 1, 1], results
+text = why.report(results, ["x"], root="/nonexistent")
+assert "docker.sock" not in text and "at: <name>" in text, text
+
+# a label that is no UTF-8 (a damaged file system can have anything there)
+getxattr = os.getxattr
+os.getxattr = lambda *a, **k: b"u:object_r:\xff_t:s0\0"
+try:
+    assert why.Files().current("/x") == "u:object_r:\ufffd_t:s0"
+finally:
+    os.getxattr = getxattr
+print("ok   a label that is no UTF-8: replaced, no traceback")
+
+# no policy to read (none is loaded before the first boot with SELinux, or a
+# wrong --policy): a sentence and exit status 1, not a traceback
+with tempfile.TemporaryDirectory() as tmp:
+    for error in (
+        "FileNotFoundError(2, 'No such file', '/p')",
+        "SyntaxError('Invalid policy: /p')",
+        "RuntimeError('Unable to locate an SELinux policy to load: /p')",
+    ):
+        with open(os.path.join(tmp, "setools.py"), "w") as f:
+            f.write(f"def SELinuxPolicy(path=None):\n    raise {error}\n")
+        for given in (["--policy", "/p"], []):
+            for mode in ([os.devnull], ["--service", "x"]):
+                r = subprocess.run(
+                    [sys.executable, "-I", sys.argv[1], "--setools", tmp, *given, *mode],
+                    capture_output=True,
+                    text=True,
+                )
+                assert r.returncode == 1 and "Traceback" not in r.stderr, r.stderr
+                assert "selinux-why: cannot read the policy" in r.stderr, r.stderr
+                assert "/p" in r.stderr, r.stderr
+                assert ("SELinux is not running" in r.stderr) == (not given), r.stderr
+print("ok   no policy to read: a sentence, exit status 1")
 
 # --- --help: names without .py, examples, exit status ----------------------------
 
@@ -1297,5 +2424,8 @@ if LIBSELINUX:
         assert got == [ctx("var_t"), ctx("user_home_t"), ctx("tmp_t"), None], got
         assert files.customizable("httpd_user_content_t") and not files.customizable("var_t")
     print("ok   the file contexts' label: restorecon's lookup, .local and customizable_types")
+elif os.environ.get("CI") == "true":
+    # CI runs this in the dev shell, which sets it: there a skip is a failure
+    sys.exit("FAIL the real file contexts lookup: LIBSELINUX is not set (the dev shell sets it)")
 else:
-    print("skip the real file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")
+    print("SKIPPED the real file contexts lookup: LIBSELINUX is not set (it is in the dev shell)")

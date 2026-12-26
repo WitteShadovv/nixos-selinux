@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import shutil
 import sys
 import tempfile
 
@@ -35,8 +36,49 @@ class FakePolicy(pd.Policy):
                 self.daemon_entry.setdefault(t, set()).add(new)
         self.denied = set(denied)
 
-    def allowed(self, source, target, tclass, perms):
-        return not any((source, target, tclass, p) in self.denied for p in perms)
+    def allowed(self, source, target, tclass, perm):
+        return (source, target, tclass, perm) not in self.denied
+
+
+class Type:
+    """A type of setools' policy: its name, its attributes, and no aliases."""
+
+    def __init__(self, name, *attributes):
+        self.name, self.attrs = name, attributes
+
+    def __str__(self):
+        return self.name
+
+    def attributes(self):
+        return self.attrs
+
+
+class Types:
+    lookup_type = {
+        "a_t": Type("a_t", "domain"),
+        "b_t": Type("b_t", "domain", "daemon"),
+        "x_t": Type("x_t", "exec_type"),
+    }.__getitem__
+
+
+# the index of the allow rules: a rule may name the types or attributes of them
+indexed = pd.Policy.__new__(pd.Policy)
+indexed.p, indexed._names = Types(), {}
+indexed.rules = {
+    ("file", "a_t", "x_t"): [{"read"}, {"execute", "open"}],
+    ("file", "daemon", "exec_type"): [{"execute"}],
+    ("process", "domain", "b_t"): [{"transition"}],
+}
+for question, want in {
+    ("a_t", "x_t", "file", "execute"): True,
+    ("a_t", "x_t", "file", "entrypoint"): False,
+    ("b_t", "x_t", "file", "execute"): True,
+    ("b_t", "x_t", "file", "read"): False,
+    ("a_t", "b_t", "process", "transition"): True,
+    ("b_t", "a_t", "process", "transition"): False,
+    ("a_t", "b_t", "file", "transition"): False,
+}.items():
+    assert indexed.allowed(*question) is want, question
 
 
 class FakeLabels:
@@ -54,6 +96,7 @@ POLICY = FakePolicy(
         ("init_t", "bd_exec_t"): "bd_t",
         ("initrc_t", "cd_exec_t"): "cd_t",  # upstream starts cd_t only from a script
         ("init_t", "getty_exec_t"): "getty_t",
+        ("init_t", "shell_exec_t"): "initrc_t",
     },
     denied={("init_t", "bd_t", "process", "transition")},
 )
@@ -84,8 +127,20 @@ with tempfile.TemporaryDirectory() as top:
     unit("a.service", f"[Service]\nExecStart={ad} --foreground\n")
     unit("b.service", f"[Service]\nExecStart=-{bd}\n")
     unit("c.service", f"[Service]\nExecStart={cd}\n")
+    # as utils.escapeSystemdExecArgs writes it, and a prefix within the quotes
+    unit("q.service", f'[Service]\nExecStart="{ad}" "--foreground"\n')
+    unit("r.service", f'[Service]\nExecStart="-{ad}"\n')
+    # with | a shell starts the program, and alone it is the program
+    unit("s.service", f"[Service]\nExecStart=|{cd}\n")
+    unit("v.service", f'[Service]\nExecStart="-|{other}" x\n')
+    unit("x.service", "[Service]\nExecStart=|\n")
+    shutil.copy(other, os.path.join(os.path.dirname(ad), "sh"))
     unit("u.service", f"[Service]\nExecStart={S}/0000-missing/bin/x\n")
     unit("ignored.service", f"[Service]\nExecStart={cd}\n")
+    # a continued line: joined, with the comments in between left out
+    unit(
+        "n.service", f"[Service]\nExecStart=\\\n# x\n  {ad} \\\n --foreground\nExecStartPre={ad}\n"
+    )
     # drop-ins: the last ExecStart= wins, an empty one resets
     unit("d.service", f"[Service]\nExecStart={other}\n")
     unit("d.service.d/10-x.conf", f"[Service]\nExecStart=\nExecStart={ad}\n")
@@ -135,9 +190,15 @@ with tempfile.TemporaryDirectory() as top:
                 "ignored.service",
                 "job@t.service",
                 "l.service",
+                "n.service",
                 "p.service",
                 "u.service",
                 "w.service",
+                "q.service",
+                "r.service",
+                "s.service",
+                "v.service",
+                "x.service",
             ]
         ),
         repr(sorted(dom)),
@@ -146,6 +207,21 @@ with tempfile.TemporaryDirectory() as top:
         "domains: by the type transition of the program's type",
         dom["a.service"] == "ad_t" and dom["getty@tty1.service"] == "getty_t",
         repr(dom),
+    )
+    check(
+        "a line continued with a backslash",
+        results["n.service"]["program"] == ad and dom["n.service"] == "ad_t",
+        repr(results["n.service"]),
+    )
+    check(
+        "a program in quotes, or with any of systemd's prefixes",
+        [results[f"{u}.service"]["program"] for u in "bqrsv"] == [bd, ad, ad, cd, other],
+        repr({u: results[f"{u}.service"]["program"] for u in "bqrsv"}),
+    )
+    check(
+        "the prefix |: from the domain of the shell that starts it",
+        [dom[f"{u}.service"] for u in "csvx"] == ["init_t", "cd_t", "initrc_t", "initrc_t"],
+        repr({u: dom[f"{u}.service"] for u in "csvx"}),
     )
     check("a drop-in's ExecStart= wins", results["d.service"]["program"] == ad)
     check("a program without a path: looked up in the search path", dom["p.service"] == "ad_t")
@@ -216,10 +292,14 @@ with tempfile.TemporaryDirectory() as top:
             problems.splitlines() == pd.problems(warnings),
             problems,
         )
-        check("unconfined: none here (no unconfined_service_t, initrc_t)", unconfined == "")
+        check(
+            "unconfined: the services in unconfined_service_t or initrc_t",
+            [line.split()[0] for line in unconfined.splitlines()] == ["v.service", "x.service"],
+            unconfined,
+        )
         check(
             "the build log says how many run unconfined, and where",
-            "selinux: 0 service(s) run unconfined (unconfined_service_t, initrc_t):"
+            "selinux: 2 service(s) run unconfined (unconfined_service_t, initrc_t):"
             f" {out}/unconfined" in so.getvalue(),
             so.getvalue(),
         )

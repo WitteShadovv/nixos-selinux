@@ -1,0 +1,12 @@
+#=cmd curl -s -w "%{http_code}\n" -o /dev/null http://localhost/app/
+502
+#=cmd ausearch -m avc -ts boot -c nginx --raw | selinux-why -
+denied 1x: httpd_t -> http_cache_port_t tcp_socket { name_connect } (by nginx)
+  => setsebool httpd_can_network_connect on would allow this (now httpd_can_network_connect is off)
+     until the next boot, or a switch that changes its value or default; to keep it: security.selinux.booleans.httpd_can_network_connect = true
+  => setsebool httpd_can_network_relay on would allow this (now httpd_can_network_relay is off)
+     until the next boot, or a switch that changes its value or default; to keep it: security.selinux.booleans.httpd_can_network_relay = true
+  => stopgap: security.selinux.permissiveDomains = [ "httpd_t" ];
+     only httpd_t is then refused nothing (what it does is still logged); the rest stays enforcing
+
+1 kind of denial: 1 fixable by boolean

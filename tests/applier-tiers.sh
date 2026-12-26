@@ -3,7 +3,7 @@
 #   unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py   (just test-applier)
 # In a user namespace a tmpfs mounted there accepts security.* xattrs; the mount
 # goes away with the namespace.
-set -eu
+set -euo pipefail
 AP=$(realpath "$1")
 work=$(mktemp -d)
 mount -t tmpfs none "$work"
@@ -36,7 +36,7 @@ run() {
 two() { run --untrusted-context "$U" --trusted-paths trusted "$@"; }
 want() {
   local got
-  got=$(lab "$1")
+  got=$(lab "$1") || true # (no label at all)
   [ "$got" = "$2" ] || {
     echo "FAIL ${1#"$S"/}: $got, wanted $2"
     exit 1
@@ -372,4 +372,330 @@ for n in "${bad_names[@]}"; do want "$S/g4-old/bin/$n" bin_t; done
   cat err
   exit 1
 }
+
+# The record of earlier runs is a file on disk. The labeller acts on it as
+# root, so it must do no more than reset special labels inside the store.
+echo "== a record entry reached through a link out of the store: left alone"
+mkdir -p outdir
+echo f > outdir/f
+setfattr -h -n security.selinux -v "$SH" outdir/f
+ln -s "$PWD"/outdir "$S"/g4-old/lead-out
+{
+  cat state
+  printf '%s\t%s\n' "$SH" "$S"/g4-old/lead-out/f
+} > state.new
+mv state.new state
+two > /dev/null 2> err
+want outdir/f shadow_t
+grep -q "lead-out/f is not in" err || {
+  echo "FAIL: not reported"
+  cat err
+  exit 1
+}
+
+echo "== a record entry with the untrusted label: not raised by the reset"
+mkdir -p "$S"/j1-user
+echo planted > "$S"/j1-user/planted
+find "$S"/j1-user -exec setfattr -h -n security.selinux -v "$U" {} +
+printf '%s\t%s\n' "$U" "$S"/j1-user/planted >> state
+two > /dev/null
+want "$S"/j1-user/planted nix_store_t
+
+# Nix makes identical files one inode (nix.optimise, auto-optimise-store), so
+# the label of a path of the manifest is also the label of every copy of it.
+echo "== a user's copy of a daemon's program: the daemon keeps its label"
+rm -rf "$S" state state.links state.redo tiers
+mkdir -p "$S"/k1-pg/bin "$S"/k2-pg/bin "$S"/.links
+echo pg1 > "$S"/k1-pg/bin/postgres
+echo pg2 > "$S"/k2-pg/bin/postgres
+INIT=system_u:object_r:init_exec_t:s0
+SSHD=system_u:object_r:sshd_exec_t:s0
+printf '%s\t%s\n' "$PG" "$S"/k1-pg/bin/postgres > manifest
+echo "$S"/k1-pg > trusted
+two --register-links --allow-lower > /dev/null
+# `nix-store --add` of a copy (a file, no directory), made one inode with it
+ln "$S"/k1-pg/bin/postgres "$S"/u-pg
+printf '%s\t%s\n' "$PG" "$S"/k2-pg/bin/postgres > manifest
+echo "$S"/k2-pg > trusted
+two --register-links --deep --add-only > /dev/null # the pre-switch
+want "$S"/k1-pg/bin/postgres postgresql_exec_t
+# ... also when the next generation has the copy, with no label for it
+echo "$S"/u-pg >> trusted
+two --register-links --deep --add-only > /dev/null
+want "$S"/k1-pg/bin/postgres postgresql_exec_t
+
+echo "== a labelled script leaves, one inode with a file of the system: the system's"
+mkdir -p "$S"/k3-sys/bin
+echo hook > "$S"/k1-hook
+printf '%s\t%s\n' "$HOOK" "$S"/k1-hook > manifest
+printf '%s\n' "$S"/k1-hook "$S"/k3-sys > trusted
+two --register-links > /dev/null
+ln "$S"/k1-hook "$S"/k3-sys/bin/hook
+: > manifest
+echo "$S"/k3-sys > trusted
+two --register-links --allow-lower > /dev/null
+want "$S"/k3-sys/bin/hook bin_t
+
+echo "== cut off just after a path on record got another label: still reset"
+echo job > "$S"/k3-sys/bin/job
+printf '%s\t%s\n' "$HOOK" "$S"/k3-sys/bin/job > manifest
+two > /dev/null
+setfattr -h -n security.selinux -v "$INIT" "$S"/k3-sys/bin/job # what the cut-off run set
+: > manifest
+two > /dev/null
+want "$S"/k3-sys/bin/job bin_t
+
+# A damaged file system or a full disk: entries that cannot be read or
+# labelled (BAD: parts of their paths, comma separated) are left out and
+# counted; init, sshd and login get their types all the same. CUT=n stops
+# the run (as a power cut) after its n-th label; JUNK gives the path that
+# ends in it a label that is no text; SETERR: only labels are refused, with
+# that error.
+broken() {
+  BAD=$1 python3 -I - "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers \
+    --manifest manifest --default-context "$T" "${@:2}" << 'PY'
+import errno, os, runpy, sys
+
+bad = [x for x in os.environ["BAD"].split(",") if x]
+cut = int(os.environ.get("CUT") or 0)
+junk = os.environ.get("JUNK")
+real_getxattr, real_setxattr = os.getxattr, os.setxattr
+labelled = 0
+
+
+def refuse(f, e):
+    def g(path, *a, **kw):
+        if isinstance(path, str) and any(b in path for b in bad):
+            raise OSError(e, os.strerror(e), path)
+        return f(path, *a, **kw)
+
+    return g
+
+
+def getxattr(path, *a, **kw):
+    if junk and str(path).endswith(junk):
+        return b"system_u:object_r:b\xff\xfen_t:s0\0"
+    return real_getxattr(path, *a, **kw)
+
+
+def setxattr(path, name, *a, **kw):
+    global labelled
+    real_setxattr(path, name, *a, **kw)
+    labelled += 1
+    if cut and labelled >= cut:
+        os._exit(9)
+
+
+seterr = os.environ.get("SETERR")
+os.setxattr = refuse(setxattr, getattr(errno, seterr or "ENOSPC"))
+if seterr:  # (only the labels are refused)
+    os.getxattr = getxattr
+else:
+    os.getxattr = refuse(getxattr, errno.EIO)
+    os.lstat = refuse(os.lstat, errno.EUCLEAN)
+    os.scandir = refuse(os.scandir, errno.EIO)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+}
+echo "== entries that fail: the others are labelled, exit 1, the path done again later"
+rm -rf "$S" state state.links state.redo tiers
+mkdir -p "$S"/h1-sys/bin "$S"/h1-sys/lost "$S"/h2-sys/bin
+echo init > "$S"/h1-sys/bin/init
+echo eio > "$S"/h1-sys/bin/eio
+echo deep > "$S"/h1-sys/lost/deep
+echo sshd > "$S"/h2-sys/bin/sshd
+echo eio > "$S"/h2-sys/bin/eio2
+printf '%s\t%s\n' "$SSHD" "$S"/h1-sys/bin/eio "$INIT" "$S"/h1-sys/bin/init "$SSHD" "$S"/h2-sys/bin/sshd > manifest
+for args in "" "--force"; do
+  # shellcheck disable=SC2086 # (no option, or one)
+  if out=$(broken /bin/eio,/lost $args 2> err); then
+    echo "FAIL: exit 0 with entries left out"
+    exit 1
+  fi
+  echo "$out"
+  if grep Traceback err; then
+    cat err
+    exit 1
+  fi
+  grep -q "/h1-sys/bin/eio: " err
+  want "$S"/h1-sys/bin/init init_exec_t
+  want "$S"/h2-sys/bin/sshd sshd_exec_t
+  want "$S"/h1-sys bin_t # a directory no domain may enter would lose all of it
+  want "$S"/h1-sys/bin bin_t
+  [ "$(lab "$S"/h1-sys/lost/deep)" != bin_t ] # (it has the label it was born with)
+  if grep -q /bin/eio state; then
+    echo "FAIL: recorded as applied"
+    exit 1
+  fi
+done
+grep -qx "$S"/h1-sys state.redo
+run > /dev/null # the file system is well again
+want "$S"/h1-sys/bin/eio sshd_exec_t
+want "$S"/h1-sys/lost bin_t
+want "$S"/h1-sys/lost/deep bin_t
+want "$S"/h2-sys/bin/eio2 bin_t
+out=$(run)
+case "$out" in *" bulk_paths=0 "*) ;; *)
+  echo "FAIL: still repeated: $out"
+  exit 1
+  ;;
+esac
+[ ! -s state.redo ] || {
+  echo "FAIL: still to be done again"
+  exit 1
+}
+
+echo "== a label to take back that fails stays on record"
+: > manifest
+broken /h2-sys/bin/sshd > /dev/null 2>&1 && exit 1
+want "$S"/h2-sys/bin/sshd sshd_exec_t
+want "$S"/h1-sys/bin/init bin_t
+grep -q /h2-sys/bin/sshd state
+run > /dev/null
+want "$S"/h2-sys/bin/sshd bin_t
+
+echo "== lowering that fails is not on record as done"
+echo "$S"/h1-sys > trusted
+broken /h2-sys/bin/eio2 --untrusted-context "$U" --trusted-paths trusted --allow-lower > /dev/null 2>&1 && exit 1
+mode one
+want "$S"/h2-sys/bin/sshd nix_store_t
+two --allow-lower > /dev/null
+mode two
+want "$S"/h2-sys/bin/eio2 nix_store_t
+want "$S"/h2-sys nix_store_t
+
+echo "== cut off on the way to one tier: the next boot with two lowers again"
+CUT=1 broken "" > /dev/null 2>&1 || :
+mode one
+two --allow-lower > /dev/null
+for f in "$S"/h2-sys "$S"/h2-sys/bin "$S"/h2-sys/bin/sshd "$S"/h2-sys/bin/eio2; do
+  want "$f" nix_store_t
+done
+mode two
+
+echo "== a full disk: no record, the labels all the same"
+mkdir -p "$S"/h4-new
+echo x > "$S"/h4-new/x
+rm -f state
+mkdir state.tmp
+echo "$S"/h4-new > trusted
+printf '%s\t%s\n' "$INIT" "$S"/h4-new/x > manifest
+two > /dev/null 2>&1 || :
+want "$S"/h4-new/x init_exec_t
+want "$S"/h4-new bin_t
+rmdir state.tmp
+
+echo "== a label that is no text (a damaged file system): repaired, the others labelled"
+echo unit > "$S"/i1-junk
+echo sshd > "$S"/i2-sshd
+printf '%s\t%s\n' "$SSHD" "$S"/i2-sshd > manifest
+JUNK=/i1-junk broken "" > /dev/null
+want "$S"/i1-junk bin_t
+want "$S"/i2-sshd sshd_exec_t
+
+echo "== a copy made the canonical one: the temporary link is the store's, the time kept"
+mkdir -p "$S"/m1-sys/bin "$S"/m2-user "$S"/.links
+echo svc > "$S"/m1-sys/bin/svc
+echo svc > "$S"/m2-user/svc
+ln "$S"/m2-user/svc "$S/.links/$(python3 -I "$AP" --hash-file "$S"/m2-user/svc)"
+SVC=system_u:object_r:httpd_exec_t:s0
+printf '%s\t%s\n' "$SVC" "$S"/m1-sys/bin/svc > manifest
+echo "$S"/m1-sys > trusted
+: > "$S"/.tmp-selinux-link-1 # left by a run that was killed
+touch -d @1 "$S"/m1-sys/bin  # (Nix gives every directory the time 1)
+out=$(two --register-links)
+case "$out" in *" links_adopted=1"*) ;; *)
+  echo "FAIL: not adopted: $out"
+  exit 1
+  ;;
+esac
+[ "$(stat -c %i "$S"/m1-sys/bin/svc)" = "$(stat -c %i "$S"/m2-user/svc)" ]
+want "$S"/m1-sys/bin/svc httpd_exec_t
+[ ! -e "$S"/.tmp-selinux-link-1 ] || {
+  echo "FAIL: a killed run's link stays"
+  exit 1
+}
+[ "$(stat -c %Y "$S"/m1-sys/bin)" = 1 ] || {
+  echo "FAIL: the directory's time changed"
+  exit 1
+}
+
+# A package built here can have two names for one file (`ln` in its install
+# phase); Nix keeps the link. Its link count says nothing about .links.
+echo "== hard links within a path of the system: canonical, whatever the link count"
+mkdir -p "$S"/p1-sys/bin "$S"/p1-sys/sbin "$S"/p2-user "$S"/p3-user
+echo linked > "$S"/p1-sys/bin/one
+ln "$S"/p1-sys/bin/one "$S"/p1-sys/sbin/two
+echo copied > "$S"/p1-sys/bin/three
+ln "$S"/p1-sys/bin/three "$S"/p1-sys/sbin/four
+# here a user's copy was canonical first
+echo copied > "$S"/p3-user/copy
+find "$S"/p[13]-* -exec setfattr -h -n security.selinux -v "$U" {} +
+ln "$S"/p3-user/copy "$S/.links/$(python3 -I "$AP" --hash-file "$S"/p3-user/copy)"
+printf '%s\n' "$S"/m1-sys "$S"/p1-sys > trusted
+two --register-links > /dev/null
+linked=$S/.links/$(python3 -I "$AP" --hash-file "$S"/p1-sys/bin/one)
+[ "$linked" -ef "$S"/p1-sys/bin/one ] && [ "$linked" -ef "$S"/p1-sys/sbin/two ] || {
+  echo "FAIL: two names of one file, not the canonical copy"
+  exit 1
+}
+for f in bin/three sbin/four; do
+  [ "$S"/p3-user/copy -ef "$S"/p1-sys/$f ] || {
+    echo "FAIL: $f is not a link to the canonical copy"
+    exit 1
+  }
+done
+for f in bin/one sbin/two bin/three sbin/four; do want "$S"/p1-sys/$f bin_t; done
+
+echo "== a store that cannot be labelled at all (read-only, no permission): the run stops"
+echo ro > "$S"/m3-ro # (born untrusted: trusted, it is raised)
+for e in EROFS EACCES EPERM; do
+  if SETERR=$e broken /m3-ro --untrusted-context "$U" --trusted-paths trusted --trust "$S"/m3-ro > /dev/null 2> err; then
+    echo "FAIL: $e: went on"
+    exit 1
+  fi
+  grep -q Traceback err || { cat err; exit 1; }
+done
+rm "$S"/m3-ro
+
+echo "== on the way to one tier, the mode cannot be recorded: nothing is raised"
+two --allow-lower > /dev/null
+mode two
+mkdir tiers.tmp
+run > /dev/null 2>&1 && exit 1
+rmdir tiers.tmp
+mode two
+want "$S"/m2-user nix_store_t
+want "$S"/m2-user/svc httpd_exec_t # (one inode with the system's, see above)
+want "$S"/h2-sys/bin/sshd nix_store_t
+
+echo "== a lowering boot: a directory that cannot be read is walked again"
+rm -rf "$S" state state.links state.redo tiers
+mkdir -p "$S"/n1-sys/bin "$S"/n1-sys/lost "$S"/n2-user
+echo a > "$S"/n1-sys/bin/t
+echo l > "$S"/n1-sys/lost/x
+echo u > "$S"/n2-user/u
+: > manifest
+echo "$S"/n1-sys > trusted
+find "$S" -exec setfattr -h -n security.selinux -v "$U" {} +
+echo one > tiers
+broken /n1-sys/lost --untrusted-context "$U" --trusted-paths trusted --allow-lower > /dev/null 2>&1 && exit 1
+mode one # (the system's files were not all seen: nothing lowered)
+grep -qx "$S"/n1-sys state.redo
+two --allow-lower > /dev/null
+want "$S"/n1-sys/lost/x bin_t
+want "$S"/n2-user/u nix_store_t
+mode two
+
+echo "== a lowering boot: a failure elsewhere does not keep it from being done"
+mkdir -p "$S"/n3-user
+echo u > "$S"/n3-user/u
+setfattr -h -n security.selinux -v "$T" "$S"/n3-user "$S"/n3-user/u # (labelled under one tier)
+echo sshd > "$S"/n1-sys/bin/sshd
+printf '%s\t%s\n' "$SSHD" "$S"/n1-sys/bin/sshd > manifest
+echo one > tiers
+SETERR=ENOSPC broken /n1-sys/bin/sshd --untrusted-context "$U" --trusted-paths trusted --allow-lower > /dev/null 2>&1 && exit 1
+want "$S"/n3-user/u nix_store_t
+mode two
 echo "OK"

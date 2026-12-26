@@ -26,8 +26,9 @@ Warnings:
               put daemons (/usr/sbin, /usr/libexec/<package>, ...) would be an
               entrypoint upstream starts in a daemon domain. The equivalence
               that fixes it is printed (roadmap C2).
-  DENIED      a step of the chain is not allowed (execute or transition): the
-              service would fail to start under enforcement.
+  DENIED      the program of an Exec*= line may not be started by systemd
+              (execute or transition): the service would fail to start under
+              enforcement. The programs a script starts are not checked.
 
 A unit that runs as a login (--login-unit: the module gives the units of
 login users that run only their own scripts a PAM session with pam_selinux)
@@ -92,40 +93,46 @@ class Policy:
                     self.trans[str(s)][str(t)] = str(r.default)
                     if str(s) in ("init_t", "initrc_t"):
                         self.daemon_entry[str(t)].add(str(r.default))
-        self._allow = {}
+        # The allow rules on what is asked below, by their class and by source
+        # and target as written, a type or an attribute. A query of setools
+        # walks all rules of the policy, which takes minutes for a system with
+        # many services.
+        self.rules = collections.defaultdict(list)
+        for r in setools.TERuleQuery(
+            self.p, ruletype=["allow"], tclass=["file", "process"]
+        ).results():
+            self.rules[str(r.tclass), str(r.source), str(r.target)].append(r.perms)
+        self._names = {}
 
-    def allowed(self, source, target, tclass, perms):
-        key = (source, target, tclass, tuple(perms))
-        if key not in self._allow:
-            q = self.setools.TERuleQuery(
-                self.p,
-                ruletype=["allow"],
-                source=source,
-                target=target,
-                tclass=[tclass],
-                perms=perms,
-                perms_subset=True,
-            )
-            granted = set()
-            for r in q.results():
-                granted |= set(r.perms)
-            self._allow[key] = set(perms) <= granted
-        return self._allow[key]
+    def names(self, name):
+        """The type `name` and its attributes: what a rule on it may say."""
+        if name not in self._names:
+            t = self.p.lookup_type(name)
+            self._names[name] = [str(t), *map(str, t.attributes())]
+        return self._names[name]
+
+    def allowed(self, source, target, tclass, perm):
+        return any(
+            perm in perms
+            for s in self.names(source)
+            for t in self.names(target)
+            for perms in self.rules.get((tclass, s, t), ())
+        )
 
     def exec_(self, domain, ftype):
         """Domain after `domain` executes a file of type `ftype`, and a list of
         problems (missing permissions)."""
         problems = []
-        if not self.allowed(domain, ftype, "file", ["execute"]):
+        if not self.allowed(domain, ftype, "file", "execute"):
             problems.append(f"{domain} may not execute {ftype}")
         new = self.trans.get(domain, {}).get(ftype)
         if new is None:
-            if not self.allowed(domain, ftype, "file", ["execute_no_trans"]):
+            if not self.allowed(domain, ftype, "file", "execute_no_trans"):
                 problems.append(f"{domain} may not execute {ftype} without a transition")
             return domain, problems
-        if not self.allowed(domain, new, "process", ["transition"]):
+        if not self.allowed(domain, new, "process", "transition"):
             problems.append(f"{domain} may not transition to {new}")
-        if not self.allowed(new, ftype, "file", ["entrypoint"]):
+        if not self.allowed(new, ftype, "file", "entrypoint"):
             problems.append(f"{ftype} is not an entrypoint of {new}")
         return new, problems
 
@@ -134,11 +141,11 @@ class Policy:
         domain it asked for (setexeccon: pam_selinux, SELinuxContext=), not
         one a type_transition chose."""
         problems = []
-        if not self.allowed(domain, ftype, "file", ["execute"]):
+        if not self.allowed(domain, ftype, "file", "execute"):
             problems.append(f"{domain} may not execute {ftype}")
-        if not self.allowed(domain, new, "process", ["transition"]):
+        if not self.allowed(domain, new, "process", "transition"):
             problems.append(f"{domain} may not transition to {new}")
-        if not self.allowed(new, ftype, "file", ["entrypoint"]):
+        if not self.allowed(new, ftype, "file", "entrypoint"):
             problems.append(f"{ftype} is not an entrypoint of {new}")
         return problems
 
@@ -154,7 +161,7 @@ def login_domain(user_contexts, seuser, source="init_t"):
         try:
             lines = open(path).read().splitlines()
         except OSError:
-            continue
+            continue  # skip-ok: no such file: the next one, then None
         for line in lines:
             fields = line.split("#")[0].split()
             if len(fields) > 1 and fields[0].split(":")[1:2] == [source]:
@@ -203,7 +210,7 @@ def interpreter(path):
         with open(path, "rb") as f:
             head = f.read(256)
     except OSError:
-        return None
+        return None  # skip-ok: unreadable: no interpreter to follow
     if not head.startswith(b"#!"):
         return None
     words = head[2:].split(b"\n", 1)[0].split()
@@ -224,7 +231,7 @@ def store_programs(path, unit_path=()):
         with open(path, "rb") as f:
             text = f.read(1 << 20).decode(errors="replace")
     except OSError:
-        return []
+        return []  # skip-ok: unreadable: no programs to follow
     cands = set(STORE_REF.findall(text))
     for line in text.split("\n")[1:]:
         words = line.strip().split()
@@ -335,7 +342,7 @@ def references(files, spec):
             with open(fn, errors="replace") as f:
                 lines = f.readlines()
         except OSError:
-            continue
+            continue  # skip-ok: a unit file that is not there pulls in nothing
         for line in lines:
             m = DEPENDENCY.match(line)
             if m:
@@ -403,6 +410,23 @@ def instances(units_dir):
     return found
 
 
+def joined(lines):
+    """The lines of a unit file, one that ends in a backslash with the next
+    (systemd: the backslash is a space, comments in between are left out)"""
+    held = ""
+    for line in lines:
+        if held and line.lstrip().startswith(("#", ";")):
+            continue
+        text = line.rstrip("\n")
+        if text.endswith("\\") and not (not held and text.lstrip().startswith(("#", ";"))):
+            held += text[:-1] + " "
+            continue
+        yield held + text
+        held = ""
+    if held:
+        yield held
+
+
 def parse_unit(files, spec=None):
     """ExecStart= and the other Exec*= lines of a unit, drop-ins applied in
     order, and the directories of its PATH= (under the key "PATH");
@@ -410,7 +434,7 @@ def parse_unit(files, spec=None):
     execs = collections.defaultdict(list)
     for fn in files:
         with open(fn, errors="replace") as f:
-            for line in f:
+            for line in joined(f):
                 if spec:
                     line = substitute(line, spec)
                 m = re.match(r'\s*Environment\s*=\s*"?PATH=([^"\s]*)', line)
@@ -426,13 +450,6 @@ def parse_unit(files, spec=None):
                 else:
                     execs[key].append(val)
     return execs
-
-
-def program_of(cmdline):
-    # strip systemd's special prefixes: @ - : + ! !!, and quotes
-    cmd = cmdline.lstrip("@-:+!")
-    words = cmd.split()
-    return words[0].strip("'\"") if words else None
 
 
 class NameLookup:
@@ -480,7 +497,7 @@ def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=(), forced=Non
         ireal = resolve(interp, sw)
         if ireal:
             itype = labels.type_of(ireal)
-            if not pol.allowed(dom, itype, "file", ["execute"]):
+            if not pol.allowed(dom, itype, "file", "execute"):
                 problems.append(f"{dom} may not execute its interpreter ({itype})")
     steps.append((dom, problems, real, ftype))
     if interp and depth < 1:
@@ -488,6 +505,14 @@ def chain(pol, labels, start_domain, path, sw, depth=0, unit_path=(), forced=Non
         for prog in store_programs(real, unit_path):
             steps.extend(chain(pol, labels, dom, prog, sw, depth + 1, unit_path))
     return steps
+
+
+def command_chain(pol, labels, line, sw, unit_path, forced):
+    """chain() of an Exec*= line. With systemd's prefix `|` PID 1 executes a
+    shell, which starts the program from the shell's domain."""
+    prog, shell = selinux_lib.exec_program(line)
+    start = pol.exec_("init_t", "shell_exec_t")[0] if shell else "init_t"
+    return chain(pol, labels, start, prog or "", sw, unit_path=unit_path, forced=forced)
 
 
 def predict(
@@ -517,13 +542,12 @@ def predict(
         execs = parse_unit(files, specifiers(name))
         if not execs.get("ExecStart"):
             continue
-        main_prog = program_of(execs["ExecStart"][0])
         upath = execs.pop("PATH", [])
         # A unit that runs as a login (the module's loginContextUnits): its
         # commands enter the domain the policy gives that login from init_t.
         seuser = login_units.get(name)
         forced = login_domain(user_contexts, seuser) if seuser else None
-        steps = chain(pol, labels, "init_t", main_prog, sw, unit_path=upath, forced=forced)
+        steps = command_chain(pol, labels, execs["ExecStart"][0], sw, upath, forced)
         # the daemon domain: the last confined domain reached, else the first
         # step's; a login's own domain, whatever it runs
         confined = [s for s in steps if s[0] not in UNCONFINED]
@@ -542,8 +566,7 @@ def predict(
             if key == "ExecStart":
                 continue
             for line in lines:
-                p = program_of(line)
-                st = chain(pol, labels, "init_t", p, sw, unit_path=upath, forced=forced)
+                st = command_chain(pol, labels, line, sw, upath, forced)
                 problems += [f"{key}: {x}" for x in st[0][1]]
         results[name] = {
             "program": steps[0][2],
@@ -603,8 +626,8 @@ def predict(
         if len(warnings) == before:
             if domain == "unresolved":
                 warnings.append(
-                    f"UNRESOLVED {name}: {steps[0][2]} not found at build time;"
-                    " its domain is unknown"
+                    f"UNRESOLVED {name}: {steps[0][2]} not found at build time,"
+                    " so its domain is unknown"
                 )
             elif domain in UNCONFINED and not seuser:
                 base = name[: -len(".service")].partition("@")[0]
@@ -682,7 +705,7 @@ def main():
     by_domain = collections.Counter(r["domain"] for r in results.values())
     with open(args.report, "w") as f:
         f.write(
-            f"# {len(results)} services (template units by the instances the system names);"
+            f"# {len(results)} services (template units by the instances the system names),"
             " predicted domains:\n"
         )
         for d, n in by_domain.most_common():

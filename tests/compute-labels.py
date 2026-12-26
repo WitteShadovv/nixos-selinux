@@ -164,6 +164,32 @@ with tempfile.TemporaryDirectory() as top:
         )
         is None,
     )
+
+    # -- the scripts units run -----------------------------------------------------
+    script = put("k-start", "#!/nix/store/x-bash/bin/bash\nexec nginx\n", 0o755)
+    units = os.path.join(top, "units")
+    os.makedirs(units)
+    for line in (
+        script,
+        f"{script} --flag",
+        f"-+{script}",
+        f"|{script}",
+        f'"{script}" "--flag"',
+        f'"-{script}"',
+        f"@'{script}' argv0",
+    ):
+        with open(os.path.join(units, "k.service"), "w") as f:
+            f.write(f"[Service]\nExecStart = {line}\n")
+        got = cl.unit_start_scripts(units, "/usr/bin/bash")
+        check(
+            f"a unit's script: ExecStart={line.replace(script, 'SCRIPT')}",
+            got == [(script, "/usr/bin/bash")],
+            line,
+        )
+    with open(os.path.join(units, "k.service"), "w") as f:
+        f.write(f"[Service]\nExecStart={sshd} {script}\nExecStart=\n")
+    check("an argument is no unit script", cl.unit_start_scripts(units, "/usr/bin/bash") == [])
+
     faithful = cl.Labeller(fake, equiv, keep, "bin_t", mode="faithful")
     tconf = os.lstat(conf)
     check(

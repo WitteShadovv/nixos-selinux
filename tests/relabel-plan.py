@@ -25,6 +25,10 @@ def check(name, mounts, want, binds=(), subvols=None, keep=None):
     got = relabel.plan(
         relabel.parse_mountinfo(mountinfo(*mounts)), binds=binds, subvols=subvols, keep=keep
     )
+    # setfiles is in the store: a run without the mount that has it cannot start
+    # it (btrfs with / and /nix as subvolumes, /nix bound from the same disk)
+    for path, _, detach, _ in got:
+        assert not [d for d in detach if relabel.under("/nix/store", d)], (name, path, detach)
     got = {path: excludes for path, excludes, *_ in got}
     want = {path: sorted(excludes) for path, excludes in want.items()}
     if got != want:
@@ -154,7 +158,7 @@ walks = relabel.plan(
     relabel.parse_mountinfo(mountinfo(*SUBVOL_MOUNTS)), subvols=SUBVOLS, skipped=skipped
 )
 assert skipped == [("/.snapshots/1/snapshot", RO), ("/snap", SNAP)], skipped
-assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/nix/store", "/home"], walks
+assert dict((p, d) for p, _, d, _ in walks)["/"] == ["/home"], walks
 runs = relabel.since_runs(
     walks, ["/var/lib/machines/c1/etc", "/var/lib", "/snap/etc", "/.snapshots"], skipped
 )
@@ -289,6 +293,121 @@ walks = relabel.plan(
 assert ("/var/lib/machines/c1", [], [], "/persistent/var/lib/machines/c1") in walks, walks
 print("ok   ... made for its run, from where it is now")
 
+# A standard directory shown a second time, at a mount point that
+# file_contexts.subs cannot name (a blank): it is walked where it is, not at
+# that mount point, whose labels would be those of any directory there
+HOMES = INITRD + [
+    ("8:1", "/", "/sysroot", "ext4"),
+    ("8:1", "/nix/store", "/sysroot/nix/store", "ext4"),
+]
+SHOWN = "/export/my homes"
+relabel.Mount.elsewhere = frozenset([SHOWN])
+check(
+    "--not-at: /home on the root file system, shown a second time after the initrd",
+    HOMES,
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN])},
+    binds=[("/home", SHOWN)],
+)
+check(
+    "... mounted already",
+    [*HOMES, ("8:1", "/home", "/sysroot/export/my\\040homes", "ext4")],
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN])},
+)
+check(
+    "... with a btrfs subvolume in it, walked where /home is",
+    INITRD
+    + [
+        ("0:50", "/", "/sysroot", "btrfs"),
+        ("0:50", "/nix/store", "/sysroot/nix/store", "btrfs"),
+    ],
+    {"/": sorted([*ROOT_EXCLUDES, SHOWN]), "/home/alice": []},
+    binds=[("/home", SHOWN)],
+    subvols={"0:50": [("/home/alice", None)]},
+)
+relabel.Mount.elsewhere = frozenset()
+
+# Homes mounted a second time in a way the module does not see (by hand, or
+# from a symbolic link): labelled as homes, not as what the other place holds.
+# The contexts know no alias for that path then.
+SUBS = ["/var/home /home\n", "/export/declared /home\n/data/home /home\n"]
+
+
+def elsewhere(name, mounts, want, homes=("/home/alice",)):
+    mounts = relabel.parse_mountinfo(mountinfo(*mounts))
+    relabel.leave_homes(mounts, homes, SUBS)
+    got = [m.path for m in mounts if m.fixed == relabel.ELSEWHERE]
+    assert got == want, f"{name}: {got}, not {want}"
+    walks = {path: excludes for path, excludes, *_ in relabel.plan(mounts)}
+    for path in want:
+        assert path not in walks, (name, walks)
+    print(f"ok   {name}")
+    return walks
+
+
+for where in ("/srv/x", "/var/ftp"):
+    walks = elsewhere(
+        f"/home mounted at {where} by hand",
+        [*HOMES, ("8:1", "/home", f"/sysroot{where}", "ext4")],
+        [where],
+    )
+    assert walks == {"/": sorted([*ROOT_EXCLUDES, where])}, walks
+elsewhere(
+    "... one home, and /root",
+    [
+        *HOMES,
+        ("8:1", "/home/alice", "/sysroot/srv/a", "ext4"),
+        ("8:1", "/root", "/sysroot/srv/r", "ext4"),
+    ],
+    ["/srv/a", "/srv/r"],
+)
+for first, second in (("/home", "/export/home"), ("/export/home", "/home")):
+    walks = elsewhere(
+        f"a disk with the homes mounted at {first}, then at {second}",
+        [
+            *HOMES,
+            ("8:2", "/", f"/sysroot{first}", "ext4"),
+            ("8:2", "/", f"/sysroot{second}", "ext4"),
+        ],
+        ["/export/home"],
+    )
+    assert walks["/home"] == [], walks
+elsewhere(
+    "homes outside /home",
+    [*HOMES, ("8:1", "/data/users", "/sysroot/export/users", "ext4")],
+    ["/export/users"],
+    homes=["/data/users/alice"],
+)
+elsewhere(
+    "not where an alias names the homes",
+    [
+        *HOMES,
+        ("8:1", "/home", "/sysroot/export/declared", "ext4"),
+        ("8:1", "/home", "/sysroot/var/home", "ext4"),
+    ],
+    [],
+)
+walks = elsewhere(
+    "not a persisted directory: its mount point is where it is used",
+    [
+        *HOMES,
+        ("8:1", "/persist/home", "/sysroot/home", "ext4"),
+        ("8:1", "/persist/root", "/sysroot/root", "ext4"),
+        ("8:1", "/persist/var/lib/postgresql", "/sysroot/var/lib/postgresql", "ext4"),
+        ("8:1", "/home/log", "/sysroot/var/log", "ext4"),
+    ],
+    [],
+)
+assert set(walks) == {"/", "/home", "/root", "/var/lib/postgresql", "/var/log"}, walks
+elsewhere(
+    "not what another disk's homes hide",
+    [
+        *HOMES,
+        ("8:2", "/", "/sysroot/home", "ext4"),
+        ("8:1", "/home", "/sysroot/mnt/old", "ext4"),
+    ],
+    [],
+)
+
 # The machine of the report: tmpfs root, a LUKS ext4 volume at /persistent,
 # and impermanence's bind mounts out of it, the store among them (also
 # mounted at /persistent/nix/store). Before, /persistent was walked whole:
@@ -398,7 +517,7 @@ check(
 )
 detach = dict((p, d) for p, _, d, _ in relabel.plan(relabel.parse_mountinfo(mountinfo(*mounts))))
 d = detach["/"]
-assert set(d) == {"/persist-root/nix/store", "/nix/store", "/persist-root", "/var/lib/bound"}, d
+assert set(d) == {"/persist-root/nix/store", "/persist-root", "/var/lib/bound"}, d
 assert [x.count("/") for x in d] == sorted((x.count("/") for x in d), reverse=True), d
 print("ok   ... with the mounts below / detached, deepest first")
 # setfiles' messages as the VM test saw them: they start with its path
@@ -425,6 +544,40 @@ for name in ("/h/x:  y\nfoo", "/h/q\nr/empty:  " + EPERM + "\nz", "/h/a\nb", "/h
         got = relabel.messages(text)
         assert len(got) == 2 and relabel.named(got[0]) == (kind, name, EIO), (name, got)
 assert not relabel.plain("/h/a\nb") and relabel.plain("/h/bad\udcff")
+# whether a run went through: setfiles -C's exit status and its first
+# message only (what follows can be made with file names)
+EACCES = "Permission denied"
+forged = (
+    f"{SF}: Could not set context for /h/a:  {EACCES}\nJUNK\nDirectory cycle on /h.\n"
+    f"open(/h) failed: {EACCES}\nCould not read /h: {EACCES}\nb:  {EPERM}\n"
+)
+for code, text, want in (
+    (0, "", True),
+    (1, forged, True),
+    (1, f"Could not open /h/a: {EACCES}.\n", True),
+    (
+        1,
+        f'{SF}: Can\'t stat exclude path "/x", No such file or directory - ignoring.\n'
+        f"{SF}: Could not read /h: {EACCES}\n",
+        False,
+    ),
+    (1, f"Could not read /h: {EACCES}\n", False),
+    # setfiles -C can exit 0 after a file it could not label
+    (0, f"Could not read /h: {EACCES}\n", False),
+    (1, f"Could not read directory /h: {EIO}.\n", True),
+    (255, f"open(/h) failed: {relabel.ENOENT}\n", True),
+    (255, f"open(/h) failed: {os.strerror(40)}\n", False),
+    (255, f"Could not set context for /h/a:  {EACCES}\nopen(/h) failed: {relabel.ENOENT}\n", False),
+    (255, "Error obtaining file context handle\n", False),
+    # 1 also before the walk, for file contexts it cannot load: no file named
+    (1, "fc: line 1 has invalid context x\nfc: Invalid argument\n", False),
+    (1, "", False),
+    (1, f'{SF}: Can\'t stat exclude path "/x", No such file or directory - ignoring.\n', False),
+    (1, f"{SF}: Path name too long\n", True),
+    (-9, "", False),
+):
+    assert relabel.through(code, text, "/h") == want, (code, text)
+print("ok   a run went through: by setfiles -C's exit status and first message")
 print("ok   setfiles' messages: about one file, or not; names that look like messages")
 # mountinfo's escapes: space, tab, newline, backslash
 m = relabel.parse_mountinfo(
@@ -454,6 +607,44 @@ assert sorted(got) == ["/", "/old"], got
 assert "/data" in got["/"] and "/usb" in got["/"], got
 assert [p for p, _ in skipped] == ["/data", "/usb"] and "context=" in skipped[0][1], skipped
 print("ok   a file system mounted with context= is not walked")
+# ... also after a mount point whose name holds what splitlines() splits at
+# (a file system label can): the lines counted are those parse_mountinfo keeps
+odd = "2 1 8:5 / /sysroot/media/a\u2028b\u00a0c rw shared:6 - ext4 /dev/v rw\n"
+text = text.replace("3 1 8:2", odd + "3 1 8:2")
+skipped = []
+got = {p: ex for p, ex, *_ in relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)}
+assert sorted(got) == ["/", "/media/a\u2028b\u00a0c", "/old"], got
+assert [p for p, _ in skipped] == ["/data", "/usb"], skipped
+print("ok   context= mounts found after a mount point with U+2028 in its name")
+
+# A mount that is read-only (the mount, or its file system) takes no labels
+# (setfiles would fail on every file): not walked, said so once, and left out
+# of the walk above it. Not the store (read-only on NixOS: left out anyway).
+text = (
+    mountinfo(("8:1", "/", "/sysroot", "ext4"))
+    + "3 1 8:1 /nix/store /sysroot/nix/store ro,relatime shared:3 - ext4 /dev/x rw\n"
+    + "4 1 8:2 / /sysroot/iso ro,relatime shared:4 - ext4 /dev/y rw\n"
+    + "5 1 8:3 / /sysroot/old rw,relatime shared:5 - xfs /dev/z ro,attr2\n"
+    + "6 1 8:4 / /sysroot/old/new rw,relatime shared:6 - xfs /dev/w rw\n"
+)
+skipped = []
+walks = relabel.plan(relabel.parse_mountinfo(text), skipped=skipped)
+got = {p: ex for p, ex, *_ in walks}
+assert sorted(got) == ["/", "/old/new"], got
+assert "/iso" in got["/"] and "/old" in got["/"], got
+assert [p for p, _ in skipped] == ["/iso", "/old"] and "read-only" in skipped[0][1], skipped
+# --since: a root in the read-only mount is not walked, one in a mount below it is
+runs = relabel.since_runs(walks, ["/old/x", "/old/new/y", "/iso/z"], skipped)
+assert sorted((w[0], d) for w, d, _ in runs) == [("/old/new", "/old/new/y")], runs
+# a bind mount made later from a read-only file system: the same
+binds = [("/old/a", "/srv/a")]
+skipped = []
+got = {p for p, *_ in relabel.plan(relabel.parse_mountinfo(text), binds=binds, skipped=skipped)}
+assert "/srv/a" not in got and "/srv/a" in [p for p, _ in skipped], (got, skipped)
+# not recorded as walked either: --late walks it once it is not read-only
+keys = relabel.trees(relabel.parse_mountinfo(text), [])
+assert sorted(k.split(" ", 1)[1] for k in keys) == ["/", "/old/new"], keys
+print("ok   a read-only mount is not walked")
 
 # The split of a walk into runs side by side: every directory in exactly
 # one run, the excludes kept, nothing left out twice.
@@ -534,6 +725,9 @@ assert r == ["/opt/x", "/srv/web", "/var/lib/newd"], r
 assert broad == ["/(.*/)?\\.ssh(/.*)?"], broad
 # nothing changed
 assert roots({"file_contexts": OLD}, {"file_contexts": OLD}) == ([], [])
+# an alias with a blank in its path, which earlier versions wrote: libselinux
+# read two words of it (/home as /export/my), so that all homes were labelled
+assert roots({"file_contexts.subs": "/home /export/my homes\n"}, {}) == ([], ["/home"])
 # the same spec in .local counts too; a file type of its own is another spec
 r, _ = roots(
     {"file_contexts": OLD},
@@ -574,10 +768,10 @@ assert r == ["/mnt/sysimage/srv/a", "/srv/a"], r
 # nested roots: the outer one
 r, _ = roots({"file_contexts": ""}, {"file_contexts": "/srv/a(/.*)?\tx_t\n/srv/a/b(/.*)?\ty_t\n"})
 assert r == ["/srv/a"], r
-# too many directories: a full pass is asked for instead
+# many directories: all of them (relabel.py --since counts those that exist)
 many = "".join(f"/srv/d{i}(/.*)?\tx_t\n" for i in range(relabel.MAX_ROOTS + 1))
 r, broad = roots({"file_contexts": ""}, {"file_contexts": many})
-assert r == [] and broad and "directories" in broad[0], (r, broad)
+assert len(r) == relabel.MAX_ROOTS + 1 and broad == [], (r, broad)
 # the same specs in another order: the last of equal ones wins, which
 # files that changes cannot be told
 two = "/srv/a(/.*)?\tx_t\n/srv/[ab](/.*)?\ty_t\n"
@@ -636,4 +830,72 @@ with tempfile.TemporaryDirectory() as top:
     os.makedirs(f"{top}/etc/x")
     assert not relabel.reachable(f"{top}/home/x")
 print("ok   no exclude of another file system; mount points made without following links")
+
+# setfiles' messages are read in linear time, and not all kept: a user can
+# make a million files with a message of 4 KB each, or a name of many lines
+# that never ends like a message
+import time  # noqa: E402
+
+t = time.time()
+text = f"{SF}: Could not set context for /h/x\n" + "y\n" * 200000
+got = relabel.messages(text)
+assert len(got) == 200001 and time.time() - t < 10, (len(got), time.time() - t)
+text = "".join(f"Could not set context for /h/{i}:  {EPERM}\nz:  {EPERM}\n" for i in range(20000))
+t = time.time()
+got = relabel.messages(text)
+assert len(got) == 20000 and time.time() - t < 10, (len(got), time.time() - t)
+# (the newline at the end is part of no name)
+assert relabel.messages(f"Could not set context for /h/x:  {EPERM}\n") == [
+    f"Could not set context for /h/x:  {EPERM}"
+]
+code, text = relabel.said(
+    ["sh", "-c", "head -c 3000000 /dev/zero | tr '\\0' 'a' | fold >&2; exit 1"]
+)
+assert code == 1 and len(text) < 2 * relabel.KEPT + 100 and "messages left out: " in text, len(text)
+print("ok   setfiles' messages: read in linear time, the start and the end kept")
+
+# On a first boot with nixos-init the chroot has no /dev yet: setfiles runs
+# without /dev/null (nothing was labelled once, and no service started), and
+# what it writes to stdout, however much, holds nothing up and is not kept
+kept, os.devnull = os.devnull, "/nowhere/null"
+try:
+    got = relabel.said(["sh", "-c", "head -c 300000 /dev/zero; echo x >&2; exit 3"])
+finally:
+    os.devnull = kept
+assert got == (3, "x\n"), got
+got = relabel.said(["sh", "-c", "echo out; echo err >&2"], stdout=True)
+assert got == (0, "err\n", "out\n"), got
+print("ok   setfiles runs where there is no /dev/null")
+
+# Where a full pass resets customizable types too (-F): the system's own
+# directories, also where they are kept (aliases of /etc). Not a container
+# volume, wherever it lies: /nix holds more than Nix's own files on a machine
+# with a tmpfs root
+with tempfile.TemporaryDirectory() as tmp:
+    with open(os.path.join(tmp, "file_contexts.subs"), "w") as f:
+        f.write("/persist/etc /etc\n/nix/persist/etc /etc\n/srv/www /var/www\n")
+    args = types.SimpleNamespace(file_contexts=os.path.join(tmp, "file_contexts"), label=[])
+    walk = ("/", ROOT_EXCLUDES, [], None)
+    reachable, relabel.reachable = relabel.reachable, lambda path: True
+    runs = relabel.forced([(walk, "/", ROOT_EXCLUDES, False)], [walk], relabel.system_paths(args))
+    relabel.reachable = reachable
+    for path, want in {
+        "/etc/shadow": True,
+        "/usr/bin/env": True,
+        "/bin/sh": True,
+        "/boot/grub/grub.cfg": True,
+        "/nix/var/nix/db/db.sqlite": True,
+        "/var/lib/nixos/uid-map": True,
+        "/var/lib/selinux/boots": True,
+        "/persist/etc/shadow": True,
+        "/nix/persist/etc/shadow": True,
+        "/nix/persist/app/f": False,
+        "/persist/app/f": False,
+        "/var/lib/containers/storage/volumes/v/f": False,
+        "/home/a/f": False,
+        "/srv/www/f": False,
+    }.items():
+        got = any(force for _, d, _, force in runs if relabel.under(path, d))
+        assert got == want, (path, got)
+print("ok   -F for the system's directories, not for a volume in /nix/persist")
 print("OK")
