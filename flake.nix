@@ -571,6 +571,17 @@
                   lint "$f" || status=1
                 done
                 if [ $status != 0 ]; then exit 1; fi
+                # The labeller's wrapper: help is help and no run, and nothing
+                # that is no system gets past it (tests/system-argument.sh)
+                apply=${c.system.build.toplevel}/selinux/apply-labels
+                for args in --help -h "${c.system.build.toplevel} --help"; do
+                  $apply $args > help
+                  grep -e --add-only help
+                done
+                for args in "" --deep /etc; do
+                  if $apply $args 2> refused; then exit 1; fi
+                  grep -F "is no NixOS system" refused
+                done
                 touch $out
               '';
           # Evaluation only: the minimal system with each option away from its

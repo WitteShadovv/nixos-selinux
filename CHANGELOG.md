@@ -12,6 +12,8 @@ Each release has a section here. The git history has the details.
 - `selinux-audit` and the check after each boot no longer stop at a program whose name was cut
   inside a character. They show such a name escaped. `selinux-why --known` also reads a list
   that is not UTF-8.
+- `selinux/apply-labels --help` in a system prints its help. It used to label the store. It
+  also refuses a first argument that is an option or no NixOS system.
 
 ## 0.1.0
 

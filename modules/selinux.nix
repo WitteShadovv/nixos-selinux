@@ -2114,7 +2114,19 @@ let
 
   applyLabels = pkgs.writeShellScript "selinux-apply-labels" ''
     # usage: apply-labels <toplevel> [extra args]
-    toplevel=$(${pkgs.coreutils}/bin/readlink -f "$1")
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.util-linux
+      ]
+    }:$PATH
+    ${builtins.readFile ../tools/system-argument.sh}
+    if wants_help "$@"; then
+      echo "apply-labels TOPLEVEL [OPTIONS]: label the Nix store for the NixOS system TOPLEVEL"
+      echo "(/run/current-system). It sets --manifest and the contexts itself. Its options:"
+      exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} --help
+    fi
+    toplevel=$(system_argument "''${1:-}") || exit
     shift
     # SELINUX_LABELS: another system's label directory (its manifest), applied
     # with this system's tools (selinux-pre-switch)
@@ -2145,12 +2157,6 @@ let
         esac
       done
     ''}
-    PATH=${
-      lib.makeBinPath [
-        pkgs.coreutils
-        pkgs.util-linux
-      ]
-    }:$PATH
     ${builtins.readFile ../tools/state-lock.sh}
     lock_state /nix/var/nix/selinux 1800 || exit
     exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
