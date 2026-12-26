@@ -592,7 +592,7 @@ let
     && !(lib.hasPrefix "Defaults" l)
     # a comment, but not "#1000 ALL=..." (a user by number) or #include
     && (!(lib.hasPrefix "#" l) || builtins.match "#(include|[0-9]).*" l != null)
-  ) (lib.splitString "\n" config.security.sudo.extraConfig);
+  ) (lib.splitString "\n" (lib.replaceStrings [ "\\\n" ] [ " " ] config.security.sudo.extraConfig));
   # Whether a user is in one of a rule's groups, given by name or by number
   inGroups =
     groups: n: u:
@@ -647,7 +647,7 @@ let
     && hasLogin u
     && (
       seuserOf n u != "staff_u"
-      || (config.security.sudo.enable && (sudoUnread || mayAll config.security.sudo.extraRules n u))
+      || (config.security.sudo.enable && mayAll config.security.sudo.extraRules n u)
     )
   ) fullAdmins;
   lockout =
@@ -4081,9 +4081,12 @@ in
         # types of programs change to the domain of a service. Most of those may
         # not write a build's files: hwdb.bin failed to build, and the upgrade
         # with it. The daemon's builds change to no such domain.
-        (lib.mkIf (config.nix.enable && config.system.autoUpgrade.enable) {
-          systemd.services.nixos-upgrade.environment.NIX_REMOTE = lib.mkDefault "daemon";
-        })
+        (lib.mkIf
+          (config.nix.enable && (config.nix.daemon.enable or true) && config.system.autoUpgrade.enable)
+          {
+            systemd.services.nixos-upgrade.environment.NIX_REMOTE = lib.mkDefault "daemon";
+          }
+        )
         # updatedb runs in locate_t, which may write its database only in
         # Fedora's directory for it (locate_var_lib_t), not in /var/cache, NixOS'
         # default: it creates the new database next to the old one. Keep it

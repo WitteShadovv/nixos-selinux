@@ -2234,7 +2234,7 @@
               && fatal (
                 alice "staff_u" (
                   both (both doasRule immutable) {
-                    security.sudo.extraConfig = "# alice ALL=(ALL:ALL) ALL\nDefaults lecture=never";
+                    security.sudo.extraConfig = "# alice ALL=(ALL:ALL) ALL\nDefaults env_keep += \\\n  LAB";
                   }
                 )
               )
@@ -2616,7 +2616,13 @@
                   system = { inherit autoUpgrade; };
                   systemd.services.nixos-upgrade.environment.NIX_REMOTE = "local";
                 } == "local"
-              && !(services { }) ? nixos-upgrade;
+              && !(services { }) ? nixos-upgrade
+              # no daemon, so root's nix has to open the store itself
+              && !(services {
+                system = { inherit autoUpgrade; };
+                nix.daemon.enable = false;
+              }).nixos-upgrade.environment
+                ? NIX_REMOTE;
             # nixBuildDomain and sandbox paths: one outside the store is named
             # (builds may not be able to use it), but not /run/binfmt and the
             # store paths of boot.binfmt.emulatedSystems, the compiler cache of

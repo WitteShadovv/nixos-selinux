@@ -7,9 +7,10 @@ Each release has a section here. The git history has the details.
 ### Fixed
 
 - `system.autoUpgrade` builds through the Nix daemon now. Before, a nightly upgrade could fail
-  when it had to build `hwdb.bin` or run another program that has a domain of its own. If you
-  build as root in a unit of your own, see
-  [the recipe](docs/recipes.md#a-unit-that-builds-with-nix-as-root).
+  when it had to build `hwdb.bin` or run another program that has a domain of its own. Limits
+  such as `MemoryMax=` on `nixos-upgrade.service` no longer reach the builds.
+  [The recipe](docs/recipes.md#a-unit-that-builds-with-nix-as-root) has the details, also for
+  units of your own that build as root.
 - Sandboxes such as flatnix start for `staff_u` and `user_u` logins when they replace a file in
   `~/.config`, or hide `~/.local/share/flatpak`, `~/.gnupg` or the Nix daemon's socket.
 - A user's `.path` unit works for `staff_u` and `user_u` logins with a file that a service

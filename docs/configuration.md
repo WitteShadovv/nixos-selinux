@@ -99,8 +99,8 @@ What the module allows a confined login beyond Fedora, and why:
   steps of that to a confined login, and the module allows them to `staff_t`. For `user_t`
   it stays as on Fedora, so a `user_u` login's own sandboxed units do not start
   (`notes/00-research-log.md` §66).
-- A login may mount on everything in her home that she may write, and on the directory of
-  the Nix daemon's socket, in her own mount namespace. Fedora allows `~` and
+- A login may mount on nearly everything in her home that she may write, and on the
+  directory of the Nix daemon's socket, in her own mount namespace. Fedora allows `~` and
   `~/.local/share` only. A bubblewrap sandbox such as flatnix needs it to bind
   `~/.config/dconf` or to hide `~/.gnupg`. So do `CacheDirectory=`, `StateDirectory=` and
   `LogsDirectory=` with `ProtectHome=read-only` in user units.

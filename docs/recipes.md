@@ -378,10 +378,13 @@ service, and that one may not write the build's files.
 systemd.services.my-upgrade.environment.NIX_REMOTE = "daemon";
 ```
 
-The module does this for `system.autoUpgrade`. The builds then no longer inherit the unit's
-`Nice=` and `IOSchedulingClass=`. Use `nix.daemonCPUSchedPolicy` and
-`nix.daemonIOSchedClass` for that. If you log in as `staff_u`, the same can happen under
-`sudo`. Use `sudo NIX_REMOTE=daemon nixos-rebuild switch` there.
+The module does this for `system.autoUpgrade`. The unit's limits and environment, such as
+`Nice=`, `MemoryMax=` or credentials for a binary cache, then no longer reach the builds and
+downloads. Set them on `nix-daemon.service`. If you use `--build-host`, keep root in
+`nix.settings.trusted-users`, as it is by default. To go back, set `NIX_REMOTE = "local"`.
+
+If you log in as `staff_u`, the same can happen under `sudo`. Use
+`sudo NIX_REMOTE=daemon nixos-rebuild switch` there.
 
 **Check:** the unit's build finishes, and `sudo selinux-why` has no new denial.
 

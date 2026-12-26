@@ -2115,6 +2115,15 @@ def checks_core():
             seen[user] = machine.succeed(
                 f"{SSH} {user}@localhost '{python}/bin/python3 -I ~/watch.py {' '.join(paths)}'"
             )
+            # the .path unit itself: it fails when the user manager may not
+            # watch the file or a directory above it
+            seen[user] += machine.succeed(
+                f"{SSH} {user}@localhost 'systemd-run --user --quiet --unit=selinux-lab-watch"
+                f" --path-property=PathChanged={run_file} /run/current-system/sw/bin/true"
+                " && systemctl --user show -P ActiveState selinux-lab-watch.path"
+                " && systemctl --user stop selinux-lab-watch.path'"
+            )
+            assert seen[user].splitlines()[-1] == "active", seen[user]
         print(seen)
         unexpected = denials(**KNOWN, since=since)
         for user, out in seen.items():
