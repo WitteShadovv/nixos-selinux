@@ -39,11 +39,13 @@ What it does, in order:
    Nor what a system still in use labels (--in-use, with its manifest): during
    a switch the one switched from, whose user units Home Manager stops only
    after the activation, and until the next boot the booted one, whose kernel
-   loads its modules. These stay on record, and the first run after that
-   resets them. They are reset at once if the loaded policy does not know
-   their label, or if they are in the closure of the system being labelled,
-   themselves or as one inode with a file of it, which wants the default for
-   them.
+   loads its modules. These stay on record, with their entries in
+   /nix/store/.links, and the first run after that resets them. They are
+   reset at once if the loaded policy does not know their label, or if they
+   are in the closure of the system being labelled, themselves or as one
+   inode with a file of it, which wants the default for them.
+   A path on record that is one inode with a path of the manifest has that
+   one's label (step 3) and stays on record.
 3. Specials: every manifest entry is compared with what is on disk and fixed if
    it differs.
 4. Canonical copies (--register-links): every specially labelled regular file
@@ -616,16 +618,26 @@ def main():
         """The name of a top-level store path, without hash and version."""
         return VERSION.sub("", os.path.basename(top).split("-", 1)[-1])
 
-    def in_links(p, inode):
-        """Whether p's inode has an entry in .links. (Looked up, not taken
-        from step 4's record: .links may have been deleted since.)"""
+    entries = {}  # inode -> its entry in .links, or None (those looked up)
+
+    def in_links(p, make=False):
+        """The entry in .links of p's inode, or None if it has none. (Looked
+        up, not taken from step 4's record: .links may have been deleted
+        since.) With make, p is entered if its contents have no entry."""
         try:
             st = os.lstat(p)
-            if not stat.S_ISREG(st.st_mode):
-                return False
-            return os.lstat(os.path.join(links, links_name(p, st))).st_ino == inode[1]
+            inode = (st.st_dev, st.st_ino)
+            if inode not in entries or (make and entries[inode] is None):
+                entries[inode] = None
+                if stat.S_ISREG(st.st_mode) and st.st_size > 0 and (st.st_nlink > 1 or make):
+                    entry = os.path.join(links, links_name(p, st))
+                    if make and not os.path.lexists(entry):
+                        os.link(p, entry, follow_symlinks=False)
+                    if os.lstat(entry).st_ino == st.st_ino:
+                        entries[inode] = entry
+            return entries[inode]
         except OSError:
-            return False  # skip-ok: not known to be there: the link is looked for
+            return None  # skip-ok: not known to be there: the link is looked for
 
     def in_closure(paths):
         """Those of paths that are in the closure of the system, themselves or
@@ -652,7 +664,7 @@ def main():
             if any(top_of(p) in trusted for p in names):
                 found.update(names)
                 continue
-            if unknown[inode] and in_links(names[0], inode):
+            if unknown[inode] and in_links(names[0]):
                 unknown[inode] -= 1
             seen = set(names)
             for p in names:
@@ -883,6 +895,7 @@ def main():
     # 2. reset specials applied earlier that the current manifest no longer wants
     stale = {}  # path -> its inode
     in_use_now = set()  # those that keep their label if the system does not have them
+    twins = set()  # those that are one inode with a path of the manifest
     for p in old:
         # (a path step 1 could not label is left as it is)
         if p in manifest or args.add_only or p in errors:
@@ -900,19 +913,35 @@ def main():
         # Not only the label on record: a run that was cut off may have given
         # it another. Never from the untrusted type to the trusted: raising is
         # step 1's, for the paths of the closure.
-        # One inode with a path of the manifest: its label is step 3's.
+        # One inode with a path of the manifest: its label is step 3's. It
+        # stays on record: a later system may have neither path, and then the
+        # label is this one's, too.
         if (st.st_dev, st.st_ino) in manifest_inodes:
+            twins.add(p)
             continue
         if cur is not None and type_of(cur) in (default_type, untrusted_type):
             continue
         stale[p] = (st.st_dev, st.st_ino)
+        if os.path.dirname(p) == links:
+            entries[stale[p]] = p
         if p in in_use and cur is not None and knows(cur):
             in_use_now.add(p)
     # One inode has one label: all its paths on record keep it, and stay on
     # record, so that the label is reset whichever of them is still there then.
     kept_inodes = {stale[p] for p in in_use_now - in_closure(in_use_now)}
     kept = {p for p, inode in stale.items() if inode in kept_inodes}
-    stats["in_use_kept"] = len(kept)
+    stats["in_use_kept"] = sum(os.path.dirname(p) != links for p in kept)
+    # The optimiser may have given the inode more names, or do so later, and
+    # those can outlive the system in use. It does that through .links, and Nix
+    # keeps an entry there for as long as the inode has another name. So the
+    # entry goes on record, too (made here if there is none, as in step 4).
+    if not args.dry_run:
+        for p in sorted(kept):
+            entry = in_links(p, make=register)
+            if entry is not None and entry not in kept:
+                kept.add(entry)
+                old[entry] = old[p]
+    stay = old.keys() if args.add_only else kept | twins  # on record
     for p in stale:
         if p not in kept and set_label(p, default):
             stats["stale_reset"] += 1
@@ -976,7 +1005,7 @@ def main():
         now = {
             p: ino
             for p, ino in registered.items()
-            if p not in manifest and (args.add_only or p in kept)
+            if p not in manifest and (args.add_only or p in stay)
         }
         for p, ctx in manifest.items():
             if p in deferred or p in errors:
@@ -1022,9 +1051,7 @@ def main():
                     applied[p] = old[p]
             except OSError:
                 applied[p] = old[p]
-        applied.update(
-            (p, ctx) for p, ctx in old.items() if p not in manifest and (args.add_only or p in kept)
-        )
+        applied.update((p, ctx) for p, ctx in old.items() if p not in manifest and p in stay)
         save_record(applied)
         if again or redo:
             if args.add_only:

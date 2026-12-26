@@ -767,6 +767,116 @@ for how in "kernel " "denied " "kernel raw"; do
   want "$S"/q1-unit/hm.service systemd_unit_file_t
 done
 
+# The optimiser makes identical files of several systems one inode, and a
+# user's copy as well. What is on record has to outlive each of its names.
+for tier in two one; do
+  TIER=()
+  [ $tier = one ] || TIER=(--untrusted-context "$U" --deep)
+  new_modules() { # systems 1 to 4 with a module each, those of 1 and 2 identical
+    rm -rf "$S" state state.links state.redo tiers
+    mkdir -p "$S"/.links "$S"/u-dir # (a user's store path)
+    for n in 1 2 3 4; do
+      mkdir "$S"/r$n-mod
+      echo ko$n > "$S"/r$n-mod/x.ko
+      printf '%s\t%s\n' "$KO" "$S"/r$n-mod/x.ko > $n.m
+      echo "$S"/r$n-mod > $n.c
+    done
+    echo ko1 > "$S"/r2-mod/x.ko
+    entry="$S"/.links/$(python3 -I "$AP" --hash-file "$S"/r1-mod/x.ko)
+  }
+
+  echo "== $tier tier(s): the booted system's file is one inode with the next system's: kept until the boot"
+  new_modules
+  apply 1 > /dev/null
+  ln -f "$S"/r1-mod/x.ko "$S"/r2-mod/x.ko
+  apply 2 --in-use 1.m --in-use 1.m > /dev/null
+  on_record "$S"/r1-mod/x.ko
+  apply 3 --in-use 2.m --in-use 1.m > /dev/null
+  apply 4 --in-use 3.m --in-use 1.m > /dev/null
+  want "$S"/r1-mod/x.ko modules_object_t
+  want "$S"/r3-mod/x.ko modules_object_t
+  apply 4 > /dev/null
+  want "$S"/r1-mod/x.ko bin_t
+  want "$S"/r3-mod/x.ko bin_t
+  want "$S"/r4-mod/x.ko modules_object_t
+  [ "$(wc -l < state)" = 1 ] || {
+    cat state
+    echo "FAIL: more on record than the system's label"
+    exit 1
+  }
+
+  echo "== ... the next system is collected, the file of the one before it lives on: reset"
+  new_modules
+  apply 1 > /dev/null
+  ln -f "$S"/r1-mod/x.ko "$S"/r2-mod/x.ko
+  apply 2 --in-use 1.m --in-use 4.m > /dev/null
+  apply 3 --in-use 2.m --in-use 4.m > /dev/null
+  want "$S"/r1-mod/x.ko modules_object_t
+  rm -r "$S"/r2-mod
+  apply 3 --in-use 4.m > /dev/null
+  want "$S"/r1-mod/x.ko bin_t
+  off_record "$S"/r1-mod/x.ko
+  off_record "$entry"
+
+  echo "== ... a system is collected, a user's copy of its file lives on: reset"
+  new_modules
+  apply 1 --in-use 4.m > /dev/null
+  ln "$S"/r1-mod/x.ko "$S"/u-dir/copy
+  out=$(apply 4 --in-use 1.m --in-use 4.m)
+  stat_is "$out" in_use_kept 1
+  want "$S"/u-dir/copy modules_object_t
+  on_record "$entry"
+  out=$(apply 4 --in-use 1.m --in-use 4.m) # (the same switch again)
+  stat_is "$out" in_use_kept 1
+  on_record "$entry"
+  rm -r "$S"/r1-mod
+  apply 4 --in-use 4.m > /dev/null
+  want "$S"/u-dir/copy bin_t
+  off_record "$entry"
+
+  echo "== ... a system is collected and Nix has deleted the entry in .links: nothing left"
+  apply 3 > /dev/null
+  apply 4 --in-use 3.m > /dev/null
+  entry="$S"/.links/$(python3 -I "$AP" --hash-file "$S"/r3-mod/x.ko)
+  on_record "$entry"
+  rm -r "$S"/r3-mod "$entry"
+  apply 4 --in-use 4.m > /dev/null
+  [ ! -s err ] && [ "$(wc -l < state)" = 1 ] || {
+    cat err state
+    echo "FAIL: reported, or still on record"
+    exit 1
+  }
+
+  echo "== ... the entry in .links is another file's: not on record, its label left alone"
+  new_modules
+  apply 1 > /dev/null
+  rm "$entry"
+  echo ko1 > "$entry"
+  setfattr -h -n security.selinux -v "$HOOK" "$entry"
+  apply 4 --in-use 1.m > /dev/null
+  off_record "$entry"
+  want "$S"/r1-mod/x.ko modules_object_t
+  apply 4 > /dev/null
+  want "$entry" xdm_exec_t
+  want "$S"/r1-mod/x.ko bin_t
+
+  echo "== ... there is no entry in .links: made with --register-links only"
+  apply 1 > /dev/null
+  ln "$S"/r1-mod/x.ko "$S"/u-dir/copy
+  rm "$S"/.links/*
+  python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers --manifest 4.m \
+    --trusted-paths 4.c --default-context "$T" "${TIER[@]}" --in-use 1.m > /dev/null
+  want "$S"/r1-mod/x.ko modules_object_t
+  off_record "$entry"
+  [ ! -e "$entry" ]
+  apply 4 --in-use 1.m > /dev/null
+  on_record "$entry"
+  [ "$entry" -ef "$S"/r1-mod/x.ko ]
+  rm -r "$S"/r1-mod
+  apply 4 > /dev/null
+  want "$S"/u-dir/copy bin_t
+done
+
 echo "== entries that fail: the others are labelled, exit 1, the path done again later"
 rm -rf "$S" state state.links state.redo tiers
 mkdir -p "$S"/h1-sys/bin "$S"/h1-sys/lost "$S"/h2-sys/bin

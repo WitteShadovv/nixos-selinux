@@ -52,7 +52,7 @@ until you end it or reboot.
 
 | File | What |
 |---|---|
-| `applied` | the store files that carry labels other than the default, so a later run can reset them. After a switch it also has files of the system before it and of the booted one |
+| `applied` | the store files that carry labels other than the default, so a later run can reset them. After a switch it also has files of the system before it and of the booted one, and the entries of those files in `/nix/store/.links` |
 | `first-boot` | a copy of `/var/lib/selinux/first-boot`. The two have to agree |
 | `applied.redo` | store paths with a file that could not be labelled. The next run (boot, switch or `selinux-relabel-store`) walks them again |
 
