@@ -17,8 +17,8 @@ Each release has a section here. The git history has the details.
   switch again.
 - After a switch to a system with another kernel, the running kernel can still load its modules.
   The labels of the booted system stay until the next boot.
-- After a labelling run that was cut off, for example by a power cut, the next boot or switch
-  resets every label of it that the system does not want.
+- New labels go on record before the first one is set. If a power cut stops the run, the next boot
+  or switch knows them and resets those that the system does not want.
 - Logins with `nixForConfinedLogins = true` can read Nix's database now, but not write it. `nh`
   reads it to compare two systems. Without that access it printed two warnings and asked the Nix
   daemon.
