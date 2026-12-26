@@ -310,7 +310,7 @@
           checkNeverallow =
             config:
             let
-              inherit (config.security.selinux) policy type;
+              inherit (config.security.selinux) policy;
             in
             pkgs.writeShellScript "check-neverallow" ''
               set -eu
@@ -338,7 +338,7 @@
               sed 's/^expand-check = 0$/expand-check = 1/' ${policy.package.semanageConf} > semanage.conf
               grep -qx 'expand-check = 1' semanage.conf
               # -v: every rule broken, and where the allow rules that break it are
-              fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s ${type} -v -B > out.txt 2>&1 || true
+              fakeroot semodule -g $PWD/semanage.conf -p $PWD/root -n -s targeted -v -B > out.txt 2>&1 || true
               echo "neverallow rules broken: $(grep -c 'neverallow check failed' out.txt)"
               # one line per allow rule and neverallow rule it breaks:
               # "module: (allow ...) breaks (neverallow ...)", the neverallow
