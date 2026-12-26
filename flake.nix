@@ -2078,6 +2078,92 @@
                   (oneCommand "deploy" restart)
                 ];
               });
+            # The same for an administrator who has staff_u and only a doas rule:
+            # doas changes no role. Nobody else is there. The advice names
+            # staff_u only where sudo gives it the role.
+            assert
+              let
+                alice = seuser: extra: {
+                  imports = [
+                    {
+                      users.users.alice = {
+                        isNormalUser = true;
+                        uid = 1006;
+                        extraGroups = [ "wheel" ];
+                        hashedPassword = "$y$j9T$abc$def";
+                      };
+                      security.selinux.mode = lib.mkDefault "enforcing";
+                      security.selinux.logins.alice = seuser;
+                    }
+                    extra
+                  ];
+                };
+                doas = {
+                  security.sudo.enable = false;
+                  security.doas.enable = true;
+                };
+                immutable.users.mutableUsers = false;
+                sudo-rs = {
+                  security.sudo.enable = false;
+                  security.sudo-rs.enable = true;
+                };
+                # sudo and doas are there, but alice is in the rules of doas only
+                doasRule = {
+                  users.users.alice.extraGroups = lib.mkForce [ ];
+                  security.doas = {
+                    enable = true;
+                    extraRules = [ { users = [ "alice" ]; } ];
+                  };
+                };
+                both = a: b: {
+                  imports = [
+                    a
+                    b
+                  ];
+                };
+                warned = warns "makes alice (an administrator) ";
+                fatal = trips "and root has no way in";
+                staffAdvice = warns "logins.alice = \"staff_u\";";
+                otherAdvice = warns "logins.alice = \"unconfined_u\";";
+              in
+              # users.mutableUsers = true: root can get a password, so a warning
+              warned (alice "staff_u" doas)
+              && !(fatal (alice "staff_u" doas))
+              && fatal (alice "staff_u" (both doas immutable))
+              && !(warned (alice "staff_u" (both doas immutable)))
+              && warned (alice "staff_u" doasRule)
+              && fatal (alice "staff_u" (both doasRule immutable))
+              # a group's mapping and __default__ count too
+              && fatal (
+                alice "staff_u" {
+                  imports = [ (both doas immutable) ];
+                  security.selinux.logins = lib.mkForce { "%wheel" = "staff_u"; };
+                }
+              )
+              # root has a way in, or nothing is refused: a warning
+              && lib.all (extra: warned (alice "staff_u" extra) && !(fatal (alice "staff_u" extra))) [
+                (both (both doas immutable) { users.users.root.hashedPassword = "$y$j9T$abc$def"; })
+                (both (both doas immutable) { security.selinux.mode = "permissive"; })
+              ]
+              # what gives alice a role: sudo beside doas, or no confinement
+              && lib.all (config: !(warned config) && !(fatal config)) [
+                (alice "staff_u" immutable)
+                (alice "staff_u" (both immutable { security.doas.enable = true; }))
+                (alice "unconfined_u" (both doas immutable))
+                (alice "unconfined_u" (both doasRule immutable))
+                # (stopped for sudo-rs itself, below)
+                (alice "staff_u" (both sudo-rs immutable))
+              ]
+              && staffAdvice (alice "user_u" { })
+              && lib.all (config: otherAdvice config && !(staffAdvice config)) [
+                (alice "staff_u" doas)
+                (alice "staff_u" doasRule)
+                (alice "user_u" doas)
+                (alice "user_u" doasRule)
+                (alice "user_u" sudo-rs)
+              ]
+              && trips "logins.alice = \"unconfined_u\";" (alice "user_u" (both doas immutable))
+              && !(trips "logins.alice = \"staff_u\";" (alice "user_u" (both doas immutable)));
             # fatal while a login is a confined administrator (staff_u): their
             # sudo would stay staff_t and could not run nixos-rebuild
             assert

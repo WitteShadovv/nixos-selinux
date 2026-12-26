@@ -530,7 +530,9 @@ let
   # for them. Named in a warning; an assertion in enforcing mode when they
   # include everyone who may run any command or nixos-rebuild as root
   # (fullAdmins) and root has no way in either (users.mutableUsers = false, no
-  # password, no SSH key).
+  # password, no SSH key). staff_u is one of them where sudo does not give it
+  # the role (sudoGivesRole): doas changes none. (With sudo-rs a staff_u login
+  # stops the evaluation anyway.)
   noAdminRole = [
     "user_u"
     "guest_u"
@@ -548,10 +550,29 @@ let
           || lib.any (g: lib.elem g ([ "wheel" ] ++ adminNames "groups")) (groupsOf n u)
           || mayAll adminRules n u
         )
-        && lib.elem (seuserOf n u) noAdminRole
+        && (
+          lib.elem (seuserOf n u) noAdminRole
+          || (seuserOf n u == "staff_u" && !(config.security.sudo-rs.enable or false) && !(sudoGivesRole n u))
+        )
       ) config.users.users
     )
   );
+  # Whether sudo lets a user do what makes them an administrator, so that as
+  # staff_u they keep it: all of it if a doas rule allows any command.
+  sudoGivesRole =
+    n: u:
+    let
+      inherit (config.security) sudo doas;
+      named = r: lib.elem n r.users || lib.any (g: lib.elem g r.groups) (groupsOf n u);
+    in
+    sudo.enable
+    && (
+      mayAll sudo.extraRules n u
+      || (
+        !(doas.enable && mayAll doas.extraRules n u)
+        && (lib.elem "wheel" (groupsOf n u) || lib.any named sudo.extraRules)
+      )
+    );
   # Who may run any command, or nixos-rebuild, as root by a rule (wheel has one
   # by default), not only other commands or as another user.
   mayAll =
@@ -629,9 +650,20 @@ let
     !(lib.elem (sudoSeuserOf "root" root) noAdminRole) && hasLogin root;
   lockoutMessage =
     n:
-    "security.selinux.logins makes ${n} (an administrator) ${
-      seuserOf n config.users.users.${n}
-    }, which sudo gives no administrator role: in enforcing mode ${n} loses `sudo nixos-rebuild`. Map ${n} to staff_u (a confined administrator) or unconfined_u: security.selinux.logins.${n} = \"staff_u\";";
+    let
+      u = config.users.users.${n};
+      seuser = seuserOf n u;
+      makes = "security.selinux.logins makes ${n} (an administrator) ${seuser}, which";
+    in
+    if sudoGivesRole n u then
+      "${makes} sudo gives no administrator role: in enforcing mode ${n} loses `sudo nixos-rebuild`. Map ${n} to staff_u (a confined administrator) or unconfined_u: security.selinux.logins.${n} = \"staff_u\";"
+    else
+      "${makes} ${
+        if seuser == "staff_u" then
+          "gets its administrator role from sudo only"
+        else
+          "has no administrator role"
+      }: in enforcing mode ${n} can't administer the system. Map ${n} to unconfined_u: security.selinux.logins.${n} = \"unconfined_u\"; As staff_u (a confined administrator) ${n} needs security.sudo.enable = true and a sudo rule for any command. doas and sudo-rs change no role.";
 
   # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
   admits =

@@ -2,6 +2,14 @@
 
 Each release has a section here. The git history has the details.
 
+## Unreleased
+
+### Fixed
+
+- The check for a mapping that leaves no administrator also finds one with `staff_u` who can
+  only use doas, because doas changes no role. Its message names `staff_u` only if sudo gives
+  that login the role.
+
 ## 0.1.0
 
 The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
