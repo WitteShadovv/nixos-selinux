@@ -13,8 +13,8 @@ Each release has a section here. The git history has the details.
   units of your own that build as root.
 - Home Manager can stop and restart the user units that a switch changed, also for `staff_u` and
   `user_u` logins. A switch now keeps the labels of the system before it until the next switch to
-  another system or the next boot. So they can also do it if the first try failed and you switch
-  again.
+  another system or the next boot. If Home Manager fails the first time, you can do the same
+  switch again.
 - After a switch to a system with another kernel, the running kernel can still load its modules.
   The labels of the booted system stay until the next boot.
 - After a labelling run that was cut off, for example by a power cut, the next boot or switch
