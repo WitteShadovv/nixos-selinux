@@ -4026,8 +4026,9 @@ in
             "+${relabelSetup} /var/lib/postfix /var/lib/postfix/queue /var/lib/postfix/conf /var/spool/mail /var/mail"
           ];
         })
-        # Only the daemon runs in nix_daemon_t (see the policy text).
-        (lib.mkIf nixDomain {
+        # Only the daemon runs in nix_daemon_t (see the policy text). (Nix can
+        # be there without its unit, with the daemon on another machine.)
+        (lib.mkIf (nixDomain && config.nix.daemon.enable or true) {
           systemd.services.nix-daemon.serviceConfig.SELinuxContext = "system_u:system_r:nix_daemon_t:s0";
         })
         # updatedb runs in locate_t, which may write its database only in
@@ -4426,7 +4427,8 @@ in
                 "-+${pkgs.policycoreutils}/bin/restorecon -i /etc/resolv.conf /etc/resolv.conf.bak"
               ];
             })
-            (lib.mkIf labelStore {
+            # (without Nix there is no such unit)
+            (lib.mkIf (labelStore && config.nix.enable) {
 
               # `nix-store --optimise` replaces files by hard links to one inode per
               # content, and which of several identical files provides that inode is
@@ -4449,9 +4451,11 @@ in
           # `rootcontext=` on the mount: a kernel without SELinux (selinux=0, or one
           # built without it) refuses that option, and then there are no wrappers,
           # no sudo and no PAM logins (seen on aarch64, results 28).
-          systemd.services.suid-sgid-wrappers.preStart = lib.mkBefore ''
-            ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
-          '';
+          systemd.services.suid-sgid-wrappers = lib.mkIf config.security.enableWrappers {
+            preStart = lib.mkBefore ''
+              ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
+            '';
+          };
 
           # Fedora's packages ship these directories, or its units make them. Here
           # the first to need one makes it, with a type the others may not write

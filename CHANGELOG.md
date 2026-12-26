@@ -14,6 +14,8 @@ Each release has a section here. The git history has the details.
   that is not UTF-8.
 - `selinux/apply-labels --help` in a system prints its help. It used to label the store. It
   also refuses a first argument that is an option or no NixOS system.
+- With `nix.enable = false`, `nix.daemon.enable = false` or `security.enableWrappers = false`
+  the module left a broken unit without `ExecStart=`.
 
 ## 0.1.0
 

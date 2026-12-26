@@ -1907,6 +1907,26 @@
                 security.selinux.mode = "permissive";
               });
             assert fallOpen.sudo { security.sudo.package = pkgs.sudo; };
+            # What the module adds to a unit of nixpkgs is not there without that
+            # unit: alone it would be a unit without ExecStart=, which systemd
+            # refuses.
+            assert
+              let
+                unit =
+                  name: extra:
+                  ((minimal system).extendModules { modules = [ extra ]; })
+                  .config.systemd.units."${name}.service".text or null;
+                has = infix: text: text != null && lib.hasInfix infix text;
+                optimise = unit "nix-optimise" { };
+              in
+              has "\nExecStart=" optimise
+              && has "/bin/selinux-relabel-store /run/current-system" optimise
+              && unit "nix-optimise" { nix.enable = false; } == null
+              && has "SELinuxContext=system_u:system_r:nix_daemon_t:s0" (unit "nix-daemon" { })
+              && unit "nix-daemon" { nix.enable = false; } == null
+              && unit "nix-daemon" { nix.daemon.enable = false; } == null
+              && has "suid-sgid-wrappers-pre-start" (unit "suid-sgid-wrappers" { })
+              && unit "suid-sgid-wrappers" { security.enableWrappers = false; } == null;
             # root mapped to staff_u by name: a root service's sudo fails
             assert warns "sudo run by a service as root fails" { security.selinux.logins.root = "staff_u"; };
             # the same for a system user named; not without sudo
