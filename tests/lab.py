@@ -2842,9 +2842,14 @@ def checks_switches():
                 assert status == 0 and "steps-ok" in out, (user, out)
 
         def install(unit):
-            return (
-                "mkdir -p ~/.config/systemd/user",
-                f"ln -sf {unit} ~/.config/systemd/user/",
+            """Root places the links (this step is about status and stop), and
+            each login starts the unit."""
+            as_logins("mkdir -p ~/.config/systemd/user")
+            for user in logins:
+                link = f"/home/{user}/.config/systemd/user/selinux-lab-hm.service"
+                machine.succeed(f"ln -sf {unit} {link} && chown -h {user}: {link}")
+                machine.succeed(f"restorecon {link}")
+            as_logins(
                 "systemctl --user daemon-reload",
                 "systemctl --user start selinux-lab-hm.service",
             )
@@ -2855,44 +2860,47 @@ def checks_switches():
         )
         # (a switch reloads the managers that run: not one that is half gone)
         managers_gone()
-        for user in logins:
-            uid = machine.succeed(f"id -u {user}").strip()
-            machine.succeed(f"loginctl enable-linger {user}")
-            machine.wait_until_succeeds(f"test -S /run/user/{uid}/bus", timeout=300)
-        old = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
-        as_logins(*install(old))
-        machine.succeed(f"{rebuild} {gen2}/bin/switch-to-configuration test")
-        new = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
-        print("the old unit and the new one:", old, label(old), new, label(new))
-        assert old != new and label(new) == unit_type, (old, new, label(new))
-        assert label(old) == unit_type, label(old)
-        as_logins(*stop)
-        as_logins(*install(new))
-        # The kernel's modules are the booted system's until the next boot:
-        # every domain but unconfined_t may load a file of their type only.
-        machine.succeed("test ! -e /sys/module/v4l2loopback")
-        w = audit_window()
-        machine.succeed("systemctl start modprobe@v4l2loopback.service")
-        machine.succeed("test -e /sys/module/v4l2loopback")
-        # (udev looks at the new device, and the module is in use until then)
-        machine.succeed("udevadm settle")
-        w.clean()
-        machine.wait_until_succeeds("modprobe -r v4l2loopback", timeout=60)
-        # Back, and gen2's unit is the one that still runs. The same switch
-        # done again, as after a Home Manager activation that failed, and a
-        # run by hand in between, as after the store optimiser: the unit can
-        # still be stopped.
-        for again in (booted, "selinux-relabel-store", booted):
-            machine.succeed(again)
-            assert label(old) == label(new) == unit_type, (again, label(old), label(new))
-            machine.succeed(f"grep -F {new} /nix/var/nix/selinux/applied")
-            left = machine.succeed("readlink /run/selinux-switched-from").strip()
-            assert left == gen2_system, (again, left, gen2_system)
-        as_logins(*stop)
-        for user in logins:
-            machine.succeed(f"rm /home/{user}/.config/systemd/user/selinux-lab-hm.service")
-            if user not in lingering:
-                machine.succeed(f"loginctl disable-linger {user}")
+        try:
+            for user in logins:
+                uid = machine.succeed(f"id -u {user}").strip()
+                machine.succeed(f"loginctl enable-linger {user}")
+                machine.wait_until_succeeds(f"test -S /run/user/{uid}/bus", timeout=300)
+            old = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
+            install(old)
+            machine.succeed(f"{rebuild} {gen2}/bin/switch-to-configuration test")
+            new = machine.succeed("cat /etc/selinux-lab-hm-unit").strip()
+            print("the old unit and the new one:", old, label(old), new, label(new))
+            assert old != new and label(new) == unit_type, (old, new, label(new))
+            assert label(old) == unit_type, label(old)
+            as_logins(*stop)
+            install(new)
+            # The kernel's modules are the booted system's until the next boot:
+            # every domain but unconfined_t may load a file of their type only.
+            machine.succeed("test ! -e /sys/module/v4l2loopback")
+            w = audit_window()
+            machine.succeed("systemctl start modprobe@v4l2loopback.service")
+            machine.succeed("test -e /sys/module/v4l2loopback")
+            # (udev looks at the new device, and the module is in use until then)
+            machine.succeed("udevadm settle")
+            w.clean()
+            machine.wait_until_succeeds("modprobe -r v4l2loopback", timeout=60)
+            # Back, and gen2's unit is the one that still runs. The same switch
+            # done again, as after a Home Manager activation that failed, and a
+            # run by hand in between, as after the store optimiser: the unit can
+            # still be stopped.
+            for again in (booted, "selinux-relabel-store", booted):
+                machine.succeed(again)
+                assert label(old) == label(new) == unit_type, (again, label(old), label(new))
+                machine.succeed(f"grep -F {new} /nix/var/nix/selinux/applied")
+                left = machine.succeed("readlink /run/selinux-switched-from").strip()
+                assert left == gen2_system, (again, left, gen2_system)
+            as_logins(*stop)
+        finally:
+            # (the steps after this one wait for the managers to stop)
+            for user in logins:
+                machine.succeed(f"rm -f /home/{user}/.config/systemd/user/selinux-lab-hm.service")
+                if user not in lingering:
+                    machine.succeed(f"loginctl disable-linger {user}")
         managers_gone()
 
     with subtest("switching applies the mode the generation declares"):
