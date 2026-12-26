@@ -108,6 +108,25 @@ Files that exist already keep their old label until you relabel them:
 **Check:** `matchpathcon /data/pg` shows what the policy says, and `ls -dZ /data/pg`
 shows the service's type (`postgresql_db_t`).
 
+## State that a setup command creates
+
+A directory that a service's `preStart` script names gets the right label before the service
+starts (`relabelAfterSetup`). So do the unit's `StateDirectory=` and similar directories. A
+path that the script computes, or that another `ExecStartPre=` command creates, keeps a
+generic label, and the service may be refused. Relabel it after those commands:
+
+```nix
+systemd.services.myapp.serviceConfig.ExecStartPre = lib.mkAfter [
+  "+${pkgs.policycoreutils}/bin/restorecon -R /srv/myapp"
+];
+```
+
+The `+` runs it as root. `restorecon` follows a symlink in the directories above the path, so
+use a path whose parent directories only root can change. If the policy doesn't know the
+path, add an alias as in [Data in another place](#data-in-another-place).
+
+**Check:** `sudo restorecon -R -n -v /srv/myapp` prints nothing once the service runs.
+
 ## Secrets
 
 sops-nix and agenix need no setup. When your configuration declares secrets with one of

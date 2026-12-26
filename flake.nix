@@ -443,25 +443,24 @@
                   name: config.systemd.services.${name}.environment.PATH
                 ) { };
               # A larger system: the options and services whose snippets and
-              # units only exist when enabled (two-tier store, relabelBeforeStart,
-              # a staff_u login, services with rules of their own), and one with
-              # an immutable /etc overlay and userborn.
+              # units only exist when enabled (two-tier store, the relabel after
+              # a setup script, a staff_u login, services with rules of their
+              # own), and one with an immutable /etc overlay and userborn.
               larger = (minimal system).extendModules {
                 modules = [
                   {
                     security.selinux = {
                       mode = "enforcing";
                       logins.alice = "staff_u";
-                      relabelBeforeStart.probe = [ "/var/lib/probe" ];
                     };
                     users.users.alice = {
                       isNormalUser = true;
                       uid = 1000;
                       extraGroups = [ "wheel" ];
                     };
-                    systemd.services.probe.script = "true";
                     services = {
                       nginx.enable = true;
+                      postfix.enable = true;
                       printing.enable = true;
                       usbguard.enable = true;
                       nscd.enableNsncd = true;
@@ -943,8 +942,9 @@
                 done
                 touch $out
               '';
-          # On a boot with SELinux off, relabelBeforeStart does nothing and
-          # succeeds (setfiles would fail on a file system without xattrs).
+          # On a boot with SELinux off, the relabel after a service's setup script
+          # (relabelAfterSetup) does nothing and succeeds (setfiles would fail on
+          # a file system without xattrs).
           # The build sandbox has no selinuxfs, so SELinux is off there.
           relabel-paths-disabled =
             let
@@ -952,8 +952,10 @@
                 ((minimal system).extendModules {
                   modules = [
                     {
-                      systemd.services.probe.script = "true";
-                      security.selinux.relabelBeforeStart.probe = [ "/var/lib/probe/missing" ];
+                      systemd.services.probe = {
+                        script = "true";
+                        preStart = "mkdir -p /var/lib/probe/missing";
+                      };
                     }
                   ];
                 })
@@ -968,7 +970,8 @@
                 touch $out
                 exit 0
               fi
-              script=$(grep -o '/nix/store/[^ ]*-selinux-relabel-paths' ${unit}/probe.service | head -1)
+              setup=$(grep -o '/nix/store/[^ ]*-selinux-relabel-setup' ${unit}/probe.service | head -1)
+              script=$(grep -o '/nix/store/[^ ]*-selinux-relabel-paths' "$setup" | head -1)
               out_=$($script /var/lib/probe/missing)
               echo "$out_"
               [ "$out_" = "selinux-relabel-paths: SELinux is disabled, not relabelling /var/lib/probe/missing" ]
@@ -2302,6 +2305,10 @@
               && lib.all (gone "type" "always \"targeted\"") [
                 "targeted"
                 "mls"
+              ]
+              && lib.all (gone "relabelBeforeStart" "bin/restorecon -R <path>") [
+                { }
+                { postfix = [ "/var/lib/postfix" ]; }
               ]
               && lib.all (gone "store.labeling" "as with \"uniform\"") [
                 "uniform"

@@ -55,6 +55,7 @@ let
   # Options that are gone (imports below), and what to do instead.
   removedOptions = {
     "policy.flavor" = "The policy is always Fedora's now. Delete this line.";
+    relabelBeforeStart = "relabelAfterSetup, which is on by default, relabels the paths that the service's preStart script names. For other paths add \"+\${pkgs.policycoreutils}/bin/restorecon -R <path>\" to the service's serviceConfig.ExecStartPre with lib.mkAfter (docs/recipes.md, \"State that a setup command creates\").";
     "store.allowSuidMount" = "The store is always mounted without nosuid now. Delete this line.";
     "store.defaultType" =
       "Store content without a label of its own is always bin_t now. Delete this line.";
@@ -3054,26 +3055,6 @@ in
       '';
     };
 
-    relabelBeforeStart = mkOption {
-      type = types.attrsOf (types.listOf types.str);
-      default = { };
-      example = {
-        postfix = [ "/var/lib/postfix" ];
-      };
-      description = ''
-        Paths to relabel before a service starts, per systemd service. This runs
-        after the unit's other `ExecStartPre=` commands.
-
-        NixOS setup scripts create directories with plain `mkdir`, so they get a
-        generic label. Use this together with
-        {option}`security.selinux.pathAliases` to fix it. The unit fails to start
-        if a path goes through a symlink root doesn't own, or one in a directory
-        others can change. File systems mounted below a path are not relabelled.
-
-        The next version removes this option.
-      '';
-    };
-
     relabelAfterSetup = mkOption {
       type = types.bool;
       default = true;
@@ -3084,9 +3065,10 @@ in
 
         A path with the wrong label is relabelled with everything below it. If its
         label is right, only the entries directly in it are checked. Wrong ones are
-        relabelled with everything below them. Paths a script computes and other `ExecStartPre=`
-        commands are not covered. {option}`security.selinux.relabelBeforeStart`
-        covers them until the next version removes it.
+        relabelled with everything below them.
+
+        Paths that a script computes and other `ExecStartPre=` commands are not
+        covered. `docs/recipes.md` shows how to relabel those.
       '';
     };
 
@@ -4238,11 +4220,6 @@ in
           );
 
           systemd.services = lib.mkMerge [
-            (lib.mapAttrs (_: paths: {
-              serviceConfig.ExecStartPre = lib.mkAfter [
-                "+${relabelPaths} ${lib.escapeShellArgs paths}"
-              ];
-            }) cfg.relabelBeforeStart)
             # openresolv's first update of a boot copies the resolv.conf it did
             # not write to resolv.conf.bak; created by this unit, the copy gets
             # etc_runtime_t instead of the net_conf_t its name has (Fedora has no

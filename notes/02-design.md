@@ -610,8 +610,11 @@ security.selinux.fhsEquivalents = [
 # 2. "my state directory is upstream's ..."             (labels; mutable paths)
 #    also pre-creates the directory, labelled, via tmpfiles
 security.selinux.pathAliases."/var/lib/cups" = "/etc/cups";
-# 3. "restore contexts here after my setup, before I start"
-security.selinux.relabelBeforeStart.cups = [ "/var/lib/cups" ];
+# 3. "restore contexts here after my setup, before I start": automatic for what preStart
+#    names (relabelAfterSetup); for anything else a command of the service's own
+systemd.services.cups.serviceConfig.ExecStartPre = lib.mkAfter [
+  "+${pkgs.policycoreutils}/bin/restorecon -R /var/lib/cups"
+];
 # 4. rules for behaviour that really is different       (policy)
 security.selinux.policy.extraRules = ''
   create_dirs_pattern(NetworkManager_t, net_conf_t, net_conf_t)
@@ -828,7 +831,7 @@ two is a potential denial. The differences found, by kind:
 |---|---|---|---|
 | 1 | where files are | everything in `/nix/store`; `/etc` a symlink farm | path translation and equivalences (3.2); one `file_contexts.local` line |
 | 2 | how units are written | `script =` wrappers; `NoNewPrivileges=`, `PrivateTmp=` nearly everywhere; systemd creating `ConfigurationDirectory=`/`LogsDirectory=` | scripts labelled as the shell; two general rules (NNP, private `/tmp` clean-up); one rule or tmpfiles line per case (auditd, avahi) |
-| 3 | where state is | postfix, CUPS below `/var/lib`; `/run/resolvconf` | `pathAliases` + tmpfiles + `relabelBeforeStart` |
+| 3 | where state is | postfix, CUPS below `/var/lib`; `/run/resolvconf` | `pathAliases` + tmpfiles + `relabelAfterSetup` |
 | 4 | how packages are built | SQLite with directory sync (`login` and `lastlog`); nginx scratch directories in `/tmp`; nsncd for nscd; `nix-daemon` a link to `nix` | one rule; covered by 2; one equivalence each |
 | 5 | names that collide with upstream's named type transitions | `/run/nixos/network` becomes `dnsmasq_var_run_t` (upstream: a directory called "network" created in `/run`) | one file context plus tmpfiles line, so the directory exists before a script creates it |
 | 6 | how the policy tooling is configured | `semanage.conf` (`ignoredirs`), per-user contexts from the password database | Red Hat's configuration; `nss_wrapper` at build time |

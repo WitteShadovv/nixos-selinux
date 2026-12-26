@@ -1544,6 +1544,22 @@ def checks_core():
         finally:
             machine.succeed("rm -rf /var/lib/pt-probe /var/lib/pt-alias /srv/pt-target")
 
+    with subtest("a restorecon of the user's own before a service starts (docs/recipes.md)"):
+        machine.succeed(
+            "mkdir -p /var/lib/rc-probe/x",
+            "chcon -R -t user_home_t /var/lib/rc-probe",
+        )
+        try:
+            machine.succeed(
+                "systemd-run --wait --quiet"
+                " -p 'ExecStartPre=+/run/current-system/sw/bin/restorecon -R /var/lib/rc-probe'"
+                " /run/current-system/sw/bin/true"
+            )
+            for p in ("/var/lib/rc-probe", "/var/lib/rc-probe/x"):
+                assert ":var_lib_t:" in label(p), (p, label(p))
+        finally:
+            machine.succeed("rm -rf /var/lib/rc-probe")
+
     with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
         out = machine.succeed("ls -Z /etc/passwd")
         assert out.startswith("system_u:object_r:"), out

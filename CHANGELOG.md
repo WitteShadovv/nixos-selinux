@@ -8,6 +8,9 @@ Each release has a section here. The git history has the details.
 
 - `policy.flavor` and `type`. The policy is always Fedora's targeted policy. The build of the
   Reference Policy is gone.
+- `relabelBeforeStart`. `relabelAfterSetup` covers what a service's `preStart` script creates.
+  For other paths add a `restorecon` to the service
+  ([how](docs/recipes.md#state-that-a-setup-command-creates)).
 - `store.labeling`, `store.defaultType` and `store.extraFunctionalTypes`. The store is always
   labelled as with the old default `"uniform"`.
 - `store.allowSuidMount`. The store is always mounted without `nosuid`, so that programs in it
