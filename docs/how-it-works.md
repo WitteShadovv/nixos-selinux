@@ -34,11 +34,12 @@ Details: `notes/02-design.md` §6.
   unconfined programs and the Nix daemon write it. Confined logins can't read or write it.
   Confined services can't write it. The exceptions are systemd-tmpfiles, and rsync if you
   turn on the boolean `rsync_full_access`.
-- **Fewer services may change programs.** Fedora lets some confined domains write nearly every
-  file. Examples are `chronyc_t`, the system bus and GlusterFS, and FTP and Samba servers with
-  a boolean. Here they can't change files labelled as programs, unit files, kernel modules or
-  new store paths. They can still read them. A rule in `policy.extraRules` can't give the
-  right back.
+- **Fewer services may change programs.** Fedora lets a few confined domains change
+  programs too. Examples are `chronyc_t`, the system bus and GlusterFS, and FTP and Samba
+  servers with `ftpd_full_access` or `samba_export_all_rw`. Here they can't change files
+  labelled as programs, unit files, kernel modules or new store paths. They can still read
+  them. A rule in `policy.extraRules` can't give the right back. If a share holds such a file,
+  give it the label of the share.
 - **systemd-sleep only runs its hooks unconfined** (`nixos_sleep_hook_exec_t`). Fedora lets
   it start any ordinary program that way. Declare a hook as
   `environment.etc."systemd/system-sleep/<name>"`, so that it gets this label. Use one entry
