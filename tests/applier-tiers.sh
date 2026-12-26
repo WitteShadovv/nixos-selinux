@@ -613,6 +613,37 @@ for tier in two one; do
   want "$S"/q1-unit/hm.service systemd_unit_file_t
   rm "$S"/q2-unit/copy "$S"/u-copy
 
+  echo "== ... also without an entry in .links (canonicalLinks off, or .links deleted)"
+  apply A > /dev/null
+  rm -r "$S"/.links # (the record of what was entered stays)
+  mkdir "$S"/.links
+  ln "$S"/q1-mod/x.ko "$S"/q2-unit/copy
+  python3 -I "$AP" --store "$S" --state "$PWD"/state --tiers-state "$PWD"/tiers --manifest B.m \
+    --trusted-paths B.c --default-context "$T" "${TIER[@]}" --in-use A.m > /dev/null
+  want "$S"/q2-unit/copy bin_t
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  rm "$S"/q2-unit/copy
+
+  # C was built and not switched to (`nixos-rebuild boot`: the pre-switch), and
+  # has A's unit under another store path. Then the switch to B.
+  echo "== ... one inode with a path on record that no system in use has: kept, both on record"
+  apply A > /dev/null
+  mkdir "$S"/q0-unit
+  ln "$S"/q1-unit/hm.service "$S"/q0-unit/hm.service
+  printf '%s\t%s\n' "$UNIT" "$S"/q0-unit/hm.service > C.m
+  echo "$S"/q0-unit > C.c
+  apply C --add-only > /dev/null
+  apply B --in-use A.m > /dev/null
+  want "$S"/q1-unit/hm.service systemd_unit_file_t
+  on_record "$S"/q0-unit/hm.service
+  # (A is collected, and the inode lives on under C's name)
+  rm "$S"/q1-unit/hm.service
+  apply B > /dev/null
+  want "$S"/q0-unit/hm.service bin_t
+  off_record "$S"/q0-unit/hm.service
+  rm -r "$S"/q0-unit
+  echo unit1 > "$S"/q1-unit/hm.service
+
   echo "== ... collected: no longer on record"
   apply A > /dev/null
   rm -r "$S"/q1-unit
@@ -633,6 +664,67 @@ for tier in two one; do
   want "$S"/q1-unit/hm.service bin_t
   want "$S"/q2-unit/hm.service systemd_unit_file_t
 done
+
+# Which files of the new system are one inode with one that is kept: looked up
+# by the names of their packages first. With one tier nothing else walks the
+# closure, which has some 500000 files. (q9-big/deep fails the run that does.)
+echo "== ... the new system's closure is walked only if nothing else says where a link is"
+mkdir -p "$S"/q9-big/deep "$S"/q0-unit
+echo "$S"/q9-big >> B.c
+switch_unwalked() { # the switch from A to B
+  broken /q9-big/deep --manifest B.m --trusted-paths B.c --in-use A.m > /dev/null 2> err || {
+    cat err
+    echo "FAIL: walked"
+    exit 1
+  }
+}
+u="$S"/q1-unit/hm.service
+apply A > /dev/null
+switch_unwalked
+want "$u" systemd_unit_file_t
+# an older generation has the same unit
+apply A > /dev/null
+ln "$u" "$S"/q0-unit/hm.service
+switch_unwalked
+want "$u" systemd_unit_file_t
+rm "$S"/q0-unit/hm.service
+# ... in another version of its package
+apply A > /dev/null
+mkdir "$S"/q0-unit-1.2
+ln "$u" "$S"/q0-unit-1.2/hm.service
+switch_unwalked
+want "$u" systemd_unit_file_t
+rm -r "$S"/q0-unit-1.2
+# the new system has it as well, with the same label
+apply A > /dev/null
+ln "$u" "$S"/q9-big/same.service
+cp B.m B.m.before
+printf '%s\t%s\n' "$UNIT" "$S"/q9-big/same.service >> B.m
+switch_unwalked
+want "$u" systemd_unit_file_t
+mv B.m.before B.m
+rm "$S"/q9-big/same.service
+# ... under the same name, without a label of its own: the default, at once
+apply A > /dev/null
+ln "$u" "$S"/q0-unit/hm.service
+cp B.c B.c.before
+echo "$S"/q0-unit >> B.c
+switch_unwalked
+want "$u" bin_t
+off_record "$u"
+mv B.c.before B.c
+rm -r "$S"/q0-unit
+# an empty file is one inode with every other, and never has a label
+apply A > /dev/null
+: > "$S"/q1-unit/empty
+for i in 1 2 3; do ln "$S"/q1-unit/empty "$S"/u-empty$i; done
+setfattr -h -n security.selinux -v "$T" "$S"/q1-unit/empty
+printf '%s\t%s\n' "$UNIT" "$S"/q1-unit/empty >> A.m
+printf '%s\t%s\n' "$UNIT" "$S"/q1-unit/empty >> state
+switch_unwalked
+want "$u" systemd_unit_file_t
+sed -i '/empty/d' A.m
+rm "$S"/q1-unit/empty "$S"/u-empty?
 
 echo "== ... a label the loaded policy does not know: reset at once"
 apply A > /dev/null

@@ -42,7 +42,8 @@ What it does, in order:
    loads its modules. These stay on record, and the first run after that
    resets them. They are reset at once if the loaded policy does not know
    their label, or if they are in the closure of the system being labelled,
-   which wants the default for them.
+   themselves or as one inode with a file of it, which wants the default for
+   them.
 3. Specials: every manifest entry is compared with what is on disk and fixed if
    it differs.
 4. Canonical copies (--register-links): every specially labelled regular file
@@ -200,6 +201,8 @@ def write_state(path, text):
 
 
 INODE = re.compile(r"[0-9]+")
+# the version in a store path's name, and what follows it
+VERSION = re.compile(r"-[0-9].*")
 # canonicalise()'s temporary link, in the store itself (as Nix makes its own)
 TMP_LINK = ".tmp-selinux-link-"
 
@@ -602,28 +605,74 @@ def main():
         st = os.lstat(p)
         return (st.st_dev, st.st_ino) not in own_inodes
 
+    def package(top):
+        """The name of a top-level store path, without hash and version."""
+        return VERSION.sub("", os.path.basename(top).split("-", 1)[-1])
+
+    def in_links(p, inode):
+        """Whether p's inode has an entry in .links. (Looked up, not taken
+        from step 4's record: .links may have been deleted since.)"""
+        try:
+            st = os.lstat(p)
+            if not stat.S_ISREG(st.st_mode):
+                return False
+            return os.lstat(os.path.join(links, links_name(p, st))).st_ino == inode[1]
+        except OSError:
+            return False  # skip-ok: not known to be there: the link is looked for
+
     def in_closure(paths):
         """Those of paths that are in the closure of the system, themselves or
-        as one inode with another file of it (the optimiser's doing)."""
-        found = {p for p in paths if top_of(p) in trusted}
-        shared = {}  # inode -> its paths
-        links_of = {}
-        for p in paths - found:
+        as one inode with another file of it (the optimiser's doing).
+
+        The closure is walked only if the link count says that an inode has a
+        name nobody knows of. Most names of it are the same file in another
+        store path of the same package, or its entry in .links."""
+        found = set()
+        inodes = {}  # inode -> its paths among `paths`
+        unknown = {}  # inode -> how many of its names are not known
+        for p in paths:
             try:
                 st = os.lstat(p)
             except OSError:
                 continue  # skip-ok: gone, or step 2 says why it cannot be read
-            shared.setdefault((st.st_dev, st.st_ino), []).append(p)
-            links_of[st.st_dev, st.st_ino] = st.st_nlink
-        # (one more link is the entry in .links: nothing else has the inode)
-        shared = {i: names for i, names in shared.items() if links_of[i] > len(names) + 1}
-        for top in trusted if shared else ():
-            for p in (top, *walk(top)):
+            inode = (st.st_dev, st.st_ino)
+            inodes.setdefault(inode, []).append(p)
+            unknown[inode] = st.st_nlink - len(inodes[inode])
+        same = {}  # package -> its store paths
+        for top in tops if any(unknown.values()) else ():
+            same.setdefault(package(top), []).append(top)
+        for inode, names in inodes.items():
+            if any(top_of(p) in trusted for p in names):
+                found.update(names)
+                continue
+            if unknown[inode] and in_links(names[0], inode):
+                unknown[inode] -= 1
+            seen = set(names)
+            for p in names:
+                top = top_of(p)
+                for other in same.get(package(top), ()):
+                    if not unknown[inode]:
+                        break
+                    q = other + p[len(top) :]
+                    try:
+                        st = os.lstat(q)
+                    except OSError:
+                        continue  # skip-ok: this one has no such file
+                    if (st.st_dev, st.st_ino) == inode and q not in seen:
+                        seen.add(q)
+                        unknown[inode] -= 1
+                        if other in trusted:
+                            found.update(names)
+        left = {i: names for i, names in inodes.items() if unknown[i] and names[0] not in found}
+        for top in trusted:
+            for p in (top, *walk(top)) if left else ():
                 try:
                     st = os.lstat(p)
                 except OSError:
                     continue  # skip-ok: gone, or step 1 or 3 says why
-                found.update(shared.pop((st.st_dev, st.st_ino), ()))
+                found.update(left.pop((st.st_dev, st.st_ino), ()))
+                if not left:
+                    break
         return found
 
     # Store paths with entries an earlier run had to leave out: walked again.
@@ -825,8 +874,8 @@ def main():
             failed(extra, e)
 
     # 2. reset specials applied earlier that the current manifest no longer wants
-    wanted_default = in_closure(in_use - set(manifest))
-    kept = set()
+    stale = {}  # path -> its inode
+    in_use_now = set()  # those that keep their label if the system does not have them
     for p in old:
         # (a path step 1 could not label is left as it is)
         if p in manifest or args.add_only or p in errors:
@@ -849,10 +898,16 @@ def main():
             continue
         if cur is not None and type_of(cur) in (default_type, untrusted_type):
             continue
-        if p in in_use and p not in wanted_default and cur is not None and knows(cur):
-            kept.add(p)
-            stats["in_use_kept"] += 1
-        elif set_label(p, default):
+        stale[p] = (st.st_dev, st.st_ino)
+        if p in in_use and cur is not None and knows(cur):
+            in_use_now.add(p)
+    # One inode has one label: all its paths on record keep it, and stay on
+    # record, so that the label is reset whichever of them is still there then.
+    kept_inodes = {stale[p] for p in in_use_now - in_closure(in_use_now)}
+    kept = {p for p, inode in stale.items() if inode in kept_inodes}
+    stats["in_use_kept"] = len(kept)
+    for p in stale:
+        if p not in kept and set_label(p, default):
             stats["stale_reset"] += 1
 
     # 3. apply specials
