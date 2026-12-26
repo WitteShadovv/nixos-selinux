@@ -6,6 +6,9 @@ Each release has a section here. The git history has the details.
 
 ### Removed
 
+Delete the options below from your configuration. They are all under `security.selinux`. If one
+is still set, even to its old default, the build stops with a message that says what to do.
+
 - `policy.flavor` and `type`. The policy is always Fedora's targeted policy. The build of the
   Reference Policy is gone.
 - `relabelBeforeStart`. `relabelAfterSetup` covers what a service's `preStart` script creates.
@@ -15,6 +18,7 @@ Each release has a section here. The git history has the details.
   labelled as with the old default `"uniform"`.
 - `store.allowSuidMount`. The store is always mounted without `nosuid`, so that programs in it
   enter their domains.
+- The option `--untrusted-type` of `selinux-relabel-store`. Nothing used it.
 - The directories `prototype/` and `experiments/`, the research log and the raw survey notes
   are gone. You find them under the tag
   [v0.1.0](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0). The scripts for a lab

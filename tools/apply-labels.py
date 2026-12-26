@@ -94,6 +94,8 @@ from selinux_lib import ctx_type as type_of  # noqa: E402
 
 XATTR = "security.selinux"
 SELINUXFS = "/sys/fs/selinux"
+# The untrusted tier's type, for a run with one tier, which raises it
+UNTRUSTED_TYPE = "nix_store_t"
 
 
 # Without a loaded policy a file that was never labelled has no xattr (ENODATA).
@@ -293,11 +295,6 @@ def main():
         help="two tiers: one more trusted top-level store path",
     )
     ap.add_argument(
-        "--untrusted-type",
-        default="nix_store_t",
-        help="the untrusted tier's type, also known with one tier (where it is raised)",
-    )
-    ap.add_argument(
         "--tiers-state",
         default="/nix/var/nix/selinux/tiers",
         help="record of the tier mode of the last run ('one' or 'two')",
@@ -371,7 +368,7 @@ def main():
 
     two_tier = args.untrusted_context is not None
     untrusted = args.untrusted_context
-    untrusted_type = type_of(untrusted) if two_tier else args.untrusted_type
+    untrusted_type = type_of(untrusted) if two_tier else UNTRUSTED_TYPE
     default_type = type_of(default)
     # Entering two tiers: what one tier labelled as installed software is
     # lowered once, unless the closure being activated contains it.
