@@ -54,6 +54,7 @@ let
   # Options that are gone (imports below), and what to do instead.
   removedOptions = {
     "policy.flavor" = "The policy is always Fedora's now. Delete this line.";
+    "store.allowSuidMount" = "The store is always mounted without nosuid now. Delete this line.";
     type = "The policy is always \"targeted\" now. Delete this line.";
   };
 
@@ -792,22 +793,12 @@ let
       	attribute domain;
       	type init_t, initrc_t;
       	type ${storeType};
-      	class process2 { nnp_transition nosuid_transition };
+      	class process2 nnp_transition;
       ')
 
       ########################################
       # Consequences of the NixOS layout. Each rule is general: none of them
       # names a package or a service.
-
-      ${lib.optionalString (!cfg.store.allowSuidMount) ''
-        # Every executable lives in the store, and here the store is mounted
-        # nosuid. On a nosuid mount the kernel silently skips an automatic domain
-        # transition (and refuses an explicit one) unless this is allowed. The
-        # permission is per process, not per mount: it opens every nosuid mount
-        # (removable media included), which is why the default is a store
-        # mounted without nosuid instead (store.allowSuidMount).
-        allow domain domain:process2 nosuid_transition;
-      ''}
 
       # NixOS service modules set NoNewPrivileges= far more often than the unit
       # files the upstream policy was written against. The service manager
@@ -3306,26 +3297,6 @@ in
           upstream-proposals/ in this repository).
         '';
       };
-      allowSuidMount = mkOption {
-        type = types.bool;
-        default = true;
-        description = ''
-          Mount the store without `nosuid`, so that programs in it enter their
-          domains as they do from `/usr`. The other
-          {option}`boot.nixStoreMountOpts` stay as they are. The unit
-          `selinux-store-suid` fails if the store is still nosuid.
-
-          Nix never registers a store file as setuid, setgid or with file
-          capabilities. A build without the sandbox could make its output setuid to
-          its own build user while it runs.
-
-          With `false` the policy allows `nosuid_transition` for every domain
-          instead. That then also applies to every other nosuid mount, such as
-          removable media.
-
-          The next version removes this option.
-        '';
-      };
       readOnlyImage = mkOption {
         type = types.bool;
         default =
@@ -3771,7 +3742,16 @@ in
           # to virt_log_t; tmpfiles creates it first, labelled
           systemd.tmpfiles.rules = [ "d /var/log/libvirt/qemu 0755 root root -" ];
         })
-        (lib.mkIf cfg.store.allowSuidMount {
+        {
+          # Every executable lives in the store. NixOS mounts it nosuid, and on a
+          # nosuid mount the kernel silently skips an automatic domain transition
+          # (and refuses an explicit one) unless the policy allows
+          # nosuid_transition. That permission is per process, not per mount: it
+          # would open every nosuid mount, removable media included. So the store
+          # is mounted without nosuid instead. Nix never registers a store file as
+          # setuid, setgid or with file capabilities. A build without the sandbox
+          # could make its output setuid to its own build user while it runs.
+          #
           # NixOS only ever adds the options of boot.nixStoreMountOpts that the
           # store's mount lacks, so leaving nosuid out of that list does not
           # help when /nix underneath is nosuid already (a file system of its
@@ -3851,14 +3831,14 @@ in
                 opts=$(${pkgs.util-linux}/bin/findmnt -n -o OPTIONS --target /nix/store)
                 case ",$opts," in
                   *,nosuid,*)
-                    echo "<2>/nix/store is mounted nosuid: programs in the store do not enter their SELinux domains (security.selinux.store.allowSuidMount)"
+                    echo "<2>/nix/store is mounted nosuid: programs in the store do not enter their SELinux domains"
                     exit 1
                     ;;
                 esac
               '';
             };
           };
-        })
+        }
         # An image built by image.repart, where a configuration imports it:
         # mkfs.erofs labels the store's partition from the file contexts while
         # it writes it (repartStores, repartRoots above).

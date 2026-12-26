@@ -451,7 +451,6 @@
                   {
                     security.selinux = {
                       mode = "enforcing";
-                      store.allowSuidMount = false;
                       logins.alice = "staff_u";
                       relabelBeforeStart.probe = [ "/var/lib/probe" ];
                     };
@@ -599,7 +598,6 @@
                   { security.selinux.store.labeling = "faithful"; }
                 ];
                 no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
-                no-suid-mount = [ { security.selinux.store.allowSuidMount = false; } ];
                 read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
                 domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
                 domains-off = [ { security.selinux.checks.domains = "off"; } ];
@@ -1721,8 +1719,8 @@
             '';
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
-          # extraRules, nnpTransitions = "all", allowSuidMount = false,
-          # store.trust = "everything", nixForConfinedLogins = true); and
+          # extraRules, nnpTransitions = "all", store.trust = "everything",
+          # nixForConfinedLogins = true); and
           # (x86_64) on the GNOME desktop. A policy build, no VM. And the check
           # itself: a rule in an extra module that lets logins write shadow_t
           # fails it.
@@ -1741,10 +1739,7 @@
                         auditd.enable = true;
                         selinux = {
                           policy.nnpTransitions = "all";
-                          store = {
-                            allowSuidMount = false;
-                            trust = "everything";
-                          };
+                          store.trust = "everything";
                           nixForConfinedLogins = true;
                         };
                       };
@@ -2312,6 +2307,10 @@
               && lib.all (gone "type" "always \"targeted\"") [
                 "targeted"
                 "mls"
+              ]
+              && lib.all (gone "store.allowSuidMount" "always mounted without nosuid") [
+                true
+                false
               ];
             # Builds keep no_new_privs and the seccomp filter, set through
             # nix.settings or nix.extraOptions (its lines come later and win).

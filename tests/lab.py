@@ -1863,9 +1863,9 @@ def checks_core():
         assert out.strip() == "piped", out
 
     with subtest("a setuid wrapper reaches the confined program"):
-        # The store is mounted without nosuid (store.allowSuidMount, the
-        # default), so the transition needs no nosuid_transition rule, which
-        # would hold for every other nosuid mount too.
+        # The store is mounted without nosuid, so the transition needs no
+        # nosuid_transition rule, which would hold for every other nosuid mount
+        # too.
         opts = machine.succeed("findmnt -no OPTIONS /nix/store")
         assert "nosuid" not in opts, opts
         # NixOS' own store options apply unchanged: still read-only and nodev

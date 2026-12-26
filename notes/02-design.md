@@ -587,12 +587,12 @@ The first rule and the store mount deserve a word:
 
 - NixOS mounts the store `nosuid`, and every program lives there, so a transition on
   exec would need `nosuid_transition` everywhere. Instead the store is mounted without
-  `nosuid` (`store.allowSuidMount`, the default): the initrd clears that one flag once
+  `nosuid`: the initrd clears that one flag once
   NixOS has mounted the store, leaving the other options as they are, and the unit
   `selinux-store-suid` fails if the store is nosuid all the same. Nix registers no store
-  file setuid, setgid or with capabilities, so the flag protected nothing there. Turning
-  the option off brings back `allow domain domain:process2 nosuid_transition;`, which
-  then holds for every nosuid mount.
+  file setuid, setgid or with capabilities, so the flag protected nothing there. The
+  rule `allow domain domain:process2 nosuid_transition;` would hold for every nosuid
+  mount.
 - `nnp_transition` needs the ordinary transition rule too. NoNewPrivileges is inherited
   by everything below a unit; without this, a helper started by a hardened unit stays in
   the daemon's domain (observed: dhcpcd's hook; the refusal is logged). The Reference

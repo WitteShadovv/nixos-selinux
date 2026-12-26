@@ -108,7 +108,7 @@ does with the default options (`store.labeling = "uniform"`, `store.trust = "sys
 
 | What | Why | Option |
 |---|---|---|
-| The store is mounted without `nosuid`, like Fedora's `/usr`. Stock NixOS mounts it with `nosuid`. A build without the sandbox could make its output setuid to its build user while it runs | programs in the store enter their domains, as from `/usr` | `store.allowSuidMount` |
+| The store is mounted without `nosuid`, like Fedora's `/usr`. Stock NixOS mounts it with `nosuid`. A build without the sandbox could make its output setuid to its build user while it runs | programs in the store enter their domains, as from `/usr` | none |
 | Every process outside a login, confined daemons included, keeps the domain transitions the policy gives it under `NoNewPrivileges=` | NixOS sets it on far more units than the policy was written for | `policy.nnpTransitions` (`"init"`: the service manager only) |
 | Every domain may read and map all store content (`bin_t`, and `nix_store_t`, what users added), and watch store directories. Libraries, data and generated configuration share one type, so Fedora's per-service configuration types do not apply in the store. Running a program still needs Fedora's rules for it | libraries and data share one type in the store. The store is world-readable anyway | `store.labeling` |
 | Confined logins may use text relocations (`execmod`) on every store file, libraries included, and on other `bin_t` files | Fedora allows it on home-directory files, where such programs live there | the boolean `selinuxuser_execmod` |
