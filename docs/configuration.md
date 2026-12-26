@@ -64,12 +64,14 @@ What changes for her:
   confines the account, not root. Whoever can use her `sudo` can become unconfined.
 - `user_u` (`user_t`) is the same without `sudo`. An administrator (in `wheel`, or named by
   a sudo or doas rule) who gets `user_u`, `guest_u` or `xguest_u`, by name, a `%group` or
-  `__default__`, loses `sudo nixos-rebuild` once enforcing. The evaluation warns and names
-  them: map them to `staff_u` or `unconfined_u`. In enforcing mode, with `users.mutableUsers
-  = false` and no password or SSH key for root, it fails instead when no other administrator
-  keeps a role: nobody could change the configuration back. For this, an administrator is
-  one with a password or SSH key whom a rule lets run any command, or `nixos-rebuild`, as
-  root.
+  `__default__`, loses `sudo nixos-rebuild` once enforcing. So does one with `staff_u` whom
+  only doas lets run any command, because doas changes no role. The evaluation warns and
+  names them: map them to `unconfined_u`, or to `staff_u` if they use sudo. In enforcing
+  mode, with `users.mutableUsers = false` and no password or SSH key for root, it fails
+  instead when no other administrator keeps a role: nobody could change the configuration
+  back. Rules in `security.sudo.extraConfig` are text that the check doesn't read. With one
+  there, it stays quiet about `staff_u`. For this, an administrator is one with a password or
+  SSH key whom a rule lets run any command, or `nixos-rebuild`, as root.
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`). Their domain, `container_runtime_t`, is unconfined.
   `user_t` may only do so with the boolean `user_t_run_containers`, which is off by default.
@@ -85,7 +87,8 @@ What the module allows a confined login beyond Fedora, and why:
   the store, so the module extends the same boolean to the store's types. Set
   `booleans.selinuxuser_execmod = false;` to take it away from both.
 - Fedora lets a login watch `/usr` and `/etc` with inotify. Here those files are in
-  the store, so a login may watch the store.
+  the store, so a login may watch the store. She may also watch what services leave in
+  `/run`, which Fedora only lets her read. A user's `.path` unit needs that.
 - bubblewrap's `--disable-userns` (as Flatpak uses it) lowers `max_user_namespaces` inside
   its own user namespace, which the kernel allows only there. Fedora has no type for
   `/proc/sys/user`. It gets the general `sysctl_t`, which a login may not write. Here it has a type
@@ -96,9 +99,10 @@ What the module allows a confined login beyond Fedora, and why:
   steps of that to a confined login, and the module allows them to `staff_t`. For `user_t`
   it stays as on Fedora, so a `user_u` login's own sandboxed units do not start
   ([research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md) §66).
-- A login may mount on her `~/.config`, `~/.cache` and `~/.local`, in her own mount
-  namespace. Fedora allows `~` and `~/.local/share` only. A bubblewrap sandbox that binds
-  `~/.config/dconf` needs it. So do `CacheDirectory=`, `StateDirectory=` and
+- A login may mount on nearly everything in her home that she may write, and on the
+  directory of the Nix daemon's socket, in her own mount namespace. Fedora allows `~` and
+  `~/.local/share` only. A bubblewrap sandbox such as flatnix needs it to bind
+  `~/.config/dconf` or to hide `~/.gnupg`. So do `CacheDirectory=`, `StateDirectory=` and
   `LogsDirectory=` with `ProtectHome=read-only` in user units.
 - `user_t` and `staff_t` may start, stop, reload and ask the status of units in
   `/run/user/<uid>/systemd` (`systemd-run --user`, a desktop's `app-*.scope`). Fedora allows

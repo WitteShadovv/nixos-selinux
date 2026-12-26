@@ -4,6 +4,31 @@ Each release has a section here. The git history has the details.
 
 ## Unreleased
 
+### Fixed
+
+- `system.autoUpgrade` builds through the Nix daemon now. Before, a nightly upgrade could fail
+  when it had to build `hwdb.bin` or run another program that has a domain of its own. Limits
+  such as `MemoryMax=` on `nixos-upgrade.service` no longer reach the builds.
+  [The recipe](docs/recipes.md#a-unit-that-builds-with-nix-as-root) has the details, also for
+  units of your own that build as root.
+- Sandboxes such as flatnix start for `staff_u` and `user_u` logins when they replace a file in
+  `~/.config`, or hide `~/.local/share/flatpak`, `~/.gnupg` or the Nix daemon's socket.
+- A user's `.path` unit works for `staff_u` and `user_u` logins with a file that a service
+  leaves in `/run`.
+- The check for a mapping that leaves no administrator also finds one with `staff_u` who can
+  only use doas, because doas changes no role. Its message names `staff_u` only if sudo gives
+  that login the role.
+- `selinux-audit` and the check after each boot no longer stop at a program whose name was cut
+  inside a character. They show such a name escaped. `selinux-why --known` also reads a list
+  that is not UTF-8.
+- `selinux/apply-labels --help` in a system prints its help. It used to label the store. It
+  also refuses a first argument that is an option or no NixOS system.
+- With `nix.enable = false`, `nix.daemon.enable = false` or `security.enableWrappers = false`
+  the module left a broken unit without `ExecStart=`.
+- `selinux-why` needs much less memory for a large log. For 200 MB of different denials it took
+  over 2 GB and now takes 300 to 450 MB. Such a log takes about a quarter longer to read. The
+  output is the same.
+
 ### Removed
 
 Delete the options below from your configuration. They are all under `security.selinux`. If one

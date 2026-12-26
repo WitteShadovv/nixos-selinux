@@ -2101,9 +2101,13 @@ def checks_core():
         assert status == 0 and "admin rebuild: ok" in out, (status, out, explain(unexpected))
         assert not unexpected, explain(unexpected)
 
-    with subtest("a login's program may watch what is in the store (inotify)"):
+    with subtest("a login's program may watch the store and what services leave in /run (inotify)"):
         # Fedora lets a login watch /usr and /etc (an editor its configuration,
-        # a desktop program the time zone); here those are in the store
+        # a desktop program the time zone); here those are in the store. The
+        # file in /run is for a user's .path unit with PathChanged=.
+        machine.succeed("systemctl start selinux-lab-run-file.service")
+        run_file = "/run/selinux-lab-run-file"
+        assert label(run_file).split(":")[2] == "initrc_var_run_t", label(run_file)
         probe = (
             "import ctypes, os, sys\n"
             "libc = ctypes.CDLL(None, use_errno=True)\n"
@@ -2117,6 +2121,7 @@ def checks_core():
             machine.succeed("readlink -f /run/current-system/sw/bin/true").strip(),
             machine.succeed("readlink -f /etc/os-release").strip(),
             machine.succeed("readlink -f /etc/zoneinfo").strip(),
+            run_file,
         ]
         print({p: label(p) for p in paths})
         python = vm_python()
@@ -2127,6 +2132,15 @@ def checks_core():
             seen[user] = machine.succeed(
                 f"{SSH} {user}@localhost '{python}/bin/python3 -I ~/watch.py {' '.join(paths)}'"
             )
+            # the .path unit itself: it fails when the user manager may not
+            # watch the file or a directory above it
+            seen[user] += machine.succeed(
+                f"{SSH} {user}@localhost 'systemd-run --user --quiet --unit=selinux-lab-watch"
+                f" --path-property=PathChanged={run_file} /run/current-system/sw/bin/true"
+                " && systemctl --user show -P ActiveState selinux-lab-watch.path"
+                " && systemctl --user stop selinux-lab-watch.path'"
+            )
+            assert seen[user].splitlines()[-1] == "active", seen[user]
         print(seen)
         unexpected = denials(**KNOWN, since=since)
         for user, out in seen.items():
@@ -2197,7 +2211,7 @@ def checks_core():
             assert status == 0 and "units-ok" in out, (user, out, explain(unexpected))
         assert not unexpected, explain(unexpected)
 
-    with subtest("a login may mount on its ~/.config, ~/.cache and ~/.local/state"):
+    with subtest("a login may mount on what is its own in the home"):
         # A bubblewrap sandbox binding ~/.config/x (a Flatpak-like app's
         # dconf), and a user unit's CacheDirectory=, StateDirectory= and
         # LogsDirectory= under ProtectHome=read-only, which systemd binds
@@ -2212,7 +2226,24 @@ def checks_core():
         types = {d: label(f"/home/carol/{d}").split(":")[2] for d in dirs}
         print("types:", types)
         assert list(types.values()) == ["config_home_t", "cache_home_t", "gconf_home_t"], types
-        binds = " ".join(f"--bind ~/{d} ~/{d}" for d in dirs)
+        # What a sandbox such as flatnix hides or replaces besides: files, and
+        # directories with a label of their own. All are the login's own, but
+        # the last, the directory of the Nix daemon's socket.
+        own = {
+            ".config/selinux-lab/file": "config_home_t",
+            ".cache/selinux-lab/file": "cache_home_t",
+            ".local/share/flatpak": "flatpak_home_t",
+            ".gnupg": "gpg_secret_t",
+        }
+        for user in ("bob", "carol"):
+            for path in own:
+                make = "touch" if path.endswith("/file") else "mkdir -p"
+                machine.succeed(f"{SSH} {user}@localhost '{make} {path}'")
+                machine.succeed(f"restorecon -R /home/{user}/{path}")
+        found = {path: label(f"/home/carol/{path}").split(":")[2] for path in own}
+        assert found == own, found
+        binds = " ".join(f"--bind ~/{d} ~/{d}" for d in (*dirs, *own))
+        binds += " --tmpfs /nix/var/nix/daemon-socket"
         bwrap = f"bwrap --unshare-user --dev-bind / / {binds} true"
         unit = (
             "systemd-run --user --wait --collect --quiet -p ProtectHome=read-only"
@@ -2577,6 +2608,20 @@ def checks_core():
         print(f"nix in a unit's script: {script}; started by PID 1: {direct}")
         assert script == '"initrc_t initrc_t"', script
         assert direct == '"unconfined_service_t unconfined_service_t"', direct
+        # Root's own nix can write the store and builds without the daemon, in
+        # the domain of whoever runs it. From a unit's script that is initrc_t,
+        # and a program such as systemd-hwdb leaves it for the domain it has as
+        # a service, which may not write the build's files. So the module sends
+        # the builds of system.autoUpgrade through the daemon.
+        upgrade = "nixos-upgrade.service"
+        script = machine.succeed(
+            f"systemctl show -p ExecStart --value {upgrade} | grep -o 'path=[^ ]*' | cut -d= -f2"
+        ).strip()
+        refused(
+            "systemd-run --wait --collect --quiet -E PATH -E NIX_REMOTE= " + script,
+            expect("systemd_hwdb_t", NEW_PATH_TYPE, "dir", "write"),
+        )
+        allowed(f"systemctl start --wait {upgrade}")
         # Files outside the store, readable as far as the file modes go (the
         # build user reads them outside the build): not in the sandbox, and
         # refused by the policy without it.
