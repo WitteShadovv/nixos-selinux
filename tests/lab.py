@@ -4351,9 +4351,12 @@ def desktop_checks():
         returns what it printed."""
         cursor = machine.succeed("journalctl -n 0 --show-cursor | sed -n 's/^-- cursor: //p'")
         machine.succeed("systemctl start home-activation-alice.service")
-        out = machine.succeed(
+        log = (
             f"journalctl -o cat -u home-activation-alice.service --after-cursor='{cursor.strip()}'"
         )
+        # the unit can be done before journald has read its last line
+        machine.wait_until_succeeds(f"{log} | grep -q '^jaq: '", timeout=30)
+        out = machine.succeed(log)
         print(out)
         return out
 
