@@ -51,7 +51,7 @@ until you end it or reboot.
 
 | File | What |
 |---|---|
-| `applied` | the store paths whose files carry labels other than the default, so a later run can reset them |
+| `applied` | the store files that carry labels other than the default, so a later run can reset them. After a switch it also has files of the system before it and of the booted one |
 | `first-boot` | a copy of `/var/lib/selinux/first-boot`. The two have to agree |
 | `applied.redo` | store paths with a file that could not be labelled. The next run (boot, switch or `selinux-relabel-store`) walks them again |
 
@@ -82,4 +82,4 @@ the module labels the new system's store paths before that unit starts.
 | `sudo selinux-why --report` | the same as a Markdown block for a [denial report](https://github.com/WitteShadovv/nixos-selinux/issues/new?template=denial.yml). It leaves out paths, file, host and account names unless you add `--include-paths` |
 | `sudo selinux-why --service <unit>` | what the unit's domain may do: ports it may bind, file types it may write, and the booleans that give it more, each with the Nix line. Reads no audit log |
 | `sudo selinux-audit` | services that do not run in the domain the build predicted |
-| `sudo selinux-relabel-store` | check every store file of the running generation and apply its labels again |
+| `sudo selinux-relabel-store` | check every store file of the running generation and apply its labels again. The labels of the booted system stay |

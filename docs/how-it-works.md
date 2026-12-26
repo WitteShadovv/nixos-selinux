@@ -86,6 +86,11 @@ It is merged by hand, after a look at the new rules.
 - Generations with SELinux share their labels. Switching between them, or booting an
   older one, labels only the store paths new to it. It relabels only what a change of
   the file contexts touches, never everything (VM test `enforcing`).
+- A switch keeps the labels of files that only the system before it has, because programs may
+  still use them. Home Manager stops the units that changed only after the activation. The next
+  switch or boot resets these labels. Those of the booted system stay until the next boot,
+  because the kernel still loads its modules from there. Files that are also in the new system
+  get its labels at once.
 - A generation whose policy brings new types (a policy update, a new per-package module)
   is labelled before the switch, while the old policy is still loaded. Files of the new
   types keep their old label for that moment (with `store.trust = "system"`, the

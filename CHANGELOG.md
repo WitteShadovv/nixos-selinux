@@ -11,6 +11,11 @@ Each release has a section here. The git history has the details.
   such as `MemoryMax=` on `nixos-upgrade.service` no longer reach the builds.
   [The recipe](docs/recipes.md#a-unit-that-builds-with-nix-as-root) has the details, also for
   units of your own that build as root.
+- Home Manager can stop and restart the user units that a switch changed, also for `staff_u` and
+  `user_u` logins. A switch now keeps the labels of the system before it until the next switch
+  or boot.
+- After a switch to a system with another kernel, the running kernel can still load its modules.
+  The labels of the booted system stay until the next boot.
 - Sandboxes such as flatnix start for `staff_u` and `user_u` logins when they replace a file in
   `~/.config`, or hide `~/.local/share/flatpak`, `~/.gnupg` or the Nix daemon's socket.
 - A user's `.path` unit works for `staff_u` and `user_u` logins with a file that a service
