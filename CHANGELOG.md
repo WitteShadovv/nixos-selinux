@@ -2,7 +2,9 @@
 
 Each release has a section here. The git history has the details.
 
-## Unreleased
+## 0.1.1
+
+Fixes for switches, confined logins and upgrades. No options changed.
 
 ### Fixed
 
