@@ -351,6 +351,7 @@ let
             packageModulesPp
             extraModules
             extraModulesPp
+            extraLinkModules
             flavor
             name
             semanageConf

@@ -20,7 +20,8 @@ Before you update, read the Security part if you mount homes at a second place, 
 - Confined services can read the secrets of sops-nix and agenix. `secretReaders` says which
   ones may. `labelSecrets = false` turns the label off.
 - Confined services can read the certificates of `security.acme`. They can't read the
-  account keys.
+  account keys. `secretReaders` also says who may read the keys of the certificates. Confined
+  logins, virtual machines and builds may not.
 - `selinux-why` has advice for containers, secrets, sockets and programs that don't belong to
   the system. `selinux-why --all` looks at every boot in the audit log.
 - ccache and binfmt builds work with `nixBuildDomain`.
@@ -64,6 +65,8 @@ Before you update, read the Security part if you mount homes at a second place, 
 - Dovecot, squid and the NFS server could not write some of their own files.
 - A service with `confinement.enable = true` or a `RootDirectory=` didn't start while
   enforcing. systemd may now bind the journal's sockets into it.
+- `selinux-why` reads a disk once for all denials. With several denials about deleted files it
+  could stop before it found the files that still exist.
 - `selinux-why --service` finds units with a dot in their name and instances of a template.
 - `selinux-why` no longer suggests `restorecon` on a file system where the mount gives every
   file its label.
@@ -99,9 +102,16 @@ Before you update, read the Security part if you mount homes at a second place, 
   protected them. The policy refuses it now, wherever files with these labels lie. This also
   holds for GlusterFS, and for FTP and Samba servers with `ftpd_full_access` or
   `samba_export_all_rw`. If a share holds such a file, give it the label of the share.
+- Some of these services could also replace links in `/etc`, such as the one to your unit files.
+  The policy refuses it now. They can still write their own files there.
+- The policy let certmonger and OpenLMI write every unit file. nixpkgs has neither, so the
+  right is gone.
 - systemd-sleep could start any program unconfined. Now only its hooks run that way. Declare
   each one as `environment.etc."systemd/system-sleep/<name>"`. A hook that is linked into
   that directory by hand does not run any more.
+- The system bus no longer starts programs itself. With dbus-broker, the default, systemd
+  does. If a script that a system unit runs calls `dbus-run-session`, that session can't
+  start services on its bus any more ([fix](docs/how-it-works.md#what-differs-from-fedora)).
 - About 190 confined domains could create files in the folder of Nix's database. The
   database now has a type of its own that confined services can't write.
 - A user could redirect the full relabel with a crafted directory name. The relabel now

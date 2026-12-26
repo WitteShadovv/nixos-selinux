@@ -1617,9 +1617,25 @@ with tempfile.TemporaryDirectory() as tmp:
         # the first search reads up to the limit; the rest read nothing more
         assert files._searched <= 100 + 31, files._searched
         assert all("not searched to the end" in n for n in notes), notes
+        # Files that are gone cost one walk together (330 entries), and leave
+        # enough of the limit for a file that is still there.
+        why.SEARCH_LIMIT = 400
+        files = Walked()
+        there = f'name="f9" dev="vda" ino={ino}'
+        res = why.run(
+            [*gone, avc(1700, "read", "user_t", "var_t", "file", there)],
+            files,
+            FakePolicy([]),
+            as_json=True,
+            out=io.StringIO(),
+        )
+        assert [r["path"] for r in res if r["target"] == "var_t"] == [target], res
+        notes = [r["path_note"] for r in res if r["target"] == "etc_t"]
+        assert len(notes) == 1 and "5 files" in notes[0] and "it is gone" in notes[0], notes
+        assert files._searched == 330, files._searched
     finally:
         why.SEARCH_LIMIT = limit
-print("ok   the search for gone files reads at most SEARCH_LIMIT entries a run")
+print("ok   the search for gone files reads at most SEARCH_LIMIT entries a run, each once")
 
 # --- --service: a unit's domain, what it may bind and write, what widens it ------
 

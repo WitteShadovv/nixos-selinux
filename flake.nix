@@ -1441,6 +1441,7 @@
                   {
                     security.selinux.policy.extraFileContexts = ''
                       /run/secrets\.d/[0-9]+/web-key	gen_context(system_u:object_r:httpd_config_t,s0)
+                      /var/lib/acme/own\.example(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
                     '';
                   }
                 ];
@@ -1563,6 +1564,14 @@
               (selinux [
                 { security.selinux.secretReaders = [ "postgresql_t" ]; }
               ]).policy.package.extraModules.nixos.te.text;
+            # dbus-daemon starts services itself, dbus-broker (the default) does not
+            assert
+              let
+                closed =
+                  modules:
+                  lib.any (lib.hasSuffix "/nixos_system_bus.cil") (selinux modules).policy.package.extraLinkModules;
+              in
+              closed [ ] && !closed [ { services.dbus.implementation = "dbus"; } ];
             pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.bin ]; } ''
               set -eu
               is() { # file contexts, path, type
@@ -1575,8 +1584,14 @@
               for f in db db/db.sqlite db/db.sqlite-wal; do is $fc /nix/var/nix/$f nix_db_t; done
               is $fc /nix/var/nix/dbx var_lib_t
               is $fc /nix/var/nix/gc.lock var_lib_t
-              for f in "" /example.org/key.pem /acme-challenge/.well-known/acme-challenge/token; do
+              for f in "" /example.org/fullchain.pem /example.org/cert.pem \
+                /acme-challenge/.well-known/acme-challenge/token; do
                 is $fc /var/lib/acme$f cert_t
+              done
+              for f in key full; do
+                is $fc /var/lib/acme/example.org/$f.pem nixos_acme_key_t
+                # (a line of the user's own for one certificate)
+                is $fc /var/lib/acme/own.example/$f.pem httpd_config_t
               done
               for f in .lego/accounts/x/y.key .lego/example.org/x/example.org.key .minica/key.pem; do
                 is $fc /var/lib/acme/$f certmonger_var_lib_t
@@ -1634,6 +1649,7 @@
               done
               # and systemd creates the client's directories and hands them over
               for a in "cert_t dir add_name" "cert_t file setattr" "cert_t lnk_file setattr" \
+                "nixos_acme_key_t file setattr" "nixos_acme_key_t file mounton" \
                 "certmonger_var_lib_t dir add_name" "certmonger_var_lib_t file setattr"; do
                 who $a > able
                 grep -qx init_t able
@@ -1643,7 +1659,7 @@
               who nixos_secret_t file open read > secret
               echo "nixos_secret_t: $(wc -l < secret) confined domains may read it"
               for d in init_t httpd_t httpd_sys_script_t postgresql_t mysqld_t redis_t sshd_t postfix_smtpd_t \
-                dovecot_auth_t ipsec_mgmt_t vpnc_t system_mail_t; do
+                dovecot_auth_t ipsec_mgmt_t vpnc_t system_mail_t postfix_map_t; do
                 grep -qx $d secret || { echo "$d may not read secrets" >&2; exit 1; }
               done
               for d in user_t staff_t guest_t xguest_t svirt_t svirt_tcg_t container_t nix_build_t mozilla_t \
@@ -1654,9 +1670,38 @@
                 who nixos_secret_t $a > writers
                 printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
               done
+              # the keys of the certificates: the same readers and writers.
+              # Containers only with the boolean for certificates
+              who nixos_acme_key_t file open read > key
+              grep -qx 'container_t container_read_certs' key
+              grep -v ' container_read_certs$' key | diff secret -
+              for a in "file open write" "file open append" "file unlink"; do
+                who nixos_acme_key_t $a > writers
+                printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
+              done
               for c in dir file; do
                 who nixos_secret_t $c mounton > mounters
                 grep -qx init_t mounters
+              done
+              # the links in /etc, to unit files and /etc/static among them: no
+              # confined domain replaces one or moves a directory of them away,
+              # but systemd and those that may write nearly every file
+              for a in "lnk_file create" "lnk_file rename" "lnk_file unlink" "lnk_file write" \
+                "dir rename" "dir reparent"; do
+                who etc_t $a > writers
+                printf '%s\n' init_t kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
+              done
+              # unit files: two programs that nixpkgs does not have
+              who systemd_unit_file_t file open write > writers
+              grep -qx init_t writers
+              for d in certmonger_t pegasus_openlmi_admin_t; do
+                if grep "^$d\b" writers; then echo "$d may write unit files" >&2; exit 1; fi
+              done
+              # the system bus enters no other domain (dbus-broker)
+              for t in unconfined_service_t initrc_t semanage_t NetworkManager_t; do
+                who $t process transition > starts
+                grep -q . starts
+                if grep '^system_dbusd_t\b' starts; then echo "the system bus may enter $t" >&2; exit 1; fi
               done
               touch $out
             '';

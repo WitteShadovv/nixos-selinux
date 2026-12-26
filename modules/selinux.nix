@@ -716,7 +716,10 @@ let
       # certmonger's state, which few domains may read: the account keys and
       # the client's own copies of the certificates' keys (.lego), and the key
       # of the authority for the first, self-signed certificates (.minica).
+      # The certificates' own keys have a type of their own (nixos_acme_key_t
+      # in the policy text).
       ${acmeDir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)
+      ${acmeDir}/[^/]+/(key|full)\.pem	--	gen_context(system_u:object_r:nixos_acme_key_t,s0)
       ${acmeDir}/\.lego(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
       ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
     ''}
@@ -903,6 +906,17 @@ let
       allow { ${toString secretReaders} } nixos_secret_t:dir list_dir_perms;
       allow { ${toString secretReaders} } nixos_secret_t:file { read_file_perms map };
       allow { ${toString secretReaders} } nixos_secret_t:lnk_file read_lnk_file_perms;
+
+      ########################################
+      # The keys of security.acme's certificates (key.pem, and full.pem with the
+      # certificate in it). In cert_t, as the certificates are, confined logins,
+      # virtual machines and builds could read them too, as far as the file modes
+      # allow. The same domains read them as the secrets above. Not the same
+      # type: a label or a boolean for one of the two is not for the other.
+      type nixos_acme_key_t;
+      files_security_file(nixos_acme_key_t)
+      allow init_t nixos_acme_key_t:file mounton;
+      allow { ${toString secretReaders} } nixos_acme_key_t:file { read_file_perms map };
     ''
     + lib.optionalString twoTier ''
 
@@ -1401,6 +1415,19 @@ let
     (deny systemd_sleep_t unconfined_service_t (process (transition)))
   '';
 
+  # The system bus starts no program itself: dbus-broker, NixOS' default, has
+  # systemd start every service, also one whose D-Bus file names no unit.
+  # Fedora's rules are for both buses. They let system_dbusd_t start any
+  # ordinary program as an unconfined service, and many others in a domain of
+  # their own. Here it enters no other domain, whichever rule a later policy
+  # adds. dbus-daemon starts services itself (through its setuid helper), so
+  # with services.dbus.implementation = "dbus" the rules stay.
+  systemBus = pkgs.writeTextDir "nixos_system_bus.cil" ''
+    (typeattribute nixos_bus_other_domain)
+    (typeattributeset nixos_bus_other_domain (and (domain) (not (system_dbusd_t))))
+    (deny system_dbusd_t nixos_bus_other_domain (process (transition dyntransition)))
+  '';
+
   # The store's files, and the domains Fedora lets change every file that holds
   # no secret (non_security_file_type). Some of these rules are meant for files
   # another program hands over open, but every domain may open what is in the
@@ -1408,9 +1435,18 @@ let
   # the read-only mount. None of them has a use for programs, unit files or
   # kernel modules, whether in the store or in /run/wrappers. They keep reading.
   #
+  # The links in /etc lead to the store: unit files, /etc/static and most of the
+  # configuration. Who replaces one chooses what root's programs read. So the
+  # same domains, and five tools that nixpkgs does not have, change no
+  # link there and rename no directory. All links in /etc are etc_t
+  # (localFileContexts below). Files that a service writes in /etc are not
+  # affected.
+  #
   # `deny` takes the right away whichever rule gives it, also from a rule in
   # policy.extraRules. So this names the domains, and a program with a policy
   # of its own may still update itself.
+  # Two of them may write every unit file on Fedora: certmonger and a part of
+  # OpenLMI. nixpkgs has neither, and on NixOS units come from the configuration.
   # A few types are left out: Fedora counts files on NFS and CIFS, web content
   # and CGI scripts as programs, and file servers share those.
   storeFiles =
@@ -1440,8 +1476,16 @@ let
           mock_tmp_t mock_var_lib_t shorewall_var_lib_t)))))
       (typeattribute nixos_store_no_write)
       (typeattributeset nixos_store_no_write (
-        abrt_dump_oops_t automount_t chronyc_t cupsd_t ftpd_t glusterd_t neutron_t nmbd_t
-        pegasus_t rpmdb_t samba_dcerpcd_t sandbox_t smbd_t system_dbusd_t tmpreaper_t xdm_t))
+        abrt_dump_oops_t automount_t certmonger_t chronyc_t cupsd_t ftpd_t glusterd_t neutron_t
+        nmbd_t pegasus_openlmi_admin_t pegasus_t rpmdb_t samba_dcerpcd_t sandbox_t smbd_t
+        system_dbusd_t tmpreaper_t xdm_t))
+      ; not in nixpkgs: insights-client, rhc, ricci, system-config-kdump, Likewise
+      (typeattribute nixos_etc_no_link)
+      (typeattributeset nixos_etc_no_link (or (nixos_store_no_write) (
+        insights_client_t kdumpgui_t lsassd_t rhcd_t ricci_modservice_t)))
+      (deny nixos_etc_no_link etc_t (lnk_file (
+        append create link relabelfrom relabelto rename setattr unlink write)))
+      (deny nixos_etc_no_link etc_t (dir (rename reparent)))
       ${deny [
         "file"
         "lnk_file"
@@ -1495,7 +1539,10 @@ let
         "${sysctlUser}/nixos_sysctl_user.cil"
         "${sleepHooks}/nixos_sleep_hooks.cil"
         "${storeFiles}/nixos_store_files.cil"
-      ];
+      ]
+      ++ lib.optional (
+        isFedora && config.services.dbus.implementation == "broker"
+      ) "${systemBus}/nixos_system_bus.cil";
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
     # (two modules may declare the same entry)
@@ -2999,6 +3046,8 @@ in
       ++ [
         "httpd_sys_script_t"
         "ipsec_mgmt_t"
+        # postmap -F, which copies keys into a map (tls_server_sni_maps)
+        "postfix_map_t"
         "vpnc_t"
         # sendmail and msmtp, as services call them
         "sendmail_t"
@@ -3012,9 +3061,10 @@ in
         "postgresql_t"
       ];
       description = ''
-        The confined domains that may read the secrets of sops-nix and agenix. A
-        name that ends in `_t` is a domain, any other a group of domains (an
-        attribute of the policy). A list of your own replaces this one. systemd,
+        The confined domains that may read the secrets of sops-nix and agenix, and
+        the keys of `security.acme`. A name that ends in `_t` is a domain, any
+        other a group of domains (an attribute of the policy). A list of your own
+        replaces this one, so name your web and mail servers in it too. systemd,
         services that are not confined and a few system tools that may read
         nearly every file can always read them.
       '';
@@ -4169,11 +4219,26 @@ in
               # Fedora lets it create such directories, but not add them to one
               # of these types, nor change the owner of files in them.
               gen_require(`
-              	type cert_t, certmonger_var_lib_t;
+              	type cert_t, certmonger_var_lib_t, initrc_t;
               ')
               allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
               allow init_t cert_t:{ file lnk_file } setattr;
-              allow init_t certmonger_var_lib_t:file setattr;
+              allow init_t { certmonger_var_lib_t nixos_acme_key_t }:file setattr;
+              # The units' scripts create the keys under these names, next to
+              # the certificates. A renewal writes into the same files.
+              type_transition initrc_t cert_t:file nixos_acme_key_t "key.pem";
+              type_transition initrc_t cert_t:file nixos_acme_key_t "full.pem";
+            '')
+            (lib.mkIf (acmeLabels && isFedora) ''
+              # The boolean that lets containers read certificates, for a volume
+              # with one of security.acme.
+              gen_require(`
+              	attribute container_domain;
+              	bool container_read_certs;
+              ')
+              tunable_policy(`container_read_certs',`
+              	allow container_domain nixos_acme_key_t:file read_file_perms;
+              ')
             '')
             (lib.mkIf (isFedora && config.services.openldap.enable) ''
               # systemd makes the database's directory inside slapd's
