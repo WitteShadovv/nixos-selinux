@@ -2,6 +2,7 @@
 and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-applier)"""
 
 import argparse
+import collections
 import contextlib
 import importlib.util
 import io
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 
 spec = importlib.util.spec_from_file_location("why", sys.argv[1])
 why = importlib.util.module_from_spec(spec)
@@ -157,13 +159,24 @@ def avc(serial, perms, s, t, tclass, rest="", sctx=None):
     )
 
 
+def run(lines, files, policy, known=(), **kwargs):
+    """Prints as the tool does; the results"""
+    results = list(why.analyse(lines, files, policy, known))
+    why.write(iter(results), **kwargs)
+    return results
+
+
+def summary(*verdicts):
+    return why.summary(collections.Counter(why.kind({"verdict": [v]}) for v in verdicts))
+
+
 def check(name, lines, files, policy, want_text, want_verdicts):
     """want_text: what the text has, or, after a "!", has not"""
     out = io.StringIO()
-    results = why.run(lines, files, policy, out=out)
+    results = run(lines, files, policy, out=out)
     text = out.getvalue()
     jout = io.StringIO()
-    why.run(lines, files, policy, as_json=True, out=jout)
+    run(lines, files, policy, as_json=True, out=jout)
     verdicts = [r["verdict"] for r in json.loads(jout.getvalue())]
     missing = [w for w in want_text if (w[1:] in text if w[0] == "!" else w not in text)]
     if missing or verdicts != want_verdicts:
@@ -609,9 +622,7 @@ check(
 )
 
 out = io.StringIO()
-assert (
-    why.run(["type=SYSCALL msg=audit(1.0:1): x=1", ""], FakeFiles(), FakePolicy([]), out=out) == []
-)
+assert run(["type=SYSCALL msg=audit(1.0:1): x=1", ""], FakeFiles(), FakePolicy([]), out=out) == []
 assert "disableDontaudit = true" in out.getvalue(), out.getvalue()
 assert "semodule" not in out.getvalue() and "-P" not in out.getvalue()
 print("ok   no denials: points to disableDontaudit, not semodule -DB")
@@ -628,14 +639,14 @@ for raw in (
     files = FakeFiles({name: (13, "tmp_t", "var_t")})
     lines = [avc(800, "read", "user_t", "tmp_t", "file", f"path={raw.hex().upper()} ino=13")]
     out = io.StringIO()
-    why.run(lines, files, FakePolicy([]), out=out)
+    run(lines, files, FakePolicy([]), out=out)
     text = out.getvalue()
     assert all(line.isprintable() for line in text.split("\n")), text
     cmd = [line for line in text.split("\n") if "=> relabel" in line]
     assert len(cmd) == 1, text
     word = cmd[0].split(": run restorecon -v ", 1)[1]
     jout = io.StringIO()
-    why.run(lines, files, FakePolicy([]), as_json=True, out=jout)
+    run(lines, files, FakePolicy([]), as_json=True, out=jout)
     assert json.loads(jout.getvalue())[0]["label"]["fix"] == f"restorecon -v {word}", jout
     # bash reads the suggested word back as exactly the file's name, escaped
     # for restorecon's glob
@@ -852,7 +863,7 @@ for path, points in (
     files.points |= set(points)
     out = io.StringIO()
     line = avc(1007, "read", "", "default_t", tclass, f'path="{path}" ino=47', http)
-    res = why.run(
+    res = run(
         [line],
         files,
         FakePolicy([("httpd_t", "httpd_sys_content_t", tclass, "read", None)]),
@@ -887,7 +898,7 @@ for raw, want in (
         1002, "write", "", "default_t", "file", f"path={raw.encode().hex().upper()} ino=42", pg
     )
     out = io.StringIO()
-    res = why.run([line], files, FakePolicy(PG_ALLOW), out=out)
+    res = run([line], files, FakePolicy(PG_ALLOW), out=out)
     text = out.getvalue()
     assert all(x.isprintable() for x in text.split("\n")), text
     if want:
@@ -1118,9 +1129,7 @@ for verdict_test in ("allowed", "permissive"):
         if verdict_test == "allowed"
         else FakePolicy([], permissive={"user_t"})
     )
-    res = why.run(
-        [avc(1500, "read", "user_t", "x_t", "file", "")], FakeFiles(), pol, out=io.StringIO()
-    )
+    res = run([avc(1500, "read", "user_t", "x_t", "file", "")], FakeFiles(), pol, out=io.StringIO())
     assert "stopgap" not in res[0], res
 print("ok   no stopgap for an access allowed now or a domain already permissive")
 
@@ -1141,7 +1150,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # ausearch exits 1 both when nothing matches and when it cannot read the log
     why.AUDITD_PID = sys.argv[1]  # (any file: auditd runs, whatever this machine has)
-    assert why.read_input(fake_ausearch("<no matches>", 1)) == ([], [])
+    got, notes = why.read_input(fake_ausearch("<no matches>", 1))
+    assert (list(got), notes) == ([], [])
     print("ok   no matches: nothing to say")
     try:
         why.read_input(
@@ -1173,7 +1183,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for pid_file, warns in ((sys.argv[1], False), (os.path.join(tmp, "none"), True)):
         why.AUDITD_PID = pid_file
         got, notes = why.read_input(fake_ausearch("<no matches>", 1))
-        assert got == [] and ("journalctl -k -b" in str(notes)) == warns, notes
+        assert list(got) == [] and ("journalctl -k -b" in str(notes)) == warns, notes
     why.AUDITD_PID = sys.argv[1]
     print("ok   no auditd: says that the denials are in the kernel log")
 
@@ -1186,7 +1196,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert ("boot" in f.read().split()) == (not every)
     for one_boot in (False, True):
         out = io.StringIO()
-        why.run([""], FakeFiles(), FakePolicy([]), out=out, one_boot=one_boot)
+        run([""], FakeFiles(), FakePolicy([]), out=out, one_boot=one_boot)
         assert ("in this boot. In every" in out.getvalue()) == one_boot, out.getvalue()
         assert ("sudo selinux-why --all" in out.getvalue()) == one_boot, out.getvalue()
     print("ok   --all: the denials of every boot; without it, none is about this boot")
@@ -1254,11 +1264,11 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(os.path.join(tmp, "log"), "w", newline="") as f:
         f.write(forged + "\n")
     got, _ = why.read_input(argparse.Namespace(all=False, files=[], ausearch=exe))
-    assert got[0] == forged and got[1] == "\udcff", got
+    assert list(got) == [forged, "\udcff"], list(got)
     got, _ = why.read_input(
         argparse.Namespace(all=False, files=[os.path.join(tmp, "log")], ausearch=exe)
     )
-    assert got[0] == forged, got
+    assert list(got) == [forged], list(got)
     r = subprocess.run(
         [
             sys.executable,
@@ -1266,7 +1276,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "-c",
             "import argparse, importlib.util, sys; s = importlib.util.spec_from_file_location"
             "('why', sys.argv[1]); w = importlib.util.module_from_spec(s); s.loader.exec_module(w);"
-            " print(ascii(w.read_input(argparse.Namespace(files=['-']))[0][0]))",
+            " print(ascii(*w.read_input(argparse.Namespace(files=['-']))[0]))",
             sys.argv[1],
         ],
         input=forged.encode() + b"\xff\n",
@@ -1274,6 +1284,41 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     assert r.stdout.decode().strip() == ascii(forged + "\udcff"), r
     print("ok   a carriage return or a byte that is no UTF-8 in a record ends no line")
+
+# --- a large log ----------------------------------------------------------------
+
+# a denial for each of many files, as a service writes them that walks a data
+# directory: it takes about as much memory as the log, not many times as much
+with tempfile.NamedTemporaryFile("w") as f:
+    for n in range(40000):
+        path = f"/srv/data/customer-{n % 50}/upload-{n * 7919 % 100003:06}.dat"
+        f.write(avc(n, "read", "user_t", "var_t", "file", f'path="{path}" dev="sda1" ino={n + 9}'))
+        f.write("\n")
+    f.flush()
+    size = os.path.getsize(f.name)
+    tracemalloc.start()
+    lines, notes = why.read_input(argparse.Namespace(files=[f.name]))
+    counts = [r["count"] for r in why.analyse(lines, FakeFiles(), FakePolicy([]))]
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+assert counts == [800] * 50 and notes == [], (counts, notes)
+assert peak < 3 * size, f"{peak} bytes for a log of {size}"
+print("ok   a log of many different denials is not held in memory")
+
+# files that are gone, as one finding: what differs between them, in the order
+# of the files, however their records are mixed
+gone_files = [("a", "x"), ("b", "y"), ("a", "z"), ("c", "x"), ("d", "y"), ("b", "w")]
+lines = [
+    avc(3000 + i, "read", "user_t", "var_t", "file", f'path="/tmp/{name}" ino={ord(name)}').replace(
+        'comm="bash"', f'comm="{comm}"'
+    )
+    for i, (name, comm) in enumerate(gone_files)
+]
+(res,) = why.analyse(lines, FakeFiles(), FakePolicy([]))
+assert (res["count"], res["comms"]) == (6, ["x", "z", "y", "w"]), res
+assert res["path_note"].startswith("4 files, such as /tmp/a, /tmp/b, /tmp/c. The first: "), res
+assert len(list(why.analyse(lines[:4], FakeFiles(), FakePolicy([])))) == 3
+print("ok   files that are gone: the commands in the order of the files")
 
 # --- SELinux errors that are not denials ----------------------------------------
 
@@ -1292,7 +1337,7 @@ lines = [err, err.replace(":900)", ":902)"), user_err]
 lines += [avc(903, "read", "user_t", "etc_t", "file", 'path="/etc/x" ino=3')]
 files = FakeFiles({"/etc/x": (3, "etc_t", "etc_t")})
 out = io.StringIO()
-why.run(lines, files, FakePolicy([]), out=out)
+run(lines, files, FakePolicy([]), out=out)
 text = out.getvalue()
 assert "denied 1x: user_t -> etc_t file { read }" in text, text
 assert "no denials" not in text, text
@@ -1301,7 +1346,7 @@ assert "SELinux error 2x" in text and 'invalid_context="bob_u:staff_r:staff_t:s0
 assert "op=setexeccon" in text and "\\x1b[2J" in text, text
 assert "not a denial" in text, text
 jout = io.StringIO()
-why.run(lines, files, FakePolicy([]), as_json=True, out=jout)
+run(lines, files, FakePolicy([]), as_json=True, out=jout)
 results = json.loads(jout.getvalue())
 errs = [r for r in results if r["verdict"] == ["selinux-error"]]
 assert [r["count"] for r in errs] == [2, 1], results
@@ -1317,13 +1362,16 @@ user_err2 = (
     ' context=system_u:system_r:nope_t:s0 exe="/nix/store/x-systemd/lib/systemd"'
     ' res=failed\'\x1dUID="alice" AUID="alice"'
 )
-errs = why.selinux_errors(
+errs = run(
     [
         user_err2,
         user_err2.replace("0000.100:910)", "9000.1:911)").replace(
             "pid=77 uid=1000", "pid=78 uid=0"
         ),
-    ]
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    out=io.StringIO(),
 )
 assert [e["count"] for e in errs] == [2], errs
 # with the time of the last: an old error is told from a new one
@@ -1333,7 +1381,8 @@ for stamp, want in (
     ("12/22/2026 07:00:00.100:9", "last at 12/22/2026 07:00:00, "),
     (f"{'9' * 30}.1:9", "): not a denial"),
 ):
-    (e,) = why.selinux_errors([user_err2.replace("1765530000.100:910", stamp)])
+    one = user_err2.replace("1765530000.100:910", stamp)
+    (e,) = why.analyse([one], FakeFiles(), FakePolicy([]))
     assert want in why.render(e), e
 assert "pid=77" in errs[0]["record"] and "\x1d" not in errs[0]["record"], errs
 assert "alice" not in errs[0]["record"], errs
@@ -1389,13 +1438,13 @@ with tempfile.TemporaryDirectory() as tmp:
             tpm[1].replace('"notify"', '"private"'),
             tpm[1].replace(guest, "container_t"),
         ]
-        res = why.run(tpm + others, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+        res = run(tpm + others, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
         assert [bool(r.get("known")) for r in res] == [True, True, False, False, False], res
     # dhcpc_hook_t: the denials seen, not every denial of the domain
     hook = [e for e in shipped if e["source"] == "dhcpc_hook_t"]
     assert hook and all(e["target"] for e in hook), hook
     probe = avc(2100, "write", "dhcpc_hook_t", "shadow_t", "file", "", ctx("dhcpc_hook_t"))
-    res = why.run([probe], FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+    res = run([probe], FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
     assert "known" not in res[0], res
     # the D-Bus half of the hook's nscd restart (dbus-broker checks the
     # message to systemd): known, but only that permission to init_t
@@ -1405,7 +1454,7 @@ with tempfile.TemporaryDirectory() as tmp:
         avc(2102, "acquire_svc", "", "init_t", "dbus", "", hook_ctx),
         avc(2103, "send_msg", "", "systemd_logind_t", "dbus", "", hook_ctx),
     ]
-    res = why.run(bus, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
+    res = run(bus, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=shipped)
     assert [bool(r.get("known")) for r in res] == [True, False, False], res
     assert "D-Bus to restart nscd" in res[0]["known"], res
 
@@ -1419,7 +1468,7 @@ lines = [
     avc(2004, "read", "user_t", "shadow_t", "file", 'path="/etc/shadow" ino=50'),
 ]
 out = io.StringIO()
-res = why.run(
+res = run(
     lines,
     FakeFiles({"/etc/shadow": (50, "shadow_t", "shadow_t")}),
     FakePolicy([("user_t", "x_t", "file", "read", None)]),
@@ -1437,7 +1486,7 @@ assert "\n  known and harmless, nothing to do: the JIT probes\n" in text, text
 # in two lines each, above what somebody has to look at, wherever they were
 # logged; with the file, which can be all that tells two apart
 out = io.StringIO()
-back = why.run(lines[::-1], FakeFiles(), FakePolicy([]), out=out, known=known)
+back = run(lines[::-1], FakeFiles(), FakePolicy([]), out=out, known=known)
 parts = out.getvalue().split("\n\n")
 assert ["known and harmless" in x for x in parts[:4]] == [True, True, False, False], parts
 assert [x.count("\n") for x in parts[:2]] == [1, 1], parts
@@ -1454,19 +1503,28 @@ mixed = [
     lines[0],
     avc(2001, "execmem", "rabbitmq_t", "rabbitmq_t", "process", "", ctx("rabbitmq_t")),
 ]
-res = why.run(mixed, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=known)
+res = run(mixed, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=known)
 assert res[0]["comms"] == ["beam.smp", "bash"] and "known" not in res[0], res
-assert why.summary([{"verdict": ["alias"]}, {"verdict": ["port"]}, {"verdict": ["policy"]}]) == (
+assert summary("alias", "port", "policy") == (
     "3 kinds of denial: 1 fixable by alias, 1 by port, 1 unresolved"
 )
-assert why.summary([{"verdict": ["selinux-error"]}]) == "0 kinds of denial; 1 SELinux error"
+assert summary("selinux-error") == "0 kinds of denial; 1 SELinux error"
 # a file whose name is a known one's hides no other: the known is told apart
 # before files that are gone become one finding
 named = [{"source": "user_t", "target": "var_lib_t", "class": "file", "perms": {"write"}}]
 named[0] |= {"fields": {"name": "tmp.500"}, "reason": "reviewed"}
-res = why.run(gone, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=named)
+res = run(gone, FakeFiles(), FakePolicy([]), out=io.StringIO(), known=named)
 assert [(r["count"], r.get("known")) for r in res] == [(1, "reviewed"), (199, None)], res
 assert "stopgap" not in res[0] and "stopgap" in res[1], res
+# a list of the user's own (--known) can hold bytes that are not UTF-8
+with tempfile.NamedTemporaryFile() as f:
+    f.write(b"user_t shadow_t file read name=gr\xfcn : f\xfcr uns\n")
+    f.flush()
+    latin1 = why.read_known(f.name)
+out = io.StringIO()
+line = avc(2005, "read", "user_t", "shadow_t", "file", "name=6772FC6E")
+run([line], FakeFiles(), FakePolicy([]), out=out, known=latin1)
+assert "nothing to do: f\\xfcr uns\n" in out.getvalue(), out.getvalue()
 print("ok   known and harmless denials, next steps, the summary line")
 
 # --- the status header ------------------------------------------------------------
@@ -1634,7 +1692,7 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             for i in range(5)
         ]
-        res = why.run(gone, files, FakePolicy([]), as_json=True, out=io.StringIO())
+        res = run(gone, files, FakePolicy([]), as_json=True, out=io.StringIO())
         notes = [r["path_note"] for r in res]
         # the first search reads up to the limit; the rest read nothing more
         assert files._searched <= 100 + 31, files._searched
@@ -1644,7 +1702,7 @@ with tempfile.TemporaryDirectory() as tmp:
         why.SEARCH_LIMIT = 400
         files = Walked()
         there = f'name="f9" dev="vda" ino={ino}'
-        res = why.run(
+        res = run(
             [*gone, avc(1700, "read", "user_t", "var_t", "file", there)],
             files,
             FakePolicy([]),
@@ -1881,7 +1939,7 @@ leak = [
 ]
 leak_files = FakeFiles({SECRET: (9, "user_home_t", "httpd_sys_content_t")})
 leak_policy = FakePolicy([("httpd_t", "httpd_sys_content_t", "file", "read", None)])
-results = why.analyse(leak, leak_files, leak_policy)
+results = list(why.analyse(leak, leak_files, leak_policy))
 head = ["nixos-selinux: abc1234", "SELinux: enforcing"]
 text = why.report(results, head)
 for bad in ("bob", "/home", "secret", "10.0.0.5", "/dev/pts", "/run/wrappers"):
@@ -1993,7 +2051,7 @@ with tempfile.TemporaryDirectory() as root:
     for ino, p in ((15, "b-berta/x"), (16, "b-mac-tools/x"), (17, "k-Kuendigung-2026.pdf")):
         files.files[f"/nix/store/{p}"] = (ino, "user_home_t", "user_home_t")
     files.files["/nix/store/b-bash/lib/y"] = (18, "user_home_t", "user_home_t")
-    res = why.analyse(spied, files, FakePolicy([]))
+    res = list(why.analyse(spied, files, FakePolicy([])))
     text = why.report(res, ["SELinux: enforcing"], root=root)
     for bad in (
         "alice",
@@ -2283,7 +2341,7 @@ for n in (30, 300):
         ]
     other = avc(9999, "read", "", "shadow_t", "file", 'name="s" ino=1', http)
     out = io.StringIO()
-    res = why.run([*lines, other], files, policy, out=out)
+    res = run([*lines, other], files, policy, out=out)
     asked.append(policy.asked)
     text, rest = out.getvalue(), n - why.SHOW_ALIKE
     assert len(res) == 5 * n + 1 and text.count("\n\n") < 120, (n, len(res))

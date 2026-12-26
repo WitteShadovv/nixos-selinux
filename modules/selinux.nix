@@ -530,7 +530,9 @@ let
   # for them. Named in a warning; an assertion in enforcing mode when they
   # include everyone who may run any command or nixos-rebuild as root
   # (fullAdmins) and root has no way in either (users.mutableUsers = false, no
-  # password, no SSH key).
+  # password, no SSH key). staff_u is one of them where sudo does not give it
+  # the role (sudoGivesRole): doas changes none. (With sudo-rs a staff_u login
+  # stops the evaluation anyway.)
   noAdminRole = [
     "user_u"
     "guest_u"
@@ -548,10 +550,57 @@ let
           || lib.any (g: lib.elem g ([ "wheel" ] ++ adminNames "groups")) (groupsOf n u)
           || mayAll adminRules n u
         )
-        && lib.elem (seuserOf n u) noAdminRole
+        && (
+          lib.elem (seuserOf n u) noAdminRole
+          || (
+            seuserOf n u == "staff_u"
+            && !(config.security.sudo-rs.enable or false)
+            && config.security.doas.enable
+            && mayAll config.security.doas.extraRules n u
+            && !(sudoGivesRole n u)
+          )
+        )
       ) config.users.users
     )
   );
+  # Whether sudo lets a user do what makes them an administrator, so that as
+  # staff_u they keep it: all of it if a doas rule allows any command.
+  sudoGivesRole =
+    n: u:
+    let
+      inherit (config.security) sudo doas;
+      named = r: lib.elem n r.users || inGroups r.groups n u;
+    in
+    sudo.enable
+    && (
+      sudoUnread
+      || mayAll sudo.extraRules n u
+      || (
+        !(doas.enable && mayAll doas.extraRules n u)
+        && (lib.elem "wheel" (groupsOf n u) || lib.any named sudo.extraRules)
+      )
+    );
+  # A rule written as text (security.sudo.extraConfig) is not read here. With
+  # one, a staff_u login passes for one that sudo gives its role: no build
+  # stops, and no advice takes a confinement away, because of a guess.
+  sudoUnread = lib.any (
+    line:
+    let
+      l = lib.trim line;
+    in
+    l != ""
+    && !(lib.hasPrefix "Defaults" l)
+    # a comment, but not "#1000 ALL=..." (a user by number) or #include
+    && (!(lib.hasPrefix "#" l) || builtins.match "#(include|[0-9]).*" l != null)
+  ) (lib.splitString "\n" config.security.sudo.extraConfig);
+  # Whether a user is in one of a rule's groups, given by name or by number
+  inGroups =
+    groups: n: u:
+    lib.any (
+      g:
+      lib.elem g groups
+      || (config.users.groups.${g}.gid or null) != null && lib.elem config.users.groups.${g}.gid groups
+    ) (groupsOf n u);
   # Who may run any command, or nixos-rebuild, as root by a rule (wheel has one
   # by default), not only other commands or as another user.
   mayAll =
@@ -565,8 +614,7 @@ let
     lib.any (
       r:
       (
-        lib.any (x: x == n || x == "ALL" || (u.uid != null && x == u.uid)) r.users
-        || lib.any (g: lib.elem g r.groups) (groupsOf n u)
+        lib.any (x: x == n || x == "ALL" || (u.uid != null && x == u.uid)) r.users || inGroups r.groups n u
       )
       && (
         if r ? commands then
@@ -599,7 +647,7 @@ let
     && hasLogin u
     && (
       seuserOf n u != "staff_u"
-      || (config.security.sudo.enable && mayAll config.security.sudo.extraRules n u)
+      || (config.security.sudo.enable && (sudoUnread || mayAll config.security.sudo.extraRules n u))
     )
   ) fullAdmins;
   lockout =
@@ -629,9 +677,20 @@ let
     !(lib.elem (sudoSeuserOf "root" root) noAdminRole) && hasLogin root;
   lockoutMessage =
     n:
-    "security.selinux.logins makes ${n} (an administrator) ${
-      seuserOf n config.users.users.${n}
-    }, which sudo gives no administrator role: in enforcing mode ${n} loses `sudo nixos-rebuild`. Map ${n} to staff_u (a confined administrator) or unconfined_u: security.selinux.logins.${n} = \"staff_u\";";
+    let
+      u = config.users.users.${n};
+      seuser = seuserOf n u;
+      makes = "security.selinux.logins makes ${n} (an administrator) ${seuser}, which";
+    in
+    if sudoGivesRole n u then
+      "${makes} sudo gives no administrator role: in enforcing mode ${n} loses `sudo nixos-rebuild`. Map ${n} to staff_u (a confined administrator) or unconfined_u: security.selinux.logins.${n} = \"staff_u\";"
+    else
+      "${makes} ${
+        if seuser == "staff_u" then
+          "gets its administrator role from sudo only"
+        else
+          "has no administrator role"
+      }: in enforcing mode ${n} can't administer the system. Map ${n} to unconfined_u: security.selinux.logins.${n} = \"unconfined_u\"; As staff_u (a confined administrator) ${n} needs security.sudo.enable = true and a sudo rule for any command. doas and sudo-rs change no role.";
 
   # Whether a nix.conf user list (allowed-users, trusted-users) lets a user in.
   admits =
@@ -2100,7 +2159,19 @@ let
 
   applyLabels = pkgs.writeShellScript "selinux-apply-labels" ''
     # usage: apply-labels <toplevel> [extra args]
-    toplevel=$(${pkgs.coreutils}/bin/readlink -f "$1")
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.util-linux
+      ]
+    }:$PATH
+    ${builtins.readFile ../tools/system-argument.sh}
+    if wants_help "$@"; then
+      echo "apply-labels TOPLEVEL [OPTIONS]: label the Nix store for the NixOS system TOPLEVEL"
+      echo "(/run/current-system). It sets --manifest and the contexts itself. Its options:"
+      exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} --help
+    fi
+    toplevel=$(system_argument "''${1:-}") || exit
     shift
     # SELINUX_LABELS: another system's label directory (its manifest), applied
     # with this system's tools (selinux-pre-switch)
@@ -2131,12 +2202,6 @@ let
         esac
       done
     ''}
-    PATH=${
-      lib.makeBinPath [
-        pkgs.coreutils
-        pkgs.util-linux
-      ]
-    }:$PATH
     ${builtins.readFile ../tools/state-lock.sh}
     lock_state /nix/var/nix/selinux 1800 || exit
     exec ${pkgs.python3}/bin/python3 -I ${tool "apply-labels.py"} "''${args[@]}" "$@"
@@ -4006,8 +4071,9 @@ in
             "+${relabelSetup} /var/lib/postfix /var/lib/postfix/queue /var/lib/postfix/conf /var/spool/mail /var/mail"
           ];
         })
-        # Only the daemon runs in nix_daemon_t (see the policy text).
-        (lib.mkIf nixDomain {
+        # Only the daemon runs in nix_daemon_t (see the policy text). (Nix can
+        # be there without its unit, with the daemon on another machine.)
+        (lib.mkIf (nixDomain && config.nix.daemon.enable or true) {
           systemd.services.nix-daemon.serviceConfig.SELinuxContext = "system_u:system_r:nix_daemon_t:s0";
         })
         # Root's own nix writes the store itself and builds in the domain of its
@@ -4414,7 +4480,8 @@ in
                 "-+${pkgs.policycoreutils}/bin/restorecon -i /etc/resolv.conf /etc/resolv.conf.bak"
               ];
             })
-            (lib.mkIf labelStore {
+            # (without Nix there is no such unit)
+            (lib.mkIf (labelStore && config.nix.enable) {
 
               # `nix-store --optimise` replaces files by hard links to one inode per
               # content, and which of several identical files provides that inode is
@@ -4437,9 +4504,11 @@ in
           # `rootcontext=` on the mount: a kernel without SELinux (selinux=0, or one
           # built without it) refuses that option, and then there are no wrappers,
           # no sudo and no PAM logins (seen on aarch64, results 28).
-          systemd.services.suid-sgid-wrappers.preStart = lib.mkBefore ''
-            ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
-          '';
+          systemd.services.suid-sgid-wrappers = lib.mkIf config.security.enableWrappers {
+            preStart = lib.mkBefore ''
+              ${pkgs.policycoreutils}/bin/restorecon /run/wrappers || true # skip-ok: fails without SELinux (selinux=0), says why, and the wrappers must come all the same
+            '';
+          };
 
           # Fedora's packages ship these directories, or its units make them. Here
           # the first to need one makes it, with a type the others may not write

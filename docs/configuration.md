@@ -64,12 +64,14 @@ What changes for her:
   confines the account, not root. Whoever can use her `sudo` can become unconfined.
 - `user_u` (`user_t`) is the same without `sudo`. An administrator (in `wheel`, or named by
   a sudo or doas rule) who gets `user_u`, `guest_u` or `xguest_u`, by name, a `%group` or
-  `__default__`, loses `sudo nixos-rebuild` once enforcing. The evaluation warns and names
-  them: map them to `staff_u` or `unconfined_u`. In enforcing mode, with `users.mutableUsers
-  = false` and no password or SSH key for root, it fails instead when no other administrator
-  keeps a role: nobody could change the configuration back. For this, an administrator is
-  one with a password or SSH key whom a rule lets run any command, or `nixos-rebuild`, as
-  root.
+  `__default__`, loses `sudo nixos-rebuild` once enforcing. So does one with `staff_u` whom
+  only doas lets run any command, because doas changes no role. The evaluation warns and
+  names them: map them to `unconfined_u`, or to `staff_u` if they use sudo. In enforcing
+  mode, with `users.mutableUsers = false` and no password or SSH key for root, it fails
+  instead when no other administrator keeps a role: nobody could change the configuration
+  back. Rules in `security.sudo.extraConfig` are text that the check doesn't read. With one
+  there, it stays quiet about `staff_u`. For this, an administrator is one with a password or
+  SSH key whom a rule lets run any command, or `nixos-rebuild`, as root.
 - As on Fedora, `staff_t` leaves its confinement, without `sudo`, by running a container
   runtime (`podman`, `runc`, `crun`). Their domain, `container_runtime_t`, is unconfined.
   `user_t` may only do so with the boolean `user_t_run_containers`, which is off by default.
