@@ -1666,6 +1666,14 @@
                 who nixos_secret_t $c mounton > mounters
                 grep -qx init_t mounters
               done
+              # the links in /etc, to unit files and /etc/static among them: no
+              # confined domain replaces one or moves a directory of them away,
+              # but systemd and those that may write nearly every file
+              for a in "lnk_file create" "lnk_file rename" "lnk_file unlink" "lnk_file write" \
+                "dir rename" "dir reparent"; do
+                who etc_t $a > writers
+                printf '%s\n' init_t kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t | diff - writers
+              done
               # the system bus enters no other domain (dbus-broker)
               for t in unconfined_service_t initrc_t semanage_t NetworkManager_t; do
                 who $t process transition > starts

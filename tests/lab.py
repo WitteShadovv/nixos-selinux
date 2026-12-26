@@ -1782,6 +1782,23 @@ def checks_core():
                     w.clean()
             assert attempt("chronyc_t", "read", "/run/current-system/sw/bin/env") == 0
 
+    with subtest("a domain that may write nearly every file cannot replace a link in /etc"):
+        assert label("/etc/static").split(":")[2] == "etc_t", label("/etc/static")
+        probe = "/etc/selinux-lab-link"
+        machine.succeed(f"ln -s /etc/static {probe} && chcon -h -t etc_t {probe}")
+        machine.succeed("mkdir /tmp/link-probe && chcon -t tmp_t /tmp/link-probe")
+        rm = "/tmp/link-probe/rm"
+        machine.succeed(
+            f"cp $(readlink -f /run/current-system/sw/bin/rm) {rm}"
+            f" && chcon -t abrt_dump_oops_exec_t {rm}"
+        )
+        refused(
+            f"setsid -w runcon system_u:system_r:abrt_dump_oops_t:s0 {rm} -f {probe}"
+            " </dev/null >/dev/null 2>&1",
+            expect("abrt_dump_oops_t", "etc_t", "lnk_file", "unlink", name="selinux-lab-link"),
+        )
+        machine.succeed(f"test -L {probe} && rm {probe} && rm -r /tmp/link-probe")
+
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
 

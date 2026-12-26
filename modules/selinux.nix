@@ -1421,6 +1421,13 @@ let
   # the read-only mount. None of them has a use for programs, unit files or
   # kernel modules, whether in the store or in /run/wrappers. They keep reading.
   #
+  # The links in /etc lead to the store: unit files, /etc/static and most of the
+  # configuration. Who replaces one chooses what root's programs read. So the
+  # same domains, and five tools that nixpkgs does not have, change no
+  # link there and rename no directory. All links in /etc are etc_t
+  # (localFileContexts below). Files that a service writes in /etc are not
+  # affected.
+  #
   # `deny` takes the right away whichever rule gives it, also from a rule in
   # policy.extraRules. So this names the domains, and a program with a policy
   # of its own may still update itself.
@@ -1455,6 +1462,13 @@ let
       (typeattributeset nixos_store_no_write (
         abrt_dump_oops_t automount_t chronyc_t cupsd_t ftpd_t glusterd_t neutron_t nmbd_t
         pegasus_t rpmdb_t samba_dcerpcd_t sandbox_t smbd_t system_dbusd_t tmpreaper_t xdm_t))
+      ; not in nixpkgs: insights-client, rhc, ricci, system-config-kdump, Likewise
+      (typeattribute nixos_etc_no_link)
+      (typeattributeset nixos_etc_no_link (or (nixos_store_no_write) (
+        insights_client_t kdumpgui_t lsassd_t rhcd_t ricci_modservice_t)))
+      (deny nixos_etc_no_link etc_t (lnk_file (
+        append create link relabelfrom relabelto rename setattr unlink write)))
+      (deny nixos_etc_no_link etc_t (dir (rename reparent)))
       ${deny [
         "file"
         "lnk_file"

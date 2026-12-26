@@ -40,6 +40,10 @@ Details: `notes/02-design.md` §6.
   labelled as programs, unit files, kernel modules or new store paths. They can still read
   them. A rule in `policy.extraRules` can't give the right back. If a share holds such a file,
   give it the label of the share.
+- **They can't replace the links in `/etc` either.** On NixOS most names there are links into
+  the store, `/etc/systemd/system` among them. These domains can't change a link labelled
+  `etc_t` or rename a directory with that label. Files that a service writes in `/etc` are
+  not affected.
 - **systemd-sleep only runs its hooks unconfined** (`nixos_sleep_hook_exec_t`). Fedora lets
   it start any ordinary program that way. Declare a hook as
   `environment.etc."systemd/system-sleep/<name>"`, so that it gets this label. Use one entry

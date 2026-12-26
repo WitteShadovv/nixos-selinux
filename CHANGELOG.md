@@ -75,6 +75,8 @@ Each release has a section here. The git history has the details.
   protected them. The policy refuses it now, wherever files with these labels lie. This also
   holds for GlusterFS, and for FTP and Samba servers with `ftpd_full_access` or
   `samba_export_all_rw`. If a share holds such a file, give it the label of the share.
+- Some of these services could also replace links in `/etc`, such as the one to your unit files.
+  The policy refuses it now. They can still write their own files there.
 - systemd-sleep could start any program unconfined. Now only its hooks run that way. Declare
   each one as `environment.etc."systemd/system-sleep/<name>"`. A hook that is linked into
   that directory by hand does not run any more.
