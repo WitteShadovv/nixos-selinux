@@ -465,7 +465,12 @@ writes the link `/run/selinux-switched-from` before it labels, and only if the s
 (`tools/in-use.sh`). `/run` is root's and new at each boot, and Nix looks for garbage collector
 roots elsewhere, so the link neither outlives the boot nor holds the system: one that is
 collected has no manifest and keeps nothing. `boot` and `dry-activate` run no activation and
-leave the link alone. A label the two systems give one path differently is set to the
+leave the link alone. A kept file can be one inode with a file of the new system, which wants
+the default then. The link count tells whether an inode has names nobody has looked at. They
+are looked for in `.links` and in the store paths of the same package (any version), and only
+if one is still missing is the closure walked. In a made-up store with a closure of 550000
+entries and 6200 kept files, that is 1 s for the run in place of 3.4 s, and 3.8 s with the
+walk (all of it cached). A label the two systems give one path differently is set to the
 new system's by the pre-switch (the old system's program then runs in the new type's
 domain until the switch); not seen in practice, where an update gives a program a new
 store path. A system without the module (it is turned off, or a generation from before
