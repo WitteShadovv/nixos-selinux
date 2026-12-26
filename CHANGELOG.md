@@ -46,6 +46,8 @@ Each release has a section here. The git history has the details.
 - Dovecot, squid and the NFS server could not write some of their own files.
 - A service with `confinement.enable = true` or a `RootDirectory=` didn't start while
   enforcing. systemd may now bind the journal's sockets into it.
+- `selinux-why` reads a disk once for all denials. With several denials about deleted files it
+  could stop before it found the files that still exist.
 - `selinux-why --service` finds units with a dot in their name and instances of a template.
 - `selinux-why` no longer suggests `restorecon` on a file system where the mount gives every
   file its label.
@@ -70,6 +72,14 @@ Each release has a section here. The git history has the details.
 - Any user could hold the store labeller's lock and so block every `nixos-rebuild switch`.
   Only root can open it now. Reboot once after the update, or end the process that
   `sudo lslocks` shows on `/nix/var/nix/selinux`.
+- The policy let a few confined domains change programs, unit files and kernel modules in the
+  store, such as `chronyc_t` and the system bus. Only the files' owner and the read-only mount
+  protected them. The policy refuses it now, wherever files with these labels lie. This also
+  holds for GlusterFS, and for FTP and Samba servers with `ftpd_full_access` or
+  `samba_export_all_rw`. If a share holds such a file, give it the label of the share.
+- systemd-sleep could start any program unconfined. Now only its hooks run that way. Declare
+  each one as `environment.etc."systemd/system-sleep/<name>"`. A hook that is linked into
+  that directory by hand does not run any more.
 - About 190 confined domains could create files in the folder of Nix's database. The
   database now has a type of its own that confined services can't write.
 

@@ -1762,6 +1762,26 @@ def checks_core():
             machine.fail(f"nix-store --check-validity {path}")
         in_db()
 
+    with subtest("a domain that may write nearly every file cannot change the store's"):
+        with stand_ins("/tmp/store-probe", "chronyc_t") as attempt:
+            for setype, code in {
+                "var_lib_t": 0,
+                "bin_t": 13,
+                "nix_store_t": 13,
+                "sshd_exec_t": 13,
+                "systemd_unit_file_t": 13,
+            }.items():
+                probe = f"/tmp/store-probe/{setype}"
+                machine.succeed(f"touch {probe} && chcon -t {setype} {probe}")
+                w = audit_window()
+                got = attempt("chronyc_t", "append", probe)
+                assert got == code, (setype, got)
+                if code:
+                    w.expect(expect("chronyc_t", setype, "file", "append open"))
+                else:
+                    w.clean()
+            assert attempt("chronyc_t", "read", "/run/current-system/sw/bin/env") == 0
+
     with subtest("outside the store, everything carries the label the upstream contexts give it"):
         label_audit("/bin /usr /etc /var /run /root /home /boot /nix/var")
 
@@ -2173,6 +2193,24 @@ def checks_core():
         for what, (status, out) in seen.items():
             assert status == 0, (what, out, explain(unexpected))
         assert not unexpected, explain(unexpected)
+
+    with subtest("a hook of systemd-sleep runs, and systemd-sleep starts nothing else unconfined"):
+        hook = machine.succeed("readlink -f /etc/systemd/system-sleep/selinux-lab").strip()
+        assert label(hook) == "system_u:object_r:nixos_sleep_hook_exec_t:s0", label(hook)
+        # all of a suspend but the sleep itself: the kernel freezes every
+        # process and thaws it after five seconds
+        machine.succeed("echo freezer > /sys/power/pm_test")
+        allowed("systemctl start systemd-suspend.service")
+        machine.succeed("echo none > /sys/power/pm_test")
+        ran = machine.succeed("cat /run/sleep-hook").splitlines()
+        assert ran == [f"{when} system_u:system_r:initrc_t:s0" for when in ("pre", "post")], ran
+        with stand_ins("/tmp/sleep-probe", "systemd_sleep_t"):
+            refused(
+                "SHELL=/bin/sh setsid -w runcon system_u:system_r:systemd_sleep_t:s0"
+                " /tmp/sleep-probe/systemd_sleep_t -c 'exec /run/current-system/sw/bin/env'"
+                " </dev/null >/dev/null 2>&1",
+                expect("systemd_sleep_t", "unconfined_service_t", "process", "transition"),
+            )
 
     with subtest("the D-Bus bus asks the policy who may message whom"):
         # systemd-importd: a system service whose domain the policy does not let

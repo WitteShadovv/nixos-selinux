@@ -181,7 +181,7 @@ FILE_CLASSES = {
 }
 # the most directory entries the search for files by their inode reads in
 # one run (Files.search): a denial about a file that is gone costs a walk of
-# its whole file system, and a log can hold many
+# its whole file system, once for all of them
 SEARCH_LIMIT = 2_000_000
 # the most findings with the same types, class and permissions the text shows
 # (a user can have as many names refused as they like); --json has them all
@@ -972,7 +972,8 @@ class Files:
         self._contexts = None
         self._manifest = None
         self._mounts = None
-        self._found = {}
+        self._wanted = frozenset()
+        self._walks = {}  # mount point: Walk
         self._searched = 0  # directory entries read by search(), of SEARCH_LIMIT
 
     def inode(self, path):
@@ -1157,67 +1158,89 @@ class Files:
                 found[m.dev] = (m.root, m.path)
         return [point for _root, point in found.values()] or None
 
+    def look_for(self, inodes):
+        """The inodes search() will be asked for, so that it reads each file
+        system once for all of them."""
+        self._wanted = frozenset(inodes)
+        self._walks = {}
+
     def search(self, ino, dev, name):
         """([(path, its name is `name`)], whether the search was complete): on
         every file system of `dev`, the first file with inode `ino` (the first
-        under that name, if any); None if dev names no mounted file system.
-        Breadth first, the store last: it is the biggest directory, and has
-        its own labels anyway. All searches of a run together read at most
-        SEARCH_LIMIT directory entries; past that, a search stops."""
-        key = (ino, dev, name)
-        if key in self._found:
-            return self._found[key]
+        under that name, if any); None if dev names no mounted file system."""
         points = self.mounts(dev)
         if points is None:
-            self._found[key] = None
             return None
+        if ino not in self._wanted:
+            self.look_for(self._wanted | {ino})
         hits = []
         complete = True
         for top in points:
-            try:
-                st = os.lstat(top)
-            except OSError:
-                complete = False  # the caller says: not searched to the end
-                continue
-            if st.st_ino == ino:
-                hits.append((top, os.path.basename(top) == name))
-                continue
-            queue, later, other = collections.deque([top]), [], None
-            while queue or later:
+            if top not in self._walks:
+                self._walks[top] = Walk(top, self._wanted)
+            walk = self._walks[top]
+            while (named := walk.named(ino, name)) is None and walk.left():
                 if self._searched >= SEARCH_LIMIT:
-                    complete = False
                     break
-                d = queue.popleft() if queue else later.pop()
-                try:
-                    entries = list(os.scandir(d))
-                except OSError:
-                    complete = False  # the caller says: not searched to the end
-                    continue
-                self._searched += len(entries)
-                match = None
-                for e in entries:
-                    try:
-                        if e.inode() == ino:
-                            if e.name == name:
-                                match = e.path
-                                break
-                            other = other or e.path
-                        if e.is_dir(follow_symlinks=False):
-                            if e.stat(follow_symlinks=False).st_dev == st.st_dev:
-                                (later if e.path == "/nix/store" else queue).append(e.path)
-                    except OSError:
-                        continue  # skip-ok: removed while it was read
-                if match:
-                    hits.append((match, True))
-                    break
-            else:
-                if other:
-                    hits.append((other, False))
+                self._searched += walk.step()
+            if named:
+                hits.append((named, True))
                 continue
-            if not complete and other:
-                hits.append((other, False))
-        self._found[key] = (hits, complete)
-        return self._found[key]
+            complete = complete and walk.complete and not walk.left()
+            if ino in walk.seen:
+                hits.append((walk.seen[ino][0], False))
+        return hits, complete
+
+
+class Walk:
+    """One file system, read directory by directory, and the paths seen in it
+    that have a wanted inode. Breadth first, the store last: it is the biggest
+    directory, and has its own labels anyway. All walks of a run together read
+    at most SEARCH_LIMIT directory entries (Files.search)."""
+
+    def __init__(self, top, wanted):
+        self.wanted = wanted
+        self.seen = {}  # inode: the paths that have it, in the order found
+        self.complete = True  # False: something could not be read
+        self.queue, self.later = collections.deque(), []
+        try:
+            st = os.lstat(top)
+        except OSError:
+            self.complete = False  # the caller says: not searched to the end
+            return
+        self.dev = st.st_dev
+        self.note(st.st_ino, top)
+        self.queue.append(top)
+
+    def note(self, ino, path):
+        if ino in self.wanted:
+            self.seen.setdefault(ino, []).append(path)
+
+    def named(self, ino, name):
+        return next((p for p in self.seen.get(ino, ()) if os.path.basename(p) == name), None)
+
+    def left(self):
+        return bool(self.queue or self.later)
+
+    def step(self):
+        """Reads the next directory: the number of its entries."""
+        d = self.queue.popleft() if self.queue else self.later.pop()
+        try:
+            entries = list(os.scandir(d))
+        except FileNotFoundError:
+            return 0  # skip-ok: removed since its parent was read, with all in it
+        except OSError:
+            self.complete = False  # the caller says: not searched to the end
+            return 0
+        for e in entries:
+            try:
+                self.note(e.inode(), e.path)
+                if e.is_dir(follow_symlinks=False):
+                    if e.stat(follow_symlinks=False).st_dev == self.dev:
+                        (self.later if e.path == "/nix/store" else self.queue).append(e.path)
+            except OSError:
+                continue  # skip-ok: removed while it was read
+        return len(entries)
 
 
 # --- denials reviewed as harmless --------------------------------------------
@@ -2398,7 +2421,9 @@ def analyse(lines, files, policy, known=()):
     """The results: every group of denials explained, then the SELinux errors."""
     values = policy.booleans()
     cut = []
-    groups = group(denials(lines, cut), files)
+    found = list(denials(lines, cut))
+    files.look_for(int(d["ino"]) for d in found if d["ino"])
+    groups = group(found, files)
     # (each file for itself, before several are one: one name that is known
     # says nothing of the others)
     harmless = {id(g): reason for g in groups if (reason := known_reason(g, known))}
