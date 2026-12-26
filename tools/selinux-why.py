@@ -169,6 +169,8 @@ KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "known-denials.
 SELINUXFS = "/sys/fs/selinux"
 # there on the boot that labelled the files for the first time
 FIRST_BOOT = "/run/selinux-first-boot"
+# there when this boot could not label the store
+LABEL_FAILED = "/run/selinux-label-failed"
 PROC_STAT = "/proc/stat"
 FILE_CLASSES = {
     "file",
@@ -1862,6 +1864,19 @@ def status(root="/", boot=True, every=False):
         out.append(
             "relabel: failed and not tried again (files may lack labels)."
             " To retry: sudo touch /var/lib/selinux/autorelabel and reboot"
+        )
+    # (a directory only root may look into: no marker is seen without that)
+    if enforce is not None and os.access(state, os.X_OK):
+        if not os.path.exists(os.path.join(state, ".relabelled")):
+            out.append(
+                "relabel: no full relabel has gone through yet (files may lack labels)."
+                " The next boot tries again. To see why:"
+                " sudo journalctl -b -u selinux-relabel -u selinux-relabel-mounts"
+            )
+    if os.path.exists(os.path.join(root, LABEL_FAILED.lstrip("/"))):
+        out.append(
+            "relabel: labelling the store failed on this boot (programs may lack labels)."
+            " To see why: sudo journalctl -b -u selinux-label"
         )
     if os.path.exists(os.path.join(root, "var/lib/selinux/relabel-failures")):
         # the wording of the login notice (modules/selinux.nix)

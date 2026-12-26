@@ -24,6 +24,7 @@ Before you update, read the Security part if you mount homes at a second place, 
   logins, virtual machines and builds may not.
 - `selinux-why` has advice for containers, secrets, sockets and programs that don't belong to
   the system. `selinux-why --all` looks at every boot in the audit log.
+- `selinux-why` says so if no full relabel has gone through or the store could not be labelled.
 - ccache and binfmt builds work with `nixBuildDomain`.
 - `nix run github:WitteShadovv/nixos-selinux#demo-vm` starts a demo VM.
 - A flake template and an `examples/` folder.
