@@ -2,7 +2,13 @@
 
 Each release has a section here. The git history has the details.
 
-## Unreleased
+## 0.1.0
+
+The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
+reached `main` earlier.
+
+Before you update, read the Security part if you mount homes at a second place, set
+`nix.settings.allowed-users` or use sleep hooks. Those need a step from you.
 
 ### Added
 
@@ -17,6 +23,11 @@ Each release has a section here. The git history has the details.
   account keys.
 - `selinux-why` has advice for containers, secrets, sockets and programs that don't belong to
   the system. `selinux-why --all` looks at every boot in the audit log.
+- ccache and binfmt builds work with `nixBuildDomain`.
+- `nix run github:WitteShadovv/nixos-selinux#demo-vm` starts a demo VM.
+- A flake template and an `examples/` folder.
+- Recipes for secrets and container volumes.
+- A warning names container volumes that have no label.
 
 ### Changed
 
@@ -36,6 +47,13 @@ Each release has a section here. The git history has the details.
 - Your own `nix.settings.allowed-users` is used as you wrote it. The module used to add every
   declared user who is not confined. If someone loses Nix after the update, add them to your
   list.
+- Fedora's policy moves from v45.27 to v45.34.
+- `selinux-why` and `selinux-audit` tell you when they could not check something.
+- The build stops with a message when port entries overlap or a path alias is not a plain
+  absolute path. It also stops when a user is in two mapped groups and has no mapping of
+  their own.
+- The build refuses a configuration in which no administrator could change the system any
+  more.
 
 ### Fixed
 
@@ -49,6 +67,12 @@ Each release has a section here. The git history has the details.
 - `selinux-why --service` finds units with a dot in their name and instances of a template.
 - `selinux-why` no longer suggests `restorecon` on a file system where the mount gives every
   file its label.
+- The policy loads on LTS kernels.
+- Confined logins can manage their Home Manager services.
+- Shutdown with NixOS' nftables or Plymouth no longer causes denials.
+- Builds that patch their own programs in memory work again.
+- The relabel works with `/` and `/nix` on btrfs subvolumes. It also recovers better after a
+  pass that did not finish.
 
 ### Security
 
@@ -80,41 +104,6 @@ Each release has a section here. The git history has the details.
   that directory by hand does not run any more.
 - About 190 confined domains could create files in the folder of Nix's database. The
   database now has a type of its own that confined services can't write.
-
-## 0.1.0
-
-The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
-reached `main` earlier.
-
-### Added
-
-- ccache and binfmt builds work with `nixBuildDomain`.
-- `nix run github:WitteShadovv/nixos-selinux#demo-vm` starts a demo VM.
-- A flake template and an `examples/` folder.
-- Recipes for secrets and container volumes.
-- A warning names container volumes that have no label.
-
-### Changed
-
-- Fedora's policy moves from v45.27 to v45.34.
-- `selinux-why` and `selinux-audit` tell you when they could not check something.
-- The build stops with a message when port entries overlap or a path alias is not a plain
-  absolute path. It also stops when a user is in two mapped groups and has no mapping of
-  their own.
-- The build refuses a configuration in which no administrator could change the system any
-  more.
-
-### Fixed
-
-- The policy loads on LTS kernels.
-- Confined logins can manage their Home Manager services.
-- Shutdown with NixOS' nftables or Plymouth no longer causes denials.
-- Builds that patch their own programs in memory work again.
-- The relabel works with `/` and `/nix` on btrfs subvolumes. It also recovers better after a
-  pass that did not finish.
-
-### Security
-
 - A user could redirect the full relabel with a crafted directory name. The relabel now
   escapes every path.
 - Confined daemons could write the store labeller's records. The records now have a type
