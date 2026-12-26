@@ -110,6 +110,8 @@ boot A
 activate B
 activate C
 rm -r "$S/B"
-relabel "$R/current-system"
+relabel "$R/current-system" 2> err
 labelled AC "a system that is collected is no error"
+[ ! -s err ] || fail "... but there is a warning: $(cat err)"
+echo "ok   ... and nothing is said about it"
 echo OK
