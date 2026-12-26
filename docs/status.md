@@ -82,9 +82,9 @@ weekly, before a release and on demand. It does not block a merge.
 - The store optimiser needs a workaround. `nix-store --optimise` hard-links identical
   files, and a hard link has one label. A user could add a copy of a daemon's program to the
   store and strip its confinement that way. The labeller prevents this by putting the
-  system's files into `/nix/store/.links` itself. If Nix changed that directory's layout,
-  the labels would stay right but this protection would be lost. A fix for Nix is drafted
-  in `upstream-proposals/`.
+  system's files into `/nix/store/.links` itself (`store.canonicalLinks`, on by default).
+  If Nix changed that directory's layout, the labels would stay right but this protection
+  would be lost. A fix for Nix is drafted in `upstream-proposals/`.
 
 Details are in `notes/02-design.md` §6 and §8.
 
@@ -126,6 +126,12 @@ does with the default options (`store.labeling = "uniform"`, `store.trust = "sys
 | With Samba on, its RPC helpers (`samba_dcerpcd_t`) may manage the print jobs in `/var/spool/samba` | the helper `rpcd_spoolss` receives and prints them. Fedora's policy lets only smbd use them | none |
 | With OpenLDAP on, the service manager may create the database's directory inside slapd's | NixOS has the unit create both | none |
 | With `power.ups` on, a UPS driver may give its socket to another group | NixOS has a group of the UPS users | none |
+| The domains in `secretReaders` may read the secrets of sops-nix and agenix and the keys of `security.acme`. By default these are Fedora's daemons and their helpers ([trade-off](recipes.md#secrets)) | both have a type of their own here | `secretReaders`, `labelSecrets` |
+| The service manager may mount these secrets, these keys and Nix's database in a unit's sandbox | `BindReadOnlyPaths=` and `ReadWritePaths=` | none |
+| With `security.acme` on, the service manager may add entries to the certificates' directories and set the owner and mode of the files in them, keys included | NixOS' units have it create the directories and give the files to the certificate's group | none |
+| With auditd on, which is the default, the service manager may create `/var/log/audit` and set its mode | NixOS' unit has it create the directory | none |
+| With NetworkManager and resolvconf on, NetworkManager may create and delete directories labelled `net_conf_t`. With Avahi on it may also read Avahi's pid file | openresolv locks with a directory in `/run/resolvconf` and has a hook for Avahi | none |
+| With colord on, it may run its own programs. With Avahi on it may also talk to Avahi over D-Bus | nixpkgs builds colord with its scanner helper, which looks for network scanners | none |
 | `journalctl` may log as a log client. Login programs may read the lastlog directory | `systemd-run --wait` (nh). nixpkgs' SQLite syncs directories | none |
 | The Nix daemon and its build hook run unconfined, in domains of their own | so that the policy can say who may connect to the daemon | `nixDaemonDomain` |
 | Nix builds (`nix_build_t`) are confined, but may do a lot. They may bind and connect to any port. A fixed-output build uses the host's network, so it reaches local services but cannot bind below 1024. Builds may use `execmem`, `/dev/kvm`, and `execmod` on their own new store paths. They have every capability inside their own user namespaces and may read every program and unit file | fixed-output builds fetch, test suites run servers and sandboxes | `nixBuildDomain` |
@@ -136,6 +142,6 @@ The rules are in `modules/selinux.nix` (search for `nixos.te`) with comments tha
 
 ## Security fixes
 
-Fixes go to the newest version of `main`. Several landed in December 2026, so update if your
-`flake.lock` pins an older revision. They are listed with their commits in
+The newest version and `main` get security fixes. Several landed in December 2026, so update
+if your `flake.lock` pins an older revision. They are listed with their commits in
 `notes/00-research-log.md` §68. [SECURITY.md](../SECURITY.md) says how to report a problem.

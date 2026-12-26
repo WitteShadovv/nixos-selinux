@@ -7,8 +7,20 @@ Each release has a section here. The git history has the details.
 The first numbered release. It lists what changed since 22 December 2026. Some of the fixes
 reached `main` earlier.
 
-Before you update, read the Security part if you mount homes at a second place, set
-`nix.settings.allowed-users` or use sleep hooks. Those need a step from you.
+Reboot once after the update. Before it, look for the entry in Changed or Security if one of
+these applies to you. Each needs a step from you.
+
+- You mount homes at a second place.
+- You set `nix.settings.allowed-users`.
+- You use sleep hooks, or a system unit of yours calls `dbus-run-session`.
+- You use sops-nix or agenix and a confined login or a login program reads a secret, or you
+  followed the old recipe for them.
+- You share files over FTP, Samba or GlusterFS that are labelled as programs or unit files.
+
+If your version is from before 16 December 2026,
+[run the first rebuild permissive](docs/recovery.md#upgrading-from-a-version-before-2026-12-16).
+Going back with `switch` takes [one more step](docs/recovery.md#after-a-live-rollback-to-an-older-release)
+for the secrets of sops-nix and agenix.
 
 ### Added
 
@@ -24,9 +36,11 @@ Before you update, read the Security part if you mount homes at a second place, 
   logins, virtual machines and builds may not.
 - `selinux-why` has advice for containers, secrets, sockets and programs that don't belong to
   the system. `selinux-why --all` looks at every boot in the audit log.
+- `selinux-why` says so if no full relabel has gone through or the store could not be labelled.
 - ccache and binfmt builds work with `nixBuildDomain`.
 - `nix run github:WitteShadovv/nixos-selinux#demo-vm` starts a demo VM.
-- A flake template and an `examples/` folder.
+- A flake template and an `examples/` folder. The template pins the release and starts
+  permissive, as the examples for a machine do.
 - Recipes for secrets and container volumes.
 - A warning names container volumes that have no label.
 
@@ -53,8 +67,15 @@ Before you update, read the Security part if you mount homes at a second place, 
 - The build stops with a message when port entries overlap or a path alias is not a plain
   absolute path. It also stops when a user is in two mapped groups and has no mapping of
   their own.
-- The build refuses a configuration in which no administrator could change the system any
-  more.
+- The build also stops at these settings. Each message says what to change.
+  - A misspelled boolean, or a type in `permissiveDomains` or `ports` that is no domain or no
+    port type. These used to be ignored.
+  - `selinux=0`, or an `lsm=` without selinux, in `boot.kernelParams`.
+  - A systemd, PAM or D-Bus package of your own without SELinux support. The same goes for sudo
+    if a login is mapped to `staff_u`.
+  - sudo-rs if a group or `__default__` is mapped to `staff_u`.
+  - `filter-syscalls = false` or `allow-new-privileges = true` in `nix.extraOptions`.
+  - A mapping that leaves no administrator who could change the system.
 
 ### Fixed
 

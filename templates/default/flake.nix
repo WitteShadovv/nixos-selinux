@@ -13,7 +13,8 @@
     # CI tests the revision in its flake.lock, so the binary cache rarely
     # matches an unstable system). CI does not cover other releases.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    nixos-selinux.url = "github:WitteShadovv/nixos-selinux";
+    # A release. To update, change the version (CHANGELOG.md says what is new).
+    nixos-selinux.url = "github:WitteShadovv/nixos-selinux/v0.1.0";
     # build the module against your nixpkgs, not a second copy
     nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
   };

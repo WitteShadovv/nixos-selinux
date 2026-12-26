@@ -9,12 +9,19 @@ line or boot the previous generation.
 If it boots but nobody can log in, see [Nobody can log in](recipes.md#nobody-can-log-in).
 
 1. In the boot menu, edit the entry and add `enforcing=0` to the kernel command line.
-   That boot is permissive. Or boot the previous generation. If that generation has no
-   SELinux, the next boot with SELinux relabels every file again, as the first one did.
-   It finds that boot in the journal. If your journal is not kept on disk, ask for the
-   relabel yourself with `sudo touch /var/lib/selinux/autorelabel` and a reboot.
+   That boot is permissive. [How to do it](recipes.md#nobody-can-log-in) depends on your boot
+   loader. It doesn't work with lanzaboote.
 2. `sudo selinux-why` shows what this boot would have denied, and what fixes it.
 3. Fix the configuration, and `sudo nixos-rebuild switch`.
+
+Or boot the previous generation. If it has SELinux, `sudo selinux-why --all` also reads the
+denials of the failed boot, as far as they reached the audit log. Versions before 0.1.0 have
+no `--all`. Use `enforcing=0` there.
+
+If it has no SELinux, there is no `selinux-why` in it. The next boot with SELinux then relabels
+every file again, as the first one did. It finds that boot in the journal. If your journal is
+not kept on disk, ask for the relabel yourself with
+`sudo touch /var/lib/selinux/autorelabel` and a reboot.
 
 ## Why a fix stays permissive until the next boot
 

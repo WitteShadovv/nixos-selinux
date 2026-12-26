@@ -63,8 +63,9 @@ Add the module to your flake and start in permissive mode:
 ```
 
 Your machine now has to build systemd and a few other packages with SELinux support. systemd
-alone takes 10 to 30 minutes. [Set up the binary cache](docs/install.md#2-use-the-binary-cache)
-first to save time. The [install guide](docs/install.md) also covers systems without a flake.
+alone takes 10 to 30 minutes. To save time, pass the
+[binary cache](docs/install.md#3-rebuild-and-reboot) to the first rebuild. The
+[install guide](docs/install.md) also covers systems without a flake.
 
 SELinux starts at boot, so use `boot` here and not `switch`:
 
@@ -85,7 +86,9 @@ sudo selinux-why
 ```
 
 Apply the fixes it suggests for the services you use. You can ignore denials marked
-`known and harmless` or `never refused`.
+`known and harmless` or `never refused`. A line that starts with `relabel:` means that files
+may lack labels. [Fix that](docs/first-boot.md#how-to-check-that-it-finished) before you
+enforce.
 
 On a remote machine, log in over SSH once while it is still permissive. Check that `sudo
 selinux-why` succeeds and shows no denial and no SELinux error for sshd or your login. An

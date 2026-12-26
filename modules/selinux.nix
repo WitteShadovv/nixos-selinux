@@ -2833,8 +2833,8 @@ in
       default = "enforcing";
       description = ''
         `enforcing` blocks what the policy doesn't allow. `permissive` only logs it.
-        Start with `permissive` and switch once `sudo selinux-why` shows only
-        denials marked known and harmless.
+        Start with `permissive`. `docs/install.md`, section 5, lists what to check
+        before you enforce.
 
         The mode applies from the next boot. With `enforcing`, the boot that labels
         the files for the first time still runs permissive, once
@@ -2851,7 +2851,7 @@ in
     type = mkOption {
       type = types.str;
       default = "targeted";
-      description = "SELINUXTYPE: name of the policy below /etc/selinux.";
+      description = "SELINUXTYPE: name of the policy below /etc/selinux. The next version removes this option.";
     };
 
     policy = {
@@ -2861,7 +2861,7 @@ in
           "refpolicy"
         ];
         default = "fedora";
-        description = "Which upstream policy to build.";
+        description = "Which upstream policy to build. The next version removes this option.";
       };
       nnpTransitions = mkOption {
         type = types.enum [
@@ -3146,6 +3146,8 @@ in
         {option}`security.selinux.pathAliases` to fix it. The unit fails to start
         if a path goes through a symlink root doesn't own, or one in a directory
         others can change. File systems mounted below a path are not relabelled.
+
+        The next version removes this option.
       '';
     };
 
@@ -3160,8 +3162,8 @@ in
         A path with the wrong label is relabelled with everything below it. If its
         label is right, only the entries directly in it are checked. Wrong ones are
         relabelled with everything below them. Paths a script computes and other `ExecStartPre=`
-        commands are not covered. Use
-        {option}`security.selinux.relabelBeforeStart` for those.
+        commands are not covered. {option}`security.selinux.relabelBeforeStart`
+        covers them until the next version removes it.
       '';
     };
 
@@ -3284,14 +3286,15 @@ in
           creates them.
 
           `faithful`: every entry gets the type upstream gives its path on another
-          distribution (`bin_t`, `lib_t`, `usr_t`, `etc_t`, ...).
+          distribution (`bin_t`, `lib_t`, `usr_t`, `etc_t`, ...). The next version
+          removes this value.
         '';
       };
       defaultType = mkOption {
         type = types.str;
         default = if cfg.store.labeling == "uniform" then "bin_t" else "usr_t";
         defaultText = ''"bin_t" for uniform, "usr_t" for faithful labelling'';
-        description = "Type of store content that needs no specific label.";
+        description = "Type of store content that needs no specific label. The next version removes this option.";
       };
       extraFunctionalTypes = mkOption {
         type = types.listOf types.str;
@@ -3299,6 +3302,8 @@ in
         description = ''
           Types to keep under uniform labelling, besides entrypoints and unit files.
           The kernel checks a module's file type when it loads the module.
+
+          The next version removes this option.
         '';
       };
       trust = mkOption {
@@ -3362,6 +3367,8 @@ in
           With `false` the policy allows `nosuid_transition` for every domain
           instead. That then also applies to every other nosuid mount, such as
           removable media.
+
+          The next version removes this option.
         '';
       };
       readOnlyImage = mkOption {

@@ -54,7 +54,7 @@ The variable may contain arguments, separated by spaces. The linters and the lab
 ## Releasing
 
 1. In a pull request into `development`, add the version's section to `CHANGELOG.md` and
-   change the version in the README's flake URL.
+   change the version in the flake URL of the README and of `templates/default/flake.nix`.
 2. Create the branch `release/0.1.0` from `development`. Open a pull request from it into `main`
    and merge that with a merge commit once CI is green. Nobody pushes to the release branch after
    that, so `development` can move on while the release waits. If the release needs a fix, merge it

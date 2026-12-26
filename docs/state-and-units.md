@@ -12,8 +12,8 @@ The state files are readable by root only. Read them with `sudo`, for example
 |---|---|---|
 | `autorelabel` | you asked for a full relabel at the next boot | nothing: the next boot does it and removes the file. `sudo touch /var/lib/selinux/autorelabel` asks for one. It also works with a tmpfs root, where `/.autorelabel` is lost at shutdown. With `-F` in it, container volumes and VM disks are reset too |
 | `relabel-pending` | a change of the file contexts was too broad to relabel on a switch or at boot (it could match anywhere, or a whole tree such as `/home`) | `sudo touch /var/lib/selinux/autorelabel` and reboot |
-| `relabel-failures` | the last full relabel could not label these files (and btrfs subvolumes it could not find). They show up as denials. A file system mounted read-only is not listed, only logged (`journalctl -b -u selinux-relabel -u selinux-relabel-mounts`): it cannot take labels, and is labelled at the first boot that mounts it writable. A read-only root is listed | fix what is listed (often an unusual file system or file), then ask for a full relabel to clear the list |
-| `relabel-gave-up` | the full relabel failed or did not finish three times, and is not tried again. `selinux-relabel-mounts` fails at every boot until a full pass works | read `relabel-failures` and the boot log (`journalctl -b -u selinux-relabel-mounts`), fix the cause, then ask for a full relabel |
+| `relabel-failures` | the last full relabel, or a smaller one since, could not label these files (and btrfs subvolumes it could not find). They show up as denials. A file system mounted read-only is not listed, only logged (`journalctl -b -u selinux-relabel -u selinux-relabel-mounts`): it cannot take labels, and is labelled at the first boot that mounts it writable. A read-only root is listed | fix what is listed (often an unusual file system or file), then ask for a full relabel to clear the list |
+| `relabel-gave-up` | the full relabel failed or did not finish three times, or labelling the file systems mounted after the initrd failed once. It is not tried again. `selinux-relabel-mounts` fails at every boot until a full pass works | read `relabel-failures` and the boot log (`journalctl -b -u selinux-relabel-mounts`), fix the cause, then ask for a full relabel |
 | `relabel-report.json` | how long the last full relabel took, how many runs, and whether it went through | nothing. It is useful in a report |
 
 The login notices for `relabel-pending`, `relabel-gave-up` and `relabel-failures` show
@@ -26,8 +26,8 @@ Do not edit these. Deleting `.relabelled` makes the next boot relabel everything
 
 | File | What |
 |---|---|
-| `.relabelled` | a full relabel has gone through on this machine |
-| `.relabel-attempts`, `.relabelling` | a full relabel is under way or failed. Counts the tries |
+| `.relabelled` | no full relabel is due: one has gone through, or it gave up (`relabel-gave-up`) |
+| `.relabel-attempts` | a full relabel is under way or failed. Counts the tries |
 | `.relabel-immutable` | a file whose immutable flag the relabel lifted for the moment, so the next run can set it again |
 | `applied` | a copy of the file contexts the last pass applied. The next boot or switch compares with it and relabels only what changed |
 | `first-boot` | the first labelling has begun (`started`) or its permissive boot has run (`used`). [That happens once](first-boot.md#it-enforces-from-the-second-boot-on) |
