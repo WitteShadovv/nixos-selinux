@@ -31,7 +31,8 @@ Details: `notes/02-design.md` §6.
   (`policy.nnpTransitions`). NixOS sets `NoNewPrivileges=` on far more units than the
   policy was written for. A sandboxed application of a user stays in its domain.
 - **Nix's database has a type of its own** (`/nix/var/nix/db`, `nix_db_t`). Root's
-  unconfined programs and the Nix daemon write it. Confined logins can't read or write it.
+  unconfined programs and the Nix daemon write it. Confined logins can't write it. They read it
+  only with `nixForConfinedLogins = true`, for programs such as `nh` that compare two systems.
   Confined services can't write it. The exceptions are systemd-tmpfiles, and rsync if you
   turn on the boolean `rsync_full_access`.
 - **Fewer services may change programs.** Fedora lets a few confined domains change
@@ -86,6 +87,12 @@ It is merged by hand, after a look at the new rules.
 - Generations with SELinux share their labels. Switching between them, or booting an
   older one, labels only the store paths new to it. It relabels only what a change of
   the file contexts touches, never everything (VM test `enforcing`).
+- A switch keeps the labels of files that only the system before it has, because programs may
+  still use them. Home Manager stops the units that changed only after the activation. The labels
+  also stay when the same switch is done again or the store is labelled in between. The next
+  switch to another system, or a boot, resets them. Those of the booted system stay until the next
+  boot, because the kernel still loads its modules from there. Files that are also in the new
+  system get its labels at once.
 - A generation whose policy brings new types (a policy update, a new per-package module)
   is labelled before the switch, while the old policy is still loaded. Files of the new
   types keep their old label for that moment (with `store.trust = "system"`, the

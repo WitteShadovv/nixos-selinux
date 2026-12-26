@@ -120,7 +120,8 @@ What stays closed:
   list, use `nix.settings.extra-allowed-users`.
 - `nixForConfinedLogins = true` lets her use the daemon and undoes much of her confinement.
   She needs it for a profile of her own (`nix-env`, `nix profile`), and so for Home Manager,
-  which activates through that profile (the VM test `desktop-staff` sets it).
+  which activates through that profile (the VM test `desktop-staff` sets it). It also lets her
+  read Nix's database, which `nh` does to compare two systems.
 - `crontab` refuses her because vixie cron would run her jobs unconfined. systemd user
   timers run in her domain.
 

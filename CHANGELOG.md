@@ -11,6 +11,17 @@ Each release has a section here. The git history has the details.
   such as `MemoryMax=` on `nixos-upgrade.service` no longer reach the builds.
   [The recipe](docs/recipes.md#a-unit-that-builds-with-nix-as-root) has the details, also for
   units of your own that build as root.
+- Home Manager can stop and restart the user units that a switch changed, also for `staff_u` and
+  `user_u` logins. A switch now keeps the labels of the system before it until the next switch to
+  another system or the next boot. If Home Manager fails the first time, you can do the same
+  switch again.
+- After a switch to a system with another kernel, the running kernel can still load its modules.
+  The labels of the booted system stay until the next boot.
+- New labels go on record before the first one is set. If a power cut stops the run, the next boot
+  or switch knows them and resets those that the system does not want.
+- Logins with `nixForConfinedLogins = true` can read Nix's database now, but not write it. `nh`
+  reads it to compare two systems. Without that access it printed two warnings and asked the Nix
+  daemon.
 - Sandboxes such as flatnix start for `staff_u` and `user_u` logins when they replace a file in
   `~/.config`, or hide `~/.local/share/flatpak`, `~/.gnupg` or the Nix daemon's socket.
 - A user's `.path` unit works for `staff_u` and `user_u` logins with a file that a service

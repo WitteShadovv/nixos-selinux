@@ -79,7 +79,8 @@ test name="enforcing":
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).{{ name }}
 
 # Logic tests of the store labeller (no root, no SELinux: a user namespace's
-# tmpfs takes security.* xattrs), of its lock and arguments, of the one-off
+# tmpfs takes security.* xattrs), of whose labels it keeps, of its lock and
+# arguments, of the one-off
 # relabel's plan, of its walks on hostile names with the real setfiles (-n: nothing written), of the
 # tests' fake setfiles against the real one (dry runs only where SELinux
 # runs), of what is relabelled after a service's setup script, and of
@@ -91,6 +92,7 @@ test name="enforcing":
 # libselinux), of the store labelling decision and of the domain prediction.
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
+    unshare -Urm bash tests/in-use.sh tools/in-use.sh tools/apply-labels.py
     unshare -Ur bash tests/state-lock.sh tools/state-lock.sh
     bash tests/system-argument.sh tools/system-argument.sh
     python3 -I tests/bind-subs.py pkgs/selinux-policy/bind-subs.py

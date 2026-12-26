@@ -829,6 +829,21 @@ rec {
         pkgs,
         ...
       }:
+      let
+        hmUnit =
+          version:
+          "${
+            pkgs.writeTextFile {
+              name = "selinux-lab-hm.service";
+              destination = "/selinux-lab-hm.service";
+              text = ''
+                [Service]
+                Environment=VERSION=${version}
+                ExecStart=${pkgs.coreutils}/bin/sleep infinity
+              '';
+            }
+          }/selinux-lab-hm.service";
+      in
       {
         imports = [
           extraConfig
@@ -862,6 +877,9 @@ rec {
           binfmt.emulatedSystems = [
             (if pkgs.stdenv.hostPlatform.isx86_64 then "aarch64-linux" else "x86_64-linux")
           ];
+          # a kernel module that gen2 does not have, as after a switch to
+          # another kernel
+          extraModulePackages = [ config.boot.kernelPackages.v4l2loopback ];
         };
         nix.settings = {
           # A hook the Nix daemon runs itself after each build: like the build
@@ -964,6 +982,10 @@ rec {
                 system=${system}
                 busybox=${(import nixpkgs { inherit system; }).busybox}
               '';
+            # The path of a user unit as Home Manager builds one: a store path
+            # holding only the unit, which the system refers to. A login links it
+            # into ~/.config/systemd/user (tests/lab.py). gen2 has another one.
+            "selinux-lab-hm-unit".text = hmUnit "1";
             # nix run by a service as root, evaluating builtins.exec of a program
             # that prints nix's domain and its own (the same subtest).
             "selinux-lab-nix-client.nix".text =
@@ -982,20 +1004,6 @@ rec {
             # a login's sandbox that locks user namespaces (--disable-userns:
             # flatpak, flatnix)
             pkgs.bubblewrap
-            # A user unit as Home Manager builds one: a store path holding only
-            # the unit, which the system refers to (here a program that prints
-            # its name); a login links it into ~/.config/systemd/user
-            # (tests/lab.py).
-            (pkgs.writeShellScriptBin "selinux-lab-hm-unit" "echo ${
-              pkgs.writeTextFile {
-                name = "selinux-lab-hm.service";
-                destination = "/selinux-lab-hm.service";
-                text = ''
-                  [Service]
-                  ExecStart=${pkgs.coreutils}/bin/sleep infinity
-                '';
-              }
-            }/selinux-lab-hm.service")
             # What `sudo nixos-rebuild switch` does as root (nixos-rebuild-ng):
             # build (here a derivation of its own, new each time), set the
             # system profile, and run the switch in a unit of its own. Run by
@@ -1151,6 +1159,10 @@ rec {
               {
                 services.postgresql.enable = true;
                 environment.systemPackages = [ pkgs.hello ];
+                # the unit changed, and a module of the kernel that runs is gone
+                # (tests/lab.py: what the system switched from still uses)
+                environment.etc."selinux-lab-hm-unit".text = lib.mkForce (hmUnit "2");
+                boot.extraModulePackages = lib.mkForce [ ];
                 security.selinux = {
                   booleans.httpd_can_network_connect = true;
                   policy.extraRules = ''

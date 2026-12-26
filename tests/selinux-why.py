@@ -1122,6 +1122,31 @@ results = check(
 )
 assert "stopgap" not in results[0] and "no label or boolean" not in str(results), results
 
+# ... and one that reads Nix's database, as nh does
+results = check(
+    "a confined login and the Nix database: the same option",
+    [
+        avc(
+            231,
+            "search",
+            "staff_t",
+            "nix_db_t",
+            "dir",
+            'name="db" ino=7',
+            sctx=ctx("staff_t", "staff_u", "staff_r"),
+        )
+    ],
+    FakeFiles(),
+    FakePolicy([]),
+    [
+        "=> confined logins read Nix's database only where they may use the Nix daemon",
+        "security.selinux.nixForConfinedLogins = true",
+        "1 kind of denial: 1 fixable by option",
+    ],
+    [["option"]],
+)
+assert "stopgap" not in results[0] and "no label or boolean" not in str(results), results
+
 # no stopgap where there is nothing to work around
 for verdict_test in ("allowed", "permissive"):
     pol = (

@@ -208,6 +208,14 @@ OPTIONS = {
         " (which undoes much of their confinement)"
     )
     for s in ("user_t", "staff_t")
+} | {
+    (s, "nix_db_t", tclass, perm): (
+        "confined logins read Nix's database only where they may use the Nix daemon."
+        " Run the command through sudo, or set security.selinux.nixForConfinedLogins = true"
+        " (which undoes much of their confinement)"
+    )
+    for s in ("user_t", "staff_t")
+    for tclass, perm in (("dir", "search"), ("dir", "read"), ("file", "read"), ("file", "map"))
 }
 
 # A container reaches the host's files only through volumes.
