@@ -593,7 +593,14 @@ for tier in two one; do
   apply A > /dev/null
   CUT=1 broken "" --manifest B.m --trusted-paths B.c --in-use A.m "${TIER[@]}" > /dev/null 2>&1 || :
   want "$S"/q1-unit/hm.service systemd_unit_file_t
+  # (A's label for it, which B's run replaces when it is done)
+  on_record "$S"/q2-unit/hm.service
+  grep -qxF "$PG	$S/q3-pkg/other" state || {
+    echo "FAIL: a cut-off run replaced a line on record"
+    exit 1
+  }
   apply B --in-use A.m > /dev/null
+  grep -qxF "$SSHD	$S/q3-pkg/other" state
   want "$S"/q1-unit/hm.service systemd_unit_file_t
   want "$S"/q3-pkg/other sshd_exec_t
   apply B > /dev/null
