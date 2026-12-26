@@ -147,7 +147,8 @@ def exe_of(proc, pid):
     except OSError:
         pass  # skip-ok: the command name below stands in for it
     try:
-        with open(os.path.join(proc, str(pid), "comm")) as f:
+        # (any bytes: the kernel cuts the name at 15, also inside a character)
+        with open(os.path.join(proc, str(pid), "comm"), errors="surrogateescape") as f:
             return f"[{f.read().strip()}]"
     except OSError:
         return "?"
