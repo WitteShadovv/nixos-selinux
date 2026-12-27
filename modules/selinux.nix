@@ -1418,6 +1418,14 @@ let
       ')
       allow login_pgm lastlog_t:dir read;
 
+      # Since audit 4.2.2 auditd opens every directory above its log to check
+      # who may write there, and does not start if it can't. Fedora's policy lets
+      # it read all of them but /var.
+      gen_require(`
+      	type auditd_t, var_t;
+      ')
+      allow auditd_t var_t:dir list_dir_perms;
+
       ########################################
       # The hooks systemd-sleep runs before and after a suspend. Fedora lets
       # systemd_sleep_t start any bin_t program as an unconfined service, and
@@ -4368,6 +4376,8 @@ in
               allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
               allow init_t cert_t:{ file lnk_file } setattr;
               allow init_t { certmonger_var_lib_t nixos_acme_key_t }:file setattr;
+              # (the link `account` from a certificate to its account)
+              allow init_t certmonger_var_lib_t:lnk_file setattr;
               # The units' scripts create the keys under these names, next to
               # the certificates. A renewal writes into the same files.
               type_transition initrc_t cert_t:file nixos_acme_key_t "key.pem";
