@@ -8,6 +8,11 @@ Fixes for switches, confined logins and upgrades. No options changed.
 
 ### Fixed
 
+- Systems with linux-pam 1.7.4 build again, which nixos-unstable has since late December 2026.
+  A patch in nixpkgs for PAM with SELinux does not apply to that version. The module brings its
+  own until nixpkgs has the fix.
+  [#163](https://github.com/WitteShadovv/nixos-selinux/issues/163), reported by d0s1s, who also
+  sent the fix to nixpkgs.
 - `system.autoUpgrade` builds through the Nix daemon now. Before, a nightly upgrade could fail
   when it had to build `hwdb.bin` or run another program that has a domain of its own. Limits
   such as `MemoryMax=` on `nixos-upgrade.service` no longer reach the builds.

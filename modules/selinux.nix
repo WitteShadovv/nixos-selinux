@@ -3805,7 +3805,7 @@ in
           security.auditd.enable = lib.mkDefault true;
 
           systemd.package = lib.mkDefault (pkgs.systemd.override { withSelinux = true; });
-          security.pam.package = lib.mkDefault (pkgs.linux-pam.override { withSelinux = true; });
+          security.pam.package = lib.mkDefault (pkgs.callPackage ../pkgs/linux-pam { });
           services.openssh.package = lib.mkDefault (pkgs.openssh.override { withSelinux = true; });
 
         }
