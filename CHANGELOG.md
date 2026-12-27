@@ -2,10 +2,22 @@
 
 Each release has a section here. The git history has the details.
 
-## Unreleased
+## 0.1.1
+
+Fixes for switches, confined logins and upgrades. No options changed.
 
 ### Fixed
 
+- Systems with linux-pam 1.7.4 build again, which nixos-unstable has since late December 2026.
+  A patch in nixpkgs for PAM with SELinux does not apply to that version. The module brings its
+  own until nixpkgs has the fix.
+  [#163](https://github.com/WitteShadovv/nixos-selinux/issues/163), reported by d0s1s, who also
+  sent the fix to nixpkgs.
+- `auditd` starts with audit 4.2.2, which nixos-unstable has since December 2026. That version
+  also reads `/var`, and the policy refused it.
+- `acme-setup.service` starts when systemd has to correct the owner of `/var/lib/acme`. Since
+  December 2026 nixpkgs puts a link to the account next to each certificate, also in NixOS 26.11,
+  and the policy did not let systemd change the owner of that link.
 - `system.autoUpgrade` builds through the Nix daemon now. Before, a nightly upgrade could fail
   when it had to build `hwdb.bin` or run another program that has a domain of its own. Limits
   such as `MemoryMax=` on `nixos-upgrade.service` no longer reach the builds.
