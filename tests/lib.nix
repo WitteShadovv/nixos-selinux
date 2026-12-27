@@ -502,11 +502,31 @@ rec {
           # the test switches between the two (off by default in NixOS tests)
           system.switch.enable = true;
         };
+      # The previous release meets the nixpkgs of today here. What changed there
+      # since the release breaks it, and this module has the fix. A real
+      # machine was built with an older nixpkgs. Empty this list when prevModule
+      # moves to a release that has these fixes (0.1.1).
+      sinceRelease =
+        { pkgs, ... }:
+        {
+          # linux-pam 1.7.4 (issue #163)
+          security.pam.package = pkgs.callPackage ../pkgs/linux-pam { };
+          # audit 4.2.2 reads /var when auditd starts
+          security.selinux.policy.extraRules = ''
+            gen_require(`
+            	type auditd_t, var_t;
+            ')
+            allow auditd_t var_t:dir list_dir_perms;
+          '';
+        };
     in
     pkgs.testers.runNixOSTest {
       name = "selinux-${name}";
       globalTimeout = 7200;
-      nodes.machine = system prevModule;
+      nodes.machine.imports = [
+        (system prevModule)
+        sinceRelease
+      ];
       nodes.new = system module;
       testScript =
         { nodes, ... }:

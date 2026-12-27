@@ -9,9 +9,11 @@
 let
   pam = linux-pam.override { withSelinux = true; };
   brokenPatch = "8de26cf862dd2749817701cfc67133d01459cf5fef44a07815fef4aed8f53cc7"; # pragma: allowlist secret
+  # (an overlay may have set them to null)
+  patches = if lib.isList (pam.patches or null) then pam.patches else [ ];
   fails = patch: builtins.isPath patch && builtins.hashFile "sha256" patch == brokenPatch;
 in
-if lib.versionAtLeast pam.version "1.7.4" && lib.any fails (pam.patches or [ ]) then
+if lib.versionAtLeast pam.version "1.7.4" && lib.any fails patches then
   pam.overrideAttrs (old: {
     patches = map (patch: if fails patch then ./no-lockdir-1.7.4.patch else patch) old.patches;
   })
