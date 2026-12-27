@@ -1,0 +1,13 @@
+--- a/modules/module-meson.build
++++ b/modules/module-meson.build
+@@ -407,10 +407,6 @@
+     install_dir: vendor_sconfigdir,
+     install_tag: 'config',
+   )
+-  install_emptydir(
+-    sepermit_lockdir,
+-    install_tag: 'config',
+-  )
+ endif
+ if module == 'pam_time'
+   install_data(

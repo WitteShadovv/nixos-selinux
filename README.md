@@ -44,7 +44,7 @@ Add the module to your flake and start in permissive mode:
 
 ```nix
 {
-  inputs.nixos-selinux.url = "github:WitteShadovv/nixos-selinux/v0.1.0";
+  inputs.nixos-selinux.url = "github:WitteShadovv/nixos-selinux/v0.1.1";
   inputs.nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
 
   outputs = { nixpkgs, nixos-selinux, ... }: {
