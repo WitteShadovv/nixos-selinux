@@ -96,7 +96,10 @@ jobs:
       - name: Build a system with SELinux (policy, labels, systemd/PAM/OpenSSH with SELinux)
         run: |
           NIXPKGS=""
-          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          # The scheduled runs take today's unstable, all others the lock file's.
+          if [ "$NIXPKGS_BRANCH" != unstable ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          fi
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           set -o pipefail
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
@@ -167,7 +170,10 @@ jobs:
       - name: Boot enforcing under TCG and run the checks of tests/lab.py
         run: |
           NIXPKGS=""
-          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          # The scheduled runs take today's unstable, all others the lock file's.
+          if [ "$NIXPKGS_BRANCH" != unstable ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          fi
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           set -o pipefail
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST" 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -230,7 +236,10 @@ jobs:
         if: env.HAVE_KVM == '1'
         run: |
           NIXPKGS=""
-          [ "$NIXPKGS_BRANCH" != unstable ] && NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          # The scheduled runs take today's unstable, all others the lock file's.
+          if [ "$NIXPKGS_BRANCH" != unstable ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
+          fi
           SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
           set -o pipefail
           nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST" 2>&1 | tee "$RUNNER_TEMP/build.log"
