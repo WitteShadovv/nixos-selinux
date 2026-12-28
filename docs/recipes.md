@@ -40,6 +40,8 @@ security.selinux.ports = [ { port = 3000; type = "http_port_t"; } ];
 security.selinux.booleans.httpd_can_network_relay = true;
 ```
 
+The same goes for Caddy and Apache. Caddy gets its own certificates without any of this.
+
 A whole server with nginx in front of an application:
 [examples/server.nix](../examples/server.nix).
 

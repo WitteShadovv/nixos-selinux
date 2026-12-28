@@ -2,6 +2,40 @@
 
 Each release has a section here. The git history has the details.
 
+## Unreleased
+
+### Fixed
+
+- Builds can make links, FIFOs and sockets in `/dev/shm`. Four tests of coreutils need that. The
+  module builds coreutils itself, so an update failed on an enforcing machine if your nixpkgs
+  revision was not in the binary cache.
+- dnsmasq starts again after its first start. systemd has to give the files in its directory
+  back to root each time, which the policy refused. Other services need that after a restored
+  backup.
+- systemd may create a unit's socket outside `/run` too, such as Incus' in `/var/lib/incus`.
+  [#175](https://github.com/WitteShadovv/nixos-selinux/issues/175), reported by d0s1s.
+- Services with `DynamicUser=` get the labels Fedora has for them. Their files are in
+  `/var/lib/private`, which Fedora's policy hardly knows. Icecast and Tang work now. If you have
+  lines of your own for paths in there, nothing changes for that directory.
+- Kea, LibreSpeed and other services that keep their directory in `/run/private` start.
+- Caddy starts and reloads. It may open its admin port 2019 now, which has a type of its own.
+- Tang starts on its default port 7654.
+- OpenDKIM starts. Its key has the label that Fedora has for it.
+- The Zabbix agent starts. It may write its pid file in `/tmp`.
+- Caddy can get certificates over ACME. The module turns on the boolean
+  `httpd_graceful_shutdown` for that, which lets web servers connect to web ports.
+- `prosodyctl shell` reaches Prosody.
+- PHP pages no longer show a warning about memory for regular expressions. The module turns PHP's
+  JIT for them off unless `booleans.httpd_execmem` is on. The policy refused it anyway.
+- Munin's plugins run in the domains Fedora has for them. The graphs for Squid, apcupsd, hddtemp and
+  Tomcat no longer disappear.
+- A directory in `pathAliases` keeps the owner and the mode that you give it in
+  `systemd.tmpfiles.settings`.
+- `selinux-why` no longer says "logged, not refused" about something that was refused to systemd, a
+  build, a container or a confined login.
+- `selinux-why` leaves out a line of `ausearch` about IMA's records.
+- `selinux-audit` no longer reports a service whose `preStart` still runs.
+
 ## 0.1.1
 
 Fixes for switches, confined logins and upgrades. No options changed.
