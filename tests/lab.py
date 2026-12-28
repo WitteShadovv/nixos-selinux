@@ -1034,6 +1034,13 @@ KNOWN = dict(
         # directory is set up anew, so not in every run (seen 2026-12-16).
         expect("staff_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
         expect("user_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
+        # Icecast connects to a port of its own at start, to learn whether an
+        # IPv6 socket takes IPv4 connections too. Refused, it asks for both.
+        expect("icecast_t", "ephemeral_port_t", "tcp_socket", "name_connect", comm="icecast"),
+        # Munin asks each of its plugins whether it can work here. Two find
+        # out that they can't: ip_ (iptables) and squeezebox_ (port 9090).
+        expect("munin_t", "iptables_exec_t", "file", "getattr", comm="ip_"),
+        expect("munin_t", "websm_port_t", "tcp_socket", "name_connect", comm="nc"),
     ],
 )
 
@@ -5404,6 +5411,8 @@ def service_path_checks():
         with subtest(f"round {n}: Munin's plugins for Squid are there and read it"):
             answers("ls /etc/munin/plugins", "squid_requests")
             answers("printf 'fetch squid_requests\\nquit\\n' | nc -w 20 127.0.0.1 4949", ".value ")
+            # a plugin that runs as root keeps its state
+            machine.succeed('test -n "$(ls /run/munin/root)"')
 
         with subtest(f"round {n}: a socket of systemd's in /var/lib/incus"):
             answers("socat -u UNIX-CONNECT:/var/lib/incus/lab.socket -", "hello")

@@ -4602,6 +4602,17 @@ in
                     Z = { };
                   };
                 })
+                # Munin runs a plugin as root, munin or nobody and makes a
+                # directory for its state first, as root in munin's /run/munin.
+                # Fedora's munin_t may not pass over the mode (dac_override).
+                (lib.mkIf config.services.munin-node.enable (
+                  lib.genAttrs' [ "root" "munin" "nobody" ] (user: {
+                    name = "/run/munin/${user}";
+                    value.d = root // {
+                      inherit user;
+                    };
+                  })
+                ))
                 (lib.mkIf config.services.dovecot2.enable {
                   "/var/lib/dovecot" = {
                     d = { };

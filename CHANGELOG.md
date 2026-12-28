@@ -28,7 +28,7 @@ Each release has a section here. The git history has the details.
 - PHP pages no longer show a warning about memory for regular expressions. The module turns PHP's
   JIT for them off unless `booleans.httpd_execmem` is on. The policy refused it anyway.
 - Munin's plugins run in the domains Fedora has for them. The graphs for Squid, apcupsd, hddtemp and
-  Tomcat no longer disappear.
+  Tomcat no longer disappear. Plugins that run as root can save their state.
 - A directory in `pathAliases` keeps the owner and the mode that you give it in
   `systemd.tmpfiles.settings`.
 - `selinux-why` no longer says "logged, not refused" about something that was refused to systemd, a

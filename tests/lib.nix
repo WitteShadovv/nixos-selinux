@@ -1874,7 +1874,11 @@ rec {
             enable = true;
             settings.interfaces-config.interfaces = [ ];
           };
-          librespeed.enable = true;
+          librespeed = {
+            enable = true;
+            # no network here
+            downloadIPDB = false;
+          };
           memcached.enable = true;
           munin-node.enable = true;
           squid.enable = true;
