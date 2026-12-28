@@ -195,7 +195,8 @@ def lab_domains():
                         and isinstance(v, ast.Constant)
                         and isinstance(v.value, str)
                         and re.fullmatch(r"[a-zA-Z0-9_]+_t", v.value)
-                        and re.fullmatch(r"[a-zA-Z0-9@._-]+", k.value)
+                        # (a name with a dot in front is a file's)
+                        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9@._-]*", k.value)
                         and not k.value.endswith("_u")  # SELinux users, not units
                     ):
                         add(k.value, v.value, where)
