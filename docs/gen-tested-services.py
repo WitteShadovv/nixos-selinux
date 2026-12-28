@@ -52,6 +52,7 @@ SUITE_TESTS = {
     "image_checks": ["image-store", "image-store-verity"],
     "package_module_checks": ["package-modules"],
     "service_checks": ["services"],
+    "service_path_checks": ["service-paths"],
     # (upgrade-rollback, which CI runs as part of nixos-enter)
     "upgrade_state": ["nixos-enter"],
 }
@@ -79,6 +80,7 @@ TEST_LEGEND = {
     "package-modules": "services confined by Fedora's per-package policy modules",
     "services": "mail, LDAP, Samba, NFS, NUT and other daemons whose directories NixOS names"
     " differently",
+    "service-paths": "services that need a file, a socket or a port that Fedora has elsewhere",
 }
 
 # Known issues and the usual fix, by domain: from docs/status.md, "Known gaps"

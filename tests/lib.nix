@@ -170,6 +170,8 @@ rec {
           "package-modules"
         else if nodes.machine.services.openldap.enable then
           "services"
+        else if nodes.machine.services.tang.enable then
+          "service-paths"
         else if nodes.machine.services.xserver.desktopManager.xfce.enable then
           "xfce"
         else if store.readOnlyImage then
@@ -1776,6 +1778,157 @@ rec {
             wantedBy = [ "multi-user.target" ];
             confinement.enable = true;
             serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+          };
+        };
+        virtualisation.memorySize = lib.mkForce 2560;
+      }
+    );
+
+  # Services that need a file, a socket or a port where NixOS has it and Fedora
+  # has not, or whose directory systemd hands to another user, each at work from
+  # the first, enforcing boot on. tests/lab.py: service_path_checks.
+  mkServicePaths =
+    name:
+    mkLab name (
+      { lib, pkgs, ... }:
+      let
+        # an authority for Caddy's own ACME server
+        ca = pkgs.runCommand "lab-ca" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+          mkdir $out
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 36500 \
+            -subj "/CN=lab" -addext basicConstraints=critical,CA:TRUE,pathlen:1 \
+            -keyout $out/ca.key -out $out/ca.crt
+        '';
+        site = pkgs.writeTextDir "t.php" ''
+          <?php ini_set('display_errors', '1'); echo 'matches: ', preg_match('/^(a+)+b$/', 'aaab');
+        '';
+      in
+      {
+        security.selinux = {
+          mode = "enforcing";
+          pathAliases."/srv/data" = "/var/lib/samba";
+        };
+        security.pki.certificateFiles = [ "${ca}/ca.crt" ];
+        networking.hosts."127.0.0.1" = [
+          "ca.test"
+          "web.test"
+          "php.test"
+        ];
+        environment.systemPackages = [
+          pkgs.dnsutils
+          pkgs.netcat
+          pkgs.socat
+          pkgs.zabbix.agent
+        ];
+        services = {
+          nginx.enable = lib.mkForce false;
+          caddy = {
+            enable = true;
+            globalConfig = ''
+              skip_install_trust
+              pki {
+                ca local {
+                  root {
+                    cert ${ca}/ca.crt
+                    key ${ca}/ca.key
+                  }
+                }
+              }
+            '';
+            virtualHosts = {
+              "ca.test".extraConfig = ''
+                tls internal
+                acme_server
+              '';
+              "web.test".extraConfig = ''
+                tls {
+                  ca https://ca.test/acme/local/directory
+                }
+                respond hello
+              '';
+              "http://php.test".extraConfig = ''
+                root * ${site}
+                php_fastcgi unix//run/phpfpm/web.sock
+              '';
+            };
+          };
+          phpfpm.pools.web = {
+            user = "caddy";
+            settings = {
+              pm = "static";
+              "pm.max_children" = 1;
+              "listen.owner" = "caddy";
+            };
+          };
+          dnsmasq = {
+            enable = true;
+            resolveLocalQueries = false;
+            settings.address = "/lab.test/192.0.2.7";
+          };
+          icecast = {
+            enable = true;
+            hostname = "localhost";
+            admin.password = "selinux-test-only";
+          };
+          kea.dhcp4 = {
+            enable = true;
+            settings.interfaces-config.interfaces = [ ];
+          };
+          librespeed.enable = true;
+          memcached.enable = true;
+          munin-node.enable = true;
+          squid.enable = true;
+          opendkim = {
+            enable = true;
+            selector = "s";
+            domains = "csl:x.test";
+          };
+          prosody = {
+            enable = true;
+            xmppComplianceSuite = false;
+            virtualHosts.x = {
+              enabled = true;
+              domain = "x.test";
+            };
+          };
+          tang = {
+            enable = true;
+            ipAddressAllow = [ "127.0.0.1" ];
+          };
+          zabbixAgent = {
+            enable = true;
+            server = "127.0.0.1";
+          };
+        };
+        systemd = {
+          tmpfiles.settings."10-lab"."/srv/data".d = {
+            user = "alice";
+            group = "users";
+            mode = "0750";
+          };
+          services = {
+            memcached.preStart = "test ! -e /run/slow || sleep 30";
+            # (it looks for what it can watch when it starts)
+            munin-node = {
+              after = [ "squid.service" ];
+              preStart = lib.mkBefore ''
+                for _ in $(seq 60); do ${pkgs.netcat}/bin/nc -z localhost 3128 && break; sleep 1; done
+              '';
+            };
+            "lab-incus@".serviceConfig = {
+              ExecStart = "${pkgs.coreutils}/bin/echo hello";
+              StandardOutput = "socket";
+            };
+          };
+          # a socket where Incus has its own, which systemd makes
+          sockets.lab-incus = {
+            wantedBy = [ "sockets.target" ];
+            socketConfig = {
+              ListenStream = "/var/lib/incus/lab.socket";
+              Accept = true;
+              SocketGroup = "wheel";
+              SocketMode = "0660";
+            };
           };
         };
         virtualisation.memorySize = lib.mkForce 2560;

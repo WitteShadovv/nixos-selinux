@@ -1347,6 +1347,26 @@
                 test -z "$(sesearch "$p" -A -s nix_build_t -t $t -c file -p execmod)"
               done
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              # What a unit's user owns, sockets in /var and links to
+              # /run/private: systemd may change or make them (the module's rules).
+              allowed() { sesearch "$p" -A -s init_t -t "$1" -c "$2" -p "$3" | grep -q . || { echo "init_t may not $3 $1:$2" >&2; exit 1; }; }
+              for t in dnsmasq_lease_t mysqld_db_t named_cache_t prosody_var_lib_t; do allowed $t file setattr; done
+              for t in container_var_lib_t var_lib_t; do allowed $t sock_file create; done
+              allowed var_run_t lnk_file create
+              # but not what only a security type is for
+              for t in shadow_t semanage_store_t; do
+                test -z "$(sesearch "$p" -A -s init_t -t $t -c file -p setattr)"
+              done
+              # What Fedora labels in the directories of DynamicUser= units has the
+              # same label under the name it is looked up as here (privateDirs).
+              sed -n 's/^\(\/var\/[a-z]*\/private\/[^[:space:]]*\)[[:space:]].*\(system_u:.*\)$/\1 \2/p' $fc/file_contexts > private
+              cat private
+              test -s private
+              while read -r re ctx; do
+                path=$(sed 's/(\/\.\*)?$/\/x/' <<< "$re")
+                got=$(${lib.getBin pkgs.libselinux}/bin/matchpathcon -n -f $fc/file_contexts "$path")
+                [ "$got" = "$ctx" ] || { echo "$path: $got, Fedora has $ctx" >&2; exit 1; }
+              done < private
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
@@ -2956,6 +2976,8 @@
           package-modules = tests.mkPackageModules "package-modules";
           # daemons whose directories have other names on NixOS than on Fedora
           services = tests.mkServices "services";
+          # services that need a file, a socket or a port that Fedora has elsewhere
+          service-paths = tests.mkServicePaths "service-paths";
           # and Xfce on X11 with LightDM
           desktop-xfce = tests.mkXfce "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel
