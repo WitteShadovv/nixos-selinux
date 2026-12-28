@@ -512,7 +512,17 @@ rec {
         (system prevModule)
         sinceRelease
       ];
-      nodes.new = system module;
+      nodes.new.imports = [
+        (system module)
+        {
+          # a file context that only this system has, whatever else changed
+          # since the previous release: a switch has to apply it, and the
+          # rollback the old one (upgrade_checks)
+          security.selinux.policy.extraFileContexts = ''
+            /srv/upgrade(/.*)? gen_context(system_u:object_r:public_content_t,s0)
+          '';
+        }
+      ];
       testScript =
         { nodes, ... }:
         let

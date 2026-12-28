@@ -5431,19 +5431,25 @@ def upgrade_checks():
     the records of the relabel the other one wrote: none of them relabels all
     file systems again, or fails at boot."""
 
-    def relabelled():
-        """The switch relabelled the Nix database because its file context
-        changed (tools/relabel.py --since). Its label does not show that:
-        the new system's tmpfiles line sets it as well, later."""
+    def relabelled(want):
+        """The switch relabelled what has another file context in the system
+        it switched to (tools/relabel.py --since): the probe, whose context
+        only NEW_SYSTEM changes (tests/lib.nix, mkUpgrade)."""
         said = [
             x
             for x in machine.succeed("journalctl -b -o cat").splitlines()
             if "file contexts changed: relabelling " in x
         ]
-        assert any("/nix/var/nix/db" in x.split() for x in said), said
+        assert any("/srv/upgrade" in x.split() for x in said), said
+        got = {f: label(f) for f in ("/srv/upgrade", "/srv/upgrade/file")}
+        assert set(got.values()) == {f"system_u:object_r:{want}:s0"}, got
 
     since = 0
     core_setup()
+    machine.succeed("mkdir -p /srv/upgrade && touch /srv/upgrade/file")
+    machine.succeed("restorecon -R /srv/upgrade")
+    old = "var_t"
+    assert label("/srv/upgrade/file") == f"system_u:object_r:{old}:s0"
     machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
     # the first boot, with the previous release, relabels everything once
     upgrade_state("previous release, first boot", OLD_SYSTEM, since, True)
@@ -5451,7 +5457,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --set {NEW_SYSTEM}")
     switch(NEW_SYSTEM)
-    relabelled()
+    relabelled("public_content_t")
     upgrade_state("upgraded (switch)", NEW_SYSTEM, since, True)
 
     since = audit_offset()
@@ -5461,7 +5467,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --rollback")
     switch(OLD_SYSTEM)
-    relabelled()
+    relabelled(old)
     upgrade_state("rolled back (switch)", OLD_SYSTEM, since, False)
 
     since = audit_offset()
@@ -5471,7 +5477,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --switch-generation 2")
     switch(NEW_SYSTEM)
-    relabelled()
+    relabelled("public_content_t")
     boot_system(NEW_SYSTEM)
     upgrade_state("upgraded again, rebooted", NEW_SYSTEM, since, False)
 
