@@ -503,22 +503,9 @@ rec {
           system.switch.enable = true;
         };
       # The previous release meets the nixpkgs of today here. What changed there
-      # since the release breaks it, and this module has the fix. A real
-      # machine was built with an older nixpkgs. Empty this list when prevModule
-      # moves to a release that has these fixes (0.1.1).
-      sinceRelease =
-        { pkgs, ... }:
-        {
-          # linux-pam 1.7.4 (issue #163)
-          security.pam.package = pkgs.callPackage ../pkgs/linux-pam { };
-          # audit 4.2.2 reads /var when auditd starts
-          security.selinux.policy.extraRules = ''
-            gen_require(`
-            	type auditd_t, var_t;
-            ')
-            allow auditd_t var_t:dir list_dir_perms;
-          '';
-        };
+      # since the release can break it. A real machine was built with an older
+      # nixpkgs, so the fixes go in here until prevModule has them.
+      sinceRelease = { };
     in
     pkgs.testers.runNixOSTest {
       name = "selinux-${name}";
@@ -527,7 +514,17 @@ rec {
         (system prevModule)
         sinceRelease
       ];
-      nodes.new = system module;
+      nodes.new.imports = [
+        (system module)
+        {
+          # a file context that only this system has, whatever else changed
+          # since the previous release: a switch has to apply it, and the
+          # rollback the old one (upgrade_checks)
+          security.selinux.policy.extraFileContexts = ''
+            /srv/upgrade(/.*)? gen_context(system_u:object_r:public_content_t,s0)
+          '';
+        }
+      ];
       testScript =
         { nodes, ... }:
         let
