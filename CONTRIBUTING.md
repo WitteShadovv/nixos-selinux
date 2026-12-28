@@ -84,4 +84,6 @@ The variable may contain arguments, separated by spaces. The linters and the lab
      gh release create "v$v" --verify-tag --title "nixos-selinux $v" --notes-file notes.md
    ```
 
-5. Merge `main` back into `development` through a pull request. Then delete the release branch.
+5. Merge `main` back into `development` through a pull request. In the same pull request, point
+   `prevModule` in `flake.nix` at the tagged commit and empty `sinceRelease` in `tests/lib.nix`.
+   Then the upgrade test starts from the new release. Delete the release branch afterwards.
