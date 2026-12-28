@@ -5408,9 +5408,16 @@ def service_path_checks():
             page = machine.wait_until_succeeds("curl -sSf http://php.test/t.php", timeout=60)
             assert page.strip() == "matches: 1", page
 
-        with subtest(f"round {n}: Munin's plugins for Squid are there and read it"):
+        with subtest(f"round {n}: Munin's plugins have Fedora's types and work"):
+            # Munin leaves a plugin out that could not reach its service.
+            # (Squid 7 itself no longer answers what this one asks.)
             answers("ls /etc/munin/plugins", "squid_requests")
-            answers("printf 'fetch squid_requests\\nquit\\n' | nc -w 20 127.0.0.1 4949", ".value ")
+            for plugin, kind in (("squid_requests", "services"), ("cpu", "system"), ("df", "disk")):
+                out = machine.succeed(f"ls -LZ /etc/munin/plugins/{plugin}")
+                assert f":{kind}_munin_plugin_exec_t:" in out, out
+            for plugin in ("cpu", "df"):
+                fetch = f"printf 'fetch {plugin}\\nquit\\n' | nc -w 20 127.0.0.1 4949"
+                answers(fetch, ".value ")
             # a plugin that runs as root keeps its state
             machine.succeed('test -n "$(ls /run/munin/root)"')
 

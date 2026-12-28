@@ -1399,15 +1399,18 @@
               diff subs - <<'EOF'
               /export/home /home
               /export/home/log /var/log
+              /export/home/log/private /var/log
               /export/mysql /var/lib/mysql
               /export/samba /var/lib/samba
               /export/users /data/home
               /home/log /var/log
+              /home/log/private /var/log
               /persist/var/lib/cups /etc/cups
               /persist/var/lib/cups/www /var/www
               /persist/var/lib/later /var/lib/later
               /srv/www /root
               /var/ftp /home/oscar
+              /var/log/private /var/log
               EOF
               grep -xF '["/export/my pg"]' ${policy}/relabel-not-at
               ${lib.getBin pkgs.libselinux}/bin/matchpathcon -f $fc/file_contexts \
