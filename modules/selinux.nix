@@ -4334,13 +4334,16 @@ in
               # /var/lib/acme when the directory has another owner, say after a
               # restore from a backup (cert.pem is a symlink), or the unit fails.
               # Fedora lets it create such directories, but not add them to one
-              # of these types. The keys are of a security type, which the general
-              # rule for the owner of files leaves out.
+              # of these types, nor change the owner of files in them. (The general
+              # rule for that needs init_create_dirs. Certificates do not.)
               gen_require(`
               	type cert_t, certmonger_var_lib_t, initrc_t;
               ')
               allow init_t { cert_t certmonger_var_lib_t }:dir add_name;
-              allow init_t nixos_acme_key_t:file setattr;
+              allow init_t cert_t:{ file lnk_file } setattr;
+              allow init_t { certmonger_var_lib_t nixos_acme_key_t }:file setattr;
+              # (the link `account` from a certificate to its account)
+              allow init_t certmonger_var_lib_t:lnk_file setattr;
               # The units' scripts create the keys under these names, next to
               # the certificates. A renewal writes into the same files.
               type_transition initrc_t cert_t:file nixos_acme_key_t "key.pem";
