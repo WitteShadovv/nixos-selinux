@@ -5599,8 +5599,7 @@ def upgrade_checks():
         ]
         assert any("/srv/upgrade" in x.split() for x in said), said
         # and a link that systemd makes, which it may only read with this type
-        link = "var_lib_t" if want == "public_content_t" else "tangd_var_lib_t"
-        assert label("/var/lib/tang") == f"system_u:object_r:{link}:s0", label("/var/lib/tang")
+        assert label("/var/lib/tang") == "system_u:object_r:var_lib_t:s0", label("/var/lib/tang")
         got = {f: label(f) for f in ("/srv/upgrade", "/srv/upgrade/file")}
         assert set(got.values()) == {f"system_u:object_r:{want}:s0"}, got
 
@@ -5609,8 +5608,7 @@ def upgrade_checks():
     machine.succeed("mkdir -p /srv/upgrade && touch /srv/upgrade/file")
     machine.succeed("restorecon -R /srv/upgrade")
     # What systemd leaves of a stopped service with DynamicUser=, as after a
-    # relabel with the previous release. (With the directory: 0.1.1 does not
-    # relabel a link that leads nowhere when the test goes back to it.)
+    # relabel with the previous release.
     machine.succeed("mkdir -p -m 700 /var/lib/private && mkdir -p /var/lib/private/tang")
     machine.succeed("ln -s private/tang /var/lib/tang")
     machine.succeed("restorecon -RF /var/lib/private /var/lib/tang")
