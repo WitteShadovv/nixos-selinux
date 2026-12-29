@@ -2,6 +2,15 @@
 
 Each release has a section here. The git history has the details.
 
+## Unreleased
+
+### Fixed
+
+- Every file in a store image has its own label if the image was built on a machine whose store is
+  optimised (`nix.settings.auto-optimise-store` or `nix.optimise`). Before, identical files shared
+  one label and a program could miss its domain. If you build images with `mkfs.erofs` yourself,
+  add `--hard-dereference`.
+
 ## 0.2.0
 
 Fixes for services whose files, sockets and ports NixOS has in other places than Fedora. The

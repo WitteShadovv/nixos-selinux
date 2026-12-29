@@ -769,6 +769,15 @@ rec {
       {
         imports = [ "${nixpkgs}/nixos/modules/image/repart.nix" ];
         security.selinux.mode = "enforcing";
+        # Two files with different labels and one inode, as the store optimiser
+        # makes them of identical files (audit_store_labels).
+        environment.systemPackages = [
+          (pkgs.runCommand "one-inode" { } ''
+            mkdir -p $out/lib/systemd/system $out/share
+            echo "# one inode" > $out/share/one-inode
+            ln $out/share/one-inode $out/lib/systemd/system/one-inode.service
+          '')
+        ];
         virtualisation = {
           directBoot.enable = false;
           useEFIBoot = true;

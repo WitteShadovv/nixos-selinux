@@ -193,7 +193,7 @@ nixpkgs' `appliance-repart-image` test):
   erofs-utils with SELinux support) and `image.repart.mkfsOptions.erofs`. With a package of
   your own, put such an erofs-utils first on its `PATH`.
 - Another image builder gets the file contexts from
-  `security.selinux.store.imageFileContexts` (`mkfs.erofs
+  `security.selinux.store.imageFileContexts` (`mkfs.erofs --hard-dereference
   --file-contexts=<that>/file_contexts --mount-point=/nix/store`).
 - `security.selinux.store.readOnlyImage` (derived from the store's file system) turns
   the store labelling at boot and on a switch off.
