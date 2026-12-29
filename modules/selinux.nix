@@ -125,14 +125,12 @@ let
   # into the store that every domain may follow), the compiler cache, and
   # paths the configuration labels itself (a line of
   # policy.extraFileContexts for the path, or the path and what is below it).
+  extraContextPaths = map (line: lib.head (builtins.match "[[:space:]]*([^[:space:]]*).*" line)) (
+    lib.splitString "\n" cfg.policy.extraFileContexts
+  );
   labelledHere =
     path:
-    let
-      firsts = map (line: lib.head (builtins.match "[[:space:]]*([^[:space:]]*).*" line)) (
-        lib.splitString "\n" cfg.policy.extraFileContexts
-      );
-    in
-    lib.any (re: lib.elem re firsts) [
+    lib.any (re: lib.elem re extraContextPaths) [
       path
       (lib.escapeRegex path)
       "${path}(/.*)?"
@@ -218,6 +216,11 @@ let
       "/var/lib/usbguard/rules.d" = "/etc/usbguard/rules.d";
       "/var/lib/usbguard/IPCAccessControl.d" = "/etc/usbguard/IPCAccessControl.d";
     }
+    # OpenDKIM's keys, which Fedora has in /etc/mail.
+    // lib.optionalAttrs services.opendkim.enable {
+      "/var/lib/opendkim" = "/run/opendkim";
+      "/var/lib/opendkim/keys" = "/etc/mail/dkim-milter/keys";
+    }
     # A Redis server with a name has directories of its own, redis-<name>.
     // lib.concatMapAttrs (
       name: server:
@@ -226,9 +229,71 @@ let
         "/run/redis-${name}" = "/run/redis";
       }
     ) services.redis.servers;
-  # All aliases, so written. For the same path the last of the three counts.
+  # With DynamicUser= systemd keeps a unit's directory in /var/lib/private and
+  # makes /var/lib/<name> a link to it. Fedora's policy knows the second name
+  # only. Not where the configuration has lines of its own for paths in there:
+  # an alias would hide them.
+  privateDirs = lib.filterAttrs (private: _: !lib.any (lib.hasPrefix private) extraContextPaths) (
+    lib.genAttrs' [ "lib" "log" "cache" ] (d: lib.nameValuePair "/var/${d}/private" "/var/${d}")
+  );
+  # The directories a unit has systemd make, by its settings in `bases`
+  # ({ StateDirectory = "/var/lib"; ... }). An entry is a name or name:link, and
+  # the link is one of them with `links` only.
+  unitDirs =
+    {
+      links ? false,
+      bases,
+    }:
+    serviceConfig:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        setting: base:
+        map (d: "${base}/${d}") (
+          lib.filter (d: d != "") (
+            lib.concatMap (entry: lib.take (if links then 2 else 1) (lib.splitString ":" entry)) (
+              lib.concatMap (lib.splitString " ") (lib.toList (serviceConfig.${setting} or [ ]))
+            )
+          )
+        )
+      ) bases
+    );
+  # The links that systemd makes for DynamicUser= units (privateDirs). Each by
+  # its name: a pattern for all of /var/lib would ask for a relabel of all of
+  # it. Sorted: so would another order of the lines.
+  dynamicUserLinks = lib.sort lib.lessThan (
+    lib.unique (
+      lib.concatMap (
+        { serviceConfig, ... }:
+        lib.optionals
+          (lib.elem (serviceConfig.DynamicUser or false) [
+            true
+            1
+            "1"
+            "on"
+            "true"
+            "yes"
+          ])
+          (
+            map noSlash (
+              lib.filter (path: !lib.hasInfix "%" path) (
+                unitDirs {
+                  links = true;
+                  bases = {
+                    StateDirectory = "/var/lib";
+                    CacheDirectory = "/var/cache";
+                    LogsDirectory = "/var/log";
+                  };
+                } serviceConfig
+              )
+            )
+          )
+      ) (lib.attrValues config.systemd.services)
+    )
+  );
+  # All aliases, so written. For the same path the last of them counts.
   aliases = lib.mergeAttrsList (
     map (lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to))) [
+      privateDirs
       serviceAliases
       cfg.pathAliases
       cfg.fileAliases
@@ -238,8 +303,34 @@ let
   absolutePath = types.strMatching "/[^[:space:]]*" // {
     description = "absolute path without spaces";
   };
+  # PHP compiles regular expressions in memory that it can write and execute,
+  # which the web servers' domain may not have. PHP then goes on without the
+  # compiler, but with a warning, in the page or in the log.
+  noPhpJit = cfg.enable && !(cfg.booleans.httpd_execmem or false);
   # the ends of a port entry (a range "2200-2299", or one port)
   portEnds = declared: map lib.toIntBase10 (lib.splitString "-" (toString declared));
+  portsOverlap =
+    a: b:
+    a.protocol == b.protocol
+    && lib.head (portEnds a.port) <= lib.last (portEnds b.port)
+    && lib.head (portEnds b.port) <= lib.last (portEnds a.port);
+  # Ports that services open by default on NixOS and that Fedora's policy does
+  # not have for them. An entry of the configuration's for the same port counts.
+  servicePorts =
+    let
+      inherit (config.services) caddy tang;
+      tcp = port: type: {
+        inherit port type;
+        protocol = "tcp";
+      };
+    in
+    lib.filter (p: !lib.any (portsOverlap p) cfg.ports) (
+      # its admin API, which `systemctl reload caddy` uses too
+      lib.optional caddy.enable (tcp 2019 "nixos_caddy_admin_port_t")
+      ++ lib.optional (
+        tang.enable && lib.any (s: s == "7654" || lib.hasSuffix ":7654" s) tang.listenStream
+      ) (tcp 7654 "tangd_port_t")
+    );
   covers =
     mountPoint: path: path == mountPoint || lib.hasPrefix (lib.removeSuffix "/" mountPoint + "/") path;
 
@@ -814,6 +905,10 @@ let
     /run/current-system	-l	gen_context(system_u:object_r:${storeType},s0)
     /run/booted-system	-l	gen_context(system_u:object_r:${storeType},s0)
 
+    # Fedora has this for /var/lib/private/systemd/journal-upload only, which is
+    # looked up under this name here (privateDirs)
+    /var/lib/systemd/journal-upload(/.*)?	gen_context(system_u:object_r:systemd_journal_upload_var_lib_t,s0)
+
     # openresolv state (NixOS default resolver configuration tool)
     /run/resolvconf(/.*)?		gen_context(system_u:object_r:net_conf_t,s0)
     # State of NixOS scripted networking. Without an entry (and the tmpfiles
@@ -1028,6 +1123,34 @@ let
       delete_lnk_files_pattern(init_t, tmpfile, tmpfile)
       delete_fifo_files_pattern(init_t, tmpfile, tmpfile)
       delete_sock_files_pattern(init_t, tmpfile, tmpfile)
+
+      # NixOS' units have systemd make their directories (StateDirectory=,
+      # CacheDirectory=, LogsDirectory=). When one belongs to another user than
+      # the unit's, after a restored backup or because a script of the unit
+      # changed it (dnsmasq), systemd gives it and everything in it to the
+      # unit's user. Fedora lets it do that with directories of nearly every
+      # type (init_create_dirs), but not with what is in them.
+      gen_require(`
+      	attribute non_security_file_type;
+      	bool init_create_dirs;
+      ')
+      tunable_policy(`init_create_dirs',`
+      	allow init_t non_security_file_type:{ file lnk_file sock_file fifo_file } setattr;
+      ')
+      # The sockets of .socket units, which Fedora has below /run only: Incus'
+      # are in /var/lib/incus, that of Nix' roots daemon in /nix/var/nix. (In
+      # directories where it may make files at all, which are not all.)
+      allow init_t non_security_file_type:sock_file { create setattr unlink write };
+      # The links for DynamicUser= units: /var/log/<name> leads to
+      # /var/log/private/<name>, and /run/<name> to /run/private/<name> with
+      # RuntimeDirectoryPreserve=. (Every domain may read those in /var/lib,
+      # /var/cache and /run.)
+      gen_require(`
+      	attribute daemon;
+      	type var_log_t, var_run_t;
+      ')
+      allow daemon var_log_t:lnk_file read_lnk_file_perms;
+      allow init_t var_run_t:lnk_file create;
 
       ########################################
       # Programs that change their own code pages (text relocations; a runtime
@@ -1333,6 +1456,15 @@ let
       fs_manage_tmpfs_dirs(nix_build_t)
       fs_manage_tmpfs_files(nix_build_t)
       fs_map_tmpfs_files(nix_build_t)
+      # (links, sockets and FIFOs too: the tests of coreutils make them there,
+      # and the module builds coreutils)
+      gen_require(`
+      	type tmpfs_t;
+      ')
+      fs_manage_tmpfs_symlinks(nix_build_t)
+      fs_manage_tmpfs_sockets(nix_build_t)
+      manage_fifo_files_pattern(nix_build_t, tmpfs_t, tmpfs_t)
+      allow nix_build_t ${newPathType}:fifo_file watch;
       fs_read_cgroup_files(nix_build_t)
       fs_getattr_all_fs(nix_build_t)
       kernel_read_system_state(nix_build_t)
@@ -1598,7 +1730,7 @@ let
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
     # (two modules may declare the same entry)
-    ports = lib.unique cfg.ports;
+    ports = lib.unique cfg.ports ++ servicePorts;
     permissiveDomains = lib.unique cfg.permissiveDomains;
     loginUsers = map (
       name:
@@ -1653,9 +1785,26 @@ let
     # but for, say, selinux_config_t or auditd_etc_t only as *files*. Entries in
     # file_contexts.local take precedence over the policy's, so this one line makes
     # every symlink below /etc generic while regular files keep their types.
+    # The same for the links that systemd makes for DynamicUser= units: it must
+    # be able to read them at the next start, which it may not with the type of
+    # a service's data. systemd-journal-upload's is in systemd's own unit file.
     localFileContexts = ''
       /etc/.*	-l	system_u:object_r:etc_t:s0
+      /var/lib/systemd/journal-upload	-l	system_u:object_r:init_var_lib_t:s0
     ''
+    + lib.concatMapStrings (
+      link:
+      let
+        type =
+          if lib.hasPrefix "/var/lib/" link then
+            "var_lib_t"
+          else if lib.hasPrefix "/var/log/" link then
+            "var_log_t"
+          else
+            "var_t";
+      in
+      "${lib.escapeRegex link}\t-l\tsystem_u:object_r:${type}:s0\n"
+    ) dynamicUserLinks
     # NixOS' /etc overlay mounts its image below /run (at boot, and anew at
     # every switch): read-only, its entries labelled as /etc on purpose. Left
     # alone, like the store, so that a restorecon of /run does not try (and
@@ -1966,7 +2115,8 @@ let
           ${lib.concatMapStringsSep " " (a: "--attr ${a}") functionalAttributes} \
           ${lib.concatMapStringsSep " " (t: "--anchor ${t}") anchorTypes} \
           --extra modules_object_t \
-          --generic-attr base_ro_file_type
+          --generic-attr base_ro_file_type \
+          --drop unconfined_munin_plugin_exec_t
 
         python3 -I ${tool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
@@ -2853,43 +3003,46 @@ in
     )
   ) removedOptions;
 
-  # Each service derives its own relabelling from its own setup script (a
-  # definition over all of systemd.services would depend on itself).
-  options.systemd.services = mkOption {
-    type = types.attrsOf (
-      types.submodule (
-        { config, ... }:
-        let
-          # the directories systemd creates for the unit, which a setup script
-          # usually reaches through $STATE_DIRECTORY and the like
-          unitDirs = lib.concatLists (
-            lib.mapAttrsToList
-              (
-                setting: base:
-                map (d: "${base}/${lib.head (lib.splitString ":" d)}") (
-                  lib.filter (d: d != "") (
-                    lib.concatMap (lib.splitString " ") (lib.toList (config.serviceConfig.${setting} or [ ]))
-                  )
-                )
-              )
-              {
+  options = {
+    # Each service derives its own relabelling from its own setup script (a
+    # definition over all of systemd.services would depend on itself).
+    systemd.services = mkOption {
+      type = types.attrsOf (
+        types.submodule (
+          { config, ... }:
+          let
+            # the directories systemd creates for the unit, which a setup script
+            # usually reaches through $STATE_DIRECTORY and the like
+            dirs = unitDirs {
+              bases = {
                 StateDirectory = "/var/lib";
                 RuntimeDirectory = "/run";
                 CacheDirectory = "/var/cache";
                 LogsDirectory = "/var/log";
                 ConfigurationDirectory = "/etc";
-              }
-          );
-          # (the condition does not look at serviceConfig, which this defines)
-          paths = lib.unique (setupPaths config.preStart ++ unitDirs);
-        in
-        {
-          config.serviceConfig.ExecStartPre = lib.mkIf (
-            cfg.enable && cfg.relabelAfterSetup && config.preStart != ""
-          ) (lib.mkAfter [ "+${relabelSetup} ${lib.escapeShellArgs paths}" ]);
+              };
+            } config.serviceConfig;
+            # (the condition does not look at serviceConfig, which this defines)
+            paths = lib.unique (setupPaths config.preStart ++ dirs);
+          in
+          {
+            config.serviceConfig.ExecStartPre = lib.mkIf (
+              cfg.enable && cfg.relabelAfterSetup && config.preStart != ""
+            ) (lib.mkAfter [ "+${relabelSetup} ${lib.escapeShellArgs paths}" ]);
+          }
+        )
+      );
+    };
+
+    # In every pool's own settings: `phpOptions` may be a string or a set, and one
+    # of each cannot be merged.
+    services.phpfpm.pools = mkOption {
+      type = types.attrsOf (
+        types.submodule {
+          config.settings = lib.mkIf noPhpJit { "php_admin_value[pcre.jit]" = lib.mkDefault 0; };
         }
-      )
-    );
+      );
+    };
   };
 
   options.security.selinux = {
@@ -2963,7 +3116,13 @@ in
       extraFileContexts = mkOption {
         type = types.lines;
         default = "";
-        description = "Extra file context specifications for the NixOS add-on module.";
+        description = ''
+          Extra file context specifications for the NixOS add-on module.
+
+          The module looks up `/var/lib/private` as `/var/lib`, where Fedora has the
+          types of the services, and the same for `/var/log` and `/var/cache`. A line for
+          a path in one of these `private` directories turns that off for it.
+        '';
       };
       extraModules = mkOption {
         type = types.listOf types.path;
@@ -3554,14 +3713,9 @@ in
             }
             (
               let
-                overlap =
-                  a: b:
-                  a.protocol == b.protocol
-                  && lib.head (portEnds a.port) <= lib.last (portEnds b.port)
-                  && lib.head (portEnds b.port) <= lib.last (portEnds a.port);
                 ports = lib.unique cfg.ports;
                 # (each overlaps itself)
-                twice = lib.filter (p: lib.count (overlap p) ports > 1) ports;
+                twice = lib.filter (p: lib.count (portsOverlap p) ports > 1) ports;
               in
               {
                 # libsemanage refuses any overlap within a protocol, the same
@@ -3969,6 +4123,16 @@ in
             "+${relabelSetup} /var/lib/postfix /var/lib/postfix/queue /var/lib/postfix/conf /var/spool/mail /var/mail"
           ];
         })
+        # Caddy gets its certificates itself, from a server on port 443. Fedora's
+        # package turns on httpd_can_network_connect for that (every port). This
+        # boolean allows the web servers' ports only.
+        (lib.mkIf config.services.caddy.enable {
+          security.selinux.booleans.httpd_graceful_shutdown = lib.mkDefault true;
+        })
+        # Apache's PHP: see services.phpfpm.pools above
+        (lib.mkIf (noPhpJit && config.services.httpd.enable && config.services.httpd.enablePHP) {
+          services.httpd.extraConfig = lib.mkBefore "php_admin_value pcre.jit 0";
+        })
         # Only the daemon runs in nix_daemon_t (see the policy text). (Nix can
         # be there without its unit, with the daemon on another machine.)
         (lib.mkIf (nixDomain && config.nix.daemon.enable or true) {
@@ -4149,6 +4313,20 @@ in
             path = "${config.services.mysql.package}/bin/mysqld";
             fhs = "/usr/libexec/mysqld";
           }
+          # Munin's plugins, for the domains Fedora has for many of them. The rest
+          # would be unconfined there (/usr/share/munin/plugins/.*). Here they are
+          # plain programs, in munin_t (--drop, in `labels` above). That domain
+          # may not connect to apcupsd: its plugin gets the type of the one for NUT.
+          ++ lib.optionals config.services.munin-node.enable [
+            {
+              path = "${pkgs.munin}/lib/plugins";
+              fhs = "/usr/share/munin/plugins";
+            }
+            {
+              path = "${pkgs.munin}/lib/plugins/apc_nis";
+              fhs = "/usr/share/munin/plugins/nut";
+            }
+          ]
           # nixpkgs installs rabbitmq as upstream's `make install` lays it out, the
           # package being its Erlang application directory (RMQ_ERLAPP_DIR), which
           # Fedora installs at /usr/lib/rabbitmq/lib/rabbitmq_server-<version>. The
@@ -4188,6 +4366,17 @@ in
               ')
               dontaudit init_t kernel_t:netlink_kobject_uevent_socket getattr;
             ''
+            (lib.mkIf (!config.system.etc.overlay.enable && !(config.i18n.imperativeLocale or false)) ''
+              # A desktop may ask systemd-localed to change the keyboard layout of X11.
+              # localed would then replace /etc/X11/xorg.conf.d/00-keyboard.conf, which
+              # is NixOS' own link (services.xserver.xkb). The refusal is right: NixOS
+              # keeps localed from locale.conf and vconsole.conf too, on the same
+              # condition. Where the user may change them, a refusal has to be seen.
+              gen_require(`
+              	type systemd_localed_t, etc_t;
+              ')
+              dontaudit systemd_localed_t etc_t:lnk_file unlink;
+            '')
             ''
               # A service with a root directory of its own (RootDirectory=, so also
               # `confinement` and Tor) gets the journal's sockets bound into it.
@@ -4209,6 +4398,7 @@ in
               	type auditd_log_t;
               ')
               allow init_t auditd_log_t:dir { create getattr setattr };
+              allow init_t auditd_log_t:file setattr;
             '')
             (lib.mkIf acmeLabels ''
               # The ACME units have systemd create their directories in
@@ -4218,7 +4408,8 @@ in
               # /var/lib/acme when the directory has another owner, say after a
               # restore from a backup (cert.pem is a symlink), or the unit fails.
               # Fedora lets it create such directories, but not add them to one
-              # of these types, nor change the owner of files in them.
+              # of these types, nor change the owner of files in them. (The general
+              # rule for that needs init_create_dirs. Certificates do not.)
               gen_require(`
               	type cert_t, certmonger_var_lib_t, initrc_t;
               ')
@@ -4250,6 +4441,37 @@ in
               	type slapd_db_t;
               ')
               allow init_t slapd_db_t:dir add_name;
+            '')
+            (lib.mkIf config.services.caddy.enable ''
+              # Caddy's admin API. A type of its own, so that only the web servers'
+              # domain gets it, not what may use http_port_t.
+              gen_require(`
+              	type httpd_t;
+              ')
+              type nixos_caddy_admin_port_t;
+              corenet_port(nixos_caddy_admin_port_t)
+              allow httpd_t nixos_caddy_admin_port_t:tcp_socket { name_bind name_connect };
+            '')
+            (lib.mkIf config.services.zabbixAgent.enable ''
+              # The agent's pid file: in /tmp on NixOS, in /run on Fedora, which
+              # has a type for the server's temporary files only.
+              gen_require(`
+              	type zabbix_agent_t;
+              ')
+              type nixos_zabbix_agent_tmp_t;
+              files_tmp_file(nixos_zabbix_agent_tmp_t)
+              manage_files_pattern(zabbix_agent_t, nixos_zabbix_agent_tmp_t, nixos_zabbix_agent_tmp_t)
+              files_tmp_filetrans(zabbix_agent_t, nixos_zabbix_agent_tmp_t, file)
+            '')
+            (lib.mkIf config.services.prosody.enable ''
+              # Prosody's admin socket (`prosodyctl shell`) is in its data
+              # directory on NixOS, in /run on Fedora. prosodyctl runs in prosody_t
+              # when a unit's script starts it, else as the administrator.
+              gen_require(`
+              	type prosody_t, prosody_var_lib_t, sysadm_t;
+              ')
+              manage_sock_files_pattern(prosody_t, prosody_var_lib_t, prosody_var_lib_t)
+              allow { prosody_t sysadm_t } prosody_t:unix_stream_socket connectto;
             '')
             (lib.mkIf config.services.samba.enable ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
@@ -4425,6 +4647,11 @@ in
                 };
               in
               lib.mkMerge [
+                # A relocated state directory should exist, labelled, before the
+                # service's own setup script gets to `mkdir` it with an inherited
+                # generic type. tmpfiles looks the label up (through the alias).
+                # No mode and owner: those of an existing directory stay.
+                (lib.mapAttrs (_: _: { d = { }; }) cfg.pathAliases)
                 (lib.mkIf config.services.samba.enable {
                   "/run/samba" = {
                     d = root;
@@ -4452,6 +4679,17 @@ in
                     Z = { };
                   };
                 })
+                # Munin runs a plugin as root, munin or nobody and makes a
+                # directory for its state first, as root in munin's /run/munin.
+                # Fedora's munin_t may not pass over the mode (dac_override).
+                (lib.mkIf config.services.munin-node.enable (
+                  lib.genAttrs' [ "root" "munin" "nobody" ] (user: {
+                    name = "/run/munin/${user}";
+                    value.d = root // {
+                      inherit user;
+                    };
+                  })
+                ))
                 (lib.mkIf config.services.dovecot2.enable {
                   "/var/lib/dovecot" = {
                     d = { };
@@ -4503,12 +4741,7 @@ in
               ]
               # programs.ccache creates its directory: one made before gets
               # its label here (a switch relabels what is in it)
-              ++ lib.optional (nixBuildCache != null) "z ${nixBuildCache} - - - -"
-              # A relocated state directory should exist, labelled, before the service's
-              # own setup script gets to `mkdir` it with an inherited generic type.
-              # tmpfiles looks the label up (through the alias); "-" leaves mode and
-              # owner of an existing directory alone.
-              ++ map (path: "d ${path} - - - -") (lib.attrNames cfg.pathAliases);
+              ++ lib.optional (nixBuildCache != null) "z ${nixBuildCache} - - - -";
           };
 
           warnings =

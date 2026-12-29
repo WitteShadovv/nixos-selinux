@@ -756,6 +756,18 @@
               fi
               cat err
               grep -q "init_exec_t.*renamed" err
+              # --drop: Munin's unconfined plugins, and a type that is gone
+              munin=unconfined_munin_plugin_exec_t
+              keep --attr entry_type --attr systemd_unit_file_type $anchors
+              grep -qx $munin kept
+              keep --attr entry_type --attr systemd_unit_file_type $anchors --drop $munin
+              if grep -x $munin kept; then exit 1; fi
+              if keep --attr entry_type --attr systemd_unit_file_type --drop no_such_exec_t 2> err; then
+                echo "keep-types accepted a type to drop that the policy does not have" >&2
+                exit 1
+              fi
+              cat err
+              grep -q "no_such_exec_t.*renamed" err
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
@@ -1133,6 +1145,23 @@
                         "virtqemud_t"
                       ];
                     }
+                    # units whose directories are in /var/lib/private and the like
+                    {
+                      systemd.services = {
+                        a.serviceConfig = {
+                          DynamicUser = "on";
+                          StateDirectory = [ "z:y.d b/c/" ];
+                          LogsDirectory = "icecast %i";
+                        };
+                        b.serviceConfig = {
+                          DynamicUser = true;
+                          StateDirectory = "z";
+                          CacheDirectory = "m";
+                        };
+                        # (not one of them)
+                        c.serviceConfig.StateDirectory = "c";
+                      };
+                    }
                     # a build-dir of its own (nixBuildDomain labels it)
                     { nix.settings.build-dir = "/var/tmp/nix-builds"; }
                     # Fedora's per-package modules, one left out
@@ -1347,6 +1376,49 @@
                 test -z "$(sesearch "$p" -A -s nix_build_t -t $t -c file -p execmod)"
               done
               grep -E '^/var/tmp/nix-builds\(/\.\*\)\?\ssystem_u:object_r:nix_store_t:s0$' ${policy}/etc/selinux/targeted/contexts/files/file_contexts
+              # What a unit's user owns, sockets in /var and links to
+              # /run/private: systemd may change or make them (the module's rules).
+              allowed() { sesearch "$p" -A -s init_t -t "$1" -c "$2" -p "$3" | grep -q . || { echo "init_t may not $3 $1:$2" >&2; exit 1; }; }
+              for t in dnsmasq_lease_t mysqld_db_t named_cache_t prosody_var_lib_t; do allowed $t file setattr; done
+              for t in container_var_lib_t var_lib_t; do allowed $t sock_file create; done
+              allowed var_run_t lnk_file create
+              for c in lnk_file sock_file fifo_file; do allowed prosody_var_lib_t $c setattr; done
+              allowed auditd_log_t file setattr
+              # a build's links, FIFOs and sockets in /dev/shm
+              for c in lnk_file sock_file fifo_file; do
+                sesearch "$p" -A -s nix_build_t -t tmpfs_t -c $c -p create | grep -q .
+              done
+              sesearch "$p" -A -s nix_build_t -t nix_store_t -c fifo_file -p watch | grep -q .
+              # but not what only a security type is for
+              for t in shadow_t semanage_store_t; do
+                test -z "$(sesearch "$p" -A -s init_t -t $t -c file -p setattr)"
+              done
+              # What Fedora labels in the directories of DynamicUser= units has the
+              # same label under the name it is looked up as here (privateDirs).
+              sed -n 's/^\(\/var\/[a-z]*\/private\/[^[:space:]]*\)[[:space:]].*\(system_u:.*\)$/\1 \2/p' $fc/file_contexts > private
+              cat private
+              test -s private
+              while read -r re ctx; do
+                path=$(sed 's/(\/\.\*)?$/\/x/' <<< "$re")
+                got=$(${lib.getBin pkgs.libselinux}/bin/matchpathcon -n -f $fc/file_contexts "$path")
+                [ "$got" = "$ctx" ] || { echo "$path: $got, Fedora has $ctx" >&2; exit 1; }
+              done < private
+              # The links to these directories: in one order, whatever the units
+              # are called, and with types that systemd may read.
+              grep -P '^/var/.*\t-l\t' $fc/file_contexts.local > links
+              diff links - <<'EOF'
+              /var/lib/systemd/journal-upload	-l	system_u:object_r:init_var_lib_t:s0
+              /var/cache/m	-l	system_u:object_r:var_t:s0
+              /var/lib/b/c	-l	system_u:object_r:var_lib_t:s0
+              /var/lib/y\.d	-l	system_u:object_r:var_lib_t:s0
+              /var/lib/z	-l	system_u:object_r:var_lib_t:s0
+              /var/log/icecast	-l	system_u:object_r:var_log_t:s0
+              EOF
+              for t in $(sed -n 's/.*object_r:\(.*\):s0$/\1/p' links | sort -u); do
+                sesearch "$p" -A -s init_t -t $t -c lnk_file -p read | grep -q . || { echo "init_t may not read a link of $t" >&2; exit 1; }
+              done
+              ${lib.getBin pkgs.libselinux}/bin/matchpathcon -n -m lnk_file -f $fc/file_contexts \
+                /var/lib/systemd/journal-upload | grep -F :init_var_lib_t:
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
@@ -1379,15 +1451,18 @@
               diff subs - <<'EOF'
               /export/home /home
               /export/home/log /var/log
+              /export/home/log/private /var/log
               /export/mysql /var/lib/mysql
               /export/samba /var/lib/samba
               /export/users /data/home
               /home/log /var/log
+              /home/log/private /var/log
               /persist/var/lib/cups /etc/cups
               /persist/var/lib/cups/www /var/www
               /persist/var/lib/later /var/lib/later
               /srv/www /root
               /var/ftp /home/oscar
+              /var/log/private /var/log
               EOF
               grep -xF '["/export/my pg"]' ${policy}/relabel-not-at
               ${lib.getBin pkgs.libselinux}/bin/matchpathcon -f $fc/file_contexts \
@@ -1772,9 +1847,19 @@
                         networkmanager.enable = true;
                         resolvconf.enable = true;
                       };
+                      power.ups.enable = true;
                       services = {
                         avahi.enable = true;
                         colord.enable = true;
+                        caddy.enable = true;
+                        openldap.enable = true;
+                        postfix.enable = true;
+                        prosody.enable = true;
+                        samba.enable = true;
+                        zabbixAgent = {
+                          enable = true;
+                          server = "127.0.0.1";
+                        };
                       };
                     }
                   ];
@@ -1787,11 +1872,14 @@
                   modules = [ { security.selinux.policy.extraModules = [ "${bad}/site_local.cil" ]; } ];
                 }).config;
             in
-            pkgs.runCommand "selinux-neverallow" { } ''
+            pkgs.runCommand "selinux-neverallow" { nativeBuildInputs = [ pkgs.setools ]; } ''
               # (CI builds this check: it stands for state-labels as well)
               test -e ${inputs.self.checks.${system}.state-labels}
               ${checkNeverallow (minimal system).config}
               ${checkNeverallow allRules}
+              # (`prosodyctl shell` of an administrator)
+              sesearch ${allRules.security.selinux.policy.package}/etc/selinux/targeted/policy/policy.* \
+                -A -s sysadm_t -t prosody_t -c unix_stream_socket -p connectto | grep .
               ${lib.optionalString (system == "x86_64-linux")
                 "${checkNeverallow (tests.mkDesktop "enforcing").nodes.machine}"
               }
@@ -2956,6 +3044,8 @@
           package-modules = tests.mkPackageModules "package-modules";
           # daemons whose directories have other names on NixOS than on Fedora
           services = tests.mkServices "services";
+          # services that need a file, a socket or a port that Fedora has elsewhere
+          service-paths = tests.mkServicePaths "service-paths";
           # and Xfce on X11 with LightDM
           desktop-xfce = tests.mkXfce "enforcing";
           # a tmpfs root with impermanence's layout: the one-off relabel

@@ -52,6 +52,7 @@ SUITE_TESTS = {
     "image_checks": ["image-store", "image-store-verity"],
     "package_module_checks": ["package-modules"],
     "service_checks": ["services"],
+    "service_path_checks": ["service-paths"],
     # (upgrade-rollback, which CI runs as part of nixos-enter)
     "upgrade_state": ["nixos-enter"],
 }
@@ -79,6 +80,7 @@ TEST_LEGEND = {
     "package-modules": "services confined by Fedora's per-package policy modules",
     "services": "mail, LDAP, Samba, NFS, NUT and other daemons whose directories NixOS names"
     " differently",
+    "service-paths": "services that need a file, a socket or a port that Fedora has elsewhere",
 }
 
 # Known issues and the usual fix, by domain: from docs/status.md, "Known gaps"
@@ -193,7 +195,8 @@ def lab_domains():
                         and isinstance(v, ast.Constant)
                         and isinstance(v.value, str)
                         and re.fullmatch(r"[a-zA-Z0-9_]+_t", v.value)
-                        and re.fullmatch(r"[a-zA-Z0-9@._-]+", k.value)
+                        # (a name with a dot in front is a file's)
+                        and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9@._-]*", k.value)
                         and not k.value.endswith("_u")  # SELinux users, not units
                     ):
                         add(k.value, v.value, where)

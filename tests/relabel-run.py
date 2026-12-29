@@ -35,6 +35,9 @@ python3 -I tests/relabel-run.py tools/relabel.py   (just test-applier)
   and root's logins say so (relabel-gave-up); while a pass has given up it
   exits 1 (the unit fails); btrfs subvolumes it cannot place are listed"""
 
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -42,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 
 relabel_py = os.path.abspath(sys.argv[1])
 
@@ -479,6 +483,58 @@ with tempfile.TemporaryDirectory() as tmp:
     code, out = since("ok")
     assert code == 0 and "file contexts unchanged" in out, (code, out)
     print("ok   --since: a failed setfiles exits 1 and is tried again")
+
+    # ... of a symbolic link: setfiles labels the link itself, so it is walked
+    # also when it leads nowhere or is not root's
+    os.symlink("private/none", os.path.join(tree, "dangling"))
+    os.symlink(elsewhere, os.path.join(tree, "users"))
+    with open(fc, "a") as f:
+        for name in ("dangling", "users"):
+            f.write(f"{re.escape(tree)}/{name}\t-l\tsystem_u:object_r:tmp_t:s0\n")
+    code, out = since("ok")
+    assert code == 0 and not has(state, "relabel-failures"), (code, out)
+    for name in ("dangling", "users"):
+        assert f"{tree}/{name}" in out, out
+        os.unlink(os.path.join(tree, name))
+    print("ok   --since: a symbolic link is labelled itself, wherever it leads")
+
+    # execute() alone, as root's own code calls it: (walk, directory) pairs
+    spec = importlib.util.spec_from_file_location("relabel", relabel_py)
+    relabel = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(relabel)
+    calls = os.path.join(tmp, "calls")
+    slow = os.path.join(tmp, "setfiles-slow")
+    with open(slow, "w") as f:
+        f.write(f'#!/bin/sh\nfor last; do :; done\necho "$last" >> {calls}\nsleep 0.3\n')
+    os.chmod(slow, 0o755)
+
+    def execute(name, *runs):
+        """whether it went through, what setfiles walked, relabel-failures"""
+        open(calls, "w").close()
+        state = os.path.join(tmp, name)
+        os.makedirs(state)
+        args = types.SimpleNamespace(setfiles=slow, file_contexts=fc, state=state)
+        runs = [((path, [], (), None), d, [], False) for path, d in runs]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            went = relabel.execute(args, runs, 2)
+        with open(calls) as f:
+            walked = f.read().split()
+        listed = has(state, "relabel-failures") and read(state, "relabel-failures")
+        return went, walked, listed or ""
+
+    # one directory twice, side by side (an update that adds a bind mount at
+    # a path and a file context for it)
+    a = os.path.join(tree, "a")
+    assert execute("x1", (tree, a), (tree, a)) == (True, [a, a], "")
+    # a user's link above the directory, or in place of the walk's own:
+    # listed, not walked
+    link = os.path.join(tree, "swapped")
+    os.symlink(elsewhere, link)
+    for name, path, d in (("x2", tree, os.path.join(link, "f")), ("x3", link, link)):
+        went, walked, listed = execute(name, (path, d))
+        assert went and not walked and f"{d}: not relabelled" in listed, (went, walked, listed)
+    os.unlink(link)
+    print("ok   a directory planned twice; one behind a user's link is listed, not walked")
 
     # a new Fedora release changes some hundred specs, most of them of
     # programs that are not here: only what exists counts as too much to walk

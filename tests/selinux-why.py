@@ -621,6 +621,21 @@ check(
     [["policy"]],
 )
 
+# (no stopgap for either: systemd may not become permissive, a build has a
+# better way out)
+for source, want in (("init_t", "refused to systemd itself"), ("nix_build_t", "a build may use")):
+    for permissive in (False, True):
+        out = io.StringIO()
+        line = avc(721, "create", source, "var_run_t", "lnk_file", 'name="kea"')
+        if permissive:
+            line = line.replace("permissive=0", "permissive=1")
+        run([line], FakeFiles(), FakePolicy([]), out=out)
+        assert ("logged, not refused: nothing breaks" in out.getvalue()) == permissive, (
+            out.getvalue()
+        )
+        assert (want in out.getvalue()) != permissive, out.getvalue()
+print("ok   refused to systemd or to a build: not called harmless")
+
 out = io.StringIO()
 assert run(["type=SYSCALL msg=audit(1.0:1): x=1", ""], FakeFiles(), FakePolicy([]), out=out) == []
 assert "disableDontaudit = true" in out.getvalue(), out.getvalue()
@@ -1231,12 +1246,16 @@ with tempfile.TemporaryDirectory() as tmp:
     old = damaged.replace("1765530000", "1000000000")
     other = "type=SYSCALL msg=audit(1765530000.100:991): arch=c000003e syscall=257 succ"
     skipped = "\n".join(f"Malformed event skipped, rc=9. {x}" for x in (damaged, old, other))
+    skipped += "\nUnparsed type:1807\n - skipped"
     btime = os.path.join(tmp, "stat")
     with open(btime, "w") as f:
         f.write("cpu 1 2\nbtime 1765000000\n")
     why.PROC_STAT = btime
     for status in (0, 1):
-        got, notes = why.read_input(fake_ausearch(skipped, status))
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            got, notes = why.read_input(fake_ausearch(skipped, status))
+        assert said.getvalue() == "", said.getvalue()
         # (another type: an intact denial of the same event is left out with it)
         assert [x for x in got if x] == [damaged], got
         assert len(notes) == 1 and "2 events that ausearch cannot read" in notes[0][1], notes

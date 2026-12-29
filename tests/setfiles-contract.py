@@ -20,6 +20,7 @@ and the like, are tests/relabel-glob.py's.)
   status 1, gone through, the directory named
 - the walked directory is gone: `open(<dir>) failed: <why>`, status 255,
   gone through; a link on the way: the same with another reason, not
+- a symbolic link given itself is labelled itself, wherever it leads
 - no file contexts: status 255, not gone through
 - without -C a file it could not label is status 255 (the fake refuses to
   run without -C)
@@ -165,6 +166,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert relabel.named(first(r.stderr))[2] != ENOENT, r.stderr
     assert not relabel.through(255, r.stderr, via), r.stderr
     print(f"ok   a link on the way (the fake's eloop): status 255, {first(r.stderr)!r}")
+
+    # a symbolic link given itself: labelled itself, not what it leads to
+    os.symlink("private/none", os.path.join(tmp, "dangling"))
+    for name in ("lnk", "dangling"):
+        link = os.path.join(tmp, name)
+        r = setfiles(fc, link)
+        said = [m.group(1) for m in map(form.match, r.stdout.split("\n")) if m]
+        assert (r.returncode, r.stderr, said) == (0, "", [link]), r
+    print("ok   a symbolic link given itself: only the link, status 0")
 
     # no file contexts (the fake's fail): fatal
     r = setfiles(os.path.join(tmp, "missing"), top)

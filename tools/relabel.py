@@ -1762,11 +1762,15 @@ def execute(args, runs, cpus, full=True, problems=()):
     def run(r):
         (path, _, detach, source), d, excludes, force = r
         bind = (source, path) if source else None
-        t = time.time()
+        # (two runs can have the same directory)
+        t, key = time.time(), object()
         with lock:
-            running[d] = t
-        # (again: a user can swap a directory above it for a link meanwhile)
-        why = None if bind or not os.path.lexists(d) else linked(d)
+            running[key] = (t, d)
+        # (again: a user can swap a directory above it for a link meanwhile.
+        # A link below the walk's directory, /var/lib/tang, is labelled
+        # itself: setfiles does not follow it)
+        above = d if d == path else os.path.dirname(d)
+        why = None if bind or not os.path.lexists(d) else linked(above)
         if why:
             code, lines = 0, [f"{d}: not relabelled, {why}"]
         else:
@@ -1774,7 +1778,7 @@ def execute(args, runs, cpus, full=True, problems=()):
                 args, args.file_contexts, d, excludes, THREADS, detach, bind, force
             )
         with lock:
-            del running[d]
+            del running[key]
             done[0] += 1
         return code, lines, t, time.time()
 
@@ -1784,7 +1788,7 @@ def execute(args, runs, cpus, full=True, problems=()):
     def progress():
         while not stop.wait(PROGRESS):
             with lock:
-                oldest = sorted(running, key=running.get)[:3]
+                oldest = [d for _, d in sorted(running.values())[:3]]
                 n = done[0]
             print(
                 shown(
