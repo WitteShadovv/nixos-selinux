@@ -1,0 +1,8 @@
+# For tests/service-access.py: what is fine as it is, one per line,
+# <kind> <unit> <path>  # why
+path atftpd.service /srv/tftp  # the files it serves
+path postfix-setup.service /var/postfix  # where old systems had it: moved before Postfix runs
+link postfix-setup.service /var/lib/postfix/conf  # its script has just made this directory anew
+own sssd.service /var/lib/sssd  # only its configuration is below, the databases are in /var/lib/sss
+own usbguard.service /var/lib/usbguard  # systemd makes it, usbguard has its types for what is in it
+setup upsmon.service /run/killpower  # upsmon makes this file itself, with a type of its own

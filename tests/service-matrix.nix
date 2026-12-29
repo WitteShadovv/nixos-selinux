@@ -2,9 +2,9 @@
 # booted: built only to run the build-time domain prediction
 # (security.selinux.checks, tools/predict-domains.py) over all of them (check
 # service-matrix). With checks.domains = "error", the default, the build fails
-# when a service would silently run outside the domain upstream has for it. Not
-# here: what needs several hundred MB for itself (collectd, CouchDB, Incus,
-# Kubernetes).
+# when a service would silently run outside the domain upstream has for it. The
+# check service-access asks the policy about their directories. Not here: what
+# needs several hundred MB for itself (collectd, CouchDB, Incus, Kubernetes).
 { lib, pkgs, ... }:
 let
   # a file where a module wants one for a secret

@@ -301,6 +301,19 @@
               prevModule
               ;
           };
+          # Many service modules in one system (tests/service-matrix.nix), for
+          # the checks service-matrix and service-access.
+          serviceMatrix = lib.nixosSystem {
+            modules = [
+              module
+              ./tests/test-system.nix
+              ./tests/service-matrix.nix
+              {
+                nixpkgs.hostPlatform = system;
+                security.selinux.enable = true;
+              }
+            ];
+          };
           # A script that links a system's policy again with neverallow
           # checking on (its build does not check them: expand-check = 0, as on
           # Fedora). It fails when the rules that break one are not exactly
@@ -785,22 +798,27 @@
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
             '';
-          # The service matrix (roadmap C1, tests/service-matrix.nix): ~75
+          # The service matrix (roadmap C1, tests/service-matrix.nix): many
           # service modules at once, never booted. The domain check over all of
           # them fails the build when a service would run outside the domain
           # upstream has for it.
-          service-matrix =
-            (lib.nixosSystem {
-              modules = [
-                module
-                ./tests/test-system.nix
-                ./tests/service-matrix.nix
-                {
-                  nixpkgs.hostPlatform = system;
-                  security.selinux.enable = true;
-                }
-              ];
-            }).config.security.selinux.domainReport;
+          service-matrix = serviceMatrix.config.security.selinux.domainReport;
+          # May those services use the directories and files that they have on
+          # NixOS (tests/service-access.py)?
+          service-access =
+            let
+              inherit (serviceMatrix) config;
+            in
+            pkgs.runCommand "selinux-service-access" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+              policy=${config.security.selinux.policy.package}/etc/selinux/targeted
+              TOOLS=${./tools} PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
+              python3 ${./tests/service-access.py} \
+                ${config.security.selinux.domainReport}/report.json \
+                ${config.system.build.etc}/etc $(echo $policy/policy/policy.*) \
+                $policy/contexts/files/file_contexts ${pkgs.libselinux.out}/lib/libselinux.so.1 \
+                ${./tests/service-access-known.txt} > found || { cat found >&2; exit 1; }
+              touch $out
+            '';
           # The notices at login and in interactive shells: the hook parses in
           # every shell's generated files (bash, zsh, and fish through
           # babelfish, which once turned `read` and `{ }` into something
