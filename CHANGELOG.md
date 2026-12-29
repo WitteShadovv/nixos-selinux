@@ -27,6 +27,8 @@ More services whose files and sockets NixOS has in other places than Fedora.
   a path in such a directory turns the module's labels off for the whole directory. Its service may
   then no longer be able to write there, so the build warns about it. To label only that path, use
   `fileAliases` instead.
+- The domain report gives a unit whose script starts several programs the domain of the last one.
+  Before, the order of the store paths decided.
 - A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
   `checks.ignoreUnits`.
 - Every file in a store image has its own label if the image was built on a machine whose store is
