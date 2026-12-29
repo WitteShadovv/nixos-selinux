@@ -128,14 +128,27 @@ let
   extraContextPaths = map (line: lib.head (builtins.match "[[:space:]]*([^[:space:]]*).*" line)) (
     lib.splitString "\n" cfg.policy.extraFileContexts
   );
-  labelledHere =
+  # What these lines have after `path`, as a path or as a pattern: nothing for
+  # the path alone, "(/.*)?" for what is below it too.
+  ownContexts =
     path:
-    lib.any (re: lib.elem re extraContextPaths) [
-      path
-      (lib.escapeRegex path)
-      "${path}(/.*)?"
-      "${lib.escapeRegex path}(/.*)?"
-    ];
+    lib.concatMap
+      (start: map (lib.removePrefix start) (lib.filter (lib.hasPrefix start) extraContextPaths))
+      [
+        path
+        (lib.escapeRegex path)
+      ];
+  labelledHere = path: lib.any (rest: rest == "" || rest == "(/.*)?") (ownContexts path);
+  # The lines that an alias for `path` would hide: those for it, or for something
+  # in it. An alias gives a path another name before the lines are looked up.
+  hiddenContexts =
+    path: lib.filter (rest: builtins.match "(([/(]|[.][*+]).*)?" rest != null) (ownContexts path);
+  moduleAliases = privateDirs // serviceAliases;
+  # The directories that lose their alias, and with it the service's labels, to
+  # lines for something in them only.
+  partlyLabelled = lib.filter (
+    path: hiddenContexts path != [ ] && lib.all (lib.hasPrefix "/") (hiddenContexts path)
+  ) (lib.attrNames moduleAliases);
   nixUnlabelledSandboxPaths = lib.filter (
     path: !isStorePath path && path != "/run/binfmt" && path != nixBuildCache && !labelledHere path
   ) nixSandboxPaths;
@@ -274,10 +287,9 @@ let
   ];
   # With DynamicUser= systemd keeps a unit's directory in /var/lib/private and
   # makes /var/lib/<name> a link to it. Fedora's policy knows the second name
-  # only. Not where the configuration has lines of its own for paths in there:
-  # an alias would hide them.
-  privateDirs = lib.filterAttrs (private: _: !lib.any (lib.hasPrefix private) extraContextPaths) (
-    lib.genAttrs' [ "lib" "log" "cache" ] (d: lib.nameValuePair "/var/${d}/private" "/var/${d}")
+  # only.
+  privateDirs = lib.genAttrs' [ "lib" "log" "cache" ] (
+    d: lib.nameValuePair "/var/${d}/private" "/var/${d}"
   );
   # The directories a unit has systemd make, by its settings in `bases`
   # ({ StateDirectory = "/var/lib"; ... }). An entry is a name or name:link, and
@@ -336,8 +348,7 @@ let
   # All aliases, so written. For the same path the last of them counts.
   aliases = lib.mergeAttrsList (
     map (lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to))) [
-      privateDirs
-      serviceAliases
+      (lib.filterAttrs (path: _: hiddenContexts path == [ ]) moduleAliases)
       cfg.pathAliases
       cfg.fileAliases
     ]
@@ -3181,8 +3192,11 @@ in
           Extra file context specifications for the NixOS add-on module.
 
           The module looks up `/var/lib/private` as `/var/lib`, where Fedora has the
-          types of the services, and the same for `/var/log` and `/var/cache`. A line for
-          a path in one of these `private` directories turns that off for it.
+          types of the services, and the same for `/var/log` and `/var/cache`. It does
+          that for other directories of services too, such as `/var/lib/postfix/queue`. A
+          line for such a directory, or for a path in it, turns that off for the whole
+          directory, and its service may then no longer be able to write there. To label
+          only one path in it, use {option}`security.selinux.fileAliases` instead.
         '';
       };
       extraModules = mkOption {
@@ -4903,6 +4917,10 @@ in
                 lib.optionalString (nixBuildCache != null) " and the compiler cache of programs.ccache"
               }, and only what every domain may read elsewhere: a build that uses ${path} is likely refused (\"Permission denied\", an AVC denial of nix_build_t). If it is a directory for builds to share, label it as their build directories are, in security.selinux.policy.extraFileContexts: \"${lib.escapeRegex path}(/.*)? gen_context(system_u:object_r:${newPathType},s0)\" (every build may then read and write it), or set security.selinux.nixBuildDomain = false."
             ) (lib.optionals nixBuildDomain nixUnlabelledSandboxPaths)
+            ++ map (
+              path:
+              "security.selinux.policy.extraFileContexts has a line for something in ${path}. That turns off the module's labels for the whole directory, and its service may no longer be able to write there. To label only that path, remove the line and use security.selinux.fileAliases, which gives it the label of another path."
+            ) partlyLabelled
             ++
               map
                 (

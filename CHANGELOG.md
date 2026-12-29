@@ -19,6 +19,11 @@ More services whose files and sockets NixOS has in other places than Fedora.
 - munin-cron writes its pages to `/var/www/munin`, and a web server may show them.
 - `ntpctl` reaches OpenNTPD, which saves the drift of the clock now.
 - babeld saves its state, and hddtemp reads its list of drives.
+- A line of yours in `policy.extraFileContexts` counts for the directories of services that the
+  module labels itself, such as `/var/lib/postfix/queue`. Before, the module's label won. A line for
+  a path in such a directory turns the module's labels off for the whole directory. Its service may
+  then no longer be able to write there, so the build warns about it. To label only that path, use
+  `fileAliases` instead.
 - A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
   `checks.ignoreUnits`.
 

@@ -1538,7 +1538,13 @@
                     security.selinux.policy.extraFileContexts = ''
                       /run/secrets\.d/[0-9]+/web-key	gen_context(system_u:object_r:httpd_config_t,s0)
                       /var/lib/acme/own\.example(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
+                      /var/log/private/own	gen_context(system_u:object_r:httpd_config_t,s0)
+                      /var/lib/redis-x/own(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
+                      /run/redis-xy(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
                     '';
+                    # (its directories are aliases of Redis')
+                    services.redis.servers.x.enable = true;
+                    security.selinux.fileAliases."/run/redis-x/own" = "/var/www";
                   }
                 ];
               };
@@ -1655,6 +1661,27 @@
                 fileAliases."/run/agenix.d" = "/etc/ssh";
                 pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
               };
+            # a line for something in a directory of the module's aliases gets a
+            # warning, one for the directory too does not
+            assert
+              let
+                type = "gen_context(system_u:object_r:httpd_config_t,s0)";
+                warned =
+                  lines:
+                  lib.filter (lib.hasInfix "a line for something in ")
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          services.redis.servers.x.enable = true;
+                          security.selinux.policy.extraFileContexts = lines;
+                        }
+                      ];
+                    }).config.warnings;
+              in
+              lib.all (lib.hasInfix " in /var/lib/redis-x. ") (warned "/var/lib/redis-x/own ${type}")
+              && lib.length (warned "/var/lib/redis-x/own ${type}") == 1
+              && warned "/var/lib/redis-x(/.*)? ${type}\n/var/lib/redis-x/own ${type}" == [ ]
+              && warned "/var/lib/redis-xy/own ${type}" == [ ];
             # a list of the user's own replaces who may read them
             assert lib.hasInfix "allow { init_t postgresql_t } nixos_secret_t:file "
               (selinux [
@@ -1699,6 +1726,13 @@
               done
               is $fc /run/secrets.d/1/web-key httpd_config_t
               is $fc /run/secrets-for-users.d/1/hash var_run_t
+              # an alias of the module's hides no line of the user's
+              is $fc /var/log/private/own httpd_config_t
+              is $fc /var/lib/redis-x/own/file httpd_config_t
+              is $fc /run/redis-xy/file httpd_config_t
+              is $fc /run/redis-x/file redis_var_run_t
+              is $fc /run/redis-x/own/file httpd_sys_content_t
+              is $fc /var/lib/private/redis/file redis_var_lib_t
               # none of it without ACME and secrets
               fc=${files (minimal system).config.security.selinux}
               is $fc /var/lib/acme/example.org/key.pem var_lib_t
