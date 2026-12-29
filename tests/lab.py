@@ -4183,8 +4183,11 @@ def etc_overlay_state(mutable, system="/run/current-system"):
         # there would hide for good what later generations bring, a copy of
         # a file's metadata (trusted.overlay.metacopy) its mode and label.
         # (getfattr fails for every file without the attribute)
+        # userborn's service makes the one link that may be there, and makes it
+        # again for each generation (nixpkgs since December 2026).
         out = machine.succeed(
-            "find /.rw-etc/upper -type l -lname '/nix/store/*' -printf 'link %p\\n';"
+            "find /.rw-etc/upper -type l -lname '/nix/store/*'"
+            " ! -name previous-userborn.json -printf 'link %p\\n';"
             " { find /.rw-etc/upper -type f -exec getfattr -h --absolute-names"
             " -n trusted.overlay.metacopy {} + 2>/dev/null || true; }"
             " | sed -n 's/^# file: /metacopy /p'"
