@@ -20,11 +20,11 @@ if [ "${1:-}" != --render ]; then
   nix build --impure -o "$lab/driver" --expr \
     "import $here/vm.nix { flake = builtins.getFlake \"git+file://$root\"; }"
   # start-lab.sh wants an empty or lab directory of its own
-  "$root/experiments/lab/start-lab.sh" "$(readlink -f "$lab/driver")" "$lab/vm" &
+  "$root/tests/lab/start-lab.sh" "$(readlink -f "$lab/driver")" "$lab/vm" &
   trap 'touch "$lab/vm/quit"; wait' EXIT
-  "$root/experiments/lab/wait-ready" "$lab/vm" 1800
+  "$root/tests/lab/wait-ready" "$lab/vm" 1800
   # the command's output; a status other than 0 is recorded as a line of its own
-  run() { LAB=$lab/vm "$root/experiments/lab/vmrun" "$1" || echo "#=status $?"; }
+  run() { LAB=$lab/vm "$root/tests/lab/vmrun" "$1" || echo "#=status $?"; }
 
   mkdir -p "$raw"
   # record NAME COMMAND...: each command (a line "#=cmd ...") with its output

@@ -2,6 +2,73 @@
 
 Each release has a section here. The git history has the details.
 
+## 0.2.0
+
+Fixes for services whose files, sockets and ports NixOS has in other places than Fedora. The
+options that 0.1.0 announced as going away are gone.
+
+### Fixed
+
+- Builds can make links, FIFOs and sockets in `/dev/shm`. Four tests of coreutils need that. The
+  module builds coreutils itself, so an update failed on an enforcing machine if your nixpkgs
+  revision was not in the binary cache.
+- dnsmasq starts again after its first start. systemd has to give the files in its directory
+  back to root each time, which the policy refused. Other services need that after a restored
+  backup.
+- systemd may create a unit's socket outside `/run` too, such as Incus' in `/var/lib/incus`.
+  [#175](https://github.com/WitteShadovv/nixos-selinux/issues/175), reported by d0s1s.
+- Services with `DynamicUser=` get the labels Fedora has for them. Their files are in
+  `/var/lib/private`, which Fedora's policy hardly knows. Icecast and Tang work now. If you have
+  lines of your own for paths in there, nothing changes for that directory. If you go back to
+  0.1.1 later, BitlBee and Glance may not start. Delete the link `/var/lib/bitlbee` or
+  `/var/lib/glance` then and start the service again.
+- Kea, LibreSpeed and other services that keep their directory in `/run/private` start.
+- Caddy starts and reloads. It may open its admin port 2019 now, which has a type of its own.
+- Tang starts on its default port 7654.
+- OpenDKIM starts. Its key has the label that Fedora has for it.
+- The Zabbix agent starts. It may write its pid file in `/tmp`.
+- Caddy can get certificates over ACME. The module turns on the boolean
+  `httpd_graceful_shutdown` for that, which lets web servers connect to web ports.
+- `prosodyctl shell` reaches Prosody.
+- A desktop that asks systemd-localed to change the keyboard layout of X11 no longer causes a denial
+  in the log. The layout stays the one from `services.xserver.xkb`.
+  [#176](https://github.com/WitteShadovv/nixos-selinux/issues/176), reported by d0s1s.
+- PHP pages no longer show a warning about memory for regular expressions. The module turns PHP's
+  JIT for them off unless `booleans.httpd_execmem` is on. On an enforcing machine the policy
+  refused it anyway.
+- Munin's plugins run in the domains Fedora has for them. The graphs for apcupsd, hddtemp and Tomcat
+  no longer disappear. Plugins that run as root can save their state.
+- A directory in `pathAliases` keeps the owner and the mode that you give it in
+  `systemd.tmpfiles.settings`.
+- `selinux-why` no longer says "logged, not refused" about something that was refused to systemd, a
+  build, a container or a confined login.
+- `selinux-why` leaves out a line of `ausearch` about IMA's records.
+- `selinux-audit` no longer reports a service whose `preStart` still runs.
+- An update also sets the label of a symbolic link that leads nowhere. Before, the link kept its old
+  label and was listed in `/var/lib/selinux/relabel-failures`.
+- An update that adds a bind mount and a new label for the same path no longer fails to relabel.
+
+### Removed
+
+Delete the options below from your configuration. They are all under `security.selinux`. If one
+is still set, even to its old default, the build stops with a message that says what to do.
+
+- `policy.flavor` and `type`. The policy is always Fedora's targeted policy. The build of the
+  Reference Policy is gone.
+- `relabelBeforeStart`. `relabelAfterSetup` covers what a service's `preStart` script creates.
+  For other paths add a `restorecon` to the service
+  ([how](docs/recipes.md#state-that-a-setup-command-creates)).
+- `store.labeling`, `store.defaultType` and `store.extraFunctionalTypes`. The store is always
+  labelled as with the old default `"uniform"`.
+- `store.allowSuidMount`. The store is always mounted without `nosuid`, so that programs in it
+  enter their domains. If you had set it to `false`, build with `nixos-rebuild boot` and
+  reboot. After a switch, logins and some services would fail until the reboot.
+- The option `--untrusted-type` of `selinux-relabel-store`. Nothing used it.
+- The directories `prototype/` and `experiments/`, the research log and the raw survey notes
+  are gone. You find them under the tag
+  [v0.1.0](https://github.com/WitteShadovv/nixos-selinux/tree/v0.1.0). The scripts for a lab
+  VM are now in `tests/lab/`.
+
 ## 0.1.1
 
 Fixes for switches, confined logins and upgrades. No options changed.

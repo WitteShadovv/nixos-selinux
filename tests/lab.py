@@ -2,10 +2,9 @@
 # the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts), BREAK_IN
 # (examples/break-in.sh),
 # PART (one part of the enforcing test, see checks), NEW_PATH_TYPE (the type a
-# store path is born with), STORE_TYPE (store.defaultType), CONFINED_NIX
-# (security.selinux.nixForConfinedLogins), ALICE_SEUSER (the SELinux user alice
-# logs in as) and DESKTOP (run the desktop checks
-# instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
+# store path is born with), CONFINED_NIX (security.selinux.nixForConfinedLogins),
+# ALICE_SEUSER (the SELinux user alice logs in as) and DESKTOP (run the desktop
+# checks instead, or with "impermanence" those of a tmpfs root, with "etc-overlay"
 # and "etc-overlay-immutable" those of NixOS' /etc overlay, with "nixos-init"
 # those of nixos-init, with "image" those of an image-based system, with
 # "upgrade" those of an upgrade from the previous release, OLD_SYSTEM, to
@@ -21,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from contextlib import contextmanager
@@ -86,6 +86,8 @@ def answers():
 # software until a system generation containing them has been activated.
 TWO_TIER = NEW_PATH_TYPE == "nix_store_t"
 BORN = f"system_u:object_r:{NEW_PATH_TYPE}:s0"
+# installed software, and store content without a label of its own
+STORE_TYPE = "bin_t"
 BOOT_TIMEOUT = int(os.environ.get("SELINUX_BOOT_TIMEOUT", "3600"))
 # Without KVM (TCG: aarch64 in CI, a local run without /dev/kvm) everything
 # takes several times as long. With it, what hangs is given up sooner.
@@ -229,7 +231,7 @@ def serve(lab):
                 elif cmd.startswith("!py\n"):
                     # Python with this file's helpers, such as a subtest's
                     # body (`with subtest(...)` included), tried in the
-                    # running VM before a CI run: experiments/lab/try-subtest
+                    # running VM before a CI run: tests/lab/try-subtest
                     status, out = run_python(cmd[len("!py\n") :])
                 else:
                     status, out = machine.execute(cmd, timeout=3000)
@@ -788,19 +790,19 @@ def explain(lines):
 
 # A builder (the confined-build subtest) doing what builds and their test
 # suites do beyond reading the store and writing their output: work in the
-# build directory, set up an io_uring, a userfaultfd, a key, and nested
-# namespaces as bubblewrap does (a user, mount and network namespace, a
-# tmpfs and a bind mount in it, port 80 bound there). Each probe prints ok or
-# the errno it got.
+# build directory, set up an io_uring, a userfaultfd, a key, a link, a FIFO
+# and a socket in /dev/shm, and nested namespaces as bubblewrap does (a user,
+# mount and network namespace, a tmpfs and a bind mount in it, port 80 bound
+# there). Each probe prints ok or the errno it got.
 # System call numbers the probes need, per architecture: below 424 they differ
 # (x86_64 has a table of its own, aarch64 the generic one). The check
-# syscall-numbers compares them with both kernels' headers (log §61).
+# syscall-numbers compares them with both kernels' headers.
 SYSCALL_NUMBERS = {
     "x86_64": {"userfaultfd": 323, "keyctl": 250, "add_key": 248},
     "aarch64": {"userfaultfd": 282, "keyctl": 219, "add_key": 217},
 }
 BUILD_PROBES = r"""
-import ctypes, errno, os, socket, subprocess
+import ctypes, errno, os, shutil, socket, subprocess, tempfile
 
 NR = @SYSCALL_NUMBERS@[os.uname().machine]
 
@@ -870,6 +872,20 @@ else:
     ok = libc.mprotect(addr, 4096, 1 | 4) == 0  # PROT_READ | PROT_EXEC
     r.append("execmod:" + ("ok" if ok else err()))
     libc.munmap(addr, 4096)
+# /dev/shm, a file system of its own: the tests of coreutils move these
+# between it and the build directory
+shm = tempfile.mkdtemp(dir="/dev/shm")
+for name, make in (
+    ("link", lambda path: os.symlink("target", path)),
+    ("fifo", os.mkfifo),
+    ("socket", lambda path: socket.socket(socket.AF_UNIX).bind(path)),
+):
+    try:
+        make(os.path.join(shm, name))
+        r.append(f"shm-{name}:ok")
+    except OSError as e:
+        r.append(f"shm-{name}:" + errno.errorcode[e.errno])
+shutil.rmtree(shm)
 
 
 def nested():
@@ -920,7 +936,8 @@ with open(os.environ["out"], "w") as f:
     f.write(" ".join(r) + "\n")
 """.replace("@SYSCALL_NUMBERS@", repr(SYSCALL_NUMBERS))
 BUILD_PROBES_EXPECTED = (
-    "builddir:ok io_uring:ok userfaultfd:ok key:ok execmod:ok mount:ok bind:ok port80:ok proc:ok"
+    "builddir:ok io_uring:ok userfaultfd:ok key:ok execmod:ok shm-link:ok shm-fifo:ok shm-socket:ok"
+    " mount:ok bind:ok port80:ok proc:ok"
 )
 # A builder that compiles and runs a C program with make and gcc in the
 # build directory.
@@ -984,7 +1001,7 @@ KNOWN = dict(
         # the same denial.
         expect("rabbitmq_t", "rabbitmq_t", "process", "execmem", comm="beam.smp"),
         # nixpkgs builds MariaDB with liburing and without libaio, Fedora with
-        # libaio and without liburing (log §51). At start nixpkgs' asks for an
+        # libaio and without liburing. At start nixpkgs' asks for an
         # io_uring, which neither mysql-selinux nor selinux-policy grants
         # mysqld_t, and InnoDB goes on without native AIO
         # (innodb_use_native_aio=OFF, checked below). The program is mariadbd,
@@ -994,7 +1011,7 @@ KNOWN = dict(
         # The programs of a GNOME session (GTK applications, GNOME Shell,
         # libcamera's camera manager) open /dev/udmabuf, which the seat's user
         # may open, and work without it. Fedora's policy does not let a
-        # confined login (staff_t) use it and logs the refusal (log §38).
+        # confined login (staff_t) use it and logs the refusal.
         expect("staff_t", "dma_device_t", "chr_file", "read write", name="udmabuf"),
         # After the reboot, ibus in a confined session probes (signal 0) the
         # process ID it recorded for its daemon before, by then another
@@ -1017,6 +1034,13 @@ KNOWN = dict(
         # directory is set up anew, so not in every run (seen 2026-12-16).
         expect("staff_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
         expect("user_t", "user_tmp_t", "chr_file", "setattr", comm="systemd", name="chr"),
+        # Icecast connects to a port of its own at start, to learn whether an
+        # IPv6 socket takes IPv4 connections too. Refused, it asks for both.
+        expect("icecast_t", "ephemeral_port_t", "tcp_socket", "name_connect", comm="icecast"),
+        # Munin asks each of its plugins whether it can work here. Two find
+        # out that they can't: ip_ (iptables) and squeezebox_ (port 9090).
+        expect("munin_t", "iptables_exec_t", "file", "getattr", comm="ip_"),
+        expect("munin_t", "websm_port_t", "tcp_socket", "name_connect", comm="nc"),
     ],
 )
 
@@ -1051,7 +1075,7 @@ BUILD_HOOK_NO_TRANS = expect(
 )
 
 # What the policy linked without dontaudit rules logs on top of KNOWN (the
-# nodontaudit subtest, log §48), reviewed: each is a probe or a check whose
+# nodontaudit subtest), reviewed: each is a probe or a check whose
 # refusal changes nothing, as its comment says. Most are what Fedora's rules
 # hide on Fedora too; Nix's /dev/kvm probe and nscd on the test's console are
 # particular to NixOS or to the test.
@@ -1130,7 +1154,7 @@ HIDDEN = [
     # at the attributes of every device node they get to know, the flash
     # memory of QEMU's aarch64 machine (virt: /dev/mtd0, fixed_disk_device_t)
     # among them; a confined login may not, and needs nothing from it. Only on
-    # aarch64 (x86_64's machine has no such device; seen in CI, log §62).
+    # aarch64 (x86_64's machine has no such device; seen in CI).
     expect(
         "user_t", "fixed_disk_device_t", "chr_file", "getattr", comm="systemd", path="/dev/mtd0"
     ),
@@ -1543,6 +1567,22 @@ def checks_core():
         finally:
             machine.succeed("rm -rf /var/lib/pt-probe /var/lib/pt-alias /srv/pt-target")
 
+    with subtest("a restorecon of the user's own before a service starts (docs/recipes.md)"):
+        machine.succeed(
+            "mkdir -p /var/lib/rc-probe/x",
+            "chcon -R -t user_home_t /var/lib/rc-probe",
+        )
+        try:
+            machine.succeed(
+                "systemd-run --wait --quiet"
+                " -p 'ExecStartPre=+/run/current-system/sw/bin/restorecon -R /var/lib/rc-probe'"
+                " /run/current-system/sw/bin/true"
+            )
+            for p in ("/var/lib/rc-probe", "/var/lib/rc-probe/x"):
+                assert ":var_lib_t:" in label(p), (p, label(p))
+        finally:
+            machine.succeed("rm -rf /var/lib/rc-probe")
+
     with subtest("the usual tools show contexts (ls -Z, id -Z, ps -Z)"):
         out = machine.succeed("ls -Z /etc/passwd")
         assert out.startswith("system_u:object_r:"), out
@@ -1864,9 +1904,9 @@ def checks_core():
         assert out.strip() == "piped", out
 
     with subtest("a setuid wrapper reaches the confined program"):
-        # The store is mounted without nosuid (store.allowSuidMount, the
-        # default), so the transition needs no nosuid_transition rule, which
-        # would hold for every other nosuid mount too.
+        # The store is mounted without nosuid, so the transition needs no
+        # nosuid_transition rule, which would hold for every other nosuid mount
+        # too.
         opts = machine.succeed("findmnt -no OPTIONS /nix/store")
         assert "nosuid" not in opts, opts
         # NixOS' own store options apply unchanged: still read-only and nodev
@@ -2805,7 +2845,7 @@ def checks_switches():
             refused(psql_run_program(tool), POSTGRES_USER_TOOL)
         else:
             # With one tier every store path is installed software, so this
-            # works, in the daemon's domain (the cost described in the notes).
+            # works, in the daemon's domain (the cost described in notes/02-design.md).
             out = machine.succeed(psql_run_program(tool))
             assert ":postgresql_t:" in out, out
         machine.succeed("/run/booted-system/bin/switch-to-configuration test")
@@ -3338,7 +3378,7 @@ def checks_switches():
             exercise_again()
             # sshd's refused noatsecure (HIDDEN) starts each login shell with
             # AT_SECURE (auxv entry 23), which makes nixpkgs' glibc ignore
-            # LOCALE_ARCHIVE and drop TZDIR (log §48). The shell itself (the
+            # LOCALE_ARCHIVE and drop TZDIR. The shell itself (the
             # file is sourced, not run) must still find the locale archive, by
             # glibc's fallback, and its programs the time zones. Without
             # TZDIR, as the shell had it before /etc/set-environment set it
@@ -4475,8 +4515,7 @@ def desktop_checks():
         print(out)
         return out
 
-    # notes/00-research-log.md §30, §36, §37: home-manager's activation as a
-    # system unit started a session bus that ran as the system bus
+    # home-manager's activation as a system unit started a session bus that ran as the system bus
     # (system_dbusd_t), which read alice's ~/.nix-profile on a permissive
     # desktop and timed out in enforcing mode; now it runs as hers.
     with subtest("alice's ~/.nix-profile, and home-manager's activation"):
@@ -4506,8 +4545,8 @@ def desktop_checks():
         # the session bus it starts is hers (unconfined_dbusd_t, staff_dbusd_t).
         # As an init script (initrc_t) that bus became the system bus'
         # system_dbusd_t, which can enter no home: dconf load timed out. In
-        # unconfined_service_t (until log §37) jaq was refused mapping its pipe;
-        # a user's domain may.
+        # unconfined_service_t jaq was refused mapping its pipe; a user's domain
+        # may.
         since = audit_offset()
         out = home_activation()
         assert f":{session}:" in out, out
@@ -4515,7 +4554,7 @@ def desktop_checks():
         assert any(line.startswith("bus: ") and bus in line for line in out.splitlines()), out
         # a confined login's bus starts dconf's service in the login's domain,
         # and reads ~/.nix-profile, which takes two rules of the module's own
-        # (modules/selinux.nix: a login's session buses; log §38)
+        # (modules/selinux.nix: a login's session buses)
         assert "dconf load: ok" in out and "jaq: ok" in out, out
         # the known ones (KNOWN) aside: GNOME's programs open /dev/udmabuf
         # whenever they like, also during this step
@@ -5308,6 +5347,136 @@ def service_checks():
         assert not out.strip(), out
 
 
+def service_path_checks():
+    """Services that need a file, a socket or a port where NixOS has it and
+    Fedora has not (tests/lib.nix, mkServicePaths): each doing its work, before
+    and after a restart of all of them and with files that belong to somebody
+    else, as after a restored backup."""
+    with subtest("the boot: enforcing, no failed units"):
+        assert machine.succeed("getenforce").strip() == "Enforcing"
+        machine.wait_until_succeeds("! systemctl is-system-running | grep -q starting", timeout=900)
+        failed = machine.succeed("systemctl --failed --no-legend")
+        assert not failed.strip(), failed + explain(denials(**KNOWN))
+
+    units = {
+        "dnsmasq": "dnsmasq_t",
+        "prosody": "prosody_t",
+        "icecast": "icecast_t",
+        "opendkim": "dkim_milter_t",
+        "zabbix-agent": "zabbix_agent_t",
+        "caddy": "httpd_t",
+        "phpfpm-web": "httpd_t",
+        "squid": "squid_t",
+        "munin-node": "munin_t",
+        "kea-dhcp4-server": None,
+        "librespeed": None,
+    }
+
+    def answers(command, want, timeout=60):
+        """waits: a service may listen a moment after its unit is active"""
+        machine.wait_until_succeeds(f"{command} | grep -F -e {shlex.quote(want)}", timeout=timeout)
+
+    def at_work(n):
+        with subtest(f"round {n}: each daemon runs, in its domain if it has one"):
+            for unit, domain in units.items():
+                machine.wait_for_unit(f"{unit}.service")
+                if domain:
+                    wait_unit_context(unit, domain)
+
+        with subtest(f"round {n}: dnsmasq and Icecast answer"):
+            answers("dig +short @127.0.0.1 lab.test", "192.0.2.7")
+            answers("curl -sS http://localhost:8000/status-json.xsl", "icestats")
+
+        with subtest(f"round {n}: Tang gives its keys out, from /var/lib/private"):
+            answers("curl -sS http://127.0.0.1:7654/adv", "payload")
+
+        with subtest(f"round {n}: Prosody's admin socket"):
+            answers("prosodyctl shell 'host:list()'", "x.test")
+
+        with subtest(f"round {n}: the Zabbix agent answers, its pid file is its own"):
+            answers("zabbix_get -s 127.0.0.1 -k agent.ping", "1")
+            files = machine.succeed(
+                "ls -Z /tmp/systemd-private-*-zabbix-agent.service-*/tmp/zabbix_agentd.pid"
+            )
+            assert ":nixos_zabbix_agent_tmp_t:" in files, files
+
+        with subtest(f"round {n}: Caddy gets a certificate over ACME and reloads"):
+            answers("curl -sS https://web.test/", "hello", 180)
+            machine.succeed("systemctl reload caddy.service")
+
+        with subtest(f"round {n}: PHP's regular expressions, without a warning in the page"):
+            page = machine.wait_until_succeeds("curl -sSf http://php.test/t.php", timeout=60)
+            assert page.strip() == "matches: 1", page
+
+        with subtest(f"round {n}: Munin's plugins have Fedora's types and work"):
+            # Munin leaves a plugin out that could not reach its service.
+            # (Squid 7 itself no longer answers what this one asks.)
+            answers("ls /etc/munin/plugins", "squid_requests")
+            for plugin, kind in (("squid_requests", "services"), ("cpu", "system"), ("df", "disk")):
+                out = machine.succeed(f"ls -LZ /etc/munin/plugins/{plugin}")
+                assert f":{kind}_munin_plugin_exec_t:" in out, out
+            for plugin in ("cpu", "df"):
+                fetch = f"printf 'fetch {plugin}\\nquit\\n' | nc -w 20 127.0.0.1 4949"
+                answers(fetch, ".value ")
+            # a plugin that runs as root keeps its state
+            machine.succeed('test -n "$(ls /run/munin/root)"')
+
+        with subtest(f"round {n}: a socket of systemd's in /var/lib/incus"):
+            answers("socat -u UNIX-CONNECT:/var/lib/incus/lab.socket -", "hello")
+
+        with subtest(f"round {n}: no denials, no failed units"):
+            unexpected = denials(**KNOWN)
+            assert not unexpected, explain(unexpected)
+            assert machine.succeed("systemctl --failed --no-legend").strip() == ""
+
+    at_work(1)
+    with subtest("no plugin of Munin's in an unconfined domain"):
+        plugins = machine.succeed("dirname $(readlink -f /etc/munin/plugins/cpu)").strip()
+        labels = machine.succeed(f"stat -c '%C %n' {plugins}/*")
+        assert "unconfined_munin_plugin_exec_t" not in labels, labels
+        assert ":bin_t:" in labels, labels  # those Fedora does not name
+        out = machine.succeed(f"stat -c %C {plugins}/apc_nis")
+        assert ":services_munin_plugin_exec_t:" in out, out
+
+    with subtest("systemd-localed may not replace NixOS' keyboard file, and logs nothing"):
+        for layout in ("''", "de"):  # empty: localed deletes the file
+            # (it may answer that all went well)
+            machine.execute(
+                "busctl call org.freedesktop.locale1 /org/freedesktop/locale1"
+                f" org.freedesktop.locale1 SetX11Keyboard ssssbb {layout} '' '' '' false false >&2"
+            )
+        out = machine.succeed("readlink /etc/X11/xorg.conf.d/00-keyboard.conf")
+        assert out.startswith("/etc/static/"), out
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+
+    with subtest("all of them restarted, with files that belong to somebody else"):
+        names = " ".join(units)
+        machine.succeed(f"systemctl stop {names} lab-incus.socket")
+        machine.succeed("chown -hR root:root /var/lib/prosody /var/lib/caddy /var/log/caddy")
+        machine.succeed("chown -hR nobody:nogroup /var/lib/private/tang /var/log/private/icecast")
+        machine.succeed(f"systemctl start {names} lab-incus.socket")
+    at_work(2)
+
+    with subtest("a relabel changes nothing, systemd's links to /var/lib/private included"):
+        out = machine.succeed("restorecon -n -v -R /var/lib /var/log /var/cache")
+        assert not out.strip(), out
+
+    with subtest("a directory of pathAliases with an owner and a mode of the user's"):
+        got = machine.succeed("stat -c '%U:%G %a %C' /srv/data").strip()
+        assert got == "alice:users 750 system_u:object_r:samba_var_t:s0", got
+
+    with subtest("selinux-audit while a unit's preStart runs"):
+        machine.succeed("touch /run/slow && systemctl restart --no-block memcached.service")
+        machine.wait_until_succeeds(
+            "systemctl show -P SubState memcached.service | grep -x start-pre", timeout=30
+        )
+        out = machine.succeed("selinux-audit")
+        assert "MISMATCH" not in out, out
+        machine.succeed("rm /run/slow")
+        machine.wait_for_unit("memcached.service")
+
+
 PROFILE = "/nix/var/nix/profiles/system"
 # the one-off relabel of all file systems, as its log line starts (boot after boot)
 FULL_RELABEL = "relabelling all file systems"
@@ -5347,6 +5516,10 @@ def upgrade_state(what, system, since, relabels):
     say, logins in their SELinux users, the services in the domains the build
     predicted, and no denial but the known ones since byte `since`."""
     pending = machine.execute("test -e /var/lib/selinux/relabel-pending")[0] == 0
+    with subtest(f"{what}: no full relabel to ask for"):
+        # A new file context for all of /var/lib, say, asks every user for one.
+        # Narrow it. If that cannot be, the changelog has to say what to do.
+        assert not pending, machine.succeed("cat /var/lib/selinux/relabel-pending")
     with subtest(f"{what}: enforcing, no failed units"):
         assert machine.succeed("readlink -f /run/current-system").strip() == system
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -5415,19 +5588,34 @@ def upgrade_checks():
     the records of the relabel the other one wrote: none of them relabels all
     file systems again, or fails at boot."""
 
-    def relabelled():
-        """The switch relabelled the Nix database because its file context
-        changed (tools/relabel.py --since). Its label does not show that:
-        the new system's tmpfiles line sets it as well, later."""
+    def relabelled(want):
+        """The switch relabelled what has another file context in the system
+        it switched to (tools/relabel.py --since): the probe, whose context
+        only NEW_SYSTEM changes (tests/lib.nix, mkUpgrade)."""
         said = [
             x
             for x in machine.succeed("journalctl -b -o cat").splitlines()
             if "file contexts changed: relabelling " in x
         ]
-        assert any("/nix/var/nix/db" in x.split() for x in said), said
+        assert any("/srv/upgrade" in x.split() for x in said), said
+        # and a link that systemd makes, which it may only read with this type
+        link = "var_lib_t" if want == "public_content_t" else "tangd_var_lib_t"
+        assert label("/var/lib/tang") == f"system_u:object_r:{link}:s0", label("/var/lib/tang")
+        got = {f: label(f) for f in ("/srv/upgrade", "/srv/upgrade/file")}
+        assert set(got.values()) == {f"system_u:object_r:{want}:s0"}, got
 
     since = 0
     core_setup()
+    machine.succeed("mkdir -p /srv/upgrade && touch /srv/upgrade/file")
+    machine.succeed("restorecon -R /srv/upgrade")
+    # What systemd leaves of a stopped service with DynamicUser=, as after a
+    # relabel with the previous release. (With the directory: 0.1.1 does not
+    # relabel a link that leads nowhere when the test goes back to it.)
+    machine.succeed("mkdir -p -m 700 /var/lib/private && mkdir -p /var/lib/private/tang")
+    machine.succeed("ln -s private/tang /var/lib/tang")
+    machine.succeed("restorecon -RF /var/lib/private /var/lib/tang")
+    old = "var_t"
+    assert label("/srv/upgrade/file") == f"system_u:object_r:{old}:s0"
     machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
     # the first boot, with the previous release, relabels everything once
     upgrade_state("previous release, first boot", OLD_SYSTEM, since, True)
@@ -5435,7 +5623,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --set {NEW_SYSTEM}")
     switch(NEW_SYSTEM)
-    relabelled()
+    relabelled("public_content_t")
     upgrade_state("upgraded (switch)", NEW_SYSTEM, since, True)
 
     since = audit_offset()
@@ -5445,7 +5633,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --rollback")
     switch(OLD_SYSTEM)
-    relabelled()
+    relabelled(old)
     upgrade_state("rolled back (switch)", OLD_SYSTEM, since, False)
 
     since = audit_offset()
@@ -5455,7 +5643,7 @@ def upgrade_checks():
     since = audit_offset()
     machine.succeed(f"nix-env -p {PROFILE} --switch-generation 2")
     switch(NEW_SYSTEM)
-    relabelled()
+    relabelled("public_content_t")
     boot_system(NEW_SYSTEM)
     upgrade_state("upgraded again, rebooted", NEW_SYSTEM, since, False)
 
@@ -5557,6 +5745,7 @@ SUITES = {
     "containers": container_checks,
     "package-modules": package_module_checks,
     "services": service_checks,
+    "service-paths": service_path_checks,
     "upgrade": upgrade_checks,
 }
 if LAB:

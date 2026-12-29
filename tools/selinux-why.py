@@ -109,7 +109,7 @@ cannot check. It never suggests what this module does not support
 (setsebool -P, semanage, semodule).
 
 --report prints the same as a Markdown block for a denial report: the
-NixOS version, the policy flavor, the status
+NixOS version, the policy, the status
 header, the denials and SELinux errors, in a fence no line can close. Unless
 --include-paths is given, it has only what is known to be public: no path
 but in the packages of this system's programs, none that names this host or a
@@ -1793,10 +1793,15 @@ def render(r, first_port=True):
         lines.append(f"  => {VERDICT_POLICY}")
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this. The file's label was not checked")
-    if not r.get("stopgap") and ("policy" in r["verdict"] or "no-boolean" in r["verdict"]):
-        lines.append(
-            "  => logged, not refused: nothing breaks now. Report it if the service needs this"
-        )
+    if "policy" in r["verdict"] or "no-boolean" in r["verdict"]:
+        if r["permissive"] or r.get("permissive_domain"):
+            lines.append(
+                "  => logged, not refused: nothing breaks now. Report it if the service needs this"
+            )
+        elif r["source"] == "init_t":
+            lines.append(
+                "  => refused to systemd itself. Report it if a unit fails or lacks something"
+            )
     if r.get("instead"):
         lines.append(f"  => {r['instead']}")
     if r.get("stopgap"):
@@ -2126,9 +2131,7 @@ def facts(root="/"):
     return [
         "nixos-selinux: (the revision of the nixos-selinux input in your flake.lock)",
         "NixOS: " + (build.group(1) if build else "unknown"),
-        "policy: "
-        + (read_below(root, "/run/current-system/selinux/flavor") or "unknown")
-        + f" (SELINUXTYPE={stype})",
+        f"policy: fedora (SELINUXTYPE={stype})",
     ]
 
 
@@ -2496,6 +2499,8 @@ def read_input(args):
         lost, left_out = skipped(said, args.all)
         notes += left_out
         said = re.sub(r"(?m)^Malformed event skipped.*\n?", "", said)
+        # (record types it has no parser for, such as IMA's: no denials)
+        said = re.sub(r"(?m)^Unparsed type:\d+\n - skipped\n?", "", said)
         err = shown(said.strip())
         # ausearch exits 1 both when nothing matches and when it cannot read
         # the log: only its stderr tells them apart

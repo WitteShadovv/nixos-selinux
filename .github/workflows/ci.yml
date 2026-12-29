@@ -139,7 +139,7 @@ jobs:
   # pushes only with CACHIX_NAME set, and on a pull request only to the CI-only
   # cache; the kernel alone takes about an hour) is
   # built first, within the same 6 h. Not a merge gate until seen passing:
-  # ci-result does not list it (notes/00-research-log.md §55).
+  # ci-result does not list it.
   vm-tests-aarch64:
     needs: build-aarch64
     if: >-
@@ -194,8 +194,8 @@ jobs:
       matrix:
         nixpkgs: [unstable, "26.11"]
         test: [enforcing, enforcing-trust-everything, impermanence, relabel-mounts, first-switch, first-boot, nixos-enter, desktop, desktop-staff,
-               desktop-plasma, desktop-xfce, containers, package-modules, services, etc-overlay, etc-overlay-immutable, nixos-init,
-               image-store, image-store-verity]
+               desktop-plasma, desktop-xfce, containers, package-modules, services, service-paths, etc-overlay, etc-overlay-immutable,
+               nixos-init, image-store, image-store-verity]
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     env:

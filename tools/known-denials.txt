@@ -41,6 +41,9 @@ user_t user_tmp_t chr_file setattr comm=systemd name=chr : the user manager sets
 # seen in the demo VM (examples/demo-vm.nix), with a console autologin
 loadkeys_t loadkeys_t capability dac_override comm=loadkeys : loadkeys tries a console device root may not open by its mode (a logged-in user's terminal) and uses another; the keymap is set
 staff_sudo_t local_login_t dir search comm=sudo : sudo looks for the login process of its session in /proc and works without it
+icecast_t ephemeral_port_t tcp_socket name_connect comm=icecast : Icecast connects to a port of its own at start to learn whether an IPv6 socket takes IPv4 connections too, and listens on both either way
+munin_t iptables_exec_t file getattr comm=ip_ : Munin asks each plugin whether it can work; this one counts packets with iptables, which needs root
+munin_t websm_port_t tcp_socket name_connect comm=nc : Munin asks each plugin whether it can work; this one looks for a Squeezebox server on port 9090
 #
 # Logged only with security.selinux.policy.disableDontaudit = true:
 * * process rlimitinh,siginh : checked at every change of domain; refused, the new program starts with fresh limits and signals

@@ -20,7 +20,7 @@ Warnings:
               daemon domain of its own (a type_transition from init_t or
               initrc_t exists for its type), but the chain predicted here never
               reaches that domain. The daemon would run unconfined, silently.
-              (Found the hard way with atd: log §13.)
+              (Found the hard way with atd.)
   MISPLACED   the service runs unconfined and its program carries no telling
               label, but a program of that name installed where distributions
               put daemons (/usr/sbin, /usr/libexec/<package>, ...) would be an

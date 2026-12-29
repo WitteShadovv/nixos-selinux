@@ -104,13 +104,13 @@ its files or run as root:
 ## Rules beyond Fedora
 
 The NixOS module adds rules to Fedora's policy. These allow more than Fedora or stock NixOS
-does with the default options (`store.labeling = "uniform"`, `store.trust = "system"`):
+does with the default options (`store.trust = "system"` among them):
 
 | What | Why | Option |
 |---|---|---|
-| The store is mounted without `nosuid`, like Fedora's `/usr`. Stock NixOS mounts it with `nosuid`. A build without the sandbox could make its output setuid to its build user while it runs | programs in the store enter their domains, as from `/usr` | `store.allowSuidMount` |
+| The store is mounted without `nosuid`, like Fedora's `/usr`. Stock NixOS mounts it with `nosuid`. A build without the sandbox could make its output setuid to its build user while it runs | programs in the store enter their domains, as from `/usr` | none |
 | Every process outside a login, confined daemons included, keeps the domain transitions the policy gives it under `NoNewPrivileges=` | NixOS sets it on far more units than the policy was written for | `policy.nnpTransitions` (`"init"`: the service manager only) |
-| Every domain may read and map all store content (`bin_t`, and `nix_store_t`, what users added), and watch store directories. Libraries, data and generated configuration share one type, so Fedora's per-service configuration types do not apply in the store. Running a program still needs Fedora's rules for it | libraries and data share one type in the store. The store is world-readable anyway | `store.labeling` |
+| Every domain may read and map all store content (`bin_t`, and `nix_store_t`, what users added), and watch store directories. Libraries, data and generated configuration share one type, so Fedora's per-service configuration types do not apply in the store. Running a program still needs Fedora's rules for it | libraries and data share one type in the store. The store is world-readable anyway | none |
 | Confined logins may use text relocations (`execmod`) on every store file, libraries included, and on other `bin_t` files | Fedora allows it on home-directory files, where such programs live there | the boolean `selinuxuser_execmod` |
 | Logins may run store paths that are not part of a system generation (`nix_store_t`), as Fedora lets them run their own home-directory files | `nix run`, `nix-shell`, a `result` link | the booleans `user_exec_content`, `staff_exec_content`, ... |
 | Confined logins may watch store files with inotify | Fedora lets them watch `/usr` and `/etc`, which are in the store here | none |
@@ -121,15 +121,18 @@ does with the default options (`store.labeling = "uniform"`, `store.trust = "sys
 | A unit file that is a store path of its own, as Home Manager builds them, is labelled `systemd_unit_file_t`. Fedora labels `~/.config/systemd/user` and `/usr/lib/systemd/user` that way | a confined login may manage its Home Manager user units | none |
 | A login's session bus starts its services without `AT_SECURE`, and may follow `~/.nix-profile` | GLib ignores the bus address under `AT_SECURE`. NixOS puts the profile in `XDG_DATA_DIRS` | none |
 | The service manager may delete files of every temporary type. systemd-tmpfiles may set the immutable flag | a unit's private `/tmp` is removed when it stops. NixOS marks `/var/empty` immutable | none |
+| The service manager may set the owner and the mode of files of every type that is not for security, and create and remove sockets with these types. Daemons may follow links in `/var/log` | systemd gives a unit's directory to the unit's user. Incus has its socket in `/var/lib`. `DynamicUser=` units have links in `/var/log` | none |
 | The service manager may bind the journal's sockets into a service's root directory, and delete links in runtime directories | `confinement` and `RootDirectory=`. A stopped service's `RuntimeDirectory=` is removed with all that is in it | none |
 | With Postfix on, its master may change the mode of the queue's and the configuration's directories, and logins, mail programs and the mail plugins of Nagios and Munin may pass through its data directory. So may Mailman's web pages, pppd and Redis | NixOS sets the modes on every start and keeps the queue and the configuration below the data directory | none |
 | With Samba on, its RPC helpers (`samba_dcerpcd_t`) may manage the print jobs in `/var/spool/samba` | the helper `rpcd_spoolss` receives and prints them. Fedora's policy lets only smbd use them | none |
+| With Caddy on, web servers may connect to the web ports of every host, and to port 2019. That is the port of Caddy's admin API, which has no password by default | Caddy gets its certificates over ACME and reloads through that API. Nginx, Apache and PHP pools are in the same domain, `httpd_t` | the boolean `httpd_graceful_shutdown` for the web ports, none for 2019 |
+| With Prosody on, `sysadm_t` may connect to its admin socket | `prosodyctl shell` | none |
 | With OpenLDAP on, the service manager may create the database's directory inside slapd's | NixOS has the unit create both | none |
 | With `power.ups` on, a UPS driver may give its socket to another group | NixOS has a group of the UPS users | none |
 | The domains in `secretReaders` may read the secrets of sops-nix and agenix and the keys of `security.acme`. By default these are Fedora's daemons and their helpers ([trade-off](recipes.md#secrets)) | both have a type of their own here | `secretReaders`, `labelSecrets` |
 | The service manager may mount these secrets, these keys and Nix's database in a unit's sandbox | `BindReadOnlyPaths=` and `ReadWritePaths=` | none |
 | With `security.acme` on, the service manager may add entries to the certificates' directories and set the owner and mode of the files in them, keys included | NixOS' units have it create the directories and give the files to the certificate's group | none |
-| With auditd on, which is the default, the service manager may create `/var/log/audit` and set its mode | NixOS' unit has it create the directory | none |
+| With auditd on, which is the default, the service manager may create `/var/log/audit` and set the owner and the mode of it and of the logs in it | NixOS' unit has it create the directory | none |
 | With NetworkManager and resolvconf on, NetworkManager may create and delete directories labelled `net_conf_t`. With Avahi on it may also read Avahi's pid file | openresolv locks with a directory in `/run/resolvconf` and has a hook for Avahi | none |
 | With colord on, it may run its own programs. With Avahi on it may also talk to Avahi over D-Bus | nixpkgs builds colord with its scanner helper, which looks for network scanners | none |
 | `journalctl` may log as a log client. Login programs may read the lastlog directory | `systemd-run --wait` (nh). nixpkgs' SQLite syncs directories | none |
@@ -143,5 +146,5 @@ The rules are in `modules/selinux.nix` (search for `nixos.te`) with comments tha
 ## Security fixes
 
 The newest version and `main` get security fixes. Several landed in December 2026, so update
-if your `flake.lock` pins an older revision. They are listed with their commits in
-`notes/00-research-log.md` §68. [SECURITY.md](../SECURITY.md) says how to report a problem.
+if your `flake.lock` pins an older revision. They are listed with their commits in the
+[research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md), §68. [SECURITY.md](../SECURITY.md) says how to report a problem.

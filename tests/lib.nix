@@ -1,7 +1,6 @@
-# The VM tests, shared by the user flake (../flake.nix) and the research flake
-# (../prototype/flake.nix). The machine boots from an ext4 image that holds the
-# whole system closure, as an installed system would: labels cannot be set on the
-# 9p-shared store of ordinary NixOS tests.
+# The VM tests (../flake.nix). The machine boots from an ext4 image that holds
+# the whole system closure, as an installed system would: labels cannot be set
+# on the 9p-shared store of ordinary NixOS tests.
 {
   pkgs,
   nixpkgs,
@@ -135,8 +134,7 @@ rec {
       OLD_SYSTEM = ""
       NEW_SYSTEM = ""
       PART = "${part}"
-      NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else store.defaultType}"
-      STORE_TYPE = "${store.defaultType}"
+      NEW_PATH_TYPE = "${if store.trust == "system" then "nix_store_t" else "bin_t"}"
       # security.selinux.nixForConfinedLogins
       CONFINED_NIX = ${if nodes.machine.security.selinux.nixForConfinedLogins then "True" else "False"}
       # the SELinux user alice logs in as (security.selinux.logins)
@@ -172,6 +170,8 @@ rec {
           "package-modules"
         else if nodes.machine.services.openldap.enable then
           "services"
+        else if nodes.machine.services.tang.enable then
+          "service-paths"
         else if nodes.machine.services.xserver.desktopManager.xfce.enable then
           "xfce"
         else if store.readOnlyImage then
@@ -501,24 +501,19 @@ rec {
           virtualisation.vlans = lib.mkForce [ ];
           # the test switches between the two (off by default in NixOS tests)
           system.switch.enable = true;
+          # never started: the module labels the link it would have (upgrade_checks)
+          systemd.services.lab-dynamic = {
+            script = "true";
+            serviceConfig = {
+              DynamicUser = true;
+              StateDirectory = "tang";
+            };
+          };
         };
       # The previous release meets the nixpkgs of today here. What changed there
-      # since the release breaks it, and this module has the fix. A real
-      # machine was built with an older nixpkgs. Empty this list when prevModule
-      # moves to a release that has these fixes (0.1.1).
-      sinceRelease =
-        { pkgs, ... }:
-        {
-          # linux-pam 1.7.4 (issue #163)
-          security.pam.package = pkgs.callPackage ../pkgs/linux-pam { };
-          # audit 4.2.2 reads /var when auditd starts
-          security.selinux.policy.extraRules = ''
-            gen_require(`
-            	type auditd_t, var_t;
-            ')
-            allow auditd_t var_t:dir list_dir_perms;
-          '';
-        };
+      # since the release can break it. A real machine was built with an older
+      # nixpkgs, so the fixes go in here until prevModule has them.
+      sinceRelease = { };
     in
     pkgs.testers.runNixOSTest {
       name = "selinux-${name}";
@@ -527,7 +522,17 @@ rec {
         (system prevModule)
         sinceRelease
       ];
-      nodes.new = system module;
+      nodes.new.imports = [
+        (system module)
+        {
+          # a file context that only this system has, whatever else changed
+          # since the previous release: a switch has to apply it, and the
+          # rollback the old one (upgrade_checks)
+          security.selinux.policy.extraFileContexts = ''
+            /srv/upgrade(/.*)? gen_context(system_u:object_r:public_content_t,s0)
+          '';
+        }
+      ];
       testScript =
         { nodes, ... }:
         let
@@ -1750,6 +1755,12 @@ rec {
             localUsers = true;
           };
         };
+        # As the NFS server stops, nfsdcld may log one line thousands of times (its
+        # pipe is gone). The console could not keep up, and the machine died.
+        systemd.services.nfsdcld.serviceConfig = {
+          LogRateLimitIntervalSec = 10;
+          LogRateLimitBurst = 50;
+        };
         # a UPS that is a file
         power.ups = {
           enable = true;
@@ -1778,6 +1789,169 @@ rec {
             wantedBy = [ "multi-user.target" ];
             confinement.enable = true;
             serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+          };
+        };
+        virtualisation.memorySize = lib.mkForce 2560;
+      }
+    );
+
+  # Services that need a file, a socket or a port where NixOS has it and Fedora
+  # has not, or whose directory systemd hands to another user, each at work from
+  # the first, enforcing boot on. tests/lab.py: service_path_checks.
+  mkServicePaths =
+    name:
+    mkLab name (
+      { lib, pkgs, ... }:
+      let
+        # an authority for Caddy's own ACME server
+        ca = pkgs.runCommand "lab-ca" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+          mkdir $out
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 36500 \
+            -subj "/CN=lab" -addext basicConstraints=critical,CA:TRUE,pathlen:1 \
+            -keyout $out/ca.key -out $out/ca.crt
+        '';
+        site = pkgs.writeTextDir "t.php" ''
+          <?php ini_set('display_errors', '1'); echo 'matches: ', preg_match('/^(a+)+b$/', 'aaab');
+        '';
+      in
+      {
+        security.selinux = {
+          mode = "enforcing";
+          pathAliases."/srv/data" = "/var/lib/samba";
+        };
+        security.pki.certificateFiles = [ "${ca}/ca.crt" ];
+        # what services.graphical-desktop writes for a desktop
+        environment.etc."X11/xorg.conf.d/00-keyboard.conf".text = ''
+          Section "InputClass"
+            Identifier "Keyboard catchall"
+            MatchIsKeyboard "on"
+            Option "XkbLayout" "es"
+          EndSection
+        '';
+        networking.hosts."127.0.0.1" = [
+          "ca.test"
+          "web.test"
+          "php.test"
+        ];
+        environment.systemPackages = [
+          pkgs.dnsutils
+          pkgs.netcat
+          pkgs.socat
+          pkgs.zabbix.agent
+        ];
+        services = {
+          nginx.enable = lib.mkForce false;
+          caddy = {
+            enable = true;
+            globalConfig = ''
+              skip_install_trust
+              pki {
+                ca local {
+                  root {
+                    cert ${ca}/ca.crt
+                    key ${ca}/ca.key
+                  }
+                }
+              }
+            '';
+            virtualHosts = {
+              "ca.test".extraConfig = ''
+                tls internal
+                acme_server
+              '';
+              "web.test".extraConfig = ''
+                tls {
+                  ca https://ca.test/acme/local/directory
+                }
+                respond hello
+              '';
+              "http://php.test".extraConfig = ''
+                root * ${site}
+                php_fastcgi unix//run/phpfpm/web.sock
+              '';
+            };
+          };
+          phpfpm.pools.web = {
+            user = "caddy";
+            settings = {
+              pm = "static";
+              "pm.max_children" = 1;
+              "listen.owner" = "caddy";
+            };
+          };
+          dnsmasq = {
+            enable = true;
+            resolveLocalQueries = false;
+            settings.address = "/lab.test/192.0.2.7";
+          };
+          icecast = {
+            enable = true;
+            hostname = "localhost";
+            admin.password = "selinux-test-only";
+          };
+          kea.dhcp4 = {
+            enable = true;
+            settings.interfaces-config.interfaces = [ ];
+          };
+          librespeed = {
+            enable = true;
+            # no network here
+            downloadIPDB = false;
+          };
+          memcached.enable = true;
+          munin-node.enable = true;
+          squid.enable = true;
+          opendkim = {
+            enable = true;
+            selector = "s";
+            domains = "csl:x.test";
+          };
+          prosody = {
+            enable = true;
+            xmppComplianceSuite = false;
+            virtualHosts.x = {
+              enabled = true;
+              domain = "x.test";
+            };
+          };
+          tang = {
+            enable = true;
+            ipAddressAllow = [ "127.0.0.1" ];
+          };
+          zabbixAgent = {
+            enable = true;
+            server = "127.0.0.1";
+          };
+        };
+        systemd = {
+          tmpfiles.settings."10-lab"."/srv/data".d = {
+            user = "alice";
+            group = "users";
+            mode = "0750";
+          };
+          services = {
+            memcached.preStart = "test ! -e /run/slow || sleep 30";
+            # (it looks for what it can watch when it starts)
+            munin-node = {
+              after = [ "squid.service" ];
+              preStart = lib.mkBefore ''
+                for _ in $(seq 60); do ${pkgs.netcat}/bin/nc -z localhost 3128 && break; sleep 1; done
+              '';
+            };
+            "lab-incus@".serviceConfig = {
+              ExecStart = "${pkgs.coreutils}/bin/echo hello";
+              StandardOutput = "socket";
+            };
+          };
+          # a socket where Incus has its own, which systemd makes
+          sockets.lab-incus = {
+            wantedBy = [ "sockets.target" ];
+            socketConfig = {
+              ListenStream = "/var/lib/incus/lab.socket";
+              Accept = true;
+              SocketGroup = "wheel";
+              SocketMode = "0660";
+            };
           };
         };
         virtualisation.memorySize = lib.mkForce 2560;

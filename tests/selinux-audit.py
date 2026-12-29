@@ -78,11 +78,15 @@ def replace_by_dir(path):
     os.mkdir(path)
 
 
-def run(root, *extra, err=False):
+def run(root, *extra, err=False, substate="running"):
+    # (a systemctl that says `substate` for every unit)
+    write(os.path.join(root, "systemctl"), f"#!/bin/sh\necho {substate}\n")
+    os.chmod(os.path.join(root, "systemctl"), 0o755)
     r = subprocess.run(
         [sys.executable, "-I", TOOL, "--root", root, *extra],
         capture_output=True,
         text=True,
+        env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"},
     )
     return (r.returncode, r.stdout, r.stderr) if err else (r.returncode, r.stdout)
 
@@ -127,6 +131,14 @@ check(
     [f"MISMATCH nginx.service: predicted httpd_t, runs as unconfined_service_t ({NGINX})"],
     1,
 )
+
+with tempfile.TemporaryDirectory() as root:
+    script = {"cache.service": [(10, "initrc_t", "/nix/store/aaaa-bash/bin/bash")]}
+    fake(root, script, {"cache.service": "memcached_t"})
+    assert run(root, substate="start-pre") == (0, FINE + "\n")
+    status, out = run(root, substate="start")
+    assert status == 1 and out.startswith("MISMATCH cache.service: "), (status, out)
+print("ok   a unit's preStart runs elsewhere, and that is no mismatch")
 
 check(
     "one process in the predicted domain is enough (helpers transition elsewhere)",

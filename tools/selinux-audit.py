@@ -362,7 +362,7 @@ def systemctl(*args, timeout=30):
         r = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=timeout)
         return r.stdout.strip()
     except (OSError, subprocess.TimeoutExpired) as e:
-        print(shown(f"<5>selinux-self-check: systemctl {args[0]}: {e}"))
+        print(shown(f"<5>selinux-audit: systemctl {args[0]}: {e}"), file=sys.stderr)
         return ""
 
 
@@ -377,6 +377,12 @@ def switching(root):
     except OSError:
         return False  # skip-ok: no switch since the boot
     return f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}" in locks
+
+
+def preparing(unit):
+    """whether systemd still runs what comes before the unit's own program
+    (preStart, ExecStartPre=), which is in another domain"""
+    return systemctl("show", "-P", "SubState", "--", unit) in ("condition", "start-pre")
 
 
 def is_accepted(unit, accept):
@@ -538,6 +544,7 @@ def main():
         return self_check(args, report)
     notes = []
     findings, unreadable, unpredicted = audit(args.root, report, notes)
+    findings = [f for f in findings if f["kind"] != "MISMATCH" or not preparing(f["unit"])]
     findings += booleans(args.root, notes)
     mode_lines, mode_failed = mode(args.root, notes)
     if args.json:
