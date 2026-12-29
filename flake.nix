@@ -1144,6 +1144,23 @@
                         "virtqemud_t"
                       ];
                     }
+                    # units whose directories are in /var/lib/private and the like
+                    {
+                      systemd.services = {
+                        a.serviceConfig = {
+                          DynamicUser = "on";
+                          StateDirectory = [ "z:y.d b/c/" ];
+                          LogsDirectory = "icecast %i";
+                        };
+                        b.serviceConfig = {
+                          DynamicUser = true;
+                          StateDirectory = "z";
+                          CacheDirectory = "m";
+                        };
+                        # (not one of them)
+                        c.serviceConfig.StateDirectory = "c";
+                      };
+                    }
                     # a build-dir of its own (nixBuildDomain labels it)
                     { nix.settings.build-dir = "/var/tmp/nix-builds"; }
                     # Fedora's per-package modules, one left out
@@ -1385,6 +1402,22 @@
                 got=$(${lib.getBin pkgs.libselinux}/bin/matchpathcon -n -f $fc/file_contexts "$path")
                 [ "$got" = "$ctx" ] || { echo "$path: $got, Fedora has $ctx" >&2; exit 1; }
               done < private
+              # The links to these directories: in one order, whatever the units
+              # are called, and with types that systemd may read.
+              grep -P '^/var/.*\t-l\t' $fc/file_contexts.local > links
+              diff links - <<'EOF'
+              /var/lib/systemd/journal-upload	-l	system_u:object_r:init_var_lib_t:s0
+              /var/cache/m	-l	system_u:object_r:var_t:s0
+              /var/lib/b/c	-l	system_u:object_r:var_lib_t:s0
+              /var/lib/y\.d	-l	system_u:object_r:var_lib_t:s0
+              /var/lib/z	-l	system_u:object_r:var_lib_t:s0
+              /var/log/icecast	-l	system_u:object_r:var_log_t:s0
+              EOF
+              for t in $(sed -n 's/.*object_r:\(.*\):s0$/\1/p' links | sort -u); do
+                sesearch "$p" -A -s init_t -t $t -c lnk_file -p read | grep -q . || { echo "init_t may not read a link of $t" >&2; exit 1; }
+              done
+              ${lib.getBin pkgs.libselinux}/bin/matchpathcon -n -m lnk_file -f $fc/file_contexts \
+                /var/lib/systemd/journal-upload | grep -F :init_var_lib_t:
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
@@ -1813,12 +1846,13 @@
                         networkmanager.enable = true;
                         resolvconf.enable = true;
                       };
+                      power.ups.enable = true;
                       services = {
                         avahi.enable = true;
                         colord.enable = true;
                         caddy.enable = true;
                         openldap.enable = true;
-                        power.ups.enable = true;
+                        postfix.enable = true;
                         prosody.enable = true;
                         samba.enable = true;
                         zabbixAgent = {

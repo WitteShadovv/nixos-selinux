@@ -16,7 +16,9 @@ Each release has a section here. The git history has the details.
   [#175](https://github.com/WitteShadovv/nixos-selinux/issues/175), reported by d0s1s.
 - Services with `DynamicUser=` get the labels Fedora has for them. Their files are in
   `/var/lib/private`, which Fedora's policy hardly knows. Icecast and Tang work now. If you have
-  lines of your own for paths in there, nothing changes for that directory.
+  lines of your own for paths in there, nothing changes for that directory. If you go back to
+  0.1.1 later, BitlBee and Glance may not start. Delete the link `/var/lib/bitlbee` or
+  `/var/lib/glance` then and start the service again.
 - Kea, LibreSpeed and other services that keep their directory in `/run/private` start.
 - Caddy starts and reloads. It may open its admin port 2019 now, which has a type of its own.
 - Tang starts on its default port 7654.

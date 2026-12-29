@@ -236,9 +236,9 @@ let
   privateDirs = lib.filterAttrs (private: _: !lib.any (lib.hasPrefix private) extraContextPaths) (
     lib.genAttrs' [ "lib" "log" "cache" ] (d: lib.nameValuePair "/var/${d}/private" "/var/${d}")
   );
-  # The directories a unit has systemd make: [ "<path>" ... ] for its settings
-  # in `bases` ({ StateDirectory = "/var/lib"; ... }). An entry is a name or
-  # name:link, and a link is one of them with `links` only.
+  # The directories a unit has systemd make, by its settings in `bases`
+  # ({ StateDirectory = "/var/lib"; ... }). An entry is a name or name:link, and
+  # the link is one of them with `links` only.
   unitDirs =
     {
       links ? false,
@@ -250,7 +250,7 @@ let
         setting: base:
         map (d: "${base}/${d}") (
           lib.filter (d: d != "") (
-            lib.concatMap (entry: (if links then lib.id else lib.take 1) (lib.splitString ":" entry)) (
+            lib.concatMap (entry: lib.take (if links then 2 else 1) (lib.splitString ":" entry)) (
               lib.concatMap (lib.splitString " ") (lib.toList (serviceConfig.${setting} or [ ]))
             )
           )
@@ -258,29 +258,37 @@ let
       ) bases
     );
   # The links that systemd makes for DynamicUser= units (privateDirs). Each by
-  # its name: a pattern for all of /var/lib would ask for a relabel of all of it.
-  dynamicUserLinks = lib.unique (
-    lib.concatMap (
-      { serviceConfig, ... }:
-      lib.optionals
-        (lib.elem (serviceConfig.DynamicUser or false) [
-          true
-          "true"
-          "yes"
-        ])
-        (
-          lib.filter (path: !lib.hasInfix "%" path) (
-            unitDirs {
-              links = true;
-              bases = {
-                StateDirectory = "/var/lib";
-                CacheDirectory = "/var/cache";
-                LogsDirectory = "/var/log";
-              };
-            } serviceConfig
+  # its name: a pattern for all of /var/lib would ask for a relabel of all of
+  # it. Sorted: so would another order of the lines.
+  dynamicUserLinks = lib.sort lib.lessThan (
+    lib.unique (
+      lib.concatMap (
+        { serviceConfig, ... }:
+        lib.optionals
+          (lib.elem (serviceConfig.DynamicUser or false) [
+            true
+            1
+            "1"
+            "on"
+            "true"
+            "yes"
+          ])
+          (
+            map noSlash (
+              lib.filter (path: !lib.hasInfix "%" path) (
+                unitDirs {
+                  links = true;
+                  bases = {
+                    StateDirectory = "/var/lib";
+                    CacheDirectory = "/var/cache";
+                    LogsDirectory = "/var/log";
+                  };
+                } serviceConfig
+              )
+            )
           )
-        )
-    ) (lib.attrValues config.systemd.services)
+      ) (lib.attrValues config.systemd.services)
+    )
   );
   # All aliases, so written. For the same path the last of them counts.
   aliases = lib.mergeAttrsList (
@@ -1777,12 +1785,13 @@ let
     # but for, say, selinux_config_t or auditd_etc_t only as *files*. Entries in
     # file_contexts.local take precedence over the policy's, so this one line makes
     # every symlink below /etc generic while regular files keep their types.
-    localFileContexts = ''
-      /etc/.*	-l	system_u:object_r:etc_t:s0
-    ''
     # The same for the links that systemd makes for DynamicUser= units: it must
     # be able to read them at the next start, which it may not with the type of
-    # a service's data.
+    # a service's data. systemd-journal-upload's is in systemd's own unit file.
+    localFileContexts = ''
+      /etc/.*	-l	system_u:object_r:etc_t:s0
+      /var/lib/systemd/journal-upload	-l	system_u:object_r:init_var_lib_t:s0
+    ''
     + lib.concatMapStrings (
       link:
       let
@@ -4357,16 +4366,17 @@ in
               ')
               dontaudit init_t kernel_t:netlink_kobject_uevent_socket getattr;
             ''
-            ''
+            (lib.mkIf (!config.system.etc.overlay.enable && !(config.i18n.imperativeLocale or false)) ''
               # A desktop may ask systemd-localed to change the keyboard layout of X11.
               # localed would then replace /etc/X11/xorg.conf.d/00-keyboard.conf, which
               # is NixOS' own link (services.xserver.xkb). The refusal is right: NixOS
-              # keeps localed from locale.conf and vconsole.conf too.
+              # keeps localed from locale.conf and vconsole.conf too, on the same
+              # condition. Where the user may change them, a refusal has to be seen.
               gen_require(`
               	type systemd_localed_t, etc_t;
               ')
               dontaudit systemd_localed_t etc_t:lnk_file unlink;
-            ''
+            '')
             ''
               # A service with a root directory of its own (RootDirectory=, so also
               # `confinement` and Tor) gets the journal's sockets bound into it.
