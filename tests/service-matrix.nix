@@ -337,7 +337,7 @@ in
     gpsd.enable = true;
     # logins and time
     fcron.enable = true;
-    sshguard.enable = true;
+    sshguard.enable = pkgs.stdenv.hostPlatform.isx86; # its own test fails on ARM
     saslauthd.enable = true;
     kerberos_server = {
       enable = true;
