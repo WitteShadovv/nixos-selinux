@@ -1000,6 +1000,11 @@ let
       # The list of drives that hddtemp's start script writes for it
       /var/lib/hddtemp(/.*)?	gen_context(system_u:object_r:hddtemp_etc_t,s0)
     ''}
+    ${lib.optionalString (config.networking.wg-quick.interfaces != { }) ''
+      # The tunnel's configuration (configFile), which the unit's script copies
+      # there for wg-quick. The private key is in it.
+      /run/wg-quick-[^/]+(/.*)?	gen_context(system_u:object_r:nixos_wireguard_conf_t,s0)
+    ''}
     ${lib.optionalString config.services.nagios.enable ''
       # Fedora's own line for it comes before the one for all plugins and does not
       # count. In nagios_t it may not run ping.
@@ -4587,6 +4592,22 @@ in
               	type hddtemp_t, hddtemp_etc_t;
               ')
               allow hddtemp_t hddtemp_etc_t:dir search;
+            '')
+            (lib.mkIf (config.networking.wg-quick.interfaces != { }) ''
+              # The copy of a tunnel's configuration, with the private key in it.
+              # Fedora has no type for one: what wireguard_t may read, hundreds of
+              # domains may read too. A security file, as the secrets above.
+              gen_require(`
+              	type wireguard_t;
+              ')
+              type nixos_wireguard_conf_t;
+              files_security_file(nixos_wireguard_conf_t)
+              # (written when the tunnel stops, if the file has SaveConfig)
+              manage_files_pattern(wireguard_t, nixos_wireguard_conf_t, nixos_wireguard_conf_t)
+              # systemd makes the directory when the unit starts and deletes it with
+              # the copy when the unit stops (RuntimeDirectory=).
+              allow init_t nixos_wireguard_conf_t:dir { create_dir_perms delete_dir_perms rw_dir_perms setattr };
+              allow init_t nixos_wireguard_conf_t:file delete_file_perms;
             '')
             (lib.mkIf config.services.samba.enable ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.

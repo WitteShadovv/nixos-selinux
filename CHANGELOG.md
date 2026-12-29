@@ -19,6 +19,9 @@ More services whose files and sockets NixOS has in other places than Fedora.
 - munin-cron writes its pages to `/var/www/munin`, and a web server may show them.
 - `ntpctl` reaches OpenNTPD, which saves the drift of the clock now.
 - babeld saves its state, and hddtemp reads its list of drives.
+- WireGuard tunnels with `networking.wg-quick.interfaces.<name>.configFile` start. The copy of the
+  file, with the private key in it, has a type of its own that only WireGuard and the tools for the
+  whole system may read.
 - A line of yours in `policy.extraFileContexts` counts for the directories of services that the
   module labels itself, such as `/var/lib/postfix/queue`. Before, the module's label won. A line for
   a path in such a directory turns the module's labels off for the whole directory. Its service may

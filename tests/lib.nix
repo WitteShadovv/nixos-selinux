@@ -1845,6 +1845,10 @@ rec {
             -subj "/CN=lab" -addext basicConstraints=critical,CA:TRUE,pathlen:1 \
             -keyout $out/ca.key -out $out/ca.crt
         '';
+        tunnel = pkgs.runCommand "wg0.conf" { nativeBuildInputs = [ pkgs.wireguard-tools ]; } ''
+          printf '%s\n' "[Interface]" "Address = 192.0.2.9/32" "PrivateKey = $(wg genkey)" \
+            "SaveConfig = true" > $out
+        '';
         site = pkgs.writeTextDir "t.php" ''
           <?php ini_set('display_errors', '1'); echo 'matches: ', preg_match('/^(a+)+b$/', 'aaab');
         '';
@@ -1886,6 +1890,7 @@ rec {
           "ddns.test"
           "kdc.test"
         ];
+        networking.wg-quick.interfaces.wg0.configFile = "${tunnel}";
         environment.systemPackages = [
           pkgs.dnsutils
           pkgs.netcat

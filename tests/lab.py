@@ -5531,6 +5531,11 @@ def service_path_checks():
             # (or it does not start. QEMU's disk has no temperature.)
             machine.succeed("systemctl restart hddtemp.service")
 
+        with subtest(f"round {n}: a WireGuard tunnel from a file, which is saved as it stops"):
+            machine.succeed("systemctl restart wg-quick-wg0.service", "wg show wg0 private-key")
+            out = machine.succeed("stat -c %C /run/wg-quick-wg0 /run/wg-quick-wg0/wg0.conf")
+            assert out.count(":nixos_wireguard_conf_t:") == 2, out
+
         with subtest(f"round {n}: a socket of systemd's in /var/lib/incus"):
             answers("socat -u UNIX-CONNECT:/var/lib/incus/lab.socket -", "hello")
 
