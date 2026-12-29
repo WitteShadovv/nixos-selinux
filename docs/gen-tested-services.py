@@ -8,7 +8,7 @@ Inputs:
   * .github/workflows/ci.yml: the VM tests CI runs, and for which nixpkgs;
   * the service matrix's domain report (report.json of
     `nix build .#checks.x86_64-linux.service-matrix`): the domain the build
-    predicts for every unit of about 75 service modules, none of them booted;
+    predicts for every unit of about 200 service modules, none of them booted;
   * what the built policy says of its domains: the members of the attribute
     unconfined_domain_type (`seinfo -a unconfined_domain_type -x`) and the
     permissive domains (`seinfo --permissive`);
@@ -310,7 +310,7 @@ def main():
         "and how we know.\n\n"
         f"{len(vm)} services are checked in VM tests, {n_vm_conf} of them in a\n"
         f"confining domain. The build predicts the domain of about {round(len(report), -1)}\n"
-        f"units of about 75 service modules. About {round(n_conf, -1)} of them land in a\n"
+        f"units of about 200 service modules. About {round(n_conf, -1)} of them land in a\n"
         "confining domain.\n\n"
         "## Your own system\n\n"
         "Every system built with the module carries this prediction for its own units:\n"
@@ -330,7 +330,7 @@ def main():
         "- **Predicted**: the build follows each unit's `ExecStart=` through the policy's\n"
         "  rules and the computed labels, and names the domain it would start in. Nothing\n"
         "  is booted. This covers the service matrix (`tests/service-matrix.nix`, built in\n"
-        "  CI as check `service-matrix`): about 75 service modules\n"
+        "  CI as check `service-matrix`): about 200 service modules\n"
         "  with their defaults, which start more units than that. A prediction says where\n"
         "  the service starts, not that it works there: the policy may still refuse\n"
         "  something it needs.\n"

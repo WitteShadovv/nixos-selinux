@@ -47,6 +47,6 @@ LAB=/tmp/selinux-lab tests/lab/vmrun 'getenforce; cat /proc/1/attr/current'
 touch /tmp/selinux-lab/quit
 ```
 
-The build-time domain check covers about 75 service modules at once without booting
+The build-time domain check covers about 200 service modules at once without booting
 anything. CI runs it too. Build it with `nix build .#checks.x86_64-linux.service-matrix` and
 read `result/report.txt`.
