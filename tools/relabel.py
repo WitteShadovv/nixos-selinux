@@ -1765,8 +1765,11 @@ def execute(args, runs, cpus, full=True, problems=()):
         t = time.time()
         with lock:
             running[d] = t
-        # (again: a user can swap a directory above it for a link meanwhile)
-        why = None if bind or not os.path.lexists(d) else linked(d)
+        # (again: a user can swap a directory above it for a link meanwhile.
+        # A link below the walk's directory, /var/lib/tang, is labelled
+        # itself: setfiles does not follow it)
+        above = d if d == path else os.path.dirname(d)
+        why = None if bind or not os.path.lexists(d) else linked(above)
         if why:
             code, lines = 0, [f"{d}: not relabelled, {why}"]
         else:

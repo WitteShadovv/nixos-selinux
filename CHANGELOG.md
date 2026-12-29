@@ -44,6 +44,9 @@ options that 0.1.0 announced as going away are gone.
   build, a container or a confined login.
 - `selinux-why` leaves out a line of `ausearch` about IMA's records.
 - `selinux-audit` no longer reports a service whose `preStart` still runs.
+- An update also sets the label of a symbolic link that leads nowhere, such as `/var/lib/tang` while
+  Tang is stopped. Before, the link kept its old label and was listed in
+  `/var/lib/selinux/relabel-failures`.
 
 ### Removed
 

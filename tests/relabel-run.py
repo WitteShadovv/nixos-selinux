@@ -480,6 +480,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code == 0 and "file contexts unchanged" in out, (code, out)
     print("ok   --since: a failed setfiles exits 1 and is tried again")
 
+    # ... of a symbolic link: setfiles labels the link itself, so it is walked
+    # also when it leads nowhere (/var/lib/tang while its service is stopped)
+    # or is not root's
+    os.symlink("private/none", os.path.join(tree, "dangling"))
+    os.symlink(elsewhere, os.path.join(tree, "users"))
+    with open(fc, "a") as f:
+        for name in ("dangling", "users"):
+            f.write(f"{re.escape(tree)}/{name}\t-l\tsystem_u:object_r:tmp_t:s0\n")
+    code, out = since("ok")
+    assert code == 0 and not has(state, "relabel-failures"), (code, out)
+    for name in ("dangling", "users"):
+        assert f"{tree}/{name}" in out, out
+        os.unlink(os.path.join(tree, name))
+    print("ok   --since: a symbolic link is labelled itself, wherever it leads")
+
     # a new Fedora release changes some hundred specs, most of them of
     # programs that are not here: only what exists counts as too much to walk
     def specs(names):
