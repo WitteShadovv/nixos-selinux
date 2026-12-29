@@ -501,6 +501,14 @@ rec {
           virtualisation.vlans = lib.mkForce [ ];
           # the test switches between the two (off by default in NixOS tests)
           system.switch.enable = true;
+          # never started: the module labels the link it would have (upgrade_checks)
+          systemd.services.lab-dynamic = {
+            script = "true";
+            serviceConfig = {
+              DynamicUser = true;
+              StateDirectory = "tang";
+            };
+          };
         };
       # The previous release meets the nixpkgs of today here. What changed there
       # since the release can break it. A real machine was built with an older

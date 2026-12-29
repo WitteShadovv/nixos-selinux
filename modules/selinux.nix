@@ -236,6 +236,52 @@ let
   privateDirs = lib.filterAttrs (private: _: !lib.any (lib.hasPrefix private) extraContextPaths) (
     lib.genAttrs' [ "lib" "log" "cache" ] (d: lib.nameValuePair "/var/${d}/private" "/var/${d}")
   );
+  # The directories a unit has systemd make: [ "<path>" ... ] for its settings
+  # in `bases` ({ StateDirectory = "/var/lib"; ... }). An entry is a name or
+  # name:link, and a link is one of them with `links` only.
+  unitDirs =
+    {
+      links ? false,
+      bases,
+    }:
+    serviceConfig:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        setting: base:
+        map (d: "${base}/${d}") (
+          lib.filter (d: d != "") (
+            lib.concatMap (entry: (if links then lib.id else lib.take 1) (lib.splitString ":" entry)) (
+              lib.concatMap (lib.splitString " ") (lib.toList (serviceConfig.${setting} or [ ]))
+            )
+          )
+        )
+      ) bases
+    );
+  # The links that systemd makes for DynamicUser= units (privateDirs). Each by
+  # its name: a pattern for all of /var/lib would ask for a relabel of all of it.
+  dynamicUserLinks = lib.unique (
+    lib.concatMap (
+      { serviceConfig, ... }:
+      lib.optionals
+        (lib.elem (serviceConfig.DynamicUser or false) [
+          true
+          "true"
+          "yes"
+        ])
+        (
+          lib.filter (path: !lib.hasInfix "%" path) (
+            unitDirs {
+              links = true;
+              bases = {
+                StateDirectory = "/var/lib";
+                CacheDirectory = "/var/cache";
+                LogsDirectory = "/var/log";
+              };
+            } serviceConfig
+          )
+        )
+    ) (lib.attrValues config.systemd.services)
+  );
   # All aliases, so written. For the same path the last of them counts.
   aliases = lib.mergeAttrsList (
     map (lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to))) [
@@ -1084,7 +1130,8 @@ let
       	allow init_t non_security_file_type:{ file lnk_file sock_file fifo_file } setattr;
       ')
       # The sockets of .socket units, which Fedora has below /run only: Incus'
-      # are in /var/lib/incus, that of Nix' roots daemon in /nix/var/nix.
+      # are in /var/lib/incus, that of Nix' roots daemon in /nix/var/nix. (In
+      # directories where it may make files at all, which are not all.)
       allow init_t non_security_file_type:sock_file { create setattr unlink write };
       # The links for DynamicUser= units: /var/log/<name> leads to
       # /var/log/private/<name>, and /run/<name> to /run/private/<name> with
@@ -1730,15 +1777,25 @@ let
     # but for, say, selinux_config_t or auditd_etc_t only as *files*. Entries in
     # file_contexts.local take precedence over the policy's, so this one line makes
     # every symlink below /etc generic while regular files keep their types.
-    # The same for the links that systemd makes for DynamicUser= units
-    # (privateDirs): it must be able to read them at the next start, which it may
-    # not with the type of a service's data.
     localFileContexts = ''
       /etc/.*	-l	system_u:object_r:etc_t:s0
-      /var/lib/[^/]+	-l	system_u:object_r:var_lib_t:s0
-      /var/log/[^/]+	-l	system_u:object_r:var_log_t:s0
-      /var/cache/[^/]+	-l	system_u:object_r:var_t:s0
     ''
+    # The same for the links that systemd makes for DynamicUser= units: it must
+    # be able to read them at the next start, which it may not with the type of
+    # a service's data.
+    + lib.concatMapStrings (
+      link:
+      let
+        type =
+          if lib.hasPrefix "/var/lib/" link then
+            "var_lib_t"
+          else if lib.hasPrefix "/var/log/" link then
+            "var_log_t"
+          else
+            "var_t";
+      in
+      "${lib.escapeRegex link}\t-l\tsystem_u:object_r:${type}:s0\n"
+    ) dynamicUserLinks
     # NixOS' /etc overlay mounts its image below /run (at boot, and anew at
     # every switch): read-only, its entries labelled as /etc on purpose. Left
     # alone, like the store, so that a restorecon of /run does not try (and
@@ -2947,26 +3004,17 @@ in
           let
             # the directories systemd creates for the unit, which a setup script
             # usually reaches through $STATE_DIRECTORY and the like
-            unitDirs = lib.concatLists (
-              lib.mapAttrsToList
-                (
-                  setting: base:
-                  map (d: "${base}/${lib.head (lib.splitString ":" d)}") (
-                    lib.filter (d: d != "") (
-                      lib.concatMap (lib.splitString " ") (lib.toList (config.serviceConfig.${setting} or [ ]))
-                    )
-                  )
-                )
-                {
-                  StateDirectory = "/var/lib";
-                  RuntimeDirectory = "/run";
-                  CacheDirectory = "/var/cache";
-                  LogsDirectory = "/var/log";
-                  ConfigurationDirectory = "/etc";
-                }
-            );
+            dirs = unitDirs {
+              bases = {
+                StateDirectory = "/var/lib";
+                RuntimeDirectory = "/run";
+                CacheDirectory = "/var/cache";
+                LogsDirectory = "/var/log";
+                ConfigurationDirectory = "/etc";
+              };
+            } config.serviceConfig;
             # (the condition does not look at serviceConfig, which this defines)
-            paths = lib.unique (setupPaths config.preStart ++ unitDirs);
+            paths = lib.unique (setupPaths config.preStart ++ dirs);
           in
           {
             config.serviceConfig.ExecStartPre = lib.mkIf (
@@ -3059,7 +3107,13 @@ in
       extraFileContexts = mkOption {
         type = types.lines;
         default = "";
-        description = "Extra file context specifications for the NixOS add-on module.";
+        description = ''
+          Extra file context specifications for the NixOS add-on module.
+
+          The module looks up `/var/lib/private` as `/var/lib`, where Fedora has the
+          types of the services, and the same for `/var/log` and `/var/cache`. A line for
+          a path in one of these `private` directories turns that off for it.
+        '';
       };
       extraModules = mkOption {
         type = types.listOf types.path;
@@ -4066,7 +4120,7 @@ in
         (lib.mkIf config.services.caddy.enable {
           security.selinux.booleans.httpd_graceful_shutdown = lib.mkDefault true;
         })
-        # Apache's PHP: see services.phpfpm.pools below
+        # Apache's PHP: see services.phpfpm.pools above
         (lib.mkIf (noPhpJit && config.services.httpd.enable && config.services.httpd.enablePHP) {
           services.httpd.extraConfig = lib.mkBefore "php_admin_value pcre.jit 0";
         })

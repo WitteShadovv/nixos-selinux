@@ -756,6 +756,17 @@
               fi
               cat err
               grep -q "init_exec_t.*renamed" err
+              # --drop: Munin's unconfined plugins, and a type that is gone
+              munin=unconfined_munin_plugin_exec_t
+              grep -qx $munin kept
+              keep --attr entry_type --attr systemd_unit_file_type $anchors --drop $munin
+              if grep -x $munin kept; then exit 1; fi
+              if keep --attr entry_type --attr systemd_unit_file_type --drop no_such_exec_t 2> err; then
+                echo "keep-types accepted a type to drop that the policy does not have" >&2
+                exit 1
+              fi
+              cat err
+              grep -q "no_such_exec_t.*renamed" err
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${failed}/testBuildFailure.log
               grep -q 'checks.ignoreUnits' ${failed}/testBuildFailure.log
               grep -Eq '^(UNCONFINED|DENIED) libvirt-guests.service' ${warned}/selinux/domains/problems
@@ -1353,6 +1364,13 @@
               for t in dnsmasq_lease_t mysqld_db_t named_cache_t prosody_var_lib_t; do allowed $t file setattr; done
               for t in container_var_lib_t var_lib_t; do allowed $t sock_file create; done
               allowed var_run_t lnk_file create
+              for c in lnk_file sock_file fifo_file; do allowed prosody_var_lib_t $c setattr; done
+              allowed auditd_log_t file setattr
+              # a build's links, FIFOs and sockets in /dev/shm
+              for c in lnk_file sock_file fifo_file; do
+                sesearch "$p" -A -s nix_build_t -t tmpfs_t -c $c -p create | grep -q .
+              done
+              sesearch "$p" -A -s nix_build_t -t nix_store_t -c fifo_file -p watch | grep -q .
               # but not what only a security type is for
               for t in shadow_t semanage_store_t; do
                 test -z "$(sesearch "$p" -A -s init_t -t $t -c file -p setattr)"
@@ -1798,6 +1816,15 @@
                       services = {
                         avahi.enable = true;
                         colord.enable = true;
+                        caddy.enable = true;
+                        openldap.enable = true;
+                        power.ups.enable = true;
+                        prosody.enable = true;
+                        samba.enable = true;
+                        zabbixAgent = {
+                          enable = true;
+                          server = "127.0.0.1";
+                        };
                       };
                     }
                   ];
@@ -1810,11 +1837,14 @@
                   modules = [ { security.selinux.policy.extraModules = [ "${bad}/site_local.cil" ]; } ];
                 }).config;
             in
-            pkgs.runCommand "selinux-neverallow" { } ''
+            pkgs.runCommand "selinux-neverallow" { nativeBuildInputs = [ pkgs.setools ]; } ''
               # (CI builds this check: it stands for state-labels as well)
               test -e ${inputs.self.checks.${system}.state-labels}
               ${checkNeverallow (minimal system).config}
               ${checkNeverallow allRules}
+              # (`prosodyctl shell` of an administrator)
+              sesearch ${allRules.security.selinux.policy.package}/etc/selinux/targeted/policy/policy.* \
+                -A -s sysadm_t -t prosody_t -c unix_stream_socket -p connectto | grep .
               ${lib.optionalString (system == "x86_64-linux")
                 "${checkNeverallow (tests.mkDesktop "enforcing").nodes.machine}"
               }

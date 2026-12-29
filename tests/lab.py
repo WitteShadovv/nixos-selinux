@@ -5430,6 +5430,14 @@ def service_path_checks():
             assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
     at_work(1)
+    with subtest("no plugin of Munin's in an unconfined domain"):
+        plugins = machine.succeed("dirname $(readlink -f /etc/munin/plugins/cpu)").strip()
+        labels = machine.succeed(f"stat -c '%C %n' {plugins}/*")
+        assert "unconfined_munin_plugin_exec_t" not in labels, labels
+        assert ":bin_t:" in labels, labels  # those Fedora does not name
+        out = machine.succeed(f"stat -c %C {plugins}/apc_nis")
+        assert ":services_munin_plugin_exec_t:" in out, out
+
     with subtest("systemd-localed may not replace NixOS' keyboard file, and logs nothing"):
         for layout in ("''", "de"):  # empty: localed deletes the file
             # (it may answer that all went well)
@@ -5508,6 +5516,10 @@ def upgrade_state(what, system, since, relabels):
     say, logins in their SELinux users, the services in the domains the build
     predicted, and no denial but the known ones since byte `since`."""
     pending = machine.execute("test -e /var/lib/selinux/relabel-pending")[0] == 0
+    with subtest(f"{what}: no full relabel to ask for"):
+        # A new file context for all of /var/lib, say, asks every user for one.
+        # Narrow it. If that cannot be, the changelog has to say what to do.
+        assert not pending, machine.succeed("cat /var/lib/selinux/relabel-pending")
     with subtest(f"{what}: enforcing, no failed units"):
         assert machine.succeed("readlink -f /run/current-system").strip() == system
         assert machine.succeed("getenforce").strip() == "Enforcing"
@@ -5586,6 +5598,9 @@ def upgrade_checks():
             if "file contexts changed: relabelling " in x
         ]
         assert any("/srv/upgrade" in x.split() for x in said), said
+        # and a link that systemd makes, which it may only read with this type
+        link = "var_lib_t" if want == "public_content_t" else "tangd_var_lib_t"
+        assert label("/var/lib/tang") == f"system_u:object_r:{link}:s0", label("/var/lib/tang")
         got = {f: label(f) for f in ("/srv/upgrade", "/srv/upgrade/file")}
         assert set(got.values()) == {f"system_u:object_r:{want}:s0"}, got
 
@@ -5593,6 +5608,8 @@ def upgrade_checks():
     core_setup()
     machine.succeed("mkdir -p /srv/upgrade && touch /srv/upgrade/file")
     machine.succeed("restorecon -R /srv/upgrade")
+    # (as after a relabel with the previous release)
+    machine.succeed("ln -s private/tang /var/lib/tang && restorecon -F /var/lib/tang")
     old = "var_t"
     assert label("/srv/upgrade/file") == f"system_u:object_r:{old}:s0"
     machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
