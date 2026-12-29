@@ -5430,6 +5430,18 @@ def service_path_checks():
             assert machine.succeed("systemctl --failed --no-legend").strip() == ""
 
     at_work(1)
+    with subtest("systemd-localed may not replace NixOS' keyboard file, and logs nothing"):
+        for layout in ("''", "de"):  # empty: localed deletes the file
+            out = machine.fail(
+                "busctl call org.freedesktop.locale1 /org/freedesktop/locale1"
+                f" org.freedesktop.locale1 SetX11Keyboard ssssbb {layout} '' '' '' false false 2>&1"
+            )
+            assert "denied" in out, out
+        out = machine.succeed("readlink /etc/X11/xorg.conf.d/00-keyboard.conf")
+        assert out.startswith("/etc/static/"), out
+        unexpected = denials(**KNOWN)
+        assert not unexpected, explain(unexpected)
+
     with subtest("all of them restarted, with files that belong to somebody else"):
         names = " ".join(units)
         machine.succeed(f"systemctl stop {names} lab-incus.socket")

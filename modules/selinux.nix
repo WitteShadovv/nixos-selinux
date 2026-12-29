@@ -4304,6 +4304,16 @@ in
               dontaudit init_t kernel_t:netlink_kobject_uevent_socket getattr;
             ''
             ''
+              # A desktop may ask systemd-localed to change the keyboard layout of X11.
+              # localed would then replace /etc/X11/xorg.conf.d/00-keyboard.conf, which
+              # is NixOS' own link (services.xserver.xkb). The refusal is right: NixOS
+              # keeps localed from locale.conf and vconsole.conf too.
+              gen_require(`
+              	type systemd_localed_t, etc_t;
+              ')
+              dontaudit systemd_localed_t etc_t:lnk_file unlink;
+            ''
+            ''
               # A service with a root directory of its own (RootDirectory=, so also
               # `confinement` and Tor) gets the journal's sockets bound into it.
               # Fedora lets PID 1 do that with sockets marked as mount points only,

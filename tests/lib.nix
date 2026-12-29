@@ -1806,6 +1806,14 @@ rec {
           pathAliases."/srv/data" = "/var/lib/samba";
         };
         security.pki.certificateFiles = [ "${ca}/ca.crt" ];
+        # what services.graphical-desktop writes for a desktop
+        environment.etc."X11/xorg.conf.d/00-keyboard.conf".text = ''
+          Section "InputClass"
+            Identifier "Keyboard catchall"
+            MatchIsKeyboard "on"
+            Option "XkbLayout" "es"
+          EndSection
+        '';
         networking.hosts."127.0.0.1" = [
           "ca.test"
           "web.test"
