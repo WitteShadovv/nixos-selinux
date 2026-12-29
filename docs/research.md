@@ -40,11 +40,11 @@ flakes on x86_64-linux and about 4 GB of free RAM. KVM is optional but much fast
 
 ```sh
 nix build .#checks.x86_64-linux.enforcing-core.driver -o lab-driver
-tests/lab/start-lab.sh "$(readlink -f lab-driver)" /tmp/selinux-lab &
-tests/lab/wait-ready /tmp/selinux-lab
-LAB=/tmp/selinux-lab tests/lab/try-subtest "part of a subtest's name"
-LAB=/tmp/selinux-lab tests/lab/vmrun 'getenforce; cat /proc/1/attr/current'
-touch /tmp/selinux-lab/quit
+tests/lab/start-lab.sh "$(readlink -f lab-driver)" /var/tmp/selinux-lab &
+tests/lab/wait-ready /var/tmp/selinux-lab
+LAB=/var/tmp/selinux-lab tests/lab/try-subtest "part of a subtest's name"
+LAB=/var/tmp/selinux-lab tests/lab/vmrun 'getenforce; cat /proc/1/attr/current'
+touch /var/tmp/selinux-lab/quit
 ```
 
 The build-time domain check covers about 75 service modules at once without booting

@@ -21,13 +21,19 @@ rec {
     toplevel:
     let
       image = rootImage toplevel;
+      # The interactive driver may run on a machine with SELinux, whose labels
+      # must not get into the image.
+      command =
+        builtins.replaceStrings [ "mkfs.ext4 -L" ] [ "mkfs.ext4 -E no_copy_xattrs -L" ]
+          image.buildCommand;
     in
+    assert command != image.buildCommand;
     pkgs.writeShellScript "make-root-image" ''
       set -euo pipefail
       export PATH=${pkgs.lib.makeBinPath (image.nativeBuildInputs ++ pkgs.stdenv.initialPath)}
       out=$(realpath "$1")
       dir=$(mktemp -d); trap 'chmod -R u+w "$dir" && rm -rf "$dir"' EXIT; cd "$dir"
-      ${image.buildCommand}
+      ${command}
     '';
   rootImage =
     toplevel:
@@ -770,9 +776,10 @@ rec {
         imports = [ "${nixpkgs}/nixos/modules/image/repart.nix" ];
         security.selinux.mode = "enforcing";
         # Two files with different labels and one inode, as the store optimiser
-        # makes them of identical files (audit_store_labels).
+        # makes them of identical files (store_scan). Built here: from a binary
+        # cache they would be two inodes.
         environment.systemPackages = [
-          (pkgs.runCommand "one-inode" { } ''
+          (pkgs.runCommandLocal "one-inode" { } ''
             mkdir -p $out/lib/systemd/system $out/share
             echo "# one inode" > $out/share/one-inode
             ln $out/share/one-inode $out/lib/systemd/system/one-inode.service
