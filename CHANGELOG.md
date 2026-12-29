@@ -2,6 +2,26 @@
 
 Each release has a section here. The git history has the details.
 
+## Unreleased
+
+More services whose files and sockets NixOS has in other places than Fedora.
+
+### Fixed
+
+- MIT's Kerberos server, syslog-ng, Postgrey and Nagios start.
+- Nagios can ping. Its plugins run in the domains Fedora has for them.
+- Open vSwitch saves bridges and ports.
+- svnserve serves the repositories in its default directory `/repos`. If you have set
+  `services.svnserve.svnBaseDir` to a directory with only repositories in it, give it the label
+  with `security.selinux.pathAliases."/your/directory" = "/var/svn"`.
+- ddclient reads its configuration and remembers the address it has sent.
+- open-iscsi saves the disks it finds, which it needs to log in to them.
+- munin-cron writes its pages to `/var/www/munin`, and a web server may show them.
+- `ntpctl` reaches OpenNTPD, which saves the drift of the clock now.
+- babeld saves its state, and hddtemp reads its list of drives.
+- A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
+  `checks.ignoreUnits`.
+
 ## 0.2.0
 
 Fixes for services whose files, sockets and ports NixOS has in other places than Fedora. The

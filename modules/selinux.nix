@@ -221,6 +221,40 @@ let
       "/var/lib/opendkim" = "/run/opendkim";
       "/var/lib/opendkim/keys" = "/etc/mail/dkim-milter/keys";
     }
+    # The database of MIT's Kerberos server. Heimdal has its own elsewhere.
+    //
+      lib.optionalAttrs
+        (
+          services.kerberos_server.enable
+          && config.security.krb5.package.passthru.implementation or "" == "krb5"
+        )
+        {
+          "/var/lib/krb5kdc" = "/var/kerberos/krb5kdc";
+        }
+    // lib.optionalAttrs config.virtualisation.vswitch.enable {
+      "/var/db/openvswitch" = "/etc/openvswitch";
+    }
+    // lib.optionalAttrs services.syslog-ng.enable { "/var/syslog-ng" = "/var/lib/syslog-ng"; }
+    // lib.optionalAttrs services.postgrey.enable { "/var/postgrey" = "/var/spool/postfix/postgrey"; }
+    # (under this name: /var/lib/ddclient is a link, see dynamicUserLinks)
+    // lib.optionalAttrs services.ddclient.enable {
+      "/var/lib/private/ddclient" = "/var/cache/ddclient";
+    }
+    // lib.optionalAttrs services.openntpd.enable { "/var/db/ntpd.drift" = "/var/lib/ntp/drift"; }
+    # The pages that Munin writes for a web server.
+    // lib.optionalAttrs services.munin-cron.enable { "/var/www/munin" = "/var/www/html/munin"; }
+    # Fedora has no directory for babeld's state, only for its pid file.
+    // lib.optionalAttrs services.babeld.enable { "/var/lib/private/babeld" = "/run/quagga"; }
+    # Its default directory. Another one may have more in it than repositories.
+    // lib.optionalAttrs (services.svnserve.enable && services.svnserve.svnBaseDir == "/repos") {
+      "/repos" = "/var/svn";
+    }
+    // lib.optionalAttrs services.nagios.enable { "/var/lib/nagios" = "/var/spool/nagios"; }
+    # What iscsiadm finds and is told, which Fedora has in /var/lib/iscsi. Not
+    # all of /etc/iscsi: root's scripts write the configuration there.
+    // lib.optionalAttrs services.openiscsi.enable (
+      lib.genAttrs' iscsiRecords (d: lib.nameValuePair "/etc/iscsi/${d}" "/var/lib/iscsi/${d}")
+    )
     # A Redis server with a name has directories of its own, redis-<name>.
     // lib.concatMapAttrs (
       name: server:
@@ -229,6 +263,15 @@ let
         "/run/redis-${name}" = "/run/redis";
       }
     ) services.redis.servers;
+  # The directories of open-iscsi's database
+  iscsiRecords = [
+    "nodes"
+    "send_targets"
+    "static"
+    "isns"
+    "ifaces"
+    "fw"
+  ];
   # With DynamicUser= systemd keeps a unit's directory in /var/lib/private and
   # makes /var/lib/<name> a link to it. Fedora's policy knows the second name
   # only. Not where the configuration has lines of its own for paths in there:
@@ -936,6 +979,24 @@ let
       /var/lib/nut(/.*)?	gen_context(system_u:object_r:nut_var_run_t,s0)
       /run/nut	-d	gen_context(system_u:object_r:nut_conf_t,s0)
       /run/nut/.*	gen_context(system_u:object_r:nut_conf_t,s0)
+    ''}
+
+    ${lib.optionalString config.services.ddclient.enable ''
+      # Its configuration with the password, which a script writes before each run
+      /run/ddclient(/.*)?	gen_context(system_u:object_r:ddclient_var_run_t,s0)
+    ''}
+    ${lib.optionalString config.hardware.sensor.hddtemp.enable ''
+      # The list of drives that hddtemp's start script writes for it
+      /var/lib/hddtemp(/.*)?	gen_context(system_u:object_r:hddtemp_etc_t,s0)
+    ''}
+    ${lib.optionalString config.services.nagios.enable ''
+      # Fedora's own line for it comes before the one for all plugins and does not
+      # count. In nagios_t it may not run ping.
+      /usr/lib/nagios/plugins/check_ping	--	gen_context(system_u:object_r:nagios_services_plugin_exec_t,s0)
+    ''}
+    ${lib.optionalString config.services.openntpd.enable ''
+      # OpenNTPD's control socket
+      /run/ntpd\.sock	-s	gen_context(system_u:object_r:ntpd_var_run_t,s0)
     ''}
 
     # setuid wrappers: transparent launchers. The real program in the store carries
@@ -2116,7 +2177,7 @@ let
           ${lib.concatMapStringsSep " " (t: "--anchor ${t}") anchorTypes} \
           --extra modules_object_t \
           --generic-attr base_ro_file_type \
-          --drop unconfined_munin_plugin_exec_t
+          --drop unconfined_munin_plugin_exec_t --drop nagios_unconfined_plugin_exec_t
 
         python3 -I ${tool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
@@ -4123,6 +4184,14 @@ in
             "+${relabelSetup} /var/lib/postfix /var/lib/postfix/queue /var/lib/postfix/conf /var/spool/mail /var/mail"
           ];
         })
+        # kdb5_util leaves the lock file of a new database with its directory's
+        # type (Fedora's sets the right one). The server may not write to it then,
+        # and does not count wrong passwords.
+        (lib.mkIf (cfg.relabelAfterSetup && serviceAliases ? "/var/lib/krb5kdc") {
+          systemd.services = lib.genAttrs [ "kdc" "kadmind" ] (_: {
+            serviceConfig.ExecStartPre = [ "+${relabelSetup} /var/lib/krb5kdc" ];
+          });
+        })
         # Caddy gets its certificates itself, from a server on port 443. Fedora's
         # package turns on httpd_can_network_connect for that (every port). This
         # boolean allows the web servers' ports only.
@@ -4282,6 +4351,11 @@ in
           # unconfined there and virsh inherits that. Same behaviour, not a loss.
           security.selinux.checks.ignoreUnits =
             lib.optional config.virtualisation.libvirtd.enable "libvirt-guests.service"
+            # started by a script of brltty's, on Fedora too
+            ++ lib.optional config.services.brltty.enable "brltty@.service"
+            # started by a wrapper, which gives pppd its files with LD_PRELOAD. A
+            # change of domain would drop that.
+            ++ lib.optional config.services.xl2tpd.enable "xl2tpd.service"
             # unconfined on purpose (programScripts)
             ++ map (n: "${n}.service") (lib.filter (n: config.systemd.services ? ${n}) programScripts);
 
@@ -4327,6 +4401,13 @@ in
               fhs = "/usr/share/munin/plugins/nut";
             }
           ]
+          # Nagios' plugins, the same way (the rest: nagios_unconfined_plugin_exec_t)
+          ++ lib.optionals config.services.nagios.enable (
+            map (p: {
+              path = "${p}/bin";
+              fhs = "/usr/lib/nagios/plugins";
+            }) (lib.filter (p: lib.getName p == "monitoring-plugins") config.services.nagios.plugins)
+          )
           # nixpkgs installs rabbitmq as upstream's `make install` lays it out, the
           # package being its Erlang application directory (RMQ_ERLAPP_DIR), which
           # Fedora installs at /usr/lib/rabbitmq/lib/rabbitmq_server-<version>. The
@@ -4472,6 +4553,22 @@ in
               ')
               manage_sock_files_pattern(prosody_t, prosody_var_lib_t, prosody_var_lib_t)
               allow { prosody_t sysadm_t } prosody_t:unix_stream_socket connectto;
+            '')
+            (lib.mkIf config.services.openntpd.enable ''
+              # OpenNTPD's control socket, for ntpctl. Fedora has another ntpd.
+              gen_require(`
+              	type ntpd_t, ntpd_var_run_t, sysadm_t;
+              ')
+              manage_sock_files_pattern(ntpd_t, ntpd_var_run_t, ntpd_var_run_t)
+              files_pid_filetrans(ntpd_t, ntpd_var_run_t, sock_file)
+              allow { ntpd_t sysadm_t } ntpd_t:unix_stream_socket connectto;
+            '')
+            (lib.mkIf config.hardware.sensor.hddtemp.enable ''
+              # Its list of drives is in a directory of its own, on Fedora in /etc
+              gen_require(`
+              	type hddtemp_t, hddtemp_etc_t;
+              ')
+              allow hddtemp_t hddtemp_etc_t:dir search;
             '')
             (lib.mkIf config.services.samba.enable ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
@@ -4696,6 +4793,31 @@ in
                     Z = { };
                   };
                 })
+                # Those that a unit's or NixOS' own script makes, which would give
+                # them the type of the directory they are in.
+                (lib.genAttrs
+                  (lib.filter (d: serviceAliases ? ${d}) [
+                    "/repos"
+                    "/var/postgrey"
+                    "/var/syslog-ng"
+                  ])
+                  (_: {
+                    d = { };
+                  })
+                )
+                (lib.mkIf config.services.openiscsi.enable (
+                  lib.genAttrs' iscsiRecords (
+                    d:
+                    lib.nameValuePair "/etc/iscsi/${d}" {
+                      # (passwords too)
+                      d = root // {
+                        mode = "0700";
+                      };
+                    }
+                  )
+                ))
+                # ntpd may write this file, but not make one in /var/db
+                (lib.mkIf config.services.openntpd.enable { "/var/db/ntpd.drift".f = { }; })
                 (lib.mkIf config.services.nfs.server.enable {
                   "/var/lib/nfs" = {
                     d = root;
