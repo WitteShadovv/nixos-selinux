@@ -5608,8 +5608,12 @@ def upgrade_checks():
     core_setup()
     machine.succeed("mkdir -p /srv/upgrade && touch /srv/upgrade/file")
     machine.succeed("restorecon -R /srv/upgrade")
-    # (as after a relabel with the previous release)
-    machine.succeed("ln -s private/tang /var/lib/tang && restorecon -F /var/lib/tang")
+    # What systemd leaves of a stopped service with DynamicUser=, as after a
+    # relabel with the previous release. (With the directory: 0.1.1 does not
+    # relabel a link that leads nowhere when the test goes back to it.)
+    machine.succeed("mkdir -p -m 700 /var/lib/private && mkdir -p /var/lib/private/tang")
+    machine.succeed("ln -s private/tang /var/lib/tang")
+    machine.succeed("restorecon -RF /var/lib/private /var/lib/tang")
     old = "var_t"
     assert label("/srv/upgrade/file") == f"system_u:object_r:{old}:s0"
     machine.succeed(f"nix-env -p {PROFILE} --set {OLD_SYSTEM}")
