@@ -3619,8 +3619,9 @@ in
         description = ''
           The file contexts to label a store image with while it is built.
           `image.repart` uses them by itself for an erofs store. For another image
-          builder use `mkfs.erofs --file-contexts=<this>/file_contexts`, and
-          `--mount-point=/nix/store` for an image of the store alone.
+          builder use `mkfs.erofs --hard-dereference
+          --file-contexts=<this>/file_contexts`, and `--mount-point=/nix/store` for
+          an image of the store alone.
         '';
       };
     };
@@ -4128,6 +4129,9 @@ in
               package = lib.mkDefault repartWithLabels;
               mkfsOptions.erofs = [
                 "--file-contexts=${imageFileContexts}/file_contexts"
+                # the store optimiser makes identical files one inode, which
+                # has one label
+                "--hard-dereference"
               ]
               ++ lib.optional (
                 lib.length repartRoots == 1 && lib.head repartRoots != "/"

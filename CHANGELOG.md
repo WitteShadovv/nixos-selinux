@@ -26,6 +26,10 @@ More services whose files and sockets NixOS has in other places than Fedora.
   `fileAliases` instead.
 - A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
   `checks.ignoreUnits`.
+- Every file in a store image has its own label if the image was built on a machine whose store is
+  optimised (`nix.settings.auto-optimise-store` or `nix.optimise`). Before, identical files shared
+  one label and a program could miss its domain. If you build images with `mkfs.erofs` yourself,
+  add `--hard-dereference`.
 
 ## 0.2.0
 
