@@ -758,6 +758,7 @@
               grep -q "init_exec_t.*renamed" err
               # --drop: Munin's unconfined plugins, and a type that is gone
               munin=unconfined_munin_plugin_exec_t
+              keep --attr entry_type --attr systemd_unit_file_type $anchors
               grep -qx $munin kept
               keep --attr entry_type --attr systemd_unit_file_type $anchors --drop $munin
               if grep -x $munin kept; then exit 1; fi
