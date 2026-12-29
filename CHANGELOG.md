@@ -2,7 +2,10 @@
 
 Each release has a section here. The git history has the details.
 
-## Unreleased
+## 0.2.0
+
+Fixes for services whose files, sockets and ports NixOS has in other places than Fedora. The
+options that 0.1.0 announced as going away are gone.
 
 ### Fixed
 
@@ -27,8 +30,8 @@ Each release has a section here. The git history has the details.
 - Caddy can get certificates over ACME. The module turns on the boolean
   `httpd_graceful_shutdown` for that, which lets web servers connect to web ports.
 - `prosodyctl shell` reaches Prosody.
-- No denial any more when a desktop asks systemd-localed to change the keyboard layout of X11. The
-  layout stays the one from `services.xserver.xkb`.
+- A desktop that asks systemd-localed to change the keyboard layout of X11 no longer causes a denial
+  in the log. The layout stays the one from `services.xserver.xkb`.
   [#176](https://github.com/WitteShadovv/nixos-selinux/issues/176), reported by d0s1s.
 - PHP pages no longer show a warning about memory for regular expressions. The module turns PHP's
   JIT for them off unless `booleans.httpd_execmem` is on. On an enforcing machine the policy
