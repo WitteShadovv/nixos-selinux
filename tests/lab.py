@@ -1,6 +1,6 @@
-# NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, EXTRA_DISKS (images for
-# the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts), BREAK_IN
-# (examples/break-in.sh),
+# NixOS test script. MAKE_ROOT_IMAGE (a program, writes the root image), QEMU_IMG,
+# DISK_NAME, EXTRA_DISKS (images for the VM's empty disks), ALICE_KEY (alice's ssh
+# key, mkRelabelMounts), BREAK_IN (examples/break-in.sh),
 # PART (one part of the enforcing test, see checks), NEW_PATH_TYPE (the type a
 # store path is born with), CONFINED_NIX (security.selinux.nixForConfinedLogins),
 # ALICE_SEUSER (the SELinux user alice logs in as) and DESKTOP (run the desktop
@@ -105,8 +105,10 @@ def prepare_disk():
     # which is where its partition table ends. (a table: see SUITES)
     size = {"image": ""}.get(DESKTOP, "10G")
     if not os.path.exists(disk):
+        image = os.path.join(machine.state_dir, "root.img")
+        subprocess.run([MAKE_ROOT_IMAGE, image], check=True)
         subprocess.run(
-            [QEMU_IMG, "create", "-f", "qcow2", "-b", ROOT_IMAGE, "-F", "raw", disk]
+            [QEMU_IMG, "create", "-f", "qcow2", "-b", image, "-F", "raw", disk]
             + ([size] if size else []),
             check=True,
         )
@@ -4181,8 +4183,11 @@ def etc_overlay_state(mutable, system="/run/current-system"):
         # there would hide for good what later generations bring, a copy of
         # a file's metadata (trusted.overlay.metacopy) its mode and label.
         # (getfattr fails for every file without the attribute)
+        # userborn's service makes the one link that may be there, and makes it
+        # again for each generation (nixpkgs since December 2026).
         out = machine.succeed(
-            "find /.rw-etc/upper -type l -lname '/nix/store/*' -printf 'link %p\\n';"
+            "find /.rw-etc/upper -type l -lname '/nix/store/*'"
+            " ! -name previous-userborn.json -printf 'link %p\\n';"
             " { find /.rw-etc/upper -type f -exec getfattr -h --absolute-names"
             " -n trusted.overlay.metacopy {} + 2>/dev/null || true; }"
             " | sed -n 's/^# file: /metacopy /p'"
