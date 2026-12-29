@@ -1755,6 +1755,12 @@ rec {
             localUsers = true;
           };
         };
+        # As the NFS server stops, nfsdcld may log one line thousands of times (its
+        # pipe is gone). The console could not keep up, and the machine died.
+        systemd.services.nfsdcld.serviceConfig = {
+          LogRateLimitIntervalSec = 10;
+          LogRateLimitBurst = 50;
+        };
         # a UPS that is a file
         power.ups = {
           enable = true;
