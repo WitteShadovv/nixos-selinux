@@ -14,7 +14,22 @@ rec {
   # nothing labelled yet (labels are applied by the system itself on first
   # boot, which is the thing under test).
   # (one system, or a list: mkUpgrade has two)
+  # A program that writes the image to its argument, for the test script to run:
+  # as a build of its own each image would stay in the store, 1.3 GB and more,
+  # and go to the binary cache.
   mkRootImage =
+    toplevel:
+    let
+      image = rootImage toplevel;
+    in
+    pkgs.writeShellScript "make-root-image" ''
+      set -euo pipefail
+      export PATH=${pkgs.lib.makeBinPath (image.nativeBuildInputs ++ pkgs.stdenv.initialPath)}
+      out=$(realpath "$1")
+      dir=$(mktemp -d); trap 'chmod -R u+w "$dir" && rm -rf "$dir"' EXIT; cd "$dir"
+      ${image.buildCommand}
+    '';
+  rootImage =
     toplevel:
     pkgs.callPackage "${nixpkgs}/nixos/lib/make-ext4-fs.nix" {
       storePaths = pkgs.lib.toList toplevel;
@@ -114,7 +129,9 @@ rec {
           # an image-based system boots the image it builds (mkImage)
           image =
             if store.readOnlyImage then
-              "${nodes.machine.system.build.image}/${nodes.machine.image.filePath}"
+              pkgs.writeShellScript "link-image" ''
+                ln -sf ${nodes.machine.system.build.image}/${nodes.machine.image.filePath} "$1"
+              ''
             else
               mkRootImage nodes.machine.system.build.toplevel;
         in
@@ -129,7 +146,7 @@ rec {
       inherit (nodes.machine.security.selinux) store;
     in
     ''
-      ROOT_IMAGE = "${image}"
+      MAKE_ROOT_IMAGE = "${image}"
       # the two systems of mkUpgrade (EXTRA)
       OLD_SYSTEM = ""
       NEW_SYSTEM = ""
@@ -255,8 +272,10 @@ rec {
         import os, re, subprocess
         os.makedirs(machine.state_dir, exist_ok=True)
         disk = os.path.join(machine.state_dir, os.path.basename("${nodes.machine.virtualisation.diskImage}"))
+        image = os.path.join(machine.state_dir, "root.img")
+        subprocess.run(["${mkRootImage nodes.machine.system.build.toplevel}", image], check=True)
         subprocess.run(["${pkgs.qemu_test}/bin/qemu-img", "create", "-f", "qcow2", "-b",
-                        "${mkRootImage nodes.machine.system.build.toplevel}", "-F", "raw", disk, "10G"], check=True)
+                        image, "-F", "raw", disk, "10G"], check=True)
         machine.start()
         machine.wait_for_unit("multi-user.target", timeout=3600)
 
@@ -365,7 +384,7 @@ rec {
         assert not problems, problems
         machine.shutdown()
 
-        DEMO_IMAGE = "${mkRootImage nodes.demo.system.build.toplevel}"
+        MAKE_DEMO_IMAGE = "${mkRootImage nodes.demo.system.build.toplevel}"
         DEMO_DISK = "${nodes.demo.virtualisation.diskImage}"
         DEMO_MOTD = ${builtins.toJSON nodes.demo.users.motd}
         QEMU = "${pkgs.qemu_test}/bin/qemu-img"
@@ -472,7 +491,7 @@ rec {
     testScript =
       { nodes, ... }:
       ''
-        ROOT_IMAGE = "${mkRootImage nodes.machine.system.build.toplevel}"
+        MAKE_ROOT_IMAGE = "${mkRootImage nodes.machine.system.build.toplevel}"
         QEMU_IMG = "${pkgs.qemu_test}/bin/qemu-img"
         DISK_NAME = "${nodes.machine.virtualisation.diskImage}"
         ${builtins.readFile ./first-boot.py}

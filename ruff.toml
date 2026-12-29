@@ -13,7 +13,7 @@ select = [
 
 [lint.per-file-ignores]
 # The NixOS test driver runs this file with `machine`, `subtest` and the
-# constants of tests/lib.nix (ROOT_IMAGE, ...) already defined.
+# constants of tests/lib.nix (MAKE_ROOT_IMAGE, ...) already defined.
 "tests/lab.py" = ["F821"]
 # the same for the demo (`demo`, DEMO_MOTD, ...)
 "tests/demo-vm.py" = ["F821"]

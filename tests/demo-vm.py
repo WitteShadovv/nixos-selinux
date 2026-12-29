@@ -6,7 +6,7 @@
 # drift apart. Then its specialisation default-staff (logins.__default__ =
 # "staff_u"): sudo run by services (system users, root) still works.
 #
-# DEMO_IMAGE (the demo's root image), DEMO_DISK (its disk's name), DEMO_MOTD
+# MAKE_DEMO_IMAGE (writes the demo's root image), DEMO_DISK (its disk's name), DEMO_MOTD
 # (users.motd) and QEMU are prepended by tests/lib.nix; `demo` is the node.
 # os, re and subprocess come from the nixos-enter script before it (the test
 # driver's lint refuses a second import).
@@ -16,6 +16,8 @@ SSH = "ssh -n -o StrictHostKeyChecking=no -o BatchMode=yes"
 SUDO = "echo demo | sudo -S -p '' "
 
 os.makedirs(demo.state_dir, exist_ok=True)
+DEMO_IMAGE = os.path.join(demo.state_dir, "root.img")
+subprocess.run([MAKE_DEMO_IMAGE, DEMO_IMAGE], check=True)
 subprocess.run(
     [QEMU, "create", "-f", "qcow2", "-b", DEMO_IMAGE, "-F", "raw",
      os.path.join(demo.state_dir, os.path.basename(DEMO_DISK)), "10G"],
