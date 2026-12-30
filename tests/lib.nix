@@ -1845,10 +1845,12 @@ rec {
             -subj "/CN=lab" -addext basicConstraints=critical,CA:TRUE,pathlen:1 \
             -keyout $out/ca.key -out $out/ca.crt
         '';
-        tunnel = pkgs.runCommand "wg0.conf" { nativeBuildInputs = [ pkgs.wireguard-tools ]; } ''
-          printf '%s\n' "[Interface]" "Address = 192.0.2.9/32" "PrivateKey = $(wg genkey)" \
-            "SaveConfig = true" > $out
-        '';
+        # a configuration file for WireGuard, with a key and these lines
+        tunnel =
+          lines:
+          pkgs.runCommand "tunnel.conf" { nativeBuildInputs = [ pkgs.wireguard-tools ]; } ''
+            printf '%s\n' "[Interface]" "PrivateKey = $(wg genkey)" ${lib.escapeShellArgs lines} > $out
+          '';
         site = pkgs.writeTextDir "t.php" ''
           <?php ini_set('display_errors', '1'); echo 'matches: ', preg_match('/^(a+)+b$/', 'aaab');
         '';
@@ -1890,7 +1892,25 @@ rec {
           "ddns.test"
           "kdc.test"
         ];
-        networking.wg-quick.interfaces.wg0.configFile = "${tunnel}";
+        networking.wg-quick.interfaces = {
+          wg0.configFile = "${tunnel [
+            "Address = 192.0.2.9/32"
+            "SaveConfig = true"
+          ]}";
+          wg1 = {
+            configFile = "${tunnel [
+              "Address = 192.0.2.10/32"
+              "DNS = 192.0.2.53"
+            ]}";
+            autostart = false;
+          };
+          wg2 = {
+            address = [ "192.0.2.11/32" ];
+            dns = [ "192.0.2.54" ];
+            privateKeyFile = "${pkgs.runCommand "key" { } "${pkgs.wireguard-tools}/bin/wg genkey > $out"}";
+            autostart = false;
+          };
+        };
         environment.systemPackages = [
           pkgs.dnsutils
           pkgs.netcat
@@ -1947,6 +1967,8 @@ rec {
               "listen.owner" = "caddy";
             };
           };
+          # (openresolv looks for its pid file)
+          avahi.enable = true;
           dnsmasq = {
             enable = true;
             resolveLocalQueries = false;

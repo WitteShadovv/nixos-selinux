@@ -527,9 +527,9 @@ Also in the base module, not shown rule by rule:
 - `journalctl_t` may log as a syslog client and notify the login that ran
   `systemd-run --wait` (nh);
 - `nixos_sysctl_user.cil`: a type for `/proc/sys/user`, which logins may write;
-- per-service rules, each only when that service is enabled: NetworkManager with
-  openresolv (`/run/resolvconf`, avahi's pid file), colord (its SANE helper, avahi
-  over D-Bus), the auditd rule above, and a `dontaudit` for `init_t` on udevd's kernel uevent socket.
+- per-service rules, each only when that service is enabled: NetworkManager and
+  wg-quick with openresolv (`/run/resolvconf`, avahi's pid file), colord (its SANE
+  helper, avahi over D-Bus), the auditd rule above, and a `dontaudit` for `init_t` on udevd's kernel uevent socket.
 
 ```
 

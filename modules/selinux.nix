@@ -4609,6 +4609,31 @@ in
               allow init_t nixos_wireguard_conf_t:dir { create_dir_perms delete_dir_perms rw_dir_perms setattr };
               allow init_t nixos_wireguard_conf_t:file delete_file_perms;
             '')
+            (lib.mkIf (config.networking.wg-quick.interfaces != { } && config.networking.resolvconf.enable) ''
+              # A tunnel with DNS servers: wg-quick calls openresolv, which runs in the
+              # same domain. It writes resolv.conf and its files in /run/resolvconf,
+              # as Fedora lets the domains of other VPNs do, and makes directories
+              # there (Fedora has no openresolv).
+              gen_require(`
+              	type wireguard_t, NetworkManager_t, net_conf_t;
+              	type systemd_systemctl_exec_t, avahi_var_run_t;
+              ')
+              sysnet_manage_config(wireguard_t)
+              create_dirs_pattern(wireguard_t, net_conf_t, net_conf_t)
+              delete_dirs_pattern(wireguard_t, net_conf_t, net_conf_t)
+              fs_getattr_tmpfs(wireguard_t)
+              # It asks with signal 0 whether the process that has its lock still
+              # runs, and takes the lock away if not. That is often dhcpcd's hook,
+              # which has a user of its own. NetworkManager asks about wg-quick.
+              allow wireguard_t self:capability kill;
+              domain_signull_all_domains(wireguard_t)
+              allow NetworkManager_t wireguard_t:process signull;
+              # In the end it restarts nscd and sends a signal to Avahi. Neither needs
+              # that: nscd keeps no answers on NixOS, and Avahi asks a DNS server only
+              # with services.avahi.wideArea.
+              dontaudit wireguard_t systemd_systemctl_exec_t:file exec_file_perms;
+              dontaudit wireguard_t avahi_var_run_t:file read_file_perms;
+            '')
             (lib.mkIf config.services.samba.enable ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
               gen_require(`
@@ -4736,6 +4761,15 @@ in
                 "-+${pkgs.policycoreutils}/bin/restorecon -i /etc/resolv.conf /etc/resolv.conf.bak"
               ];
             })
+            # What openresolv keeps in /run/resolvconf belongs to who made it, such as
+            # dhcpcd. nixpkgs lets this group write all of it, so wg-quick does not need
+            # to pass over the mode of files (dac_override).
+            (lib.mkIf config.networking.resolvconf.enable (
+              lib.mapAttrs' (
+                name: _:
+                lib.nameValuePair "wg-quick-${name}" { serviceConfig.SupplementaryGroups = [ "resolvconf" ]; }
+              ) config.networking.wg-quick.interfaces
+            ))
             # (without Nix there is no such unit)
             (lib.mkIf (labelStore && config.nix.enable) {
 
@@ -4855,6 +4889,12 @@ in
                     }
                   )
                 ))
+                # The label of a tunnel's copy of its configuration, for one that was up
+                # before an update brought the label: wg-quick reads it to take the
+                # tunnel down.
+                (lib.mapAttrs' (
+                  name: _: lib.nameValuePair "/run/wg-quick-${name}" { Z = { }; }
+                ) config.networking.wg-quick.interfaces)
                 # ntpd may write this file, but not make one in /var/db
                 (lib.mkIf config.services.openntpd.enable { "/var/db/ntpd.drift".f = { }; })
                 (lib.mkIf config.services.nfs.server.enable {

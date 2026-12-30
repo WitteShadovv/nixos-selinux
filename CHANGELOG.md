@@ -22,6 +22,8 @@ More services whose files and sockets NixOS has in other places than Fedora.
 - WireGuard tunnels with `networking.wg-quick.interfaces.<name>.configFile` start. The copy of the
   file, with the private key in it, has a type of its own that only WireGuard and the tools for the
   whole system may read.
+- WireGuard tunnels with DNS servers start with openresolv, NixOS' default for `resolv.conf`. The
+  servers may come from `dns` or from a `DNS =` line in the file.
 - A line of yours in `policy.extraFileContexts` counts for the directories of services that the
   module labels itself, such as `/var/lib/postfix/queue`. Before, the module's label won. A line for
   a path in such a directory turns the module's labels off for the whole directory. Its service may

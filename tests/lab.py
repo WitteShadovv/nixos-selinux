@@ -5536,6 +5536,15 @@ def service_path_checks():
             out = machine.succeed("stat -c %C /run/wg-quick-wg0 /run/wg-quick-wg0/wg0.conf")
             assert out.count(":nixos_wireguard_conf_t:") == 2, out
 
+        with subtest(f"round {n}: WireGuard tunnels with a DNS server, from a file and declared"):
+            for tunnel, server in (("wg1", "192.0.2.53"), ("wg2", "192.0.2.54")):
+                machine.succeed(
+                    f"systemctl start wg-quick-{tunnel}.service",
+                    f"grep -x 'nameserver {server}' /etc/resolv.conf",
+                    f"systemctl stop wg-quick-{tunnel}.service",
+                )
+                machine.fail(f"grep {server} /etc/resolv.conf")
+
         with subtest(f"round {n}: a socket of systemd's in /var/lib/incus"):
             answers("socat -u UNIX-CONNECT:/var/lib/incus/lab.socket -", "hello")
 
@@ -5552,6 +5561,38 @@ def service_path_checks():
         assert ":bin_t:" in labels, labels  # those Fedora does not name
         out = machine.succeed(f"stat -c %C {plugins}/apc_nis")
         assert ":services_munin_plugin_exec_t:" in out, out
+
+    with subtest("a tunnel waits for who has openresolv's lock, and takes a dead one's away"):
+        # (a process like dhcpcd's hook, which itself would ask about this one)
+        lock = "/run/resolvconf/lock"
+        machine.succeed(
+            "systemctl stop dhcpcd.service",
+            "systemd-run --collect --expand-environment=no -u lab-holder"
+            " -p User=dhcpcd -p SupplementaryGroups=resolvconf"
+            " -p Environment=PATH=/run/current-system/sw/bin"
+            f" sh -c 'mkdir {lock} && echo $$ > {lock}/pid && exec sleep 600'",
+        )
+        holder = machine.succeed("systemctl show -P MainPID lab-holder.service")
+        machine.wait_until_succeeds(f"grep -x {holder.strip()} {lock}/pid", timeout=30)
+        machine.succeed("systemctl start --no-block wg-quick-wg1.service")
+        machine.wait_until_succeeds("ip link show wg1", timeout=30)
+        time.sleep(3)
+        out = machine.succeed(f"cat {lock}/pid")
+        assert out == holder, f"{out} has the lock, not {holder}"
+        machine.succeed("systemctl kill -s KILL lab-holder.service")
+        machine.wait_for_unit("wg-quick-wg1.service", timeout=60)
+        machine.succeed("systemctl stop wg-quick-wg1.service", "systemctl start dhcpcd.service")
+
+    with subtest("a tunnel that was up before its file had a label of its own goes down"):
+        machine.succeed(
+            "chcon -t var_run_t /run/wg-quick-wg0",
+            "chcon -t initrc_var_run_t /run/wg-quick-wg0/wg0.conf",
+            # (what a switch does)
+            "systemctl restart systemd-tmpfiles-resetup.service",
+            "systemctl stop wg-quick-wg0.service",
+        )
+        machine.fail("ip link show wg0")
+        machine.succeed("systemctl start wg-quick-wg0.service")
 
     with subtest("systemd-localed may not replace NixOS' keyboard file, and logs nothing"):
         for layout in ("''", "de"):  # empty: localed deletes the file
