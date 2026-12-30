@@ -140,7 +140,11 @@ with tempfile.TemporaryDirectory() as top:
     # scripts that name two programs, by the words in the unit's PATH=
     tunnel, zload = prog("tunnel"), prog("zload")
     labels.types |= {tunnel: "ad_exec_t", zload: "cd_exec_t"}
-    for name, words in ("e", "zload x\ntunnel up\n"), ("f", "tunnel up\nzload x\n"):
+    for name, words in (
+        ("e", "zload x\ntunnel up\n"),
+        ("f", "tunnel up\nzload x\n"),
+        ("g", "zload x\ntunnel up\nzload y\n"),
+    ):
         script = prog(name)
         labels.types[script] = "shell_exec_t"
         with open(script, "w") as f:
@@ -198,6 +202,7 @@ with tempfile.TemporaryDirectory() as top:
                 "d.service",
                 "e.service",
                 "f.service",
+                "g.service",
                 "getty@tty1.service",
                 "getty@tty2.service",
                 "ignored.service",
@@ -238,8 +243,8 @@ with tempfile.TemporaryDirectory() as top:
     )
     check(
         "a script's domain: the last one it starts, whatever the store paths sort like",
-        [dom["e.service"], dom["f.service"]] == ["ad_t", "cd_t"],
-        repr([results["e.service"], results["f.service"]]),
+        [dom[f"{u}.service"] for u in "efg"] == ["ad_t", "cd_t", "cd_t"],
+        repr([results[f"{u}.service"] for u in "efg"]),
     )
     check("a drop-in's ExecStart= wins", results["d.service"]["program"] == ad)
     check("a program without a path: looked up in the search path", dom["p.service"] == "ad_t")

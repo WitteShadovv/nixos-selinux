@@ -225,9 +225,9 @@ SHELL_WORDS = set(
 
 
 def store_programs(path, unit_path=()):
-    """Executable store files a script runs, in the order of its text: those
-    it names by store path, and the command word of each line looked up in the
-    unit's PATH."""
+    """Executable store files a script runs, in the order of its text (one it
+    names twice where it comes last): those it names by store path, and the
+    command word of each line looked up in the unit's PATH."""
     try:
         with open(path, "rb") as f:
             text = f.read(1 << 20).decode(errors="replace")
@@ -249,7 +249,7 @@ def store_programs(path, unit_path=()):
         real = os.path.realpath(ref)
         if os.path.isfile(real) and os.access(real, os.X_OK) and real != os.path.realpath(path):
             out.append(real)
-    return list(dict.fromkeys(out))
+    return list(dict.fromkeys(reversed(out)))[::-1]
 
 
 def unescape(s):
