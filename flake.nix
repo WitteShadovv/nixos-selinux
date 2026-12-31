@@ -595,36 +595,39 @@
                 done
                 touch $out
               '';
-          # Evaluation only: the minimal system with each option away from its
-          # default, one at a time. A nixpkgs change that makes an assertion (the
+          # The minimal system with each option away from its default, one at a
+          # time.
+          optionVariants = {
+            mode-permissive = [ { security.selinux.mode = "permissive"; } ];
+            no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
+            nnp-init = [ { security.selinux.policy.nnpTransitions = "init"; } ];
+            nnp-all = [ { security.selinux.policy.nnpTransitions = "all"; } ];
+            disable-dontaudit = [ { security.selinux.policy.disableDontaudit = true; } ];
+            no-nix-daemon-domain = [ { security.selinux.nixDaemonDomain = false; } ];
+            no-nix-build-domain = [ { security.selinux.nixBuildDomain = false; } ];
+            no-nix = [ { nix.enable = false; } ];
+            lix = [ { nix.package = pkgs.lix; } ];
+            no-relabel-after-setup = [ { security.selinux.relabelAfterSetup = false; } ];
+            nix-for-confined-logins = [ { security.selinux.nixForConfinedLogins = true; } ];
+            trust-everything = [ { security.selinux.store.trust = "everything"; } ];
+            no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
+            read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
+            domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
+            domains-off = [ { security.selinux.checks.domains = "off"; } ];
+          };
+          # Evaluation only: a nixpkgs change that makes an assertion (the
           # fall-open checks above all) fire on a valid configuration fails here,
-          # not on a user's machine.
-          # drvPath evaluates the whole system and builds nothing. (Part of
-          # checks.assertions.)
+          # not on a user's machine. drvPath evaluates the whole system and builds
+          # nothing. (Part of checks.assertions.) checks.policy-variants builds
+          # their policies.
           optionMatrix =
             let
-              variants = {
-                mode-permissive = [ { security.selinux.mode = "permissive"; } ];
-                no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
-                nnp-init = [ { security.selinux.policy.nnpTransitions = "init"; } ];
-                nnp-all = [ { security.selinux.policy.nnpTransitions = "all"; } ];
-                disable-dontaudit = [ { security.selinux.policy.disableDontaudit = true; } ];
-                no-nix-daemon-domain = [ { security.selinux.nixDaemonDomain = false; } ];
-                no-nix-build-domain = [ { security.selinux.nixBuildDomain = false; } ];
-                no-relabel-after-setup = [ { security.selinux.relabelAfterSetup = false; } ];
-                nix-for-confined-logins = [ { security.selinux.nixForConfinedLogins = true; } ];
-                trust-everything = [ { security.selinux.store.trust = "everything"; } ];
-                no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
-                read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
-                domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
-                domains-off = [ { security.selinux.checks.domains = "off"; } ];
-              };
               drvPath =
                 modules:
                 builtins.unsafeDiscardStringContext
                   ((minimal system).extendModules { inherit modules; }).config.system.build.toplevel.drvPath;
             in
-            lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") variants);
+            lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") optionVariants);
           # Evaluation only, as optionMatrix: each file in examples/ on a
           # minimal system, the template's selinux.nix, the list of modules
           # its flake.nix gives nixosSystem (nix flake init -t), and the demo VM's
@@ -1092,6 +1095,16 @@
               if grep -E 'lonely@|autovt@' ${report}/report.txt; then exit 1; fi
               touch $out
             '';
+          # The policy of each option variant, built. That compiles its rules and
+          # checks its file contexts, which an evaluation can't. In 0.2.0 the
+          # policy did not build with Lix: a type was defined for confined builds
+          # only, and a file context needed it always.
+          policy-variants = pkgs.linkFarm "selinux-policy-variants" (
+            lib.mapAttrs (
+              _: modules:
+              ((minimal system).extendModules { inherit modules; }).config.security.selinux.policy.package
+            ) optionVariants
+          );
           # Port labels and permissive domains go where semanage puts them
           # (ports.local, a permissive_<type> module), and the policy has them:
           # a port label of its own ahead of the policy's for the same port.

@@ -8,6 +8,9 @@ More services whose files and sockets NixOS has in other places than Fedora.
 
 ### Fixed
 
+- The policy builds again with Lix, with `nix.enable = false` and with `nixBuildDomain` or
+  `nixDaemonDomain` turned off. In 0.2.0 the build stopped there with "Failed to resolve filecon
+  statement".
 - MIT's Kerberos server, syslog-ng, Postgrey and Nagios start.
 - Nagios can ping. Its plugins run in the domains Fedora has for them.
 - Open vSwitch saves bridges and ports.

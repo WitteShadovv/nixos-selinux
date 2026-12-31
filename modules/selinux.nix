@@ -1579,6 +1579,8 @@ let
       kernel_mount_proc(nix_build_t)
       kernel_unmount_proc(nix_build_t)
       allow nix_build_t ${newPathType}:dir mounton;
+    ''
+    + ''
 
       # pam_lastlog2 keeps an SQLite database. nixpkgs' SQLite syncs the
       # directory after creating or deleting its journal, for which it opens
