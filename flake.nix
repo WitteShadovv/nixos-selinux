@@ -1482,6 +1482,9 @@
                   if may $d $no; then exit 1; fi
                 done
               done
+              # systemd-coredumpd makes its socket and reads a crash's limits
+              may systemd_coredump_t systemd_coredump_var_run_t dir add_name
+              may systemd_coredump_t user_t process getrlimit
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
@@ -3211,6 +3214,12 @@
           enforcing-boots = tests.mkEnforcingPart "boots" "enforcing-boots" { };
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
+          # The core part of it on the newest kernel. Units that start only
+          # there, and what a newer kernel asks the policy: any failed unit or
+          # unknown denial fails it.
+          latest-kernel = tests.mkEnforcingPart "core" "latest-kernel" {
+            boot.kernelPackages = pkgs.linuxPackages_latest;
+          };
           # the looser settings: one tier of store trust, and Nix for logins
           # mapped to confined SELinux users
           enforcing-trust-everything = tests.mkEnforcing "enforcing-trust-everything" {

@@ -2409,6 +2409,30 @@ def checks_core():
         assert all(got == works for got in seen.values()), seen
         w.clean()
 
+    with subtest("a crash is recorded (systemd-coredump)"):
+        # On kernels from 6.19 the kernel hands crashes to systemd-coredumpd
+        # over a socket, before that to a program it starts for each.
+        coredumpd = "systemd-coredumpd.service"
+        release = machine.succeed("uname -r").strip()
+        exists = machine.succeed(f"systemctl show -P LoadState {coredumpd}").strip() == "loaded"
+        kernel = tuple(int(n) for n in release.split(".")[:2])
+        pattern = machine.succeed("cat /proc/sys/kernel/core_pattern").strip()
+        print(f"Linux {release}, {coredumpd}: {exists}; core_pattern: {pattern}")
+        listens = exists and kernel >= (6, 19)
+        assert pattern.startswith("@") == listens, (release, exists, pattern)
+        if listens:
+            wait_unit_context(coredumpd, "systemd_coredump_t")
+        script = "/home/bob/crash.sh"
+        # (a system unit has no sh on its PATH)
+        user_file("bob", script, "/run/current-system/sw/bin/sh -c 'kill -SEGV $$'\ntrue\n")
+        w = audit_window()
+        machine.succeed(f"systemd-run --wait --quiet /run/current-system/sw/bin/sh {script}")
+        machine.succeed(f"{SSH} bob@localhost sh {script}")
+        for uid in (0, 1001):
+            info = f"coredumpctl info --no-pager COREDUMP_UID={uid} COREDUMP_COMM=sh"
+            machine.wait_until_succeeds(f"{info} | grep -E 'Storage: .*[(]present[)]'", timeout=60)
+        w.clean()
+
     with subtest("a confined login manages its own user units (Home Manager's, transient)"):
         # tools/compute-labels.py: a unit alone at the top of its store path,
         # as Home Manager builds them, is a unit file (systemd_unit_file_t, as

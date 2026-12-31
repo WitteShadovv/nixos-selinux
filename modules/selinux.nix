@@ -1398,6 +1398,19 @@ let
       kernel_userfaultfd_use({ user_t staff_t })
 
       ########################################
+      # systemd-coredumpd (systemd 261, with Linux 6.19 and later): the kernel
+      # hands a crash to its socket instead of starting systemd-coredump. The
+      # socket is in the directory Fedora's policy has for it, for its
+      # sock_file only. It also reads the size limit for core files of the
+      # process that crashed.
+      gen_require(`
+      	type systemd_coredump_t, systemd_coredump_var_run_t;
+      	attribute domain;
+      ')
+      manage_sock_files_pattern(systemd_coredump_t, systemd_coredump_var_run_t, systemd_coredump_var_run_t)
+      allow systemd_coredump_t domain:process getrlimit;
+
+      ########################################
       # journalctl may log, as a log client: systemd-run --wait --output=cat
       # (systemd 261 and later; nh runs switch-to-configuration that way)
       # starts journalctl --follow --synchronize-on-exit, which asks journald

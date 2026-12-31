@@ -6,6 +6,11 @@ Each release has a section here. The git history has the details.
 
 More services whose files and sockets NixOS has in other places than Fedora.
 
+### Changed
+
+- CI runs the enforcing test on the newest kernel in nixpkgs too. It fails if any unit fails or
+  an unexpected access is refused there.
+
 ### Fixed
 
 - MIT's Kerberos server, syslog-ng, Postgrey and Nagios start.
@@ -40,6 +45,7 @@ More services whose files and sockets NixOS has in other places than Fedora.
   the password through a socket now, and the policy refused the prompt that connection.
   [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153). Thanks to d0s1s, who reported this and
   the next points from a COSMIC desktop with Steam.
+- `systemd-coredumpd.service` starts on kernels from 6.19, and crashes are recorded there.
 - The accessibility bus starts when a login's session bus is a `dbus-daemon`, for example with
   `dbus-run-session`. It runs in the login's domain.
 - `staff_u` and `user_u` logins can use `/dev/ntsync` (Wine), joysticks, `/dev/dma_heap`,

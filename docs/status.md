@@ -8,6 +8,7 @@ Every change runs about 35 VM test jobs on x86_64, for nixos-unstable and nixos-
 
 - a server system with switches, rollbacks and reboots
 - both settings of `store.trust`
+- the newest kernel in nixpkgs, where no unit may fail and no unexpected access may be refused
 - GNOME, KDE Plasma and Xfce, with printing and Bluetooth
 - podman, docker and libvirt
 - impermanence, the `/etc` overlay and image-based systems
@@ -119,6 +120,7 @@ does with the default options (`store.trust = "system"` among them):
 | Logins may mount on their `~/.config`, `~/.cache` and `~/.local` directories (`config_home_t`, `cache_home_t`, `gconf_home_t`). Fedora allows `~` and `~/.local/share` | a bubblewrap sandbox binding `~/.config/dconf`. Also `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=` with `ProtectHome=read-only` in user units | none |
 | Confined logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which systemd starts for a socket now | the password in an admin prompt. Fedora lets the same logins start the helper itself | none |
 | Confined logins may use `/dev/ntsync`, joysticks, `/dev/dma_heap`, `/dev/udmabuf` and `userfaultfd`, if the file's mode and the kernel let them | games and video. Fedora has no type for `/dev/ntsync` | none |
+| systemd-coredumpd may make its socket in `/run/systemd/coredumpd` and read the resource limits of the program that crashed | it starts that way on Linux 6.19 and later | none |
 | The two programs of the accessibility bus have the label of an ordinary program | a `dbus-daemon` as session bus starts them in the login's domain. Fedora's own type for them leads to a domain that no login's role has | none |
 | Confined logins may start, stop, reload and query their transient and generated user units in `/run/user/<uid>/systemd` (`user_tmp_t`) | `systemd-run --user`, a desktop's `app-*.scope`. Fedora gives them this on unit files only | none |
 | A unit file that is a store path of its own, as Home Manager builds them, is labelled `systemd_unit_file_t`. Fedora labels `~/.config/systemd/user` and `/usr/lib/systemd/user` that way | a confined login may manage its Home Manager user units | none |
