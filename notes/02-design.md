@@ -524,6 +524,10 @@ Also in the base module, not shown rule by rule:
 - `staff_t` may `mounton` `init_var_run_t` and `relabelto`/`rmdir` `tmp_t` (a
   confined login's own sandboxed user units);
 - logins may `watch` the store's types (Fedora lets them watch `/usr` and `/etc`);
+- the logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which
+  systemd starts for a socket (polkit 127 and later); Fedora lets them execute it;
+- `user_t` and `staff_t` may use `/dev/ntsync` (`nixos_ntsync_device_t`), joysticks
+  (`mouse_device_t`), `/dev/dma_heap` and `/dev/udmabuf` (`dma_device_t`) and userfaultfd;
 - `journalctl_t` may log as a syslog client and notify the login that ran
   `systemd-run --wait` (nh);
 - `nixos_sysctl_user.cil`: a type for `/proc/sys/user`, which logins may write;

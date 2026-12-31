@@ -973,6 +973,97 @@ with open(os.environ["out"], "w") as f:
     f.write(text + " " + " ".join(os.listdir(d)) + "\n")
 """
 
+# Answers polkit's prompt on a terminal: who authenticates, then the password.
+# Prints the context of polkit's helper, which checks it.
+ANSWER_PROMPT = r"""
+import os, pty, re, select, subprocess, sys, time
+
+admin, password, *command = sys.argv[1:]
+
+
+def answer(terminal, busy):
+    shown, answered = "", set()
+    end = time.monotonic() + 60
+    while busy() and time.monotonic() < end:
+        if select.select([terminal], [], [], 0.2)[0]:
+            try:
+                shown += os.read(terminal, 4096).decode(errors="replace")
+            except OSError:  # nobody has its other end any more
+                break
+        choice = re.search(r"(\d+)\.\s+[^\n]*" + admin, shown)
+        if "Choose identity" in shown and "choice" not in answered:
+            answered.add("choice")
+            os.write(terminal, choice.group(1).encode() + b"\n")
+        if "Password:" in shown and "password" not in answered:
+            answered.add("password")
+            subprocess.run("ps -eo label=,comm= | grep polkit-agent-he", shell=True)
+            os.write(terminal, password.encode() + b"\n")
+    return shown
+
+
+"""
+# A login asks polkit for what only an administrator may do, as a desktop's
+# prompt or pkexec does, with pkttyagent as the agent, on a terminal of its
+# own. Prints polkit's answer.
+POLKIT_PROMPT = (
+    ANSWER_PROMPT
+    + r"""
+subject = ["--process", str(os.getpid())]
+registered, notify = os.pipe()
+agent, terminal = pty.fork()
+if agent == 0:
+    os.set_inheritable(notify, True)
+    os.execlp("pkttyagent", "pkttyagent", *subject, "--notify-fd", str(notify))
+os.close(notify)
+os.read(registered, 1)  # until pkttyagent closes it
+action = ["--action-id", "org.freedesktop.systemd1.manage-units"]
+check = subprocess.Popen(["pkcheck", *action, *subject, "--allow-user-interaction"])
+print(answer(terminal, lambda: check.poll() is None))
+if check.poll() is None:
+    check.kill()
+print("authorized" if check.wait() == 0 else "refused")
+"""
+)
+# The accessibility bus as a program finds it: from the session bus, which
+# starts its launcher. Then the registry, which the accessibility bus starts.
+A11Y_BUS = r"""set -u
+address=$(busctl --user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress | cut -d'"' -f2)
+echo "address: $address"
+ps -U "$(id -u)" -o label=,comm= | grep at-spi | sort -u
+busctl --address="$address" call org.a11y.atspi.Registry /org/a11y/atspi/registry \
+  org.freedesktop.DBus.Peer Ping && echo "registry: ok"
+"""
+
+# What games of a login use: device nodes and a userfaultfd. The kernel gives
+# every user the kind for faults in user mode (UFFD_USER_MODE_ONLY) and only
+# root the other.
+LOGIN_PROBES = r"""
+import ctypes, errno, os, sys
+
+libc = ctypes.CDLL(None, use_errno=True)
+number = {"x86_64": 323, "aarch64": 282}[os.uname().machine]
+
+
+def probe(what, call):
+    try:
+        print(what, call() or "ok")
+    except OSError as e:
+        print(what, errno.errorcode[e.errno])
+
+
+def userfaultfd(flags):
+    if libc.syscall(ctypes.c_long(number), ctypes.c_long(os.O_CLOEXEC | flags)) < 0:
+        raise OSError(ctypes.get_errno(), "")
+
+
+for path in sys.argv[1:]:
+    # (Wine opens /dev/ntsync for reading)
+    mode = os.O_RDONLY if path == "/dev/ntsync" else os.O_RDWR
+    probe(path, lambda: os.close(os.open(path, mode | os.O_NONBLOCK)))
+probe("userfaultfd", lambda: userfaultfd(1))
+probe("userfaultfd-kernel", lambda: userfaultfd(0))
+"""
+
 # dhcpc_hook_t: permissive in Fedora's own policy, so never enforced; each of
 # its denials must be in tools/known-denials.txt (end_of_suite). Every
 # other expected denial is one entry of `expected`, matched on its fields
@@ -1010,11 +1101,6 @@ KNOWN = dict(
         # named mysqld when started through that link.
         expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mariadbd"),
         expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mysqld"),
-        # The programs of a GNOME session (GTK applications, GNOME Shell,
-        # libcamera's camera manager) open /dev/udmabuf, which the seat's user
-        # may open, and work without it. Fedora's policy does not let a
-        # confined login (staff_t) use it and logs the refusal.
-        expect("staff_t", "dma_device_t", "chr_file", "read write", name="udmabuf"),
         # After the reboot, ibus in a confined session probes (signal 0) the
         # process ID it recorded for its daemon before, by then another
         # process's (sshd's in the run that found it), and starts a daemon of
@@ -2242,6 +2328,87 @@ def checks_core():
             assert "No space left on device" in out, (user, out)
         assert not unexpected, explain(unexpected)
 
+    with subtest("an admin prompt: a login's agent reaches polkit's helper"):
+        # polkit 127 and later: the helper that checks the password is a service
+        # behind /run/polkit/agent-helper.socket, no setuid program any more.
+        # In enforcing mode every prompt of a confined login failed.
+        machine.succeed("systemctl is-active polkit-agent-helper.socket")
+        python = vm_python()
+        run = f"{python}/bin/python3 -I ~/polkit.py carol carol 2>&1"
+        for user in ("alice", "bob", "carol"):
+            user_file(user, f"/home/{user}/polkit.py", POLKIT_PROMPT)
+        # (sudo gives carol sysadm_t, here with her own user ID)
+        logins = {
+            "alice": f"{SSH} alice@localhost '{run}'",
+            "bob": f"{SSH} bob@localhost '{run}'",
+            "carol": f"{SSH} carol@localhost '{run}'",
+            "carol, sysadm_t": f"{SSH} carol@localhost"
+            f" 'echo carol | sudo -S -u carol {run.replace('~', '/home/carol')}'",
+        }
+        w = audit_window()
+        seen = {who: machine.execute(command)[1] for who, command in logins.items()}
+        for who, out in seen.items():
+            print(f"{who}: {out}")
+        for who, out in seen.items():
+            assert out.strip().splitlines()[-1] == "authorized", (who, out)
+        # (a confined login does not see the helper's process)
+        assert "system_u:system_r:policykit_auth_t:s0 polkit-agent-he" in seen["alice"], seen
+        w.clean()
+
+    with subtest("a login's session bus starts the accessibility bus"):
+        # A dbus-daemon starts it in the login's own domain, as a login's service
+        # manager does (modules/selinux.nix: serviceAliases). In Fedora's type for
+        # it, gnome_atspi_t, a login has no valid context and the start fails.
+        dbus = machine.succeed("cat /etc/selinux-lab-dbus").strip()
+        logins = {"alice": "unconfined", "bob": "user", "carol": "staff"}
+        w = audit_window()
+        seen = {}
+        for user in logins:
+            user_file(user, f"/home/{user}/a11y.sh", A11Y_BUS)
+            seen[user] = machine.execute(
+                f"{SSH} {user}@localhost 'timeout 60 {dbus}/bin/dbus-run-session"
+                f" --dbus-daemon={dbus}/bin/dbus-daemon -- bash ~/a11y.sh 2>&1'"
+            )[1]
+            print(f"{user}: {seen[user]}")
+        for user, out in seen.items():
+            name = logins[user]
+            assert re.search(rf"(?m)^{name}_u:{name}_r:{name}_t:s0\S* +\S*at-spi", out), (user, out)
+            assert "registry: ok" in out, (user, out)
+        w.clean()
+
+    with subtest("a login's games: devices and userfaultfd"):
+        # A device's file mode, which udev sets for who sits at the machine,
+        # says who may open it. A node with the numbers of /dev/null stands in
+        # for a joystick and a DMA heap.
+        machine.succeed(
+            "modprobe ntsync && udevadm settle && mkdir -p /dev/dma_heap"
+            " && for d in input/js-lab dma_heap/lab; do rm -f /dev/$d; mknod /dev/$d c 1 3; done"
+            " && restorecon -R /dev/input /dev/dma_heap"
+            " && chmod 666 /dev/ntsync /dev/input/js-lab /dev/dma_heap/lab"
+        )
+        devices = {
+            "/dev/ntsync": "nixos_ntsync_device_t",
+            "/dev/input/js-lab": "mouse_device_t",
+            "/dev/dma_heap/lab": "dma_device_t",
+        }
+        found = {path: label(path).split(":")[2] for path in devices}
+        assert found == devices, found
+        python = vm_python()
+        w = audit_window()
+        seen = {}
+        for user in ("alice", "bob", "carol"):
+            user_file(user, f"/home/{user}/login-probes.py", LOGIN_PROBES)
+            out = machine.succeed(
+                f"{SSH} {user}@localhost"
+                f" '{python}/bin/python3 -I ~/login-probes.py {' '.join(devices)}'"
+            )
+            seen[user] = dict(line.split() for line in out.splitlines())
+        print(seen)
+        works = {path: "ok" for path in devices}
+        works |= {"userfaultfd": "ok", "userfaultfd-kernel": "EPERM"}
+        assert all(got == works for got in seen.values()), seen
+        w.clean()
+
     with subtest("a confined login manages its own user units (Home Manager's, transient)"):
         # tools/compute-labels.py: a unit alone at the top of its store path,
         # as Home Manager builds them, is a unit file (systemd_unit_file_t, as
@@ -2297,6 +2464,7 @@ def checks_core():
             ".config/selinux-lab/file": "config_home_t",
             ".cache/selinux-lab/file": "cache_home_t",
             ".local/share/flatpak": "flatpak_home_t",
+            ".local/share/flatpak/file": "flatpak_home_t",
             ".gnupg": "gpg_secret_t",
         }
         for user in ("bob", "carol"):
@@ -4566,8 +4734,7 @@ def desktop_checks():
         # and reads ~/.nix-profile, which takes two rules of the module's own
         # (modules/selinux.nix: a login's session buses)
         assert "dconf load: ok" in out and "jaq: ok" in out, out
-        # the known ones (KNOWN) aside: GNOME's programs open /dev/udmabuf
-        # whenever they like, also during this step
+        # the known ones (KNOWN) aside: a desktop's programs go on meanwhile
         found = denials(**KNOWN, since=since)
         assert not found, explain(found)
 

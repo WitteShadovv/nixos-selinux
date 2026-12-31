@@ -75,7 +75,6 @@ weekly, before a release and on demand. It does not block a merge.
   A read-only root that holds `/etc` has no test together with `system.etc.overlay`.
 - MariaDB runs without native AIO. nixpkgs builds it with liburing and `mysqld_t` may
   not use io_uring. Each start logs a denial and InnoDB sets `innodb_use_native_aio=OFF`.
-- GNOME's programs are refused `/dev/udmabuf`, as on Fedora. They work without it.
 - GDM autologin may not unlock the GNOME keyring on the first boot of an encrypted
   machine. systemd caches the passphrase for about two and a half minutes and the relabel
   can take longer. The keyring then asks for its password once.
@@ -118,6 +117,9 @@ does with the default options (`store.trust = "system"` among them):
 | `staff_t` may build the mount sandbox of its own user units | `PrivateTmp=` and the like in user units | none |
 | A login's domain can be entered through every installed program (`exec_type`), and the service manager may start each of them there. Fedora allows shells, `bin_t` and a few others | `run0 journalctl`. systemd starts the program without a shell | none |
 | Logins may mount on their `~/.config`, `~/.cache` and `~/.local` directories (`config_home_t`, `cache_home_t`, `gconf_home_t`). Fedora allows `~` and `~/.local/share` | a bubblewrap sandbox binding `~/.config/dconf`. Also `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=` with `ProtectHome=read-only` in user units | none |
+| Confined logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which systemd starts for a socket now | the password in an admin prompt. Fedora lets the same logins start the helper itself | none |
+| Confined logins may use `/dev/ntsync`, joysticks, `/dev/dma_heap`, `/dev/udmabuf` and `userfaultfd`, if the file's mode and the kernel let them | games and video. Fedora has no type for `/dev/ntsync` | none |
+| The two programs of the accessibility bus have the label of an ordinary program | a `dbus-daemon` as session bus starts them in the login's domain. Fedora's own type for them leads to a domain that no login's role has | none |
 | Confined logins may start, stop, reload and query their transient and generated user units in `/run/user/<uid>/systemd` (`user_tmp_t`) | `systemd-run --user`, a desktop's `app-*.scope`. Fedora gives them this on unit files only | none |
 | A unit file that is a store path of its own, as Home Manager builds them, is labelled `systemd_unit_file_t`. Fedora labels `~/.config/systemd/user` and `/usr/lib/systemd/user` that way | a confined login may manage its Home Manager user units | none |
 | A login's session bus starts its services without `AT_SECURE`, and may follow `~/.nix-profile` | GLib ignores the bus address under `AT_SECURE`. NixOS puts the profile in `XDG_DATA_DIRS` | none |

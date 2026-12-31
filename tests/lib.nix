@@ -965,7 +965,12 @@ rec {
           info.enable = false;
           doc.enable = false;
         };
+        # what a desktop's admin prompts ask, with its helper behind a socket
+        # (tests/lab.py: the subtest on polkit)
+        security.polkit.enable = true;
         services = {
+          # the accessibility bus, started by a login's session bus
+          gnome.at-spi2-core.enable = true;
           # sshd on a second port too, labelled ssh_port_t (above)
           openssh.ports = [
             22
@@ -1034,6 +1039,8 @@ rec {
               make=${pkgs.gnumake}
               coreutils=${pkgs.coreutils}
             '';
+            # the dbus-daemon that dbus-run-session starts
+            "selinux-lab-dbus".text = "${pkgs.dbus}\n";
             # and a busybox of the emulated system (boot.binfmt, below), for a
             # build of that system
             "selinux-lab-emulated".text =

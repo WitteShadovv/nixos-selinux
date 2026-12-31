@@ -193,8 +193,8 @@ let
   # A path as file_contexts.subs needs it: libselinux matches one that ends
   # in "/" nothing below it.
   noSlash = p: if p == "/" then p else lib.removeSuffix "/" p;
-  # The module's own aliases for directories that NixOS gives another name than
-  # Fedora. Not in fileAliases: a line of the user's for the same path counts,
+  # The module's own aliases, most for directories that NixOS gives another name
+  # than Fedora. Not in fileAliases: a line of the user's for the same path counts,
   # and the warning about container volumes looks at the user's lines only.
   serviceAliases =
     let
@@ -276,7 +276,17 @@ let
         "/var/lib/redis-${name}" = "/var/lib/redis";
         "/run/redis-${name}" = "/run/redis";
       }
-    ) services.redis.servers;
+    ) services.redis.servers
+    # The accessibility bus is a session service like any other. Fedora's
+    # session bus, dbus-broker, has the login's service manager start it, in the
+    # login's domain. A dbus-daemon starts it itself, and for the programs' own
+    # type it would enter gnome_atspi_t: a domain that no login's role has and
+    # that has no rules for a session. As plain programs they run in the
+    # login's domain there too.
+    // {
+      "/usr/libexec/at-spi-bus-launcher" = "/usr/libexec/session-service";
+      "/usr/libexec/at-spi2-registryd" = "/usr/libexec/session-service";
+    };
   # What openresolv writes for a dnsmasq that answers this machine's queries: a
   # part of its configuration (servers for single domains) and a list of servers
   # like resolv.conf.
@@ -965,6 +975,9 @@ let
       ${lib.escapeRegex nixBuildCache}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
     ''}
 
+    # Wine's NT synchronisation (nixos_ntsync_device_t in the policy text)
+    /dev/ntsync	-c	gen_context(system_u:object_r:nixos_ntsync_device_t,s0)
+
     # Symlinks into the store that everything resolves.
     /run/current-system	-l	gen_context(system_u:object_r:${storeType},s0)
     /run/booted-system	-l	gen_context(system_u:object_r:${storeType},s0)
@@ -1346,6 +1359,43 @@ let
       	attribute pidfile;
       ')
       allow login_userdomain pidfile:{ dir file } watch;
+
+      ########################################
+      # Admin prompts. polkit's helper checks the password for the agent that
+      # shows the prompt. It used to be setuid and entered policykit_auth_t
+      # from the login. Now systemd starts it for a connection to
+      # /run/polkit/agent-helper.socket, also in policykit_auth_t (the socket
+      # has that type too), and the agent has to reach that socket. For the
+      # domains that Fedora lets start the helper: user_t and staff_t
+      # (policykit_run_auth), sysadm_t and the greeter's.
+      optional_policy(`
+      	gen_require(`
+      		type user_t, staff_t, sysadm_t, xdm_t;
+      		type policykit_auth_t, policykit_var_run_t;
+      	')
+      	stream_connect_pattern({ user_t staff_t sysadm_t xdm_t }, policykit_var_run_t, policykit_var_run_t, policykit_auth_t)
+      ')
+
+      ########################################
+      # What games and video of a confined login use.
+      gen_require(`
+      	type user_t, staff_t;
+      ')
+      # Wine's NT synchronisation. The device hands out objects that only its
+      # opener has, through ioctls. Wine opens it for reading. Fedora has no
+      # type for it (device_t).
+      type nixos_ntsync_device_t;
+      dev_node(nixos_ntsync_device_t)
+      allow { user_t staff_t } nixos_ntsync_device_t:chr_file read_chr_file_perms;
+      # Joysticks, which have the type of mice. The event devices of both, and
+      # of keyboards, Fedora allows. Who may open one the file's mode says.
+      dev_rw_mouse({ user_t staff_t })
+      # Buffers shared with the GPU and the camera (/dev/udmabuf,
+      # /dev/dma_heap).
+      dev_rw_dma_dev({ user_t staff_t })
+      # userfaultfd: without privileges the kernel gives one for faults in
+      # user mode only (vm.unprivileged_userfaultfd = 0).
+      kernel_userfaultfd_use({ user_t staff_t })
 
       ########################################
       # journalctl may log, as a log client: systemd-run --wait --output=cat

@@ -36,6 +36,15 @@ More services whose files and sockets NixOS has in other places than Fedora.
   Before, the order of the store paths decided.
 - A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
   `checks.ignoreUnits`.
+- Admin prompts work for `staff_u` and `user_u` logins. polkit starts the helper that checks
+  the password through a socket now, and the policy refused the prompt that connection.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153). Thanks to d0s1s, who reported this and
+  the next points from a COSMIC desktop with Steam.
+- The accessibility bus starts when a login's session bus is a `dbus-daemon`, for example with
+  `dbus-run-session`. It runs in the login's domain.
+- `staff_u` and `user_u` logins can use `/dev/ntsync` (Wine), joysticks, `/dev/dma_heap`,
+  `/dev/udmabuf` and `userfaultfd`. The file's mode still decides who may open a device.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
 
 ## 0.2.1
 
