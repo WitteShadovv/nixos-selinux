@@ -349,6 +349,77 @@ check(
 )
 
 http = ctx("httpd_t", "system_u", "system_r")
+# the label changed since the denial: the answer goes by the one the file has
+LATE = [avc(241, "read", "", "tmpfs_t", "file", 'path="/run/late/x" ino=8', http)]
+HTTP_READS = [("httpd_t", "httpd_var_run_t", "file", "read", None)]
+SINCE = "this label came after the denial"
+check(
+    "the label changed since the denial, and the policy allows the access now",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "httpd_var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    [SINCE, "=> nothing left to do", "1 allowed now"]
+    + ["!on purpose", "!permissiveDomains", "!missing allow rule"],
+    [["relabelled-since"]],
+)
+check(
+    "... but a relabel is still to run: the answer goes by the label from that",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "httpd_var_run_t", "var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["run restorecon", "the policy denies this access to var_run_t too", "!" + SINCE]
+    + ["!nothing left"],
+    [["relabel"]],
+)
+check(
+    "... and with that one the policy allows the access",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["run restorecon", "with that label the policy allows this access", "!" + SINCE],
+    [["relabel"]],
+)
+check(
+    "the label changed since the denial, and the policy refuses this one too",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "nfs_t", "nfs_t")}),
+    FakePolicy(
+        [("httpd_t", t, "file", "read", (["use_" + t], lambda b: b)) for t in ("nfs_t", "tmpfs_t")],
+        {"use_nfs_t": False, "use_tmpfs_t": False},
+    ),
+    ["was system_u:object_r:tmpfs_t:s0", "booleans.use_nfs_t = true", "!use_tmpfs_t", "!" + SINCE],
+    [["boolean"]],
+)
+results = check(
+    "... and it is a generic one: an alias for the directory, by the label it has",
+    [avc(242, "read", "", "tmp_t", "file", 'path="/data/site/x" ino=8', http)],
+    FakeFiles(
+        {"/data/site/x": (8, "default_t", "default_t")},
+        contexts=[("/var/www(/.*)?", None, "httpd_sys_content_t")],
+    ),
+    FakePolicy([("httpd_t", "httpd_sys_content_t", "file", "read", None)]),
+    ["httpd_t -> tmp_t file", 'pathAliases."/data/site" = "/var/www";'],
+    [["alias"]],
+)
+check(
+    "a file that is gone: only what the log says",
+    LATE,
+    FakeFiles(),
+    FakePolicy(HTTP_READS),
+    ["cannot resolve the path", "the record says /run/late/x", "!label:", "!" + SINCE],
+    [["no-boolean"]],
+)
+unreadable = FakeFiles({"/run/late/x": (8, "httpd_var_run_t", "httpd_var_run_t")})
+unreadable.current = lambda path: os.listxattr("/proc/self/no such file")
+check(
+    "a label that cannot be read: only what the log says",
+    LATE,
+    unreadable,
+    FakePolicy(HTTP_READS),
+    ["file: /run/late/x", "its label cannot be read: No such file", "label was not checked"]
+    + ["!  label:", "!restorecon", "!" + SINCE],
+    [["no-boolean"]],
+)
 check(
     "booleans that would allow it, with their values now",
     [avc(300, "name_connect", "httpd_t", "postgresql_port_t", "tcp_socket", "dest=5432", http)],

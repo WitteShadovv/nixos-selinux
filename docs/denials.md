@@ -20,7 +20,7 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 `selinux-why` groups identical denials and only prints what it checked:
 
 - Whether the file has the label it should have. If not, you get the `restorecon` that fixes
-  it.
+  it. If the label changed after the denial, the answer is for the label the file has now.
 - For data you moved, up to 3 `pathAliases` lines that label its directory like a path whose
   type the domain may use. An example is
   `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`. This applies to files with a

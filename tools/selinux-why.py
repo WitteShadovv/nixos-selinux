@@ -19,7 +19,9 @@ checked:
             the type counts, and a customizable type it keeps without -F),
             it says so and whether the policy allows the access to the new
             label; not on a file system that keeps no labels (vfat, NFS, a
-            mount with context=), where the mount gives the label. Store paths are labelled from the
+            mount with context=), where the mount gives the label. If the file
+            got another label since the denial, all below goes by the one it has
+            now, or gets from that relabel. Store paths are labelled from the
             system's label manifest, not the file contexts: there the manifest
             is the reference, and selinux-relabel-store the fix.
   alias     for a file whose label is the one the file contexts give, but a
@@ -136,6 +138,7 @@ tests/selinux-why.py runs the analysis against fake files and a fake policy.
 import argparse
 import array
 import collections
+import errno
 import hashlib
 import itertools
 import json
@@ -888,7 +891,6 @@ def alias_fixes(g, source, target, label, files, policy, values, memo, limit=3):
         or not path
         or label.get("relabel_to")
         or label.get("mount")
-        or label.get("changed_since")
         # (below /mnt/<name> and /media/<name> the file contexts give no label)
         or type_of(label.get("expected")) not in (target, None)
     ):
@@ -1003,8 +1005,10 @@ class Files:
             label = os.getxattr(path, "security.selinux", follow_symlinks=False)
             # (replace: a damaged file system can have anything here)
             return label.decode(errors="replace").strip("\0")
-        except OSError:
-            return None  # skip-ok: no label (shown as current: null)
+        except OSError as e:
+            if e.errno not in (errno.ENODATA, errno.EOPNOTSUPP):
+                raise
+            return None  # (no label: shown as current: null)
 
     def fc_path(self):
         """The file_contexts asked: --file-contexts, else that of
@@ -1463,8 +1467,7 @@ def situation(g, policy, label, fixes, values):
             return None, {}
         # (the path as one shell word, in a Nix string)
         return "start", {"script": nix_string(f"exec {quoted(path)}") if path else None}
-    # (the label it has now, or gets from a relabel; the record's if the file is gone)
-    now = type_of(label.get("relabel_to") or label.get("current")) or t
+    now = type_of(label.get("relabel_to")) or t
     if c in FILE_CLASSES and now == SECRET:
         if not READ_SECRET.issuperset(g["perms"]):
             return None, {}
@@ -1511,10 +1514,21 @@ def explain(g, files, policy, values, memo):
     }
     if g["path_note"]:
         r["path_note"] = g["path_note"]
+    since = False
     if g["resolved"]:
-        r["label"] = label_facts(g, g["resolved"], files, policy, values)
-        if r["label"].get("relabel_to"):
-            r["verdict"].append("relabel")
+        try:
+            label = r["label"] = label_facts(g, g["resolved"], files, policy, values)
+        except OSError as e:
+            # (gone by now, or not for us to read: the record is all there is)
+            r["path_note"] = f"its label cannot be read: {e.strerror}"
+            g = dict(g, resolved=None)
+        else:
+            if label.get("relabel_to"):
+                r["verdict"].append("relabel")
+            since = "changed_since" in label
+            if since:
+                g = dict(g, tcontext=label.get("relabel_to") or label["current"])
+                t = r["target_now"] = type_of(g["tcontext"])
     missing = [x for x in (s, t) if not once(memo, ("type", x), partial(policy.has_type, x))]
     if missing:
         r["missing_types"] = missing
@@ -1523,6 +1537,9 @@ def explain(g, files, policy, values, memo):
     if once(memo, ("permissive", s), lambda: policy.permissive(s)):
         r["permissive_domain"] = True
     if once(memo, ("now", s, t, c, *perms), lambda: policy.allows(s, t, c, perms, values)):
+        if since:
+            r["verdict"] = r["verdict"] or ["relabelled-since"]
+            return r
         # (each container has two categories of its own, and what `:Z` gave it
         # has the same)
         if (
@@ -1607,6 +1624,7 @@ def render(r, first_port=True):
             f"  {r['record']}"
         )
     perms = " ".join(r["perms"])
+    target = r.get("target_now", r["target"])  # what the advice is for
     lines = [
         f"denied {r['count']}x: {r['source']} -> {r['target']} {r['class']} {{ {perms} }}"
         + (f" (by {', '.join(r['comms'])})" if r["comms"] else "")
@@ -1682,6 +1700,15 @@ def render(r, first_port=True):
             " volume that several containers use needs `:z`, not `:Z`"
         )
         return "\n".join(lines)
+    if "relabelled-since" in r["verdict"]:
+        lines.append(
+            f"  this label came after the denial: the policy allows this access to {target}"
+        )
+        lines.append(
+            "  => nothing left to do, but a service that failed on it needs a restart. If it is"
+            " refused again, that denial says why"
+        )
+        return "\n".join(lines)
     if r.get("allowed_now"):
         lines.append(
             "  the loaded policy's allow rules grant this with the booleans as they are now:"
@@ -1725,7 +1752,7 @@ def render(r, first_port=True):
             "if the service behind this socket runs unconfined (sudo selinux-why --service"
             " <unit>), no"
             if r["class"] == "sock_file"
-            else f"{r['target']}: a service without a domain of its own. No"
+            else f"{target}: a service without a domain of its own. No"
         )
         lines.append(
             f"  => {who} label or boolean lets {r['source']} connect to it: have it listen on a"
@@ -1751,7 +1778,7 @@ def render(r, first_port=True):
         )
     if r.get("alias_too_wide"):
         lines.append(
-            f"  => {r['target']} is the type the file contexts give paths they have no entry for."
+            f"  => {target} is the type the file contexts give paths they have no entry for."
             f" An alias would relabel all that is below it, so no alias for {r['alias_too_wide']}"
             f" itself: put the data of {r['source']} in a directory of its own, and alias that"
             " (security.selinux.pathAliases)"
@@ -1765,7 +1792,7 @@ def render(r, first_port=True):
     if ports:
         p = ports[0]
         lines.append(
-            f"  => {p['protocol']} port {p['port']} is {r['target']}: label it with a type"
+            f"  => {p['protocol']} port {p['port']} is {target}: label it with a type"
             f" {r['source']} may {' '.join(r['perms'])}:"
         )
         # (one list: a second definition of the option is an error)
@@ -1790,7 +1817,7 @@ def render(r, first_port=True):
                 else:
                     lines.append(
                         f"     broad: it allows {' '.join(r['perms'])} to every type of"
-                        f" {a['target']} ({a['types']} types), not only {r['target']}"
+                        f" {a['target']} ({a['types']} types), not only {target}"
                     )
         lines.append(
             "     until the next boot, or a switch that changes its value or default."
@@ -1873,7 +1900,7 @@ FIXES = (
     ({"port"}, "by port"),
     ({"boolean"}, "by boolean"),
     ({"option"}, "by option"),
-    ({"allowed-now"}, "allowed now"),
+    ({"allowed-now", "relabelled-since"}, "allowed now"),
     ({"volume", "categories", "start", "secret", "socket", "store"}, "with advice of its own"),
     ({"unresolved"}, "unresolved"),
 )
@@ -2023,7 +2050,8 @@ ERROR_FIELDS = re.compile(
 # the fields of a result a report shows as they are: types, contexts, numbers
 # and the text of this tool
 PUBLIC = (
-    ("source", "target", "class", "perms", "count", "last", "scontext", "tcontext", "permissive")
+    ("source", "target", "target_now", "class", "perms", "count", "last", "permissive")
+    + ("scontext", "tcontext")
     + ("verdict", "missing_types", "allowed_now", "permissive_domain", "option", "stopgap")
     + ("ports", "booleans", "known", "type", "instead", "secrets")
 )
