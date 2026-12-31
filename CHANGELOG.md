@@ -6,6 +6,9 @@ Each release has a section here. The git history has the details.
 
 ### Fixed
 
+- The policy builds again with Lix, with `nix.enable = false` and with `nixBuildDomain` or
+  `nixDaemonDomain` turned off. In 0.2.0 the build stopped there with "Failed to resolve filecon
+  statement".
 - Every file in a store image has its own label if the image was built on a machine whose store is
   optimised (`nix.settings.auto-optimise-store` or `nix.optimise`). Before, identical files shared
   one label and a program could miss its domain. If you build images with `mkfs.erofs` yourself,
