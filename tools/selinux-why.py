@@ -75,11 +75,18 @@ checked:
             left out. These come first, in two lines each: the end is what a
             terminal shows.
 
-Each ends with the next step, and the text ends with one line that counts
-the kinds of denial by what fixes them. Reading this boot's log, a status
-header comes first: the mode, a relabel pending or given up, and booleans
-whose value now is not the one the configuration gives, with the Nix line
-that keeps it.
+The text has one entry for the denials of one kind: the same domain, type and
+class, with the same answer. It names a few of the files and programs and says
+how many more there are, and gives one restorecon for each directory. Of a file
+that is gone it says only that. --json has every denial and every file, and how
+each was looked for.
+
+Each entry ends with the next step, and the text ends with one line that counts
+the kinds of denial by what fixes them. If files in a home are labelled
+default_t, a line before it has the one command that fixes the home. Reading
+this boot's log, a status header comes first: the mode, a relabel pending or
+given up, and booleans whose value now is not the one the configuration gives,
+with the Nix line that keeps it.
 
 SELINUX_ERR and USER_SELINUX_ERR records are not denials: the policy refused
 a context or a transition (an invalid context, a login mapped to a role its
@@ -192,9 +199,11 @@ FILE_CLASSES = {
 # one run (Files.search): a denial about a file that is gone costs a walk of
 # its whole file system, once for all of them
 SEARCH_LIMIT = 2_000_000
-# the most findings with the same types, class and permissions the text shows
-# (a user can have as many names refused as they like); --json has them all
-SHOW_ALIKE = 20
+# the most entries with the same types and class the text shows (one for each
+# port, say), and the most files, programs and directories it names in one: a
+# user can have as many refused as they like. --json has them all
+SHOW_ALIKE = 10
+SHOW_FEW = 3
 
 VERDICT_POLICY = (
     "no label or boolean allows this. The policy denies it on purpose"
@@ -407,6 +416,10 @@ AS_LOGGED = (["selinux-error"], ["cut-off"])
 # --- the file a denial is about ---------------------------------------------
 
 
+# How a note of locate() ends for a file that is not there any more, and for one
+# whose name another file has now
+GONE = re.compile(r"it is gone, or was renamed$")
+REPLACED = re.compile(r"exists now, but as another file than inode \d+$")
 # Permissions on a directory that the kernel checks for an entry in it: the
 # record's name= (and ino=, when the entry exists) are the entry's.
 ENTRY_PERMS = {"add_name", "remove_name", "reparent"}
@@ -1389,7 +1402,8 @@ class Groups:
                 if fits[what]:
                     self.known[n] = fits[what]
                 gone = path is None and d["tclass"] in ("file", "dir", "lnk_file")
-                key = digest(what, os.path.dirname(d["path"] or "")) if gone else None
+                again = bool(REPLACED.search(note or ""))
+                key = digest(what, os.path.dirname(d["path"] or ""), again) if gone else None
                 self.like.append(likes.setdefault(key, len(likes)) if gone else -1)
             elif says != self.said[n]:
                 self.also.setdefault(n, {})[says] = None
@@ -1439,8 +1453,9 @@ def merged(groups):
             yield groups.group(text, [n]), harmless.get(n)
         elif them[0] == n:
             g = groups.group(text, them)
-            some = ", ".join(names[x] for x in them[:3])
-            g["path_note"] = f"{len(them)} files, such as {some}. The first: {g['path_note']}"
+            g["names"] = [names[x] for x in them[:3]]
+            such = f"{len(them)} files, such as {', '.join(g['names'])}"
+            g |= {"files": len(them), "path_note": f"{such}. The first: {g['path_note']}"}
             yield g, None
 
 
@@ -1515,6 +1530,11 @@ def explain(g, files, policy, values, memo):
     }
     if g["path_note"]:
         r["path_note"] = g["path_note"]
+        replaced = bool(REPLACED.search(g["path_note"]))
+        if replaced or GONE.search(g["path_note"]):
+            r["gone"] = g.get("files", 1)
+            r |= {"replaced": True} if replaced else {}
+            r |= {"names": g["names"]} if "names" in g else {}
     since = False
     if g["resolved"]:
         try:
@@ -1522,6 +1542,8 @@ def explain(g, files, policy, values, memo):
         except OSError as e:
             # (gone by now, or not for us to read: the record is all there is)
             r["path_note"] = f"its label cannot be read: {e.strerror}"
+            if e.errno == errno.ENOENT:
+                r |= {"gone": 1, "path": None}
             g = dict(g, resolved=None)
         else:
             if label.get("relabel_to"):
@@ -1599,9 +1621,22 @@ def onoff(v):
     return "on" if v else "off"
 
 
-def render(r, first_port=True):
-    """first_port: no denial printed before this one named a port to label"""
+def some(first, n):
+    """The first of n things, and how many more there are"""
+    return ", ".join(first) + (f" and {n - len(first)} more" if n > len(first) else "")
+
+
+def render(r, told=None):
+    """A result, or the Entry.result() of several, as text. told: what the text
+    says only once, as far as it has been said (a set, this adds to it)"""
     r = safe(r)
+    told = set() if told is None else told
+
+    def first(what):
+        new = what not in told
+        told.add(what)
+        return new
+
     if r["verdict"] == ["selinux-error"]:
         last = f"last at {r['last']}, " if r["last"] else ""
         return (
@@ -1628,16 +1663,32 @@ def render(r, first_port=True):
     target = r.get("target_now", r["target"])  # what the advice is for
     lines = [
         f"denied {r['count']}x: {r['source']} -> {r['target']} {r['class']} {{ {perms} }}"
-        + (f" (by {', '.join(r['comms'])})" if r["comms"] else "")
+        + (f" (by {some(r['comms'], r.get('programs', 0))})" if r["comms"] else "")
     ]
+    several = r.get("examples", [])  # (of an entry with one file: none)
     if r.get("known"):  # (short: a healthy machine has these at every boot)
-        about = f" ({r['path']})" if r["class"] in FILE_CLASSES and r["path"] else ""
+        named = several or [r["path"]] * bool(r["path"])
+        about = f" ({some(named, r.get('files', 1))})" if named else ""
+        about = about if r["class"] in FILE_CLASSES else ""
         return f"{lines[0]}\n  known and harmless, nothing to do: {r['known']}{about}"
-    if r["permissive"]:
-        lines.append("  logged, not refused (permissive=1)")
     if r.get("permissive_domain"):
-        lines.append(f"  {r['source']} is a permissive domain of the policy: never refused")
-    if r["class"] in FILE_CLASSES:
+        lines.append(f"  logged, never refused: {r['source']} is a permissive domain of the policy")
+    elif r["permissive"]:
+        lines.append("  logged, not refused (permissive=1)")
+    if r.get("gone"):
+        named = several or [r["name"]] * bool(r["name"])
+        n = r.get("files", r["gone"])
+        # (a program that replaces its file at each write will be refused again)
+        how = "replaced by another file since" if r.get("replaced") else None
+        lines.append(f"  {how or 'gone now, renamed or replaced'}: {some(named, n)}")
+        if r["verdict"] == ["no-boolean"] and not r.get("replaced"):
+            lines.append("  => no boolean allows this, and its label cannot be checked any more")
+            return "\n".join(lines)
+    elif several:
+        what = "files" if r["class"] in FILE_CLASSES else "at"
+        what += "" if r["path"] or what == "at" else " that cannot be found"
+        lines.append(f"  {what}: {some(several, r['files'])}")
+    elif r["class"] in FILE_CLASSES:
         if r["path"]:
             lines.append(f"  file: {r['path']}")
         else:
@@ -1646,7 +1697,7 @@ def render(r, first_port=True):
             lines.append(f"  file: cannot resolve the path; {note}{said}")
     elif r["name"]:
         lines.append(f"  at: {r['name']}")
-    if r.get("path_note") and r["path"]:
+    if r.get("path_note") and r["path"] and not several:
         lines.append(f"    ({r['path_note']})")
     lab = r.get("label")
     if lab:
@@ -1659,9 +1710,12 @@ def render(r, first_port=True):
             how = ""
             if lab.get("customizable"):
                 how = f" ({type_of(cur)} is a customizable type, which plain restorecon keeps)"
+            fixes, n = r.get("fixes") or [lab["fix"]], r.get("fixes_all", 1)
+            run = f" {fixes[0]}" if n == 1 else "\n     ".join(["", *fixes])
+            run += f"\n     and {n - len(fixes)} more (--json has them all)" * (n > len(fixes))
             lines.append(
                 f"  label: {cur}; {ref} {lab['relabel_to']}{how}"
-                f"\n  => relabel would change it to {lab['relabel_to']}: run {lab['fix']}"
+                f"\n  => relabel would change it to {lab['relabel_to']}: run{run}"
             )
             if "allowed_after" in lab:
                 lines.append(
@@ -1799,7 +1853,7 @@ def render(r, first_port=True):
         )
         # (one list: a second definition of the option is an error)
         entry = p["nix"].removeprefix("security.selinux.ports = [ ").removesuffix(" ];")
-        lines.append(f"     {p['nix']}" if first_port else f"     in the same list: {entry}")
+        lines.append(f"     {p['nix']}" if first("ports") else f"     in the same list: {entry}")
         if len(ports) > 1:
             lines.append(f"     (or {', '.join(x['type'] for x in ports[1:])})")
     for fix in r.get("booleans", []):
@@ -1825,19 +1879,21 @@ def render(r, first_port=True):
             "     until the next boot, or a switch that changes its value or default."
             f" To keep it: {keep}"
         )
-    if "booleans" in r and not r["booleans"]:
-        lines.append("  booleans: none would allow this")
     if r.get("option"):
         lines.append(f"  => {r['option']}")
     if "policy" in r["verdict"] and not r.get("alias_too_wide"):
         lines.append(f"  => {VERDICT_POLICY}")
     elif "no-boolean" in r["verdict"]:
         lines.append("  => no boolean allows this. The file's label was not checked")
+    elif "booleans" in r and not r["booleans"]:
+        lines.append("  booleans: none would allow this")
     if "policy" in r["verdict"] or "no-boolean" in r["verdict"]:
         if r["permissive"] or r.get("permissive_domain"):
-            lines.append(
-                "  => logged, not refused: nothing breaks now. Report it if the service needs this"
-            )
+            if first("logged"):
+                lines.append(
+                    "  => logged, not refused: nothing breaks now. Report it if the service"
+                    " needs this"
+                )
         elif r["source"] == "init_t":
             lines.append(
                 "  => refused to systemd itself. Report it if a unit fails or lacks something"
@@ -1846,52 +1902,165 @@ def render(r, first_port=True):
         lines.append(f"  => {r['instead']}")
     if r.get("stopgap"):
         lines.append(f"  => stopgap: {r['stopgap']}")
-        lines.append(
-            f"     only {r['source']} is then refused nothing (what it does is still logged)."
-            " The rest stays enforcing"
-        )
+        if first("stopgap"):
+            lines.append(
+                "     only that domain is then refused nothing (what it does is still logged)."
+                " The rest stays enforcing"
+            )
     return "\n".join(lines)
 
 
-def render_all(results):
-    """(the results as text, one for each, their summary()). The known and
-    harmless denials first, so that the end, which a terminal shows, is what
-    somebody has to look at. Of those alike in all but a name (the same types
-    and the same answer) the first SHOW_ALIKE, and how many more there are.
-    Of the results nothing else is kept."""
-    out, first_port = {True: [], False: []}, True
-    alike = {}  # what is the same: [whether known, count, kinds of the rest, the first of them]
+def cause(r):
+    """What the denials of one entry of the text have in common: who was
+    refused what kind of thing, and what fixes it. The files, the programs and
+    the permissions can differ."""
+    if r["verdict"] in AS_LOGGED:
+        return repr([r["verdict"], r["type"], r["record"]])
+    same = [r.get(k) for k in ("verdict", "known", "source", "target", "class")]
+    if r.get("known"):
+        return repr(same)
+    lab = r.get("label") or {}
+    return repr(
+        same
+        + [r.get(k) for k in ("permissive", "permissive_domain", "alias_too_wide", "secrets")]
+        + [r["path"] is None, bool(r.get("gone")), r.get("replaced"), "manifest" in lab]
+        + [type_of(lab.get(k)) for k in ("current", "changed_since", "relabel_to")]
+        + [lab.get(k) for k in ("customizable", "allowed_after", "unread", "mount")]
+        + [[x["nix"] for x in r.get(k) or ()] for k in ("path_aliases", "ports")]
+        + [[(b, v["set"]) for b, v in f.items()] for f in r.get("booleans") or ()]
+    )
+
+
+class Few:
+    """The first SHOW_FEW of many different things, and how many there are"""
+
+    def __init__(self):
+        self.first, self.seen = [], set()
+
+    def add(self, x):
+        """Whether x is a new one"""
+        new = x is not None and hash(x) not in self.seen
+        if new:
+            self.seen.add(hash(x))
+            self.first += [x] * (len(self.first) < SHOW_FEW)
+        return new
+
+
+class Entry:
+    """One entry of the text: the results that have the same cause()"""
+
+    def __init__(self, r):
+        self.r = dict(r, count=0)
+        self.perms, self.comms, self.files = {}, Few(), Few()
+        self.unnamed = 0  # files that are gone, but those a result names
+        self.wrong = {}  # directory: [how many files in it to relabel, the first, its fix]
+
+    def add(self, r, home=None):
+        """home: the home r's file is in, if all in there is to be relabelled"""
+        self.r["count"] += r["count"]
+        self.perms |= dict.fromkeys(r["perms"])
+        for c in r.get("comms", ()):
+            self.comms.add(c)
+        path, fix = r.get("path"), (r.get("label") or {}).get("fix")
+        names = r.get("names") or [path or r.get("name")]
+        self.unnamed += r.get("gone", 1) - len(names)
+        if not any([self.files.add(x) for x in names]) or not fix:
+            return
+        top = home or os.path.dirname(path)
+        # (-F takes a type somebody chose from every file, the store has a
+        # manifest of its own, and in a directory of many services -R takes long
+        # and undoes every chcon: none of them for a whole directory)
+        if r["label"].get("customizable") or top in ("/", "/nix", *SHARED):
+            top = path
+        if not fix.startswith("restorecon"):
+            top = fix
+        these = self.wrong.setdefault(top, [0, path, fix])
+        these[0] += 2 if home else 1
+
+    def fixes(self):
+        """The commands that relabel its files: one for each directory, but for
+        none that is below another's"""
+        whole = {top for top, (n, _, _) in self.wrong.items() if n > 1}
+        out = []
+        for top, (_n, path, fix) in self.wrong.items():
+            at = top if top in whole else path
+            above = {at[:i] for i, c in enumerate(at) if c == "/"}
+            if above & whole or (top not in whole and path in whole):
+                continue
+            if top in whole and fix.startswith("restorecon"):
+                fix = f"restorecon -Rv {quoted(selinux_lib.setfiles_path(top))}"
+            out.append(fix)
+        return out
+
+    def result(self):
+        """The entry as a result: the first one's, with what they have together"""
+        if self.r["verdict"] in AS_LOGGED:
+            return self.r
+        r = dict(self.r, perms=list(self.perms), comms=self.comms.first)
+        r["programs"] = len(self.comms.seen)
+        n = len(self.files.seen) + self.unnamed
+        if n > 1:
+            r |= {"files": n, "examples": self.files.first}
+        fixes = self.fixes()
+        return r | {"fixes": fixes[:SHOW_FEW], "fixes_all": len(fixes)} if fixes else r
+
+
+def render_all(results, homes=(), hide=None):
+    """(the results as text, one for each cause(), the lines to end with).
+    The known and harmless denials come first, so that the end, which a
+    terminal shows, is what somebody has to look at. Of the entries alike in
+    all but the answer (a line for each port) the first SHOW_ALIKE, and how
+    many more there are. homes: the directories of people; hide: what leaves
+    out of an entry what a report must not have (redact())."""
+    entries = {}  # cause: Entry
+    alike = {}  # types and class: [the causes, the kinds of those not shown, the first of them]
     total = collections.Counter()
+    lost = {}  # the homes with files that have no label of a home
     for r in results:
-        known = bool(r.get("known"))
-        total[kind(r)] += 1
-        # (one with another answer is always shown)
-        same = ("verdict", "known", "source", "target", "class", "perms")
-        if r["verdict"] in AS_LOGGED:
-            same = ("verdict", "type")
-        key = repr([r.get(k) for k in same])
-        these = alike.setdefault(key, [known, 0, collections.Counter(), None])
-        these[1] += 1
-        if these[1] > SHOW_ALIKE:
-            these[2][kind(r)] += 1
-            these[3] = these[3] or safe(r)
-            continue
-        out[known].append(render(r, first_port))
-        first_port = first_port and (known or not r.get("ports"))
-    texts = out[True] + out[False]
-    for _, count, rest, r in sorted(alike.values(), key=lambda x: not x[0]):
+        key, path = cause(r), r.get("path") or ""
+        lab = r.get("label") or {}
+        home = None
+        if type_of(lab.get("current")) == "default_t" and lab.get("relabel_to"):
+            home = next((h for h in homes if path == h or path.startswith(h + "/")), None)
+            lost |= {home: None} if home else {}
+        if key not in entries:
+            same = ("verdict", "known", "source", "target", "class")
+            same = ("verdict", "type") if r["verdict"] in AS_LOGGED else same
+            these = alike.setdefault(repr([r.get(k) for k in same]), [set(), None, None])
+            if hash(key) in these[0]:
+                continue
+            these[0].add(hash(key))
+            total[kind(r)] += 1
+            if len(these[0]) > SHOW_ALIKE:
+                these[1] = these[1] or collections.Counter()
+                these[1][kind(r)] += 1
+                these[2] = these[2] or safe(r)
+                continue
+            entries[key] = Entry(r)
+        entries[key].add(r, home)
+    texts, told = [], set()
+    for e in sorted(entries.values(), key=lambda e: not e.r.get("known")):
+        r = e.result()
+        texts.append(render(hide(r) if hide else r, told))
+    for causes, rest, r in alike.values():
         if r:
             if r["verdict"] == ["selinux-error"]:
                 what = f" SELinux errors ({r['type']})"
             elif r["verdict"] == ["cut-off"]:
                 what = f" records cut off ({r['type']})"
             else:
-                what = (
-                    f": {r['source']} -> {r['target']} {r['class']} {{ {' '.join(r['perms'])} }},"
-                    f" {summary(rest).partition(': ')[2]}"
-                )
-            texts.append(f"and {count - SHOW_ALIKE} more{what}; --json has them all")
-    return texts, shown(summary(total))
+                what = f": {r['source']} -> {r['target']} {r['class']}"
+                what += f", {summary(rest).partition(': ')[2]}"
+            texts.append(f"and {len(causes) - SHOW_ALIKE} more{what}; --json has them all")
+    end = [shown(summary(total))]
+    if lost:
+        where = ["<home>"] if hide else [shown(quoted(h)) for h in lost]
+        end.insert(
+            0,
+            f"files in {', '.join(where)} are labelled default_t, which confined programs may not"
+            f" use. To fix them all: sudo restorecon -Rv {' '.join(where)}",
+        )
+    return texts, end
 
 
 # what fixes a denial, in the order a summary counts it by
@@ -2056,13 +2225,13 @@ PUBLIC = (
     + ("scontext", "tcontext")
     + ("verdict", "missing_types", "allowed_now", "permissive_domain", "option", "stopgap")
     + ("ports", "booleans", "known", "type", "instead", "secrets")
+    + ("gone", "replaced", "files", "programs", "fixes_all")
 )
 
 
-def own_names(root="/"):
-    """A pattern for the names of this host and of the people on it, which a
-    store path can hold (nixos-system-<host>)"""
-    names = {read_below(root, "/proc/sys/kernel/hostname"), read_below(root, "/etc/hostname")}
+def people(root="/"):
+    """{account name: home} of the people on this system"""
+    found = {}
     for line in (read_below(root, "/etc/passwd") or "").split("\n"):
         f = line.split(":")
         # (a person: by the home, the number, or a login shell; postgres and git
@@ -2071,7 +2240,20 @@ def own_names(root="/"):
             shell = os.path.basename(f[6]) not in ("nologin", "false", "")
             shell = shell and not f[5].startswith(("/var/", "/run/"))
             if f[5].startswith("/home/") or shell or 1000 <= int(f[2]) < 30000:
-                names.add(f[0])
+                found[f[0]] = f[5]
+    return found
+
+
+def homes(root="/"):
+    """The homes of people(): no directory that has more than one person's files"""
+    return [h for h in people(root).values() if h.startswith("/") and h not in ("/", *SHARED)]
+
+
+def own_names(root="/"):
+    """A pattern for the names of this host and of the people on it, which a
+    store path can hold (nixos-system-<host>)"""
+    names = {read_below(root, "/proc/sys/kernel/hostname"), read_below(root, "/etc/hostname")}
+    names |= set(people(root))
     names = [re.escape(n) for n in names - {None, "", "nixos", "localhost"}]
     return re.compile(rf"(?i)(?<![a-z0-9])(?:{'|'.join(names)})(?![a-z0-9])" if names else "(?!)")
 
@@ -2138,10 +2320,20 @@ def redact(r, own=re.compile("(?!)"), known_programs=frozenset(), tops=frozenset
     out["name"] = name and (name if public(name) else "<name>")
     if r.get("path_note"):
         out["path_note"] = "how it was looked for is left out (--include-paths shows it)"
+    if r.get("examples"):
+        private = "<path>" if path else "<name>"
+        shows = [p if public(p) else STORED if stored(p) else private for p in r["examples"]]
+        out["examples"] = list(dict.fromkeys(shows))
+
+    def command(fix):
+        words = re.match(r"restorecon(?: -\w+)+ ", fix)
+        return words[0] + "<path>" if words and not public(path) else fix
+
     if r.get("label"):
         lab = out["label"] = dict(r["label"])
-        if "fix" in lab and not public(path) and lab["fix"].startswith("restorecon"):
-            lab["fix"] = f"restorecon {'-F ' if lab.get('customizable') else ''}-v <path>"
+        lab |= {"fix": command(lab["fix"])} if "fix" in lab else {}
+    if r.get("fixes"):
+        out["fixes"] = list(dict.fromkeys(command(x) for x in r["fixes"]))
     if "script" in r:  # (it has the path)
         out["script"] = None
     if r.get("alias_too_wide"):
@@ -2176,19 +2368,20 @@ def facts(root="/"):
     ]
 
 
-def report(results, head, include_paths=False, root="/", notes=()):
+def report(results, head, include_paths=False, root="/", notes=(), homes=()):
     """A Markdown block for the issue template: the header lines and the
     denials, in a fence no line of them can close."""
+    hide = None
     if not include_paths:
         own = own_names(root)
         known_programs, tops = programs(root)
-        results = (redact(r, own, known_programs, tops) for r in results)
+        hide = partial(redact, own=own, known_programs=known_programs, tops=tops)
     if not any(x.startswith("relabel:") for x in head):
         head = head + ["relabel: nothing pending"]
     body = [shown(x) for x in head] + [""]
-    texts, line = render_all(results)
+    texts, end = render_all(results, homes, hide)
     if texts:
-        body += [text + "\n" for text in texts] + [line]
+        body += [text + "\n" for text in texts] + end
     elif not notes:
         body.append("no denials and no SELinux errors")
     # (without the names of the files)
@@ -2604,9 +2797,9 @@ def analyse(lines, files, policy, known=()):
     yield from selinux_errors(errors)
 
 
-def write(results, as_json=False, out=sys.stdout, one_boot=False, notes=()):
+def write(results, as_json=False, out=sys.stdout, one_boot=False, notes=(), homes=()):
     """one_boot: the results are of this boot's records, from the audit log;
-    notes: what of the input was not read"""
+    notes: what of the input was not read; homes: homes()"""
     if as_json:
         # (as json.dump writes the list, one result at a time)
         some = False
@@ -2615,10 +2808,9 @@ def write(results, as_json=False, out=sys.stdout, one_boot=False, notes=()):
             some = True
         out.write("\n]\n" if some else "[]\n")
         return
-    texts, line = render_all(results)
+    texts, end = render_all(results, homes)
     if texts:
-        out.write("\n\n".join(texts) + "\n\n")
-        out.write(line + "\n")
+        out.write("\n\n".join([*texts, "\n".join(end)]) + "\n")
     elif notes:
         out.write(
             "nothing found in what was read, but part of the input was not read (see above)\n"
@@ -2636,6 +2828,7 @@ EPILOG = """\
 examples:
   sudo selinux-why                      this boot's denials, what fixes each
   sudo selinux-why --all                the denials of every boot in the audit log
+  sudo selinux-why --json               each denial and file on its own, as JSON
   sudo selinux-why --report             the same as a block for a denial report
   sudo ausearch -m avc,user_avc,selinux_err,user_selinux_err -ts today --raw | selinux-why -
                                         denials from ausearch output (the kernel's,
@@ -2724,12 +2917,12 @@ def main():
         head = facts() + status(boot=not args.files, every=args.all)
         if args.files:
             head.append("denials: from the records given, not this boot's log")
-        sys.stdout.write(report(results, head, args.include_paths, notes=notes))
+        sys.stdout.write(report(results, head, args.include_paths, notes=notes, homes=homes()))
         return 1 if notes else 0
     if not args.files and not args.json:
         print("\n".join(status(every=args.all)) + "\n")
     one_boot = not args.files and not args.all
-    write(results, args.json, one_boot=one_boot, notes=notes)
+    write(results, args.json, one_boot=one_boot, notes=notes, homes=homes())
     return 1 if notes else 0
 
 

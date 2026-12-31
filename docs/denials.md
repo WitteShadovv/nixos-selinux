@@ -17,10 +17,13 @@ ls -Z <file>                               # the label of the file it touched
 sudo setenforce 0                          # permissive until reboot (see Recovery)
 ```
 
-`selinux-why` groups identical denials and only prints what it checked:
+`selinux-why` has one entry for all denials of one kind. They have the same domain, type and
+class and the same fix. An entry names up to three files and says how many more there are.
+`--json` has every file. It only prints what it checked:
 
 - Whether the file has the label it should have. If not, you get the `restorecon` that fixes
-  it. If the label changed after the denial, the answer is for the label the file has now.
+  it, or one for each directory if there are several files. If the label changed after the denial,
+  the answer is for the label the file has now. Of a file that is gone it says only that.
 - For data you moved, up to 3 `pathAliases` lines that label its directory like a path whose
   type the domain may use. An example is
   `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`. This applies to files with a
@@ -35,7 +38,9 @@ sudo setenforce 0                          # permissive until reboot (see Recove
 - If no label or boolean allows the access, it says so.
 - As a stopgap, the `security.selinux.permissiveDomains` line for that domain alone.
 
-Each denial ends with a next step. The last line counts the denials by fix. Denials reviewed
+Each entry ends with a next step. The last line counts the entries by fix. If files in a home
+are labelled `default_t`, the line before it has the one command that fixes the whole home, for
+example `sudo restorecon -Rv /home/alice`. Denials reviewed
 as harmless (`tools/known-denials.txt`) are marked "known and harmless" and come first, in two
 lines each. If it can't check something, it says that too.
 
@@ -68,7 +73,7 @@ every such record with a command line or path, since `-i` rewrites what the call
 ### Other input
 
 `selinux-why FILE` reads `ausearch` output or `audit.log` lines, and `-` reads stdin. `--json`
-prints the same as JSON.
+prints every denial and file on its own as JSON.
 
 ### Hidden denials and workarounds
 

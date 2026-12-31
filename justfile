@@ -69,6 +69,11 @@ flake-check:
         tests/flake-check.sh
     fi
 
+# `just same-result [--quick] [COMMIT]`: every check and package has the same
+# derivation as in COMMIT, so a refactoring changed nothing (CONTRIBUTING.md). Builds nothing.
+same-result *args:
+    tests/same-result.sh {{ args }}
+
 # Build the policy and a whole system with SELinux (no VM).
 build:
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).minimal-system .#packages.$(nix eval --impure --raw --expr builtins.currentSystem).policy

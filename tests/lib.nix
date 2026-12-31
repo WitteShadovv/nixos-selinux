@@ -965,7 +965,12 @@ rec {
           info.enable = false;
           doc.enable = false;
         };
+        # what a desktop's admin prompts ask, with its helper behind a socket
+        # (tests/lab.py: the subtest on polkit)
+        security.polkit.enable = true;
         services = {
+          # the accessibility bus, started by a login's session bus
+          gnome.at-spi2-core.enable = true;
           # sshd on a second port too, labelled ssh_port_t (above)
           openssh.ports = [
             22
@@ -1034,6 +1039,10 @@ rec {
               make=${pkgs.gnumake}
               coreutils=${pkgs.coreutils}
             '';
+            # a sandbox that a build starts in its own (the same subtest)
+            "selinux-lab-bwrap".text = "${pkgs.bubblewrap}\n";
+            # the dbus-daemon that dbus-run-session starts
+            "selinux-lab-dbus".text = "${pkgs.dbus}\n";
             # and a busybox of the emulated system (boot.binfmt, below), for a
             # build of that system
             "selinux-lab-emulated".text =
@@ -1178,12 +1187,16 @@ rec {
                     builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
                     PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin:''${builtins.storePath "${config.systemd.package}"}/bin";
                     inherit nonce;
+                    # Nix kills the builder once nothing has its output open. cp
+                    # closes its own just before it ends, so bash must not hand
+                    # over to it as the last command: hence the exit.
                     args = [
                       "-c"
                       '''
                         mkdir -p etc/udev/hwdb.d
                         printf 'lab:*\n LAB=1\n' > etc/udev/hwdb.d/1.hwdb
                         systemd-hwdb --root=$PWD update && cp etc/udev/hwdb.bin $out
+                        exit
                       '''
                     ];
                   }
@@ -1472,10 +1485,16 @@ rec {
   # confined users: staff_u, her session in staff_t, sudo to sysadm_t.
   mkDesktopStaff = mkLab "fedora-desktop-staff" {
     imports = [ (gnomeDesktop "enforcing") ];
-    security.selinux.logins.alice = "staff_u";
-    # her ~/.nix-profile and Home Manager's activation (tests/lab.py) need the
-    # Nix daemon, which refuses confined logins by default
-    security.selinux.nixForConfinedLogins = true;
+    security.selinux = {
+      logins = {
+        alice = "staff_u";
+        # a user without a way to root (tests/lab.py: run0_checks)
+        bob = "user_u";
+      };
+      # her ~/.nix-profile and Home Manager's activation (tests/lab.py) need the
+      # Nix daemon, which refuses confined logins by default
+      nixForConfinedLogins = true;
+    };
     # a mapped login's per-user file contexts need a static uid
     users.users.alice.uid = 1000;
   };
@@ -1845,6 +1864,12 @@ rec {
             -subj "/CN=lab" -addext basicConstraints=critical,CA:TRUE,pathlen:1 \
             -keyout $out/ca.key -out $out/ca.crt
         '';
+        # a configuration file for WireGuard, with a key and these lines
+        tunnel =
+          lines:
+          pkgs.runCommand "tunnel.conf" { nativeBuildInputs = [ pkgs.wireguard-tools ]; } ''
+            printf '%s\n' "[Interface]" "PrivateKey = $(wg genkey)" ${lib.escapeShellArgs lines} > $out
+          '';
         site = pkgs.writeTextDir "t.php" ''
           <?php ini_set('display_errors', '1'); echo 'matches: ', preg_match('/^(a+)+b$/', 'aaab');
         '';
@@ -1854,25 +1879,67 @@ rec {
           mode = "enforcing";
           pathAliases."/srv/data" = "/var/lib/samba";
         };
-        security.pki.certificateFiles = [ "${ca}/ca.crt" ];
-        # what services.graphical-desktop writes for a desktop
-        environment.etc."X11/xorg.conf.d/00-keyboard.conf".text = ''
-          Section "InputClass"
-            Identifier "Keyboard catchall"
-            MatchIsKeyboard "on"
-            Option "XkbLayout" "es"
-          EndSection
-        '';
-        networking.hosts."127.0.0.1" = [
-          "ca.test"
-          "web.test"
-          "php.test"
-        ];
+        security = {
+          pki.certificateFiles = [ "${ca}/ca.crt" ];
+          krb5 = {
+            enable = true;
+            settings = {
+              libdefaults.default_realm = "LAB.TEST";
+              realms."LAB.TEST" = {
+                kdc = "kdc.test";
+                admin_server = "kdc.test";
+              };
+            };
+          };
+        };
+        # what services.graphical-desktop writes for a desktop, and a password
+        environment.etc = {
+          "X11/xorg.conf.d/00-keyboard.conf".text = ''
+            Section "InputClass"
+              Identifier "Keyboard catchall"
+              MatchIsKeyboard "on"
+              Option "XkbLayout" "es"
+            EndSection
+          '';
+          "ddclient-password".text = "lab";
+        };
+        networking = {
+          hosts."127.0.0.1" = [
+            "ca.test"
+            "web.test"
+            "php.test"
+            "munin.test"
+            "ddns.test"
+            "kdc.test"
+          ];
+          # (or resolv.conf names dnsmasq only)
+          resolvconf.useLocalResolver = false;
+          wg-quick.interfaces = {
+            wg0.configFile = "${tunnel [
+              "Address = 192.0.2.9/32"
+              "SaveConfig = true"
+            ]}";
+            wg1 = {
+              configFile = "${tunnel [
+                "Address = 192.0.2.10/32"
+                "DNS = 192.0.2.53, tunnel.test"
+              ]}";
+              autostart = false;
+            };
+            wg2 = {
+              address = [ "192.0.2.11/32" ];
+              dns = [ "192.0.2.54" ];
+              privateKeyFile = "${pkgs.runCommand "key" { } "${pkgs.wireguard-tools}/bin/wg genkey > $out"}";
+              autostart = false;
+            };
+          };
+        };
         environment.systemPackages = [
           pkgs.dnsutils
           pkgs.netcat
           pkgs.socat
           pkgs.zabbix.agent
+          pkgs.subversion
         ];
         services = {
           nginx.enable = lib.mkForce false;
@@ -1904,6 +1971,15 @@ rec {
                 root * ${site}
                 php_fastcgi unix//run/phpfpm/web.sock
               '';
+              "http://munin.test".extraConfig = ''
+                root * /var/www/munin
+                file_server
+              '';
+              # a provider of dynamic DNS, for ddclient
+              "http://ddns.test".extraConfig = ''
+                respond /ip "192.0.2.5"
+                respond /nic/update "good 192.0.2.5"
+              '';
             };
           };
           phpfpm.pools.web = {
@@ -1914,9 +1990,11 @@ rec {
               "listen.owner" = "caddy";
             };
           };
+          # (openresolv looks for its pid file)
+          avahi.enable = true;
+          # (openresolv writes the servers for it to a file of its own)
           dnsmasq = {
             enable = true;
-            resolveLocalQueries = false;
             settings.address = "/lab.test/192.0.2.7";
           };
           icecast = {
@@ -1934,7 +2012,16 @@ rec {
             downloadIPDB = false;
           };
           memcached.enable = true;
-          munin-node.enable = true;
+          munin-node = {
+            enable = true;
+            # (the test looks at some of the others)
+            disabledPlugins = [
+              "disk*"
+              "if_*"
+              "port_*"
+              "threads"
+            ];
+          };
           squid.enable = true;
           opendkim = {
             enable = true;
@@ -1957,8 +2044,96 @@ rec {
             enable = true;
             server = "127.0.0.1";
           };
+          kerberos_server = {
+            enable = true;
+            settings.realms."LAB.TEST".acl = [
+              {
+                principal = "*/admin";
+                access = "all";
+              }
+            ];
+          };
+          postgrey.enable = true;
+          svnserve.enable = true;
+          chrony.enable = lib.mkForce false;
+          openntpd = {
+            enable = true;
+            servers = [ ];
+          };
+          ddclient = {
+            enable = true;
+            usev4 = "webv4, webv4=http://ddns.test/ip";
+            usev6 = "";
+            server = "ddns.test";
+            ssl = false;
+            username = "lab";
+            passwordFile = "/etc/ddclient-password";
+            domains = [ "home.test" ];
+          };
+          munin-cron = {
+            enable = true;
+            hosts = ''
+              [lab]
+              address localhost
+              use_node_name yes
+            '';
+            extraGlobalConfig = "graph_strategy cgi";
+          };
+          nagios = {
+            enable = true;
+            extraConfig.interval_length = "1";
+            objectDefs =
+              map (x: "${pkgs.nagios}/etc/objects/${x}.cfg") [
+                "templates"
+                "timeperiods"
+                "commands"
+                "contacts"
+              ]
+              ++ [
+                (pkgs.writeText "lab.cfg" ''
+                  define host {
+                    use generic-host
+                    host_name lab
+                    address 127.0.0.1
+                    contact_groups admins
+                    max_check_attempts 1
+                  }
+                  define service {
+                    use generic-service
+                    host_name lab
+                    service_description ping
+                    check_command check_ping!500.0,20%!900.0,60%
+                    contact_groups admins
+                    max_check_attempts 1
+                    check_interval 5
+                    retry_interval 5
+                  }
+                '')
+              ];
+          };
+          babeld = {
+            enable = true;
+            interfaces.dummy0 = { };
+          };
+          openiscsi = {
+            enable = true;
+            name = "iqn.2026-12.test:initiator";
+            enableAutoLoginOut = true;
+            discoverPortal = "127.0.0.1";
+          };
         };
+        hardware.sensor.hddtemp = {
+          enable = true;
+          drives = [ "/dev/sda" ];
+        };
+        boot.kernelModules = [
+          "dummy"
+          "iscsi_target_mod"
+          "target_core_file"
+        ];
         systemd = {
+          # (without a database neither of its two starts)
+          targets.kerberos-server.wantedBy = lib.mkForce [ ];
           tmpfiles.settings."10-lab"."/srv/data".d = {
             user = "alice";
             group = "users";
@@ -1973,6 +2148,10 @@ rec {
                 for _ in $(seq 60); do ${pkgs.netcat}/bin/nc -z localhost 3128 && break; sleep 1; done
               '';
             };
+            # (started by the test)
+            ddclient.wantedBy = lib.mkForce [ ];
+            iscsi.wantedBy = lib.mkForce [ ];
+            hddtemp.wantedBy = lib.mkForce [ ];
             "lab-incus@".serviceConfig = {
               ExecStart = "${pkgs.coreutils}/bin/echo hello";
               StandardOutput = "socket";
@@ -1989,7 +2168,16 @@ rec {
             };
           };
         };
-        virtualisation.memorySize = lib.mkForce 2560;
+        virtualisation = {
+          vswitch.enable = true;
+          memorySize = lib.mkForce 2560;
+          # a SATA disk, for hddtemp
+          qemu.options = [
+            "-drive if=none,id=sata,driver=null-co,size=64M"
+            "-device ich9-ahci,id=ahci"
+            "-device ide-hd,drive=sata,bus=ahci.0"
+          ];
+        };
       }
     );
 

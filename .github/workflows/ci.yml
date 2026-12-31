@@ -109,7 +109,8 @@ jobs:
             ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
             ".#checks.$SYSTEM.policy-variants" \
             ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers" \
-            ".#checks.$SYSTEM.service-matrix" ".#checks.$SYSTEM.login-notice" 2>&1 | tee "$RUNNER_TEMP/build.log"
+            ".#checks.$SYSTEM.service-matrix" ".#checks.$SYSTEM.service-access" \
+            ".#checks.$SYSTEM.login-notice" 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: What failed
         if: failure()
         run: .github/what-failed.sh
@@ -196,7 +197,7 @@ jobs:
         nixpkgs: [unstable, "26.11"]
         test: [enforcing, enforcing-trust-everything, impermanence, relabel-mounts, first-switch, first-boot, nixos-enter, desktop, desktop-staff,
                desktop-plasma, desktop-xfce, containers, package-modules, services, service-paths, etc-overlay, etc-overlay-immutable,
-               nixos-init, image-store, image-store-verity]
+               nixos-init, image-store, image-store-verity, latest-kernel]
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     env:

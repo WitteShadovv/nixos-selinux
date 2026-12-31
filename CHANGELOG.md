@@ -4,8 +4,69 @@ Each release has a section here. The git history has the details.
 
 ## Unreleased
 
+More services whose files and sockets NixOS has in other places than Fedora.
+
+### Changed
+
+- `selinux-why` prints one entry for all denials of one kind. It names up to three of the files
+  and one `restorecon` for each directory. Of files that are gone it says only that. A busy
+  desktop used to get pages for the same fix. `--json` still has every denial and every file.
+- `selinux-why` says when files in a home are labelled `default_t`, with the one command that
+  fixes the whole home.
+- CI runs the enforcing test on the newest kernel in nixpkgs too. It fails if any unit fails or
+  an unexpected access is refused there.
+
 ### Fixed
 
+- MIT's Kerberos server, syslog-ng, Postgrey and Nagios start.
+- Nagios can ping. Its plugins run in the domains Fedora has for them.
+- Open vSwitch saves bridges and ports.
+- svnserve serves the repositories in its default directory `/repos`. If you have set
+  `services.svnserve.svnBaseDir` to a directory with only repositories in it, give it the label
+  with `security.selinux.pathAliases."/your/directory" = "/var/svn"`.
+- ddclient reads its configuration and remembers the address it has sent.
+- open-iscsi saves the disks it finds, which it needs to log in to them.
+- munin-cron writes its pages to `/var/www/munin`, and a web server may show them.
+- `ntpctl` reaches OpenNTPD, which saves the drift of the clock now.
+- babeld saves its state, and hddtemp reads its list of drives.
+- WireGuard tunnels with `networking.wg-quick.interfaces.<name>.configFile` start. The copy of the
+  file, with the private key in it, has a type of its own that only WireGuard and the tools for the
+  whole system may read.
+- WireGuard tunnels with DNS servers start with openresolv, NixOS' default for `resolv.conf`. The
+  servers may come from `dns` or from a `DNS =` line in the file.
+- dnsmasq gets the DNS servers of NetworkManager and of WireGuard tunnels, if it answers the queries
+  of the machine itself (`services.dnsmasq.resolveLocalQueries`, the default). Before, it kept those
+  from the boot.
+- A line of yours in `policy.extraFileContexts` counts for the directories of services that the
+  module labels itself, such as `/var/lib/postfix/queue`. Before, the module's label won. A line for
+  a path in such a directory turns the module's labels off for the whole directory. Its service may
+  then no longer be able to write there, so the build warns about it. To label only that path, use
+  `fileAliases` instead.
+- The domain report gives a unit whose script starts several programs the domain of the last one.
+  Before, the order of the store paths decided.
+- A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
+  `checks.ignoreUnits`.
+- Admin prompts work for `staff_u` and `user_u` logins. polkit starts the helper that checks
+  the password through a socket now, and the policy refused the prompt that connection.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153). Thanks to d0s1s, who reported this and
+  the next points from a COSMIC desktop with Steam.
+- `systemd-coredumpd.service` starts on kernels from 6.19, and crashes are recorded there.
+- Sandboxed builds may run a sandbox of their own such as bubblewrap. Test suites do that.
+- The accessibility bus starts when a login's session bus is a `dbus-daemon`, for example with
+  `dbus-run-session`. It runs in the login's domain.
+- `staff_u` and `user_u` logins can use `/dev/ntsync` (Wine), joysticks, `/dev/dma_heap`,
+  `/dev/udmabuf` and `userfaultfd`. The file's mode still decides who may open a device.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
+- `run0` and `systemd-run` work from a `staff_u` login, with an administrator's password. The
+  command runs as root without SELinux's limits, as after `sudo run0`. In a terminal window the
+  password counts for five minutes for other programs from the same shell. With
+  `security.run0.wheelNeedsPassword = false`, or a polkit rule that allows `manage-units`
+  without a password, these logins now become root without one. Until now SELinux refused that.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), thanks to d0s1s.
+- User units of a `staff_u` login start when they have credentials and a sandbox. For a unit with
+  `PrivateDevices=` or `ProtectKernelTunables=`, such as oo7's keyring, there is a
+  [recipe](docs/recipes.md#a-user-unit-with-privatedevices).
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
 - `selinux-why` recognises a secret of sops-nix or agenix by its label, also with your own
   `age.secretsMountPoint`. If a service may not read it, you get the line for
   `security.selinux.secretReaders`. Before, it suggested an alias from an old recipe or only said
