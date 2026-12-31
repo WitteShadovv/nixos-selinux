@@ -4613,7 +4613,7 @@ in
               # A tunnel with DNS servers: wg-quick calls openresolv, which runs in the
               # same domain. It writes resolv.conf and its files in /run/resolvconf,
               # as Fedora lets the domains of other VPNs do, and makes directories
-              # there (Fedora has no openresolv).
+              # there (Fedora's policy has no rules for openresolv).
               gen_require(`
               	type wireguard_t, NetworkManager_t, net_conf_t;
               	type systemd_systemctl_exec_t, avahi_var_run_t;
@@ -4753,8 +4753,8 @@ in
           systemd.services = lib.mkMerge [
             # openresolv's first update of a boot copies the resolv.conf it did
             # not write to resolv.conf.bak; created by this unit, the copy gets
-            # etc_runtime_t instead of the net_conf_t its name has (Fedora has no
-            # openresolv). Seen on a real machine. (-i: until then
+            # etc_runtime_t instead of the net_conf_t its name has (Fedora's policy
+            # has no rules for openresolv). Seen on a real machine. (-i: until then
             # there is no copy, and restorecon would fail on it.)
             (lib.mkIf config.networking.resolvconf.enable {
               resolvconf.serviceConfig.ExecStartPost = [
