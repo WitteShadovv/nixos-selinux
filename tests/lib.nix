@@ -2130,6 +2130,7 @@ rec {
               '';
             };
             # (started by the test)
+            ddclient.wantedBy = lib.mkForce [ ];
             iscsi.wantedBy = lib.mkForce [ ];
             hddtemp.wantedBy = lib.mkForce [ ];
             "lab-incus@".serviceConfig = {
