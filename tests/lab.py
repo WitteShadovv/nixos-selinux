@@ -4442,6 +4442,11 @@ def desktop_checks():
         machine.succeed("systemd-run --unit=run0-pam -p PAMName=systemd-run0 --wait id -Z")
         out = machine.succeed("journalctl -o cat -u run0-pam | grep -m1 '_u:'")
         assert ":unconfined_r:unconfined_t:" in out, out
+        # programs with a label of their own, which run0 starts without a shell
+        for program, args in (("journalctl", "--version"), ("nix", "--version"), ("ssh", "-V")):
+            path = machine.succeed(f"readlink -f $(command -v {program})").strip()
+            assert label(path).split(":")[2] not in ("bin_t", "nix_store_t"), (path, label(path))
+            machine.succeed(f"systemd-run -p PAMName=systemd-run0 --wait {path} {args}")
 
     with subtest("apps start, in the session's domain"):
         for proc, launch in apps.items():
