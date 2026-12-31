@@ -238,10 +238,11 @@ INSTEAD = {
     " (a GPU, a compiler cache): security.selinux.nixBuildDomain = false;",
 }
 
-# The type of the secrets of sops-nix and agenix, whatever their directory, and
-# of others the configuration gives it; what the domains in secretReaders may do
-# with it; and where secrets lie that may not have it
-SECRET = "nixos_secret_t"
+# The types that secretReaders decides on: the secrets of sops-nix and agenix,
+# whatever their directory, and the keys of security.acme (tests/selinux-why.py
+# compares them with the module's rules); what the domains in that list may do
+# with them; and where secrets lie that may have neither
+SECRET_TYPES = {"nixos_secret_t", "nixos_acme_key_t"}
 READ_SECRET = {"getattr", "ioctl", "lock", "map", "open", "read", "search"}
 SECRET_PATHS = ("/run/secrets.d/", "/run/agenix.d/", "/run/secrets/", "/run/agenix/")
 SECRET_PATHS += ("/run/keys/", "/run/credentials/")
@@ -1468,10 +1469,10 @@ def situation(g, policy, label, fixes, values):
         # (the path as one shell word, in a Nix string)
         return "start", {"script": nix_string(f"exec {quoted(path)}") if path else None}
     now = type_of(label.get("relabel_to")) or t
-    if c in FILE_CLASSES and now == SECRET:
+    if c in FILE_CLASSES and now in SECRET_TYPES:
         if not READ_SECRET.issuperset(g["perms"]):
             return None, {}
-        if not policy.allows(s, SECRET, c, g["perms"], values):
+        if not policy.allows(s, now, c, g["perms"], values):
             line = f'options.security.selinux.secretReaders.default ++ [ "{s}" ];'
             return "secret", {"secrets": f"security.selinux.secretReaders = {line}"}
     if c in FILE_CLASSES and path.startswith(SECRET_PATHS) and t != "cert_t":
@@ -1735,10 +1736,11 @@ def render(r, first_port=True):
     if "secret" in r["verdict"]:
         if r["secrets"]:
             lines += [
-                f"  => a secret, and {r['source']} is not in security.selinux.secretReaders. Have"
-                " systemd read it for the service (EnvironmentFile=), or add the domain to that"
-                " list. It may then read every secret with this label whose owner and mode allow it"
-                " (docs/recipes.md):",
+                "  => security.selinux.secretReaders decides who may read this secret, and"
+                f" {r['source']} is not in it. If the file holds variables, have systemd read it"
+                " for the service (EnvironmentFile=). Else add the domain to your list. It may then"
+                " read every secret and ACME key whose owner and mode allow it (docs/recipes.md)."
+                " Without a list of your own:",
                 f"     {r['secrets']}",
             ]
         else:

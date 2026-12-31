@@ -20,6 +20,13 @@ spec = importlib.util.spec_from_file_location("why", sys.argv[1])
 why = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(why)
 
+# the module's own files, for what the tool has to know of them
+MODULE = ""
+for top, _, names in os.walk(os.path.join(os.path.dirname(__file__), "..", "modules")):
+    for name in names:
+        with open(os.path.join(top, name)) as f:
+            MODULE += f.read()
+
 
 def ctx(t, user="system_u", role="object_r"):
     return f"{user}:{role}:{t}:s0"
@@ -885,6 +892,20 @@ for path, now, want in (
         [f'{READERS} [ "setkey_t" ];', "EnvironmentFile", "!fileAliases", "!on purpose"],
         want,
     )
+# every type the policy opens to secretReaders (its rules in the module), each
+# with that option as the answer
+rules = re.findall(r"allow \{ \$\{toString secretReaders\} \} (\w+):", MODULE)
+assert len(rules) == MODULE.count("${toString secretReaders}") > 0, "a rule this does not read"
+for t in sorted(set(rules)):
+    check(
+        f"a type that secretReaders decides on: {t}",
+        [avc(1414, "read", "", t, "file", 'path="/var/lib/x/key" ino=52', setkey)],
+        FakeFiles({"/var/lib/x/key": (52, t, t)}),
+        FakePolicy([("httpd_t", t, "file", "read", None)]),
+        [f'{READERS} [ "setkey_t" ];', "!on purpose"],
+        [["secret"]],
+    )
+assert set(rules) == why.SECRET_TYPES, (set(rules), why.SECRET_TYPES)
 check(
     "a secret without its label yet, a domain that may read it: the relabel is all",
     [avc(1412, "read", "", "tmpfs_t", "file", 'path="/run/other.d/7/key" ino=52', http)],
