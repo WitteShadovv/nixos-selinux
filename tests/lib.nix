@@ -1039,6 +1039,8 @@ rec {
               make=${pkgs.gnumake}
               coreutils=${pkgs.coreutils}
             '';
+            # a sandbox that a build starts in its own (the same subtest)
+            "selinux-lab-bwrap".text = "${pkgs.bubblewrap}\n";
             # the dbus-daemon that dbus-run-session starts
             "selinux-lab-dbus".text = "${pkgs.dbus}\n";
             # and a busybox of the emulated system (boot.binfmt, below), for a

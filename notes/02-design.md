@@ -572,14 +572,18 @@ manage_*_pattern(nix_build_t, <new path type>)               (its output, chroot
 allow nix_build_t <new path type>:file { execute execute_no_trans map execmod }  (execmod: code patched in memory, wrapBuddy)
 dev_rw_null  dev_rw_zero  dev_read_rand  dev_read_urand  dev_rw_kvm  dev_read_sysfs
 term_use_controlling_term  term_use_generic_ptys  term_use_ptmx
-fs_manage_tmpfs_dirs/files  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
+fs_manage_tmpfs_{dirs,files,symlinks,sockets}  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
 kernel_read_system_state  kernel_read_all_sysctls
 corenet_tcp_connect_all_ports  corenet_{tcp,udp}_bind_generic_node
 allow nix_build_t port_type:{ tcp_socket udp_socket } name_bind;   (no host net_bind_service)
 sysnet_dns_name_resolve  auth_read_passwd
 kernel_io_uring_use(_inherited)  kernel_userfaultfd_use(_inherited)   (test suites)
-fs_mount_tmpfs  fs_unmount_tmpfs  fs_mounton_tmpfs  kernel_mount_proc  kernel_unmount_proc
+fs_mount_tmpfs  fs_unmount_tmpfs  fs_mounton_tmpfs  kernel_{mount,unmount,mounton}_proc
+fs_{remount,unmount}_xattr_fs  term_mount_pty_fs  fs_read_nsfs_files  kernel_read_network_state
+allow nix_build_t tmpfs_t:file mounton;
 allow nix_build_t <new path type>:dir mounton;               (nested sandboxes)
+manage_fifo_files_pattern(nix_build_t, tmpfs_t, tmpfs_t)
+allow nix_build_t <new path type>:fifo_file watch;
 ```
 
 `nixos_builds.cil` (constraints, 6.): no `relabelto` and no `setfscreate` for the three

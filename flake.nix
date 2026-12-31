@@ -1485,6 +1485,10 @@
               # systemd-coredumpd makes its socket and reads a crash's limits
               may systemd_coredump_t systemd_coredump_var_run_t dir add_name
               may systemd_coredump_t user_t process getrlimit
+              # a sandbox inside a build's
+              may nix_build_t proc_t dir mounton
+              may nix_build_t tmpfs_t file mounton
+              may nix_build_t devpts_t filesystem mount
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log

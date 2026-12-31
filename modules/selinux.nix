@@ -1667,7 +1667,22 @@ let
       fs_mounton_tmpfs(nix_build_t)
       kernel_mount_proc(nix_build_t)
       kernel_unmount_proc(nix_build_t)
+      kernel_mounton_proc(nix_build_t)
       allow nix_build_t ${newPathType}:dir mounton;
+      # Such a sandbox binds device nodes over files on its tmpfs and a
+      # directory read-only (a remount of the bind mount), has a devpts of its
+      # own, unmounts the old root, opens its own namespaces (/proc/self/ns)
+      # and reads their network's state. The kernel lets a build change only
+      # mounts of a mount namespace of its own.
+      allow nix_build_t tmpfs_t:file mounton;
+      term_mount_pty_fs(nix_build_t)
+      fs_remount_xattr_fs(nix_build_t)
+      fs_unmount_xattr_fs(nix_build_t)
+      fs_read_nsfs_files(nix_build_t)
+      kernel_read_network_state(nix_build_t)
+      # Opening /proc/self/fd/<n> with O_CREAT asks to add a file to that
+      # directory. The kernel opens the one that is there all the same.
+      dontaudit nix_build_t self:dir { add_name write };
     ''
     + ''
 

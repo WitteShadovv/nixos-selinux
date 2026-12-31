@@ -888,6 +888,14 @@ for name, make in (
     except OSError as e:
         r.append(f"shm-{name}:" + errno.errorcode[e.errno])
 shutil.rmtree(shm)
+# what a shell does for `> /dev/stderr`: open, with O_CREAT, a link in /proc
+fd = os.open(prog, os.O_WRONLY)
+try:
+    os.close(os.open(f"/proc/self/fd/{fd}", os.O_WRONLY | os.O_CREAT))
+    r.append("procfd:ok")
+except OSError as e:
+    r.append("procfd:" + errno.errorcode[e.errno])
+os.close(fd)  # (a program open for writing cannot run)
 
 
 def nested():
@@ -905,6 +913,20 @@ def nested():
     os.mkdir(bind)
     ok = libc.mount(os.environ["sh"].encode(), bind.encode(), None, 4096 | 16384, None) == 0
     res.append("bind:" + ("ok" if ok else err()))
+    # the bind mount made read-only (MS_REMOUNT | MS_BIND | MS_RDONLY), with the
+    # flags it has (nosuid, nodev, noexec), which the kernel locks here
+    flags = 32 | 4096 | 1 | (os.statvfs(bind).f_flag & 14)
+    ok = libc.mount(None, bind.encode(), None, flags, None) == 0
+    res.append("remount:" + ("ok" if ok else err()))
+    # the network namespace as a file, and its connections
+    for name, path in (("netns", "/proc/self/ns/net"), ("procnet", "/proc/net/tcp")):
+        try:
+            fd = os.open(path, os.O_RDONLY)
+            os.fstat(fd)
+            os.close(fd)
+            res.append(name + ":ok")
+        except OSError as e:
+            res.append(name + ":" + errno.errorcode[e.errno])
     try:
         socket.socket().bind(("0.0.0.0", 80))
         res.append("port80:ok")
@@ -915,7 +937,9 @@ def nested():
     os.mkdir(proc)
     pid = os.fork()
     if pid == 0:
+        # on a directory of its own, and over /proc (unshare --mount-proc)
         ok = libc.mount(b"proc", proc.encode(), b"proc", 0, None) == 0
+        ok = ok and libc.mount(b"proc", b"/proc", b"proc", 0, None) == 0
         os._exit(0 if ok else ctypes.get_errno())
     status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     res.append("proc:" + ("ok" if status == 0 else errno.errorcode.get(status, str(status))))
@@ -934,12 +958,20 @@ if pid == 0:
 os.waitpid(pid, 0)
 with open(os.path.join(work, "nested")) as f:
     r.append(f.read())
+# a sandbox as a test suite starts one (bubblewrap), inside Nix's: in a build
+# without that one it would change the mounts of the machine's own root
+box = [os.environ["bwrap"] + "/bin/bwrap", "--unshare-all", "--die-with-parent"]
+box += ["--ro-bind", "/nix/store", "/nix/store", "--proc", "/proc", "--dev", "/dev"]
+box += ["--tmpfs", "/tmp", "--bind", work, "/work", "--chdir", "/work", "/work/prog"]
+if not os.path.exists("/run/current-system"):
+    ran = subprocess.run(box, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+    r.append("bwrap:" + ("ok" if ran == b"ran\n" else repr(ran)))
 with open(os.environ["out"], "w") as f:
     f.write(" ".join(r) + "\n")
 """.replace("@SYSCALL_NUMBERS@", repr(SYSCALL_NUMBERS))
 BUILD_PROBES_EXPECTED = (
     "builddir:ok io_uring:ok userfaultfd:ok key:ok execmod:ok shm-link:ok shm-fifo:ok shm-socket:ok"
-    " mount:ok bind:ok port80:ok proc:ok"
+    " procfd:ok mount:ok bind:ok remount:ok netns:ok procnet:ok port80:ok proc:ok"
 )
 # A builder that compiles and runs a C program with make and gcc in the
 # build directory.
@@ -2711,6 +2743,7 @@ def checks_core():
         tools = dict(
             line.split("=", 1) for line in machine.succeed("cat /etc/selinux-lab-cc").split()
         )
+        bwrap = machine.succeed("cat /etc/selinux-lab-bwrap").strip()
         reached = hashlib.sha256(b"reached\n").hexdigest()
         machine.succeed(
             f"cat > /tmp/probes.py <<'EOS'\n{BUILD_PROBES}EOS\n"
@@ -2758,6 +2791,7 @@ def checks_core():
             '      (if mode == "probes" then ./probes.py\n'
             '       else if mode == "cache" then ./cache.py else ./confined.py)) ];\n'
             f'  sh = "${{builtins.storePath "{bash}"}}";\n'
+            f'  bwrap = "${{builtins.storePath "{bwrap}"}}";\n'
             "  inherit mode paths;\n"
             '  cache = "/var/cache/ccache";\n'
             '  entry = "build${tag}";\n'
@@ -2825,13 +2859,13 @@ def checks_core():
         # work in the build directory (a directory, a program run from it),
         # the kernel interfaces test suites use (BUILD_PROBES), and a C
         # program compiled with make and gcc in the build directory.
-        for user, extra in (
-            ("alice", ""),
-            ("root", "--option sandbox false --argstr tag -nosandbox"),
+        for user, extra, bwrap_ran in (
+            ("alice", "", " bwrap:ok"),
+            ("root", "--option sandbox false --argstr tag -nosandbox", ""),
         ):
             out = build(f"--argstr mode probes {extra}", user=user)
             print(f"{user}, probes: {result(out)}")
-            assert result(out) == BUILD_PROBES_EXPECTED, out
+            assert result(out) == BUILD_PROBES_EXPECTED + bwrap_ran, out
             out = build(f"--argstr builder cc --argstr mode cc {extra}", user=user)
             assert result(out) == "compiled", out
             # the compiler cache (programs.ccache), a sandbox path
