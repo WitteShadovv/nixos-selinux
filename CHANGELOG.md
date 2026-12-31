@@ -8,6 +8,11 @@ More services whose files and sockets NixOS has in other places than Fedora.
 
 ### Changed
 
+- `selinux-why` prints one entry for all denials of one kind. It names up to three of the files
+  and one `restorecon` for each directory. Of files that are gone it says only that. A busy
+  desktop used to get pages for the same fix. `--json` still has every denial and every file.
+- `selinux-why` says when files in a home are labelled `default_t`, with the one command that
+  fixes the whole home.
 - CI runs the enforcing test on the newest kernel in nixpkgs too. It fails if any unit fails or
   an unexpected access is refused there.
 
