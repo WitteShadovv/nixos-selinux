@@ -10,6 +10,10 @@ Each release has a section here. The git history has the details.
   optimised (`nix.settings.auto-optimise-store` or `nix.optimise`). Before, identical files shared
   one label and a program could miss its domain. If you build images with `mkfs.erofs` yourself,
   add `--hard-dereference`.
+- `run0` starts programs that have a label of their own, such as `run0 journalctl`, `run0 nix` and
+  `run0 restorecon`. Before, they were refused, as on Fedora, and only a shell or an ordinary
+  program worked. Reported by d0s1s in
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153).
 
 ## 0.2.0
 

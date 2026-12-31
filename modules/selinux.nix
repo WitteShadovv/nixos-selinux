@@ -1190,6 +1190,17 @@ let
       allow staff_t tmp_t:dir { relabelto rmdir };
 
       ########################################
+      # Programs that run0 starts. PID 1 starts them directly in the login's
+      # domain, without a shell in between. Fedora allows that for bin_t, shells
+      # and a few others, so that `run0 journalctl` is refused there too
+      # (https://bugzilla.redhat.com/show_bug.cgi?id=2424625). Who may enter one
+      # of these domains can already do so with a shell and start any of them.
+      gen_require(`
+      	attribute login_userdomain, exec_type;
+      ')
+      allow login_userdomain exec_type:file entrypoint;
+
+      ########################################
       # Mounts on a login's own configuration, cache and state directories
       # (~/.config, ~/.cache, ~/.local: config_home_t, cache_home_t,
       # gconf_home_t). Fedora lets a login mount on its home (user_home_t,

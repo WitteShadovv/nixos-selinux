@@ -116,6 +116,7 @@ does with the default options (`store.trust = "system"` among them):
 | Confined logins may watch store files with inotify | Fedora lets them watch `/usr` and `/etc`, which are in the store here | none |
 | Logins may write `/proc/sys/user` | bubblewrap's `--disable-userns` (Flatpak) | none |
 | `staff_t` may build the mount sandbox of its own user units | `PrivateTmp=` and the like in user units | none |
+| A login's domain can be entered through every program (`exec_type`). Fedora allows shells, `bin_t` and a few others | `run0 journalctl`. systemd starts the program without a shell | none |
 | Logins may mount on their `~/.config`, `~/.cache` and `~/.local` directories (`config_home_t`, `cache_home_t`, `gconf_home_t`). Fedora allows `~` and `~/.local/share` | a bubblewrap sandbox binding `~/.config/dconf`. Also `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=` with `ProtectHome=read-only` in user units | none |
 | Confined logins may start, stop, reload and query their transient and generated user units in `/run/user/<uid>/systemd` (`user_tmp_t`) | `systemd-run --user`, a desktop's `app-*.scope`. Fedora gives them this on unit files only | none |
 | A unit file that is a store path of its own, as Home Manager builds them, is labelled `systemd_unit_file_t`. Fedora labels `~/.config/systemd/user` and `/usr/lib/systemd/user` that way | a confined login may manage its Home Manager user units | none |
