@@ -1381,6 +1381,14 @@
               if grep -qE 'gina|hank|/run/user/1006' $fc/file_contexts.homedirs; then exit 1; fi
               # everyone else's home keeps the generic entry
               grep -E '^/home/\[\^/\]\+/\.\+\s+unconfined_u:object_r:user_home_t:s0$' $fc/file_contexts.homedirs
+              # run0 has PID 1 start a command directly in the domain of the login:
+              # that domain needs the program as an entrypoint, PID 1 executes it
+              for t in journalctl_exec_t nix_daemon_exec_t setfiles_exec_t ssh_exec_t dmidecode_exec_t; do
+                sesearch "$p" -A -s init_t -t $t -c file -p execute | grep -q . || { echo "PID 1 may not execute $t for run0" >&2; exit 1; }
+                for d in unconfined_t sysadm_t staff_t user_t; do
+                  sesearch "$p" -A -s $d -t $t -c file -p entrypoint | grep -q . || { echo "run0 may not start $t in $d" >&2; exit 1; }
+                done
+              done
               # A build may change code in memory (execmod, wrapBuddy) in new
               # store paths (nix_store_t), not in the system's (two tiers).
               sesearch "$p" -A -s nix_build_t -t nix_store_t -c file -p execmod | tee execmod
