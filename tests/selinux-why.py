@@ -792,26 +792,55 @@ check(
     [["socket"], ["socket"]],
 )
 
-# a secret below /run: the line for all generations, where the domain may read
-# keys; never one for the directory of this generation
-for path, reads, want in (
-    ("/run/secrets.d/7/key", True, 'fileAliases."/run/secrets.d" = "/etc/pki/tls/private";'),
-    ("/run/agenix.d/7/key", True, '"Z /run/agenix.d - - - -"'),
-    ("/run/secrets.d/7/key", False, "!fileAliases"),
-    ("/run/credentials/x.service/key", True, "!fileAliases"),
+# a secret by its label, wherever it is: who may read those is an option
+# (secretReaders). (a custom age.secretsMountPoint, sops-nix' directory, one the
+# configuration labels itself; one that has its label only after a relabel;
+# one of an old generation, gone since)
+setkey = ctx("setkey_t", "system_u", "system_r")
+READERS = "security.selinux.secretReaders = options.security.selinux.secretReaders.default ++"
+READ_SECRET = [("httpd_t", "nixos_secret_t", "file", p, None) for p in ("read", "open")]
+for path, now, want in (
+    ("/run/other.d/7/key", "nixos_secret_t", [["secret"]]),
+    ("/run/secrets.d/7/key", "nixos_secret_t", [["secret"]]),
+    ("/var/lib/secrets/key", "nixos_secret_t", [["secret"]]),
+    ("/run/other.d/7/key", "tmpfs_t", [["relabel", "secret"]]),
+    (None, "nixos_secret_t", [["secret"]]),
 ):
     check(
-        f"a secret: {path}, {'may' if reads else 'may not'} read cert_t",
+        f"a secret by its label: {path}, {now}",
+        [avc(1411, "read open", "", now, "file", f'path="{path or "/x"}" ino=52', setkey)],
+        FakeFiles({path: (52, now, "nixos_secret_t")} if path else {}),
+        FakePolicy(READ_SECRET + [("setkey_t", "cert_t", "file", "read", None)]),
+        [f'{READERS} [ "setkey_t" ];', "EnvironmentFile", "!fileAliases", "!on purpose"],
+        want,
+    )
+check(
+    "a secret without its label yet, a domain that may read it: the relabel is all",
+    [avc(1412, "read", "", "tmpfs_t", "file", 'path="/run/other.d/7/key" ino=52', http)],
+    FakeFiles({"/run/other.d/7/key": (52, "tmpfs_t", "nixos_secret_t")}),
+    FakePolicy(READ_SECRET),
+    ["with that label the policy allows this access", "!secretReaders", "!EnvironmentFile"],
+    [["relabel"]],
+)
+check(
+    "writing a secret: on purpose, secretReaders is for reading",
+    [avc(1413, "write", "", "nixos_secret_t", "file", 'path="/run/secrets.d/7/key" ino=52', http)],
+    FakeFiles({"/run/secrets.d/7/key": (52, "nixos_secret_t", "nixos_secret_t")}),
+    FakePolicy(READ_SECRET),
+    ["denies it on purpose", "!secretReaders", "!EnvironmentFile"],
+    [["policy"]],
+)
+# one below /run without that label (labelSecrets = false, systemd's credentials)
+for path in ("/run/secrets.d/7/key", "/run/agenix.d/7/key", "/run/credentials/x.service/key"):
+    check(
+        f"a secret without a label of its own: {path}",
         [avc(1410, "read", "", "tmpfs_t", "file", f'path="{path}" ino=51', http)],
         FakeFiles(
             {path: (51, "tmpfs_t", "tmpfs_t")},
             contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
         ),
-        FakePolicy(
-            [("httpd_t", "httpd_var_run_t", "file", "read", None)]
-            + ([("httpd_t", "cert_t", "file", "read", None)] if reads else [])
-        ),
-        ["EnvironmentFile", "!pathAliases", want],
+        FakePolicy([("httpd_t", t, "file", "read", None) for t in ("httpd_var_run_t", "cert_t")]),
+        ["EnvironmentFile", "docs/recipes.md", "!pathAliases", "!fileAliases", "!secretReaders"],
         [["secret"]],
     )
 

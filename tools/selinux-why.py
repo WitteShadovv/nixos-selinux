@@ -57,7 +57,7 @@ checked:
             container and a file of the host (volumes), or one with another
             container's categories; systemd refused a program outside the
             store; a program of no activated system; the socket of a service
-            that runs unconfined; a secret below /run.
+            that runs unconfined; a secret, by its label or below /run.
   verdict   when none of these changes anything: the policy denies this on
             purpose, or it needs a policy change, which this module does not
             make.
@@ -235,10 +235,13 @@ INSTEAD = {
     " (a GPU, a compiler cache): security.selinux.nixBuildDomain = false;",
 }
 
-# Where sops-nix and agenix put secrets, a directory for each generation, with
-# the line that labels them all (docs/recipes.md); and where others do
-SECRETS = {"/run/secrets.d/": "/run/secrets.d", "/run/agenix.d/": "/run/agenix.d"}
-OTHER_SECRETS = ("/run/secrets/", "/run/agenix/", "/run/keys/", "/run/credentials/")
+# The type of the secrets of sops-nix and agenix, whatever their directory, and
+# of others the configuration gives it; what the domains in secretReaders may do
+# with it; and where secrets lie that may not have it
+SECRET = "nixos_secret_t"
+READ_SECRET = {"getattr", "ioctl", "lock", "map", "open", "read", "search"}
+SECRET_PATHS = ("/run/secrets.d/", "/run/agenix.d/", "/run/secrets/", "/run/agenix/")
+SECRET_PATHS += ("/run/keys/", "/run/credentials/")
 
 # the types the file contexts give paths they have no entry of their own for
 GENERIC = {
@@ -1460,11 +1463,16 @@ def situation(g, policy, label, fixes, values):
             return None, {}
         # (the path as one shell word, in a Nix string)
         return "start", {"script": nix_string(f"exec {quoted(path)}") if path else None}
-    if c in FILE_CLASSES and path.startswith((*SECRETS, *OTHER_SECRETS)) and t != "cert_t":
-        top = next((v for k, v in SECRETS.items() if path.startswith(k)), None)
-        if not policy.allows(s, "cert_t", c, g["perms"], values):
-            top = None
-        return "secret", {"secrets": top}
+    # (the label it has now, or gets from a relabel; the record's if the file is gone)
+    now = type_of(label.get("relabel_to") or label.get("current")) or t
+    if c in FILE_CLASSES and now == SECRET:
+        if not READ_SECRET.issuperset(g["perms"]):
+            return None, {}
+        if not policy.allows(s, SECRET, c, g["perms"], values):
+            line = f'options.security.selinux.secretReaders.default ++ [ "{s}" ];'
+            return "secret", {"secrets": f"security.selinux.secretReaders = {line}"}
+    if c in FILE_CLASSES and path.startswith(SECRET_PATHS) and t != "cert_t":
+        return "secret", {"secrets": None}
     if not fixes and (
         (c == "sock_file" and t == "var_run_t")
         or (c == "unix_stream_socket" and t in ("unconfined_service_t", "initrc_t"))
@@ -1698,17 +1706,20 @@ def render(r, first_port=True):
             + (f":\n     script = {r['script']};" if r["script"] else "")
         )
     if "secret" in r["verdict"]:
-        lines.append(
-            "  => a secret: most confined services may not read one below /run. Have systemd read"
-            " it for the service (EnvironmentFile=)"
-            + (", or label the secrets as keys (docs/recipes.md):" if r["secrets"] else "")
-        )
         if r["secrets"]:
-            top = r["secrets"]
             lines += [
-                f'     security.selinux.fileAliases."{top}" = "/etc/pki/tls/private";',
-                f'     systemd.tmpfiles.rules = [ "Z {top} - - - -" ];',
+                f"  => a secret, and {r['source']} is not in security.selinux.secretReaders. Have"
+                " systemd read it for the service (EnvironmentFile=), or add the domain to that"
+                " list. It may then read every secret with this label whose owner and mode allow it"
+                " (docs/recipes.md):",
+                f"     {r['secrets']}",
             ]
+        else:
+            lines.append(
+                "  => a secret: most confined services may not read one below /run without a label"
+                " for it (docs/recipes.md). Have systemd read it for the service"
+                " (EnvironmentFile=)"
+            )
     if "socket" in r["verdict"]:
         who = (
             "if the service behind this socket runs unconfined (sudo selinux-why --service"

@@ -4,6 +4,13 @@ Each release has a section here. The git history has the details.
 
 ## Unreleased
 
+### Fixed
+
+- `selinux-why` recognises a secret of sops-nix or agenix by its label, also with your own
+  `age.secretsMountPoint`. If a service may not read it, you get the line for
+  `security.selinux.secretReaders`. Before, it suggested an alias from an old recipe or only said
+  that the policy denies this.
+
 ## 0.2.1
 
 Update if you use Lix or have Nix turned off on an installed system. 0.2.0 does not build there.
