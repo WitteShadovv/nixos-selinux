@@ -27,6 +27,28 @@ for top, _, names in os.walk(os.path.join(os.path.dirname(__file__), "..", "modu
         with open(os.path.join(top, name)) as f:
             MODULE += f.read()
 
+# every option the tool's texts name is one of the module (a renamed one would
+# be advice that does not evaluate)
+OPTIONS = set()
+group = ""
+declared = re.search(r"^  options\.security\.selinux = \{\n(.*?)^  \};", MODULE, re.M | re.S)
+for line in declared[1].split("\n"):
+    m = re.match(r"( {4}| {6})(\w+) = (?:(mkOption|mkEnableOption)\b|\{$)", line)
+    if m and len(m[1]) == 4:
+        group = "" if m[3] else m[2] + "."
+    if m and m[3]:
+        OPTIONS.add((group if len(m[1]) == 6 else "") + m[2])
+assert {"enable", "ports", "policy.extraRules", "store.trust"} <= OPTIONS, OPTIONS
+tools = os.path.dirname(os.path.abspath(sys.argv[1]))
+named = set()
+for name in ("selinux-why.py", "selinux_lib.py", "known-denials.txt"):
+    with open(os.path.join(tools, name)) as f:
+        named |= set(re.findall(r"security\.selinux\.([A-Za-z]+(?:\.[A-Za-z]+)*)", f.read()))
+# (booleans.<name>, secretReaders.default: below an option)
+wrong = {n for n in named if not any((n + ".").startswith(o + ".") for o in OPTIONS)}
+assert len(named) > 5 and not wrong, f"no options of the module: {sorted(wrong)}"
+print(f"ok   the {len(named)} options the texts name are the module's")
+
 
 def ctx(t, user="system_u", role="object_r"):
     return f"{user}:{role}:{t}:s0"
