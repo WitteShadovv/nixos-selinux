@@ -27,6 +27,9 @@ More services whose files and sockets NixOS has in other places than Fedora.
   whole system may read.
 - WireGuard tunnels with DNS servers start with openresolv, NixOS' default for `resolv.conf`. The
   servers may come from `dns` or from a `DNS =` line in the file.
+- dnsmasq gets the DNS servers of NetworkManager and of WireGuard tunnels, if it answers the queries
+  of the machine itself (`services.dnsmasq.resolveLocalQueries`, the default). Before, it kept those
+  from the boot.
 - A line of yours in `policy.extraFileContexts` counts for the directories of services that the
   module labels itself, such as `/var/lib/postfix/queue`. Before, the module's label won. A line for
   a path in such a directory turns the module's labels off for the whole directory. Its service may

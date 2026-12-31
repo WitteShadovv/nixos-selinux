@@ -1884,31 +1884,35 @@ rec {
           '';
           "ddclient-password".text = "lab";
         };
-        networking.hosts."127.0.0.1" = [
-          "ca.test"
-          "web.test"
-          "php.test"
-          "munin.test"
-          "ddns.test"
-          "kdc.test"
-        ];
-        networking.wg-quick.interfaces = {
-          wg0.configFile = "${tunnel [
-            "Address = 192.0.2.9/32"
-            "SaveConfig = true"
-          ]}";
-          wg1 = {
-            configFile = "${tunnel [
-              "Address = 192.0.2.10/32"
-              "DNS = 192.0.2.53"
+        networking = {
+          hosts."127.0.0.1" = [
+            "ca.test"
+            "web.test"
+            "php.test"
+            "munin.test"
+            "ddns.test"
+            "kdc.test"
+          ];
+          # (or resolv.conf names dnsmasq only)
+          resolvconf.useLocalResolver = false;
+          wg-quick.interfaces = {
+            wg0.configFile = "${tunnel [
+              "Address = 192.0.2.9/32"
+              "SaveConfig = true"
             ]}";
-            autostart = false;
-          };
-          wg2 = {
-            address = [ "192.0.2.11/32" ];
-            dns = [ "192.0.2.54" ];
-            privateKeyFile = "${pkgs.runCommand "key" { } "${pkgs.wireguard-tools}/bin/wg genkey > $out"}";
-            autostart = false;
+            wg1 = {
+              configFile = "${tunnel [
+                "Address = 192.0.2.10/32"
+                "DNS = 192.0.2.53"
+              ]}";
+              autostart = false;
+            };
+            wg2 = {
+              address = [ "192.0.2.11/32" ];
+              dns = [ "192.0.2.54" ];
+              privateKeyFile = "${pkgs.runCommand "key" { } "${pkgs.wireguard-tools}/bin/wg genkey > $out"}";
+              autostart = false;
+            };
           };
         };
         environment.systemPackages = [
@@ -1969,9 +1973,9 @@ rec {
           };
           # (openresolv looks for its pid file)
           avahi.enable = true;
+          # (openresolv writes the servers for it to a file of its own)
           dnsmasq = {
             enable = true;
-            resolveLocalQueries = false;
             settings.address = "/lab.test/192.0.2.7";
           };
           icecast = {

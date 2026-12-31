@@ -5537,13 +5537,17 @@ def service_path_checks():
             assert out.count(":nixos_wireguard_conf_t:") == 2, out
 
         with subtest(f"round {n}: WireGuard tunnels with a DNS server, from a file and declared"):
+            # (dnsmasq has a list of its own, which openresolv writes too)
+            files = ("/etc/resolv.conf", "/etc/dnsmasq-resolv.conf")
             for tunnel, server in (("wg1", "192.0.2.53"), ("wg2", "192.0.2.54")):
                 machine.succeed(
                     f"systemctl start wg-quick-{tunnel}.service",
-                    f"grep -x 'nameserver {server}' /etc/resolv.conf",
+                    *(f"grep -x 'nameserver {server}' {file}" for file in files),
                     f"systemctl stop wg-quick-{tunnel}.service",
                 )
-                machine.fail(f"grep {server} /etc/resolv.conf")
+                for file in files:
+                    machine.succeed(f"grep nameserver {file}")
+                    machine.fail(f"grep {server} {file}")
 
         with subtest(f"round {n}: a socket of systemd's in /var/lib/incus"):
             answers("socat -u UNIX-CONNECT:/var/lib/incus/lab.socket -", "hello")

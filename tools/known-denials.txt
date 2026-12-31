@@ -22,6 +22,7 @@ dhcpc_hook_t nscd_unit_file_t service start : dhcpcd's hook (dhcpc_hook_t, permi
 dhcpc_hook_t net_conf_t dir create,rmdir : dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) creates and removes a directory labelled like resolv.conf
 # (resolvconf's hook for Avahi: a signal, if there is a pid file)
 dhcpc_hook_t avahi_var_run_t file getattr,ioctl,open,read : dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) reads Avahi's pid file
+dhcpc_hook_t dnsmasq_var_run_t file getattr : dhcpcd's hook (dhcpc_hook_t, permissive in Fedora's policy) looks for dnsmasq's pid file
 rabbitmq_t rabbitmq_t process execmem comm=beam.smp : Erlang's JIT probes for writable and executable memory once, then maps its code another way; Fedora logs it too
 mysqld_t io_uring_t anon_inode create comm=mariadbd : nixpkgs' MariaDB asks for an io_uring at start and runs without native AIO
 mysqld_t io_uring_t anon_inode create comm=mysqld : nixpkgs' MariaDB asks for an io_uring at start and runs without native AIO

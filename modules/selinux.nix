@@ -268,6 +268,13 @@ let
     // lib.optionalAttrs services.openiscsi.enable (
       lib.genAttrs' iscsiRecords (d: lib.nameValuePair "/etc/iscsi/${d}" "/var/lib/iscsi/${d}")
     )
+    # The files that openresolv writes besides resolv.conf, such as the servers
+    # for a dnsmasq that answers this machine's queries.
+    // lib.optionalAttrs config.networking.resolvconf.enable (
+      lib.genAttrs (lib.remove "/etc/resolv.conf" config.networking.resolvconf.subscriberFiles) (
+        _: "/etc/resolv.conf"
+      )
+    )
     # A Redis server with a name has directories of its own, redis-<name>.
     // lib.concatMapAttrs (
       name: server:
@@ -4618,7 +4625,7 @@ in
               # there (Fedora's policy has no rules for openresolv).
               gen_require(`
               	type wireguard_t, NetworkManager_t, net_conf_t;
-              	type systemd_systemctl_exec_t, avahi_var_run_t;
+              	type systemd_systemctl_exec_t, avahi_var_run_t, dnsmasq_var_run_t;
               ')
               sysnet_manage_config(wireguard_t)
               create_dirs_pattern(wireguard_t, net_conf_t, net_conf_t)
@@ -4635,6 +4642,9 @@ in
               # with services.avahi.wideArea.
               dontaudit wireguard_t systemd_systemctl_exec_t:file exec_file_perms;
               dontaudit wireguard_t avahi_var_run_t:file read_file_perms;
+              # It also looks for dnsmasq's pid file, which it needs only if it can use
+              # D-Bus. nixpkgs' openresolv has no program for that.
+              dontaudit wireguard_t dnsmasq_var_run_t:file getattr;
             '')
             (lib.mkIf config.services.samba.enable ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
@@ -4756,11 +4766,12 @@ in
             # openresolv's first update of a boot copies the resolv.conf it did
             # not write to resolv.conf.bak; created by this unit, the copy gets
             # etc_runtime_t instead of the net_conf_t its name has (Fedora's policy
-            # has no rules for openresolv). Seen on a real machine. (-i: until then
+            # has no rules for openresolv). Seen on a real machine. The files it
+            # makes for others, such as dnsmasq, get that type too. (-i: until then
             # there is no copy, and restorecon would fail on it.)
             (lib.mkIf config.networking.resolvconf.enable {
               resolvconf.serviceConfig.ExecStartPost = [
-                "-+${pkgs.policycoreutils}/bin/restorecon -i /etc/resolv.conf /etc/resolv.conf.bak"
+                "-+${pkgs.policycoreutils}/bin/restorecon -i ${toString config.networking.resolvconf.subscriberFiles} /etc/resolv.conf.bak"
               ];
             })
             # What openresolv keeps in /run/resolvconf belongs to who made it, such as
