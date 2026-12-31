@@ -492,7 +492,8 @@ waiting for another labeller, can take longer.
 ### 3.7 The NixOS add-on policy, abridged
 
 The rules themselves are in `modules/selinux.nix` (the modules `nixos`, `nixos_builds`
-and `nixos_sysctl_user`, and per-service rules near the end); that file is what counts.
+and `nixos_sysctl_user`, and per-service rules near the end) and in the files it reads
+from `modules/selinux/policy/`; these are what counts.
 This section groups them and gives the reason; it is not complete.
 
 ```

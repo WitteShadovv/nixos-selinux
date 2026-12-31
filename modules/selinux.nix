@@ -66,7 +66,7 @@ let
     type = "The policy is always \"targeted\" now. Delete this line.";
   };
 
-  # A domain of its own for the Nix daemon (see the policy text below).
+  # A domain of its own for the Nix daemon (selinux/policy/nix-daemon.te).
   nixDomain = config.nix.enable && cfg.nixDaemonDomain;
   # Builds in a confined domain of their own (nix_build_t).
   nixBuildDomain = nixDomain && cfg.nixBuildDomain;
@@ -1146,57 +1146,21 @@ let
       	userdom_read_user_home_content_symlinks(session_bus_type)
       ')
     ''
-    + lib.optionalString nixDomain ''
-
-      ########################################
-      # The Nix daemon. Unconfined, like every service the upstream policy
-      # does not know, but in a domain of its own, so that there is a name for
-      # "may talk to the Nix daemon": confined login users get that, without
-      # getting access to every other unconfined service's sockets.
-      type nix_daemon_t;
-      type nix_daemon_exec_t;
-      # What init_daemon_domain() declares, but not its transition: the
-      # daemon's program is everybody's `nix` too, and only the daemon's own
-      # unit enters nix_daemon_t (SELinuxContext=). Another service runs nix
-      # as any other program: in unconfined_service_t when PID 1 starts it
-      # (as Fedora does for bin_t), else in the domain that runs it.
-      gen_require(`
-      	attribute daemon, direct_init_entry;
-      	type init_t, unconfined_service_t;
-      ')
-      typeattribute nix_daemon_t daemon;
-      typeattribute nix_daemon_exec_t direct_init_entry;
-      domain_type(nix_daemon_t)
-      domain_entry_file(nix_daemon_t, nix_daemon_exec_t)
-      unconfined_domain(nix_daemon_t)
-      domain_entry_file(unconfined_service_t, nix_daemon_exec_t)
-      type_transition init_t nix_daemon_exec_t:process unconfined_service_t;
-
-      type nix_var_run_t;
-      files_pid_file(nix_var_run_t)
-      # A login's sandbox may hide the socket's directory with a mount in its
-      # own mount namespace, as on every directory of a generic type.
-      allow { user_t staff_t } nix_var_run_t:dir mounton;
-
-      gen_require(`
-      	attribute userdomain, user_usertype, staff_usertype, sysadm_usertype;
-      ')
-      # the daemon's program is also everybody's `nix`
-      can_exec(userdomain, nix_daemon_exec_t)
-      # Not the guest users: the daemon fetches from the network on behalf of
-      # its clients, which those users may not do themselves. The confined
-      # logins (user_t, staff_t) only with nixForConfinedLogins; without it
-      # they may still open the socket (Nix then names the socket in its
-      # error, instead of falling back to a local store it cannot write),
-      # but not connect. sysadm_t is root through sudo, which keeps Nix.
-      stream_connect_pattern(sysadm_usertype, nix_var_run_t, nix_var_run_t, nix_daemon_t)
-      ${
+    + lib.optionalString nixDomain (
+      "\n"
+      + builtins.readFile ./selinux/policy/nix-daemon.te
+      # The confined logins, as the end of that file has it
+      + (
         if cfg.nixForConfinedLogins then
-          "stream_connect_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)"
+          ''
+            stream_connect_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+          ''
         else
-          "write_sock_files_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t)"
-      }
-    ''
+          ''
+            write_sock_files_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t)
+          ''
+      )
+    )
     + lib.optionalString nixBuildDomain ''
 
       ########################################
