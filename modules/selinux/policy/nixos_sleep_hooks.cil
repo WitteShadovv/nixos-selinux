@@ -1,0 +1,7 @@
+; Fedora's rule that systemd-sleep starts any program as an unconfined service
+; (unconfined_server_domtrans). The hooks have a rule of their own (nixos.te).
+; A program that is not labelled as a hook does not run: the type_transition
+; is still there, and the domain it names is refused.
+; A CIL module: `deny` takes away what the policy allows, whichever module
+; the rule is in, so Fedora's policy stays as it is.
+(deny systemd_sleep_t unconfined_service_t (process (transition)))

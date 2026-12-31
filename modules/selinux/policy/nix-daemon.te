@@ -40,3 +40,4 @@ can_exec(userdomain, nix_daemon_exec_t)
 # error, instead of falling back to a local store it cannot write),
 # but not connect. sysadm_t is root through sudo, which keeps Nix.
 stream_connect_pattern(sysadm_usertype, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+# (the rule for user_t and staff_t follows in ../../selinux.nix)
