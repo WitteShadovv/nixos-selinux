@@ -3117,7 +3117,9 @@
             ruff
             python3
             attr # getfattr, for just test-applier
-            policycoreutils # the real setfiles, for tests/relabel-glob.py and setfiles-contract.py
+            # the module's setfiles, for tests/relabel-glob.py, setfiles-contract.py
+            # and relabel-setup.sh
+            (callPackage ./pkgs/setfiles { })
             shellcheck
             actionlint
             zizmor

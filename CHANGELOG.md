@@ -4,6 +4,10 @@ Each release has a section here. The git history has the details.
 
 ## Unreleased
 
+### Fixed
+
+- Relabelling before a service starts keeps to the service's own paths with libselinux 3.12 too.
+
 ## 0.2.1
 
 Update if you use Lix or have Nix turned off on an installed system. 0.2.0 does not build there.
