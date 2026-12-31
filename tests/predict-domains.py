@@ -95,6 +95,7 @@ POLICY = FakePolicy(
         ("init_t", "ad_exec_t"): "ad_t",
         ("init_t", "bd_exec_t"): "bd_t",
         ("initrc_t", "cd_exec_t"): "cd_t",  # upstream starts cd_t only from a script
+        ("initrc_t", "ad_exec_t"): "ad_t",
         ("init_t", "getty_exec_t"): "getty_t",
         ("init_t", "shell_exec_t"): "initrc_t",
     },
@@ -136,6 +137,20 @@ with tempfile.TemporaryDirectory() as top:
     unit("x.service", "[Service]\nExecStart=|\n")
     shutil.copy(other, os.path.join(os.path.dirname(ad), "sh"))
     unit("u.service", f"[Service]\nExecStart={S}/0000-missing/bin/x\n")
+    # scripts that name two programs, by the words in the unit's PATH=
+    tunnel, zload = prog("tunnel"), prog("zload")
+    labels.types |= {tunnel: "ad_exec_t", zload: "cd_exec_t"}
+    for name, words in (
+        ("e", "zload x\ntunnel up\n"),
+        ("f", "tunnel up\nzload x\n"),
+        ("g", "zload x\ntunnel up\nzload y\n"),
+    ):
+        script = prog(name)
+        labels.types[script] = "shell_exec_t"
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\n" + words)
+        path = ":".join(map(os.path.dirname, (tunnel, zload)))
+        unit(f"{name}.service", f'[Service]\nEnvironment="PATH={path}"\nExecStart={script}\n')
     unit("ignored.service", f"[Service]\nExecStart={cd}\n")
     # a continued line: joined, with the comments in between left out
     unit(
@@ -185,6 +200,9 @@ with tempfile.TemporaryDirectory() as top:
                 "b.service",
                 "c.service",
                 "d.service",
+                "e.service",
+                "f.service",
+                "g.service",
                 "getty@tty1.service",
                 "getty@tty2.service",
                 "ignored.service",
@@ -222,6 +240,11 @@ with tempfile.TemporaryDirectory() as top:
         "the prefix |: from the domain of the shell that starts it",
         [dom[f"{u}.service"] for u in "csvx"] == ["init_t", "cd_t", "initrc_t", "initrc_t"],
         repr({u: dom[f"{u}.service"] for u in "csvx"}),
+    )
+    check(
+        "a script's domain: the last one it starts, whatever the store paths sort like",
+        [dom[f"{u}.service"] for u in "efg"] == ["ad_t", "cd_t", "cd_t"],
+        repr([results[f"{u}.service"] for u in "efg"]),
     )
     check("a drop-in's ExecStart= wins", results["d.service"]["program"] == ad)
     check("a program without a path: looked up in the search path", dom["p.service"] == "ad_t")

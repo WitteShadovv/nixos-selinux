@@ -225,29 +225,31 @@ SHELL_WORDS = set(
 
 
 def store_programs(path, unit_path=()):
-    """Executable store files a script runs: those its text names by store
-    path, and the command word of each line looked up in the unit's PATH."""
+    """Executable store files a script runs, in the order of its text (one it
+    names twice where it comes last): those it names by store path, and the
+    command word of each line looked up in the unit's PATH."""
     try:
         with open(path, "rb") as f:
             text = f.read(1 << 20).decode(errors="replace")
     except OSError:
         return []  # skip-ok: unreadable: no programs to follow
-    cands = set(STORE_REF.findall(text))
-    for line in text.split("\n")[1:]:
+    cands = []
+    for line in text.split("\n"):
+        cands += STORE_REF.findall(line)
         words = line.strip().split()
         while words and (words[0] in SHELL_WORDS or "=" in words[0]):
             words = words[1:]
         if words and re.fullmatch(r"[A-Za-z0-9_.+-]+", words[0]):
             for d in unit_path:
                 if os.path.isfile(os.path.join(d, words[0])):
-                    cands.add(os.path.join(d, words[0]))
+                    cands.append(os.path.join(d, words[0]))
                     break
     out = []
-    for ref in sorted(cands):
+    for ref in cands:
         real = os.path.realpath(ref)
         if os.path.isfile(real) and os.access(real, os.X_OK) and real != os.path.realpath(path):
             out.append(real)
-    return sorted(set(out))
+    return list(dict.fromkeys(reversed(out)))[::-1]
 
 
 def unescape(s):

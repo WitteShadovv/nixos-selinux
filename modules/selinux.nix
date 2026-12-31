@@ -128,14 +128,27 @@ let
   extraContextPaths = map (line: lib.head (builtins.match "[[:space:]]*([^[:space:]]*).*" line)) (
     lib.splitString "\n" cfg.policy.extraFileContexts
   );
-  labelledHere =
+  # What these lines have after `path`, as a path or as a pattern: nothing for
+  # the path alone, "(/.*)?" for what is below it too.
+  ownContexts =
     path:
-    lib.any (re: lib.elem re extraContextPaths) [
-      path
-      (lib.escapeRegex path)
-      "${path}(/.*)?"
-      "${lib.escapeRegex path}(/.*)?"
-    ];
+    lib.concatMap
+      (start: map (lib.removePrefix start) (lib.filter (lib.hasPrefix start) extraContextPaths))
+      [
+        path
+        (lib.escapeRegex path)
+      ];
+  labelledHere = path: lib.any (rest: rest == "" || rest == "(/.*)?") (ownContexts path);
+  # The lines that an alias for `path` would hide: those for it, or for something
+  # in it. An alias gives a path another name before the lines are looked up.
+  hiddenContexts =
+    path: lib.filter (rest: builtins.match "(([/(]|[.][*+]).*)?" rest != null) (ownContexts path);
+  moduleAliases = privateDirs // serviceAliases;
+  # The directories that lose their alias, and with it the service's labels, to
+  # lines for something in them only.
+  partlyLabelled = lib.filter (
+    path: hiddenContexts path != [ ] && lib.all (lib.hasPrefix "/") (hiddenContexts path)
+  ) (lib.attrNames moduleAliases);
   nixUnlabelledSandboxPaths = lib.filter (
     path: !isStorePath path && path != "/run/binfmt" && path != nixBuildCache && !labelledHere path
   ) nixSandboxPaths;
@@ -221,6 +234,41 @@ let
       "/var/lib/opendkim" = "/run/opendkim";
       "/var/lib/opendkim/keys" = "/etc/mail/dkim-milter/keys";
     }
+    # The database of MIT's Kerberos server. Heimdal has its own elsewhere.
+    //
+      lib.optionalAttrs
+        (
+          services.kerberos_server.enable
+          && config.security.krb5.package.passthru.implementation or "" == "krb5"
+        )
+        {
+          "/var/lib/krb5kdc" = "/var/kerberos/krb5kdc";
+        }
+    // lib.optionalAttrs config.virtualisation.vswitch.enable {
+      "/var/db/openvswitch" = "/etc/openvswitch";
+    }
+    // lib.optionalAttrs services.syslog-ng.enable { "/var/syslog-ng" = "/var/lib/syslog-ng"; }
+    // lib.optionalAttrs services.postgrey.enable { "/var/postgrey" = "/var/spool/postfix/postgrey"; }
+    # (under this name: /var/lib/ddclient is a link, see dynamicUserLinks)
+    // lib.optionalAttrs services.ddclient.enable {
+      "/var/lib/private/ddclient" = "/var/cache/ddclient";
+    }
+    // lib.optionalAttrs services.openntpd.enable { "/var/db/ntpd.drift" = "/var/lib/ntp/drift"; }
+    # The pages that Munin writes for a web server.
+    // lib.optionalAttrs services.munin-cron.enable { "/var/www/munin" = "/var/www/html/munin"; }
+    # Fedora has no directory for babeld's state, only for its pid file.
+    // lib.optionalAttrs services.babeld.enable { "/var/lib/private/babeld" = "/run/quagga"; }
+    # Its default directory. Another one may have more in it than repositories.
+    // lib.optionalAttrs (services.svnserve.enable && services.svnserve.svnBaseDir == "/repos") {
+      "/repos" = "/var/svn";
+    }
+    // lib.optionalAttrs services.nagios.enable { "/var/lib/nagios" = "/var/spool/nagios"; }
+    # What iscsiadm finds and is told, which Fedora has in /var/lib/iscsi. Not
+    # all of /etc/iscsi: root's scripts write the configuration there.
+    // lib.optionalAttrs services.openiscsi.enable (
+      lib.genAttrs' iscsiRecords (d: lib.nameValuePair "/etc/iscsi/${d}" "/var/lib/iscsi/${d}")
+    )
+    // dnsmasqFiles
     # A Redis server with a name has directories of its own, redis-<name>.
     // lib.concatMapAttrs (
       name: server:
@@ -229,12 +277,29 @@ let
         "/run/redis-${name}" = "/run/redis";
       }
     ) services.redis.servers;
+  # What openresolv writes for a dnsmasq that answers this machine's queries: a
+  # part of its configuration (servers for single domains) and a list of servers
+  # like resolv.conf.
+  dnsmasqFiles =
+    lib.optionalAttrs (config.services.dnsmasq.enable && config.services.dnsmasq.resolveLocalQueries)
+      {
+        "/etc/dnsmasq-conf.conf" = "/etc/dnsmasq.conf";
+        "/etc/dnsmasq-resolv.conf" = "/etc/resolv.conf";
+      };
+  # The directories of open-iscsi's database
+  iscsiRecords = [
+    "nodes"
+    "send_targets"
+    "static"
+    "isns"
+    "ifaces"
+    "fw"
+  ];
   # With DynamicUser= systemd keeps a unit's directory in /var/lib/private and
   # makes /var/lib/<name> a link to it. Fedora's policy knows the second name
-  # only. Not where the configuration has lines of its own for paths in there:
-  # an alias would hide them.
-  privateDirs = lib.filterAttrs (private: _: !lib.any (lib.hasPrefix private) extraContextPaths) (
-    lib.genAttrs' [ "lib" "log" "cache" ] (d: lib.nameValuePair "/var/${d}/private" "/var/${d}")
+  # only.
+  privateDirs = lib.genAttrs' [ "lib" "log" "cache" ] (
+    d: lib.nameValuePair "/var/${d}/private" "/var/${d}"
   );
   # The directories a unit has systemd make, by its settings in `bases`
   # ({ StateDirectory = "/var/lib"; ... }). An entry is a name or name:link, and
@@ -293,8 +358,7 @@ let
   # All aliases, so written. For the same path the last of them counts.
   aliases = lib.mergeAttrsList (
     map (lib.mapAttrs' (from: to: lib.nameValuePair (noSlash from) (noSlash to))) [
-      privateDirs
-      serviceAliases
+      (lib.filterAttrs (path: _: hiddenContexts path == [ ]) moduleAliases)
       cfg.pathAliases
       cfg.fileAliases
     ]
@@ -936,6 +1000,29 @@ let
       /var/lib/nut(/.*)?	gen_context(system_u:object_r:nut_var_run_t,s0)
       /run/nut	-d	gen_context(system_u:object_r:nut_conf_t,s0)
       /run/nut/.*	gen_context(system_u:object_r:nut_conf_t,s0)
+    ''}
+
+    ${lib.optionalString config.services.ddclient.enable ''
+      # Its configuration with the password, which a script writes before each run
+      /run/ddclient(/.*)?	gen_context(system_u:object_r:ddclient_var_run_t,s0)
+    ''}
+    ${lib.optionalString config.hardware.sensor.hddtemp.enable ''
+      # The list of drives that hddtemp's start script writes for it
+      /var/lib/hddtemp(/.*)?	gen_context(system_u:object_r:hddtemp_etc_t,s0)
+    ''}
+    ${lib.optionalString (config.networking.wg-quick.interfaces != { }) ''
+      # The tunnel's configuration (configFile), which the unit's script copies
+      # there for wg-quick. The private key is in it.
+      /run/wg-quick-[^/]+(/.*)?	gen_context(system_u:object_r:nixos_wireguard_conf_t,s0)
+    ''}
+    ${lib.optionalString config.services.nagios.enable ''
+      # Fedora's own line for it comes before the one for all plugins and does not
+      # count. In nagios_t it may not run ping.
+      /usr/lib/nagios/plugins/check_ping	--	gen_context(system_u:object_r:nagios_services_plugin_exec_t,s0)
+    ''}
+    ${lib.optionalString config.services.openntpd.enable ''
+      # OpenNTPD's control socket
+      /run/ntpd\.sock	-s	gen_context(system_u:object_r:ntpd_var_run_t,s0)
     ''}
 
     # setuid wrappers: transparent launchers. The real program in the store carries
@@ -2134,7 +2221,7 @@ let
           ${lib.concatMapStringsSep " " (t: "--anchor ${t}") anchorTypes} \
           --extra modules_object_t \
           --generic-attr base_ro_file_type \
-          --drop unconfined_munin_plugin_exec_t
+          --drop unconfined_munin_plugin_exec_t --drop nagios_unconfined_plugin_exec_t
 
         python3 -I ${tool "compute-labels.py"} \
           --libselinux ${pkgs.libselinux.out}/lib/libselinux.so.1 \
@@ -3138,8 +3225,11 @@ in
           Extra file context specifications for the NixOS add-on module.
 
           The module looks up `/var/lib/private` as `/var/lib`, where Fedora has the
-          types of the services, and the same for `/var/log` and `/var/cache`. A line for
-          a path in one of these `private` directories turns that off for it.
+          types of the services, and the same for `/var/log` and `/var/cache`. It does
+          that for other directories of services too, such as `/var/lib/postfix/queue`. A
+          line for such a directory, or for a path in it, turns that off for the whole
+          directory, and its service may then no longer be able to write there. To label
+          only one path in it, use {option}`security.selinux.fileAliases` instead.
         '';
       };
       extraModules = mkOption {
@@ -4145,6 +4235,14 @@ in
             "+${relabelSetup} /var/lib/postfix /var/lib/postfix/queue /var/lib/postfix/conf /var/spool/mail /var/mail"
           ];
         })
+        # kdb5_util leaves the lock file of a new database with its directory's
+        # type (Fedora's sets the right one). The server may not write to it then,
+        # and does not count wrong passwords.
+        (lib.mkIf (cfg.relabelAfterSetup && serviceAliases ? "/var/lib/krb5kdc") {
+          systemd.services = lib.genAttrs [ "kdc" "kadmind" ] (_: {
+            serviceConfig.ExecStartPre = [ "+${relabelSetup} /var/lib/krb5kdc" ];
+          });
+        })
         # Caddy gets its certificates itself, from a server on port 443. Fedora's
         # package turns on httpd_can_network_connect for that (every port). This
         # boolean allows the web servers' ports only.
@@ -4304,6 +4402,11 @@ in
           # unconfined there and virsh inherits that. Same behaviour, not a loss.
           security.selinux.checks.ignoreUnits =
             lib.optional config.virtualisation.libvirtd.enable "libvirt-guests.service"
+            # started by a script of brltty's, on Fedora too
+            ++ lib.optional config.services.brltty.enable "brltty@.service"
+            # started by a wrapper, which gives pppd its files with LD_PRELOAD. A
+            # change of domain would drop that.
+            ++ lib.optional config.services.xl2tpd.enable "xl2tpd.service"
             # unconfined on purpose (programScripts)
             ++ map (n: "${n}.service") (lib.filter (n: config.systemd.services ? ${n}) programScripts);
 
@@ -4349,6 +4452,13 @@ in
               fhs = "/usr/share/munin/plugins/nut";
             }
           ]
+          # Nagios' plugins, the same way (the rest: nagios_unconfined_plugin_exec_t)
+          ++ lib.optionals config.services.nagios.enable (
+            map (p: {
+              path = "${p}/bin";
+              fhs = "/usr/lib/nagios/plugins";
+            }) (lib.filter (p: lib.getName p == "monitoring-plugins") config.services.nagios.plugins)
+          )
           # nixpkgs installs rabbitmq as upstream's `make install` lays it out, the
           # package being its Erlang application directory (RMQ_ERLAPP_DIR), which
           # Fedora installs at /usr/lib/rabbitmq/lib/rabbitmq_server-<version>. The
@@ -4495,6 +4605,82 @@ in
               manage_sock_files_pattern(prosody_t, prosody_var_lib_t, prosody_var_lib_t)
               allow { prosody_t sysadm_t } prosody_t:unix_stream_socket connectto;
             '')
+            (lib.mkIf config.services.openntpd.enable ''
+              # OpenNTPD's control socket, for ntpctl. Fedora has another ntpd.
+              gen_require(`
+              	type ntpd_t, ntpd_var_run_t, sysadm_t;
+              ')
+              manage_sock_files_pattern(ntpd_t, ntpd_var_run_t, ntpd_var_run_t)
+              files_pid_filetrans(ntpd_t, ntpd_var_run_t, sock_file)
+              allow { ntpd_t sysadm_t } ntpd_t:unix_stream_socket connectto;
+            '')
+            (lib.mkIf config.hardware.sensor.hddtemp.enable ''
+              # Its list of drives is in a directory of its own, on Fedora in /etc
+              gen_require(`
+              	type hddtemp_t, hddtemp_etc_t;
+              ')
+              allow hddtemp_t hddtemp_etc_t:dir search;
+            '')
+            (lib.mkIf (config.networking.wg-quick.interfaces != { }) ''
+              # The copy of a tunnel's configuration, with the private key in it.
+              # Fedora has no type for one: what wireguard_t may read, hundreds of
+              # domains may read too. A security file, as the secrets above.
+              gen_require(`
+              	type wireguard_t;
+              ')
+              type nixos_wireguard_conf_t;
+              files_security_file(nixos_wireguard_conf_t)
+              # (written when the tunnel stops, if the file has SaveConfig)
+              manage_files_pattern(wireguard_t, nixos_wireguard_conf_t, nixos_wireguard_conf_t)
+              # systemd makes the directory when the unit starts and deletes it with
+              # the copy when the unit stops (RuntimeDirectory=).
+              allow init_t nixos_wireguard_conf_t:dir { create_dir_perms delete_dir_perms rw_dir_perms setattr };
+              allow init_t nixos_wireguard_conf_t:file delete_file_perms;
+            '')
+            (lib.mkIf (config.networking.wg-quick.interfaces != { } && config.networking.resolvconf.enable) ''
+              # A tunnel with DNS servers: wg-quick calls openresolv, which runs in the
+              # same domain. It writes resolv.conf and its files in /run/resolvconf,
+              # as Fedora lets the domains of other VPNs do, and makes directories
+              # there (Fedora's policy has no rules for openresolv).
+              gen_require(`
+              	type wireguard_t, NetworkManager_t, net_conf_t;
+              	type systemd_systemctl_exec_t, avahi_var_run_t;
+              ')
+              sysnet_manage_config(wireguard_t)
+              create_dirs_pattern(wireguard_t, net_conf_t, net_conf_t)
+              delete_dirs_pattern(wireguard_t, net_conf_t, net_conf_t)
+              fs_getattr_tmpfs(wireguard_t)
+              # It asks with signal 0 whether the process that has its lock still
+              # runs, and takes the lock away if not. That is often dhcpcd's hook,
+              # which has a user of its own. NetworkManager asks about wg-quick.
+              allow wireguard_t self:capability kill;
+              domain_signull_all_domains(wireguard_t)
+              allow NetworkManager_t wireguard_t:process signull;
+              # In the end it restarts nscd and sends a signal to Avahi. Neither needs
+              # that: nscd keeps no answers on NixOS, and Avahi asks a DNS server only
+              # with services.avahi.wideArea.
+              dontaudit wireguard_t systemd_systemctl_exec_t:file exec_file_perms;
+              dontaudit wireguard_t avahi_var_run_t:file read_file_perms;
+            '')
+            # openresolv rewrites its part of dnsmasq's configuration in place
+            # (dnsmasqFiles). The shell asks whether it is a terminal (ioctl).
+            (lib.mkIf (config.networking.resolvconf.enable && dnsmasqFiles != { }) (
+              lib.optionalString (config.networking.wg-quick.interfaces != { }) ''
+                gen_require(`
+                	type wireguard_t, dnsmasq_etc_t, dnsmasq_var_run_t;
+                ')
+                allow wireguard_t dnsmasq_etc_t:file { getattr ioctl open read write };
+                # It also looks for dnsmasq's pid file, which it needs only if it can
+                # use D-Bus. nixpkgs' openresolv has no program for that.
+                dontaudit wireguard_t dnsmasq_var_run_t:file getattr;
+              ''
+              + lib.optionalString config.networking.networkmanager.enable ''
+                gen_require(`
+                	type NetworkManager_t, dnsmasq_etc_t;
+                ')
+                allow NetworkManager_t dnsmasq_etc_t:file { getattr ioctl open read write };
+              ''
+            ))
             (lib.mkIf config.services.samba.enable ''
               # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run.
               gen_require(`
@@ -4614,14 +4800,24 @@ in
           systemd.services = lib.mkMerge [
             # openresolv's first update of a boot copies the resolv.conf it did
             # not write to resolv.conf.bak; created by this unit, the copy gets
-            # etc_runtime_t instead of the net_conf_t its name has (Fedora has no
-            # openresolv). Seen on a real machine. (-i: until then
-            # there is no copy, and restorecon would fail on it.)
+            # etc_runtime_t instead of the net_conf_t its name has (Fedora's policy
+            # has no rules for openresolv). Seen on a real machine. The files it
+            # makes for dnsmasq get that type too. (-i: until then there is no copy,
+            # and restorecon would fail on it.)
             (lib.mkIf config.networking.resolvconf.enable {
               resolvconf.serviceConfig.ExecStartPost = [
-                "-+${pkgs.policycoreutils}/bin/restorecon -i /etc/resolv.conf /etc/resolv.conf.bak"
+                "-+${pkgs.policycoreutils}/bin/restorecon -i /etc/resolv.conf /etc/resolv.conf.bak ${toString (lib.attrNames dnsmasqFiles)}"
               ];
             })
+            # What openresolv keeps in /run/resolvconf belongs to who made it, such as
+            # dhcpcd. nixpkgs lets this group write all of it, so wg-quick does not need
+            # to pass over the mode of files (dac_override).
+            (lib.mkIf config.networking.resolvconf.enable (
+              lib.mapAttrs' (
+                name: _:
+                lib.nameValuePair "wg-quick-${name}" { serviceConfig.SupplementaryGroups = [ "resolvconf" ]; }
+              ) config.networking.wg-quick.interfaces
+            ))
             # (without Nix there is no such unit)
             (lib.mkIf (labelStore && config.nix.enable) {
 
@@ -4718,6 +4914,37 @@ in
                     Z = { };
                   };
                 })
+                # Those that a unit's or NixOS' own script makes, which would give
+                # them the type of the directory they are in.
+                (lib.genAttrs
+                  (lib.filter (d: serviceAliases ? ${d}) [
+                    "/repos"
+                    "/var/postgrey"
+                    "/var/syslog-ng"
+                  ])
+                  (_: {
+                    d = { };
+                  })
+                )
+                (lib.mkIf config.services.openiscsi.enable (
+                  lib.genAttrs' iscsiRecords (
+                    d:
+                    lib.nameValuePair "/etc/iscsi/${d}" {
+                      # (passwords too)
+                      d = root // {
+                        mode = "0700";
+                      };
+                    }
+                  )
+                ))
+                # The label of a tunnel's copy of its configuration, for one that was up
+                # before an update brought the label: wg-quick reads it to take the
+                # tunnel down.
+                (lib.mapAttrs' (
+                  name: _: lib.nameValuePair "/run/wg-quick-${name}" { Z = { }; }
+                ) config.networking.wg-quick.interfaces)
+                # ntpd may write this file, but not make one in /var/db
+                (lib.mkIf config.services.openntpd.enable { "/var/db/ntpd.drift".f = { }; })
                 (lib.mkIf config.services.nfs.server.enable {
                   "/var/lib/nfs" = {
                     d = root;
@@ -4803,6 +5030,10 @@ in
                 lib.optionalString (nixBuildCache != null) " and the compiler cache of programs.ccache"
               }, and only what every domain may read elsewhere: a build that uses ${path} is likely refused (\"Permission denied\", an AVC denial of nix_build_t). If it is a directory for builds to share, label it as their build directories are, in security.selinux.policy.extraFileContexts: \"${lib.escapeRegex path}(/.*)? gen_context(system_u:object_r:${newPathType},s0)\" (every build may then read and write it), or set security.selinux.nixBuildDomain = false."
             ) (lib.optionals nixBuildDomain nixUnlabelledSandboxPaths)
+            ++ map (
+              path:
+              "security.selinux.policy.extraFileContexts has a line for something in ${path}. That turns off the module's labels for the whole directory, and its service may no longer be able to write there. To label only that path, remove the line and use security.selinux.fileAliases, which gives it the label of another path."
+            ) partlyLabelled
             ++
               map
                 (

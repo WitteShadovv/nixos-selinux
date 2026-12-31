@@ -47,6 +47,16 @@ LAB=/var/tmp/selinux-lab tests/lab/vmrun 'getenforce; cat /proc/1/attr/current'
 touch /var/tmp/selinux-lab/quit
 ```
 
-The build-time domain check covers about 75 service modules at once without booting
+The build-time domain check covers about 200 service modules at once without booting
 anything. CI runs it too. Build it with `nix build .#checks.x86_64-linux.service-matrix` and
 read `result/report.txt`.
+
+The check `service-access` asks the policy whether those services may use the directories and files
+that they have on NixOS (`tests/service-access.py`). A finding is a line such as
+`own kdc.service /var/lib/krb5kdc`. It needs an alias in `modules/selinux.nix` (`serviceAliases`),
+or a line with the reason in `tests/service-access-known.txt`. Sockets, ports and paths that only
+the program knows are for the VM test `service-paths`.
+
+A finding that begins with `link` is about an alias that gives a service too much. A script of its
+unit writes there as root, and the service could put a link in the place of the file. Give the
+alias to the directories below that the service needs.
