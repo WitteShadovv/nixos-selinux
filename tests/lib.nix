@@ -1903,7 +1903,7 @@ rec {
             wg1 = {
               configFile = "${tunnel [
                 "Address = 192.0.2.10/32"
-                "DNS = 192.0.2.53"
+                "DNS = 192.0.2.53, tunnel.test"
               ]}";
               autostart = false;
             };

@@ -5542,17 +5542,30 @@ def service_path_checks():
             assert out.count(":nixos_wireguard_conf_t:") == 2, out
 
         with subtest(f"round {n}: WireGuard tunnels with a DNS server, from a file and declared"):
-            # (dnsmasq has a list of its own, which openresolv writes too)
+            # (openresolv writes a list of servers for dnsmasq too, and a part of its
+            # configuration if the tunnel has a search domain, as wg1)
             files = ("/etc/resolv.conf", "/etc/dnsmasq-resolv.conf")
+            conf = "/etc/dnsmasq-conf.conf"
+            # the server that dnsmasq has read last
+            asks = (
+                "journalctl -o cat _SYSTEMD_INVOCATION_ID=$(systemctl show -P InvocationID dnsmasq)"
+                " | grep 'using nameserver' | tail -1 | grep -F ' {}#53'"
+            )
             for tunnel, server in (("wg1", "192.0.2.53"), ("wg2", "192.0.2.54")):
                 machine.succeed(
                     f"systemctl start wg-quick-{tunnel}.service",
                     *(f"grep -x 'nameserver {server}' {file}" for file in files),
-                    f"systemctl stop wg-quick-{tunnel}.service",
                 )
+                machine.wait_until_succeeds(asks.format(server), timeout=30)
+                if tunnel == "wg1":
+                    machine.succeed(f"grep -x 'server=/tunnel.test/{server}' {conf}")
+                machine.succeed(f"systemctl stop wg-quick-{tunnel}.service")
                 for file in files:
                     machine.succeed(f"grep nameserver {file}")
-                    machine.fail(f"grep {server} {file}")
+                machine.fail(f"grep {server} {' '.join(files)} {conf}")
+                machine.wait_until_fails(asks.format(server), timeout=30)
+            out = machine.succeed(f"stat -c %C {files[1]} {conf}")
+            assert [c.split(":")[2] for c in out.split()] == ["net_conf_t", "dnsmasq_etc_t"], out
 
         with subtest(f"round {n}: a socket of systemd's in /var/lib/incus"):
             answers("socat -u UNIX-CONNECT:/var/lib/incus/lab.socket -", "hello")

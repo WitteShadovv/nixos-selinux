@@ -1585,6 +1585,11 @@
                     security.selinux.fileAliases."/run/redis-x/own" = "/var/www";
                   }
                   { networking.wg-quick.interfaces.wg0.configFile = "/etc/wg0.conf"; }
+                  # a dnsmasq that answers this machine's queries
+                  {
+                    networking.networkmanager.enable = true;
+                    services.dnsmasq.enable = true;
+                  }
                 ];
               };
               files = c: "${c.policy.package}/etc/selinux/targeted/contexts/files/file_contexts";
@@ -1768,6 +1773,9 @@
               for f in wg0 wg0/wg0.conf my-cron/my-cron.conf; do
                 is $fc /run/wg-quick-$f nixos_wireguard_conf_t
               done
+              # openresolv writes a list of servers and a configuration file for dnsmasq
+              is $fc /etc/dnsmasq-resolv.conf net_conf_t
+              is $fc /etc/dnsmasq-conf.conf dnsmasq_etc_t
               # an alias of the module's hides no line of the user's
               is $fc /var/log/private/own httpd_config_t
               is $fc /var/lib/redis-x/own/file httpd_config_t
@@ -1819,6 +1827,17 @@
                 who nixos_wireguard_conf_t $a > writers
                 printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t wireguard_t | diff - writers
               done
+              # dnsmasq's configuration: written by those who run openresolv, besides
+              # the domains that may write all of /etc and Fedora's rule for Cobbler
+              for a in write append create rename unlink setattr; do
+                who etc_t file $a > etc
+                who dnsmasq_etc_t file $a | LC_ALL=C comm -23 - etc > $a-only
+              done
+              printf '%s\n' NetworkManager_t cobblerd_t wireguard_t | diff - write-only
+              echo cobblerd_t | diff - append-only
+              if grep -E '^(NetworkManager|wireguard)_t' {create,rename,unlink,setattr}-only; then exit 1; fi
+              who dnsmasq_etc_t file open read > readers-dnsmasq
+              for d in dnsmasq_t NetworkManager_t wireguard_t; do grep -qx $d readers-dnsmasq; done
               # unless they may use Nix: then they read it, and nobody writes more
               (
                 p=$(echo ${
@@ -1940,6 +1959,7 @@
                       avahi.enable = true;
                       colord.enable = true;
                       caddy.enable = true;
+                      dnsmasq.enable = true;
                       openldap.enable = true;
                       openntpd.enable = true;
                       postfix.enable = true;
