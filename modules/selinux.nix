@@ -1195,10 +1195,15 @@ let
       # and a few others, so that `run0 journalctl` is refused there too
       # (https://bugzilla.redhat.com/show_bug.cgi?id=2424625). Who may enter one
       # of these domains can already do so with a shell and start any of them.
+      # PID 1 also has to execute the file, which Fedora allows for some types
+      # only. It gets no execute_no_trans, so no unit runs them in init_t. The
+      # three types are no programs, but Fedora has them in exec_type.
       gen_require(`
       	attribute login_userdomain, exec_type;
+      	type init_t, nfs_t, cifs_t, httpd_sys_content_t;
       ')
-      allow login_userdomain exec_type:file entrypoint;
+      allow login_userdomain { exec_type -nfs_t -cifs_t -httpd_sys_content_t }:file entrypoint;
+      allow init_t { exec_type -nfs_t -cifs_t -httpd_sys_content_t }:file { getattr open read execute map };
 
       ########################################
       # Mounts on a login's own configuration, cache and state directories
