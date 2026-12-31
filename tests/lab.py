@@ -1,6 +1,6 @@
-# NixOS test script. ROOT_IMAGE, QEMU_IMG, DISK_NAME, EXTRA_DISKS (images for
-# the VM's empty disks), ALICE_KEY (alice's ssh key, mkRelabelMounts), BREAK_IN
-# (examples/break-in.sh),
+# NixOS test script. MAKE_ROOT_IMAGE (a program, writes the root image), QEMU_IMG,
+# DISK_NAME, EXTRA_DISKS (images for the VM's empty disks), ALICE_KEY (alice's ssh
+# key, mkRelabelMounts), BREAK_IN (examples/break-in.sh),
 # PART (one part of the enforcing test, see checks), NEW_PATH_TYPE (the type a
 # store path is born with), CONFINED_NIX (security.selinux.nixForConfinedLogins),
 # ALICE_SEUSER (the SELinux user alice logs in as) and DESKTOP (run the desktop
@@ -105,8 +105,10 @@ def prepare_disk():
     # which is where its partition table ends. (a table: see SUITES)
     size = {"image": ""}.get(DESKTOP, "10G")
     if not os.path.exists(disk):
+        image = os.path.join(machine.state_dir, "root.img")
+        subprocess.run([MAKE_ROOT_IMAGE, image], check=True)
         subprocess.run(
-            [QEMU_IMG, "create", "-f", "qcow2", "-b", ROOT_IMAGE, "-F", "raw", disk]
+            [QEMU_IMG, "create", "-f", "qcow2", "-b", image, "-F", "raw", disk]
             + ([size] if size else []),
             check=True,
         )
@@ -4181,8 +4183,11 @@ def etc_overlay_state(mutable, system="/run/current-system"):
         # there would hide for good what later generations bring, a copy of
         # a file's metadata (trusted.overlay.metacopy) its mode and label.
         # (getfattr fails for every file without the attribute)
+        # userborn's service makes the one link that may be there, and makes it
+        # again for each generation (nixpkgs since December 2026).
         out = machine.succeed(
-            "find /.rw-etc/upper -type l -lname '/nix/store/*' -printf 'link %p\\n';"
+            "find /.rw-etc/upper -type l -lname '/nix/store/*'"
+            " ! -name previous-userborn.json -printf 'link %p\\n';"
             " { find /.rw-etc/upper -type f -exec getfattr -h --absolute-names"
             " -n trusted.overlay.metacopy {} + 2>/dev/null || true; }"
             " | sed -n 's/^# file: /metacopy /p'"
@@ -4437,6 +4442,11 @@ def desktop_checks():
         machine.succeed("systemd-run --unit=run0-pam -p PAMName=systemd-run0 --wait id -Z")
         out = machine.succeed("journalctl -o cat -u run0-pam | grep -m1 '_u:'")
         assert ":unconfined_r:unconfined_t:" in out, out
+        # programs with a label of their own, which run0 starts without a shell
+        for program, args in (("journalctl", "--version"), ("nix", "--version"), ("ssh", "-V")):
+            path = machine.succeed(f"readlink -f $(command -v {program})").strip()
+            assert label(path).split(":")[2] not in ("bin_t", "nix_store_t"), (path, label(path))
+            machine.succeed(f"systemd-run -p PAMName=systemd-run0 --wait {path} {args}")
 
     with subtest("apps start, in the session's domain"):
         for proc, launch in apps.items():
@@ -5599,8 +5609,7 @@ def upgrade_checks():
         ]
         assert any("/srv/upgrade" in x.split() for x in said), said
         # and a link that systemd makes, which it may only read with this type
-        link = "var_lib_t" if want == "public_content_t" else "tangd_var_lib_t"
-        assert label("/var/lib/tang") == f"system_u:object_r:{link}:s0", label("/var/lib/tang")
+        assert label("/var/lib/tang") == "system_u:object_r:var_lib_t:s0", label("/var/lib/tang")
         got = {f: label(f) for f in ("/srv/upgrade", "/srv/upgrade/file")}
         assert set(got.values()) == {f"system_u:object_r:{want}:s0"}, got
 
@@ -5609,8 +5618,7 @@ def upgrade_checks():
     machine.succeed("mkdir -p /srv/upgrade && touch /srv/upgrade/file")
     machine.succeed("restorecon -R /srv/upgrade")
     # What systemd leaves of a stopped service with DynamicUser=, as after a
-    # relabel with the previous release. (With the directory: 0.1.1 does not
-    # relabel a link that leads nowhere when the test goes back to it.)
+    # relabel with the previous release.
     machine.succeed("mkdir -p -m 700 /var/lib/private && mkdir -p /var/lib/private/tang")
     machine.succeed("ln -s private/tang /var/lib/tang")
     machine.succeed("restorecon -RF /var/lib/private /var/lib/tang")

@@ -103,7 +103,7 @@
       # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
       # and rolls back to. Moved to main's new head after each release.
       prevModule =
-        (builtins.getFlake "github:WitteShadovv/nixos-selinux/9b6e6df672c0334822285b9167dc560138af7dbf?narHash=sha256-2bJNCLa1jXtQ6D2xyWi8%2B%2BMnvAnBxvW4pxM75LQX51w%3D")
+        (builtins.getFlake "github:WitteShadovv/nixos-selinux/189e7233dbb8a0ae417e4cedf9ea795a3b110d4f?narHash=sha256-RxYbmNFybUQDhM7PkSSrQYgo8d8nx3oPtoycx/cYj5U%3D")
         .nixosModules.default;
 
       # A minimal system with SELinux, to build the policy and to check that the
@@ -583,36 +583,39 @@
                 done
                 touch $out
               '';
-          # Evaluation only: the minimal system with each option away from its
-          # default, one at a time. A nixpkgs change that makes an assertion (the
+          # The minimal system with each option away from its default, one at a
+          # time.
+          optionVariants = {
+            mode-permissive = [ { security.selinux.mode = "permissive"; } ];
+            no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
+            nnp-init = [ { security.selinux.policy.nnpTransitions = "init"; } ];
+            nnp-all = [ { security.selinux.policy.nnpTransitions = "all"; } ];
+            disable-dontaudit = [ { security.selinux.policy.disableDontaudit = true; } ];
+            no-nix-daemon-domain = [ { security.selinux.nixDaemonDomain = false; } ];
+            no-nix-build-domain = [ { security.selinux.nixBuildDomain = false; } ];
+            no-nix = [ { nix.enable = false; } ];
+            lix = [ { nix.package = pkgs.lix; } ];
+            no-relabel-after-setup = [ { security.selinux.relabelAfterSetup = false; } ];
+            nix-for-confined-logins = [ { security.selinux.nixForConfinedLogins = true; } ];
+            trust-everything = [ { security.selinux.store.trust = "everything"; } ];
+            no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
+            read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
+            domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
+            domains-off = [ { security.selinux.checks.domains = "off"; } ];
+          };
+          # Evaluation only: a nixpkgs change that makes an assertion (the
           # fall-open checks above all) fire on a valid configuration fails here,
-          # not on a user's machine.
-          # drvPath evaluates the whole system and builds nothing. (Part of
-          # checks.assertions.)
+          # not on a user's machine. drvPath evaluates the whole system and builds
+          # nothing. (Part of checks.assertions.) checks.policy-variants builds
+          # their policies.
           optionMatrix =
             let
-              variants = {
-                mode-permissive = [ { security.selinux.mode = "permissive"; } ];
-                no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
-                nnp-init = [ { security.selinux.policy.nnpTransitions = "init"; } ];
-                nnp-all = [ { security.selinux.policy.nnpTransitions = "all"; } ];
-                disable-dontaudit = [ { security.selinux.policy.disableDontaudit = true; } ];
-                no-nix-daemon-domain = [ { security.selinux.nixDaemonDomain = false; } ];
-                no-nix-build-domain = [ { security.selinux.nixBuildDomain = false; } ];
-                no-relabel-after-setup = [ { security.selinux.relabelAfterSetup = false; } ];
-                nix-for-confined-logins = [ { security.selinux.nixForConfinedLogins = true; } ];
-                trust-everything = [ { security.selinux.store.trust = "everything"; } ];
-                no-canonical-links = [ { security.selinux.store.canonicalLinks = false; } ];
-                read-only-image = [ { security.selinux.store.readOnlyImage = true; } ];
-                domains-warn = [ { security.selinux.checks.domains = "warn"; } ];
-                domains-off = [ { security.selinux.checks.domains = "off"; } ];
-              };
               drvPath =
                 modules:
                 builtins.unsafeDiscardStringContext
                   ((minimal system).extendModules { inherit modules; }).config.system.build.toplevel.drvPath;
             in
-            lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") variants);
+            lib.concatLines (lib.mapAttrsToList (name: modules: "${name} ${drvPath modules}") optionVariants);
           # Evaluation only, as optionMatrix: each file in examples/ on a
           # minimal system, the template's selinux.nix, the list of modules
           # its flake.nix gives nixosSystem (nix flake init -t), and the demo VM's
@@ -1075,6 +1078,16 @@
               if grep -E 'lonely@|autovt@' ${report}/report.txt; then exit 1; fi
               touch $out
             '';
+          # The policy of each option variant, built. That compiles its rules and
+          # checks its file contexts, which an evaluation can't. In 0.2.0 the
+          # policy did not build with Lix: a type was defined for confined builds
+          # only, and a file context needed it always.
+          policy-variants = pkgs.linkFarm "selinux-policy-variants" (
+            lib.mapAttrs (
+              _: modules:
+              ((minimal system).extendModules { inherit modules; }).config.security.selinux.policy.package
+            ) optionVariants
+          );
           # Port labels and permissive domains go where semanage puts them
           # (ports.local, a permissive_<type> module), and the policy has them:
           # a port label of its own ahead of the policy's for the same port.
@@ -1368,6 +1381,14 @@
               if grep -qE 'gina|hank|/run/user/1006' $fc/file_contexts.homedirs; then exit 1; fi
               # everyone else's home keeps the generic entry
               grep -E '^/home/\[\^/\]\+/\.\+\s+unconfined_u:object_r:user_home_t:s0$' $fc/file_contexts.homedirs
+              # run0 has PID 1 start a command directly in the domain of the login:
+              # that domain needs the program as an entrypoint, PID 1 executes it
+              for t in journalctl_exec_t nix_daemon_exec_t setfiles_exec_t ssh_exec_t dmidecode_exec_t; do
+                sesearch "$p" -A -s init_t -t $t -c file -p execute | grep -q . || { echo "PID 1 may not execute $t for run0" >&2; exit 1; }
+                for d in unconfined_t sysadm_t staff_t user_t; do
+                  sesearch "$p" -A -s $d -t $t -c file -p entrypoint | grep -q . || { echo "run0 may not start $t in $d" >&2; exit 1; }
+                done
+              done
               # A build may change code in memory (execmod, wrapBuddy) in new
               # store paths (nix_store_t), not in the system's (two tiers).
               sesearch "$p" -A -s nix_build_t -t nix_store_t -c file -p execmod | tee execmod

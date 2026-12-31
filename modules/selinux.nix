@@ -1190,6 +1190,22 @@ let
       allow staff_t tmp_t:dir { relabelto rmdir };
 
       ########################################
+      # Programs that run0 starts. PID 1 starts them directly in the login's
+      # domain, without a shell in between. Fedora allows that for bin_t, shells
+      # and a few others, so that `run0 journalctl` is refused there too
+      # (https://bugzilla.redhat.com/show_bug.cgi?id=2424625). Who may enter one
+      # of these domains can already do so with a shell and start any of them.
+      # PID 1 also has to execute the file, which Fedora allows for some types
+      # only. It gets no execute_no_trans, so no unit runs them in init_t. The
+      # three types are no programs, but Fedora has them in exec_type.
+      gen_require(`
+      	attribute login_userdomain, exec_type;
+      	type init_t, nfs_t, cifs_t, httpd_sys_content_t;
+      ')
+      allow login_userdomain { exec_type -nfs_t -cifs_t -httpd_sys_content_t }:file entrypoint;
+      allow init_t { exec_type -nfs_t -cifs_t -httpd_sys_content_t }:file { getattr open read execute map };
+
+      ########################################
       # Mounts on a login's own configuration, cache and state directories
       # (~/.config, ~/.cache, ~/.local: config_home_t, cache_home_t,
       # gconf_home_t). Fedora lets a login mount on its home (user_home_t,
@@ -1502,6 +1518,8 @@ let
       kernel_mount_proc(nix_build_t)
       kernel_unmount_proc(nix_build_t)
       allow nix_build_t ${newPathType}:dir mounton;
+    ''
+    + ''
 
       # pam_lastlog2 keeps an SQLite database. nixpkgs' SQLite syncs the
       # directory after creating or deleting its journal, for which it opens
@@ -3544,8 +3562,9 @@ in
         description = ''
           The file contexts to label a store image with while it is built.
           `image.repart` uses them by itself for an erofs store. For another image
-          builder use `mkfs.erofs --file-contexts=<this>/file_contexts`, and
-          `--mount-point=/nix/store` for an image of the store alone.
+          builder use `mkfs.erofs --hard-dereference
+          --file-contexts=<this>/file_contexts`, and `--mount-point=/nix/store` for
+          an image of the store alone.
         '';
       };
     };
@@ -4053,6 +4072,9 @@ in
               package = lib.mkDefault repartWithLabels;
               mkfsOptions.erofs = [
                 "--file-contexts=${imageFileContexts}/file_contexts"
+                # the store optimiser makes identical files one inode, which
+                # has one label
+                "--hard-dereference"
               ]
               ++ lib.optional (
                 lib.length repartRoots == 1 && lib.head repartRoots != "/"

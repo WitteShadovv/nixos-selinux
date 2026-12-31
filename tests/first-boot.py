@@ -1,5 +1,5 @@
 # The first boot when something goes wrong in it (tests/lib.nix, firstBoot).
-# ROOT_IMAGE, QEMU_IMG and DISK_NAME are prepended there. Each scenario begins
+# MAKE_ROOT_IMAGE, QEMU_IMG and DISK_NAME are prepended there. Each scenario begins
 # with a new disk. test.break=... on the kernel command line breaks the initrd
 # of that one boot (cover in tests/lib.nix):
 #   label   labelling the store fails before it has labelled anything
@@ -31,8 +31,11 @@ def new_disk():
     disk = os.path.join(machine.state_dir, os.path.basename(DISK_NAME))
     if os.path.exists(disk):
         os.unlink(disk)
+    image = os.path.join(machine.state_dir, "root.img")
+    if not os.path.exists(image):
+        subprocess.run([MAKE_ROOT_IMAGE, image], check=True)
     subprocess.run(
-        [QEMU_IMG, "create", "-f", "qcow2", "-b", ROOT_IMAGE, "-F", "raw", disk, "10G"],
+        [QEMU_IMG, "create", "-f", "qcow2", "-b", image, "-F", "raw", disk, "10G"],
         check=True,
     )
 
