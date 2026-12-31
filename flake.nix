@@ -1482,6 +1482,9 @@
                   if may $d $no; then exit 1; fi
                 done
               done
+              # credentials in user units with a sandbox
+              may staff_t init_var_run_t dir create
+              if may staff_t init_var_run_t dir add_name; then exit 1; fi
               # systemd-coredumpd makes its socket and reads a crash's limits
               may systemd_coredump_t systemd_coredump_var_run_t dir add_name
               may systemd_coredump_t user_t process getrlimit

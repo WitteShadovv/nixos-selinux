@@ -115,7 +115,7 @@ does with the default options (`store.trust = "system"` among them):
 | Logins may run store paths that are not part of a system generation (`nix_store_t`), as Fedora lets them run their own home-directory files | `nix run`, `nix-shell`, a `result` link | the booleans `user_exec_content`, `staff_exec_content`, ... |
 | Confined logins may watch store files with inotify | Fedora lets them watch `/usr` and `/etc`, which are in the store here | none |
 | Logins may write `/proc/sys/user` | bubblewrap's `--disable-userns` (Flatpak) | none |
-| `staff_t` may build the mount sandbox of its own user units | `PrivateTmp=` and the like in user units | none |
+| `staff_t` may build the mount sandbox of its own user units | `PrivateTmp=`, credentials and the like in user units | none |
 | A login's domain can be entered through every installed program (`exec_type`), and the service manager may start each of them there. Fedora allows shells, `bin_t` and a few others | `run0 journalctl`. systemd starts the program without a shell | none |
 | Logins may mount on their `~/.config`, `~/.cache` and `~/.local` directories (`config_home_t`, `cache_home_t`, `gconf_home_t`). Fedora allows `~` and `~/.local/share` | a bubblewrap sandbox binding `~/.config/dconf`. Also `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=` with `ProtectHome=read-only` in user units | none |
 | Confined logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which systemd starts for a socket now | the password in an admin prompt. Fedora lets the same logins start the helper itself | none |

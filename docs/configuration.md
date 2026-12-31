@@ -95,8 +95,9 @@ What the module allows a confined login beyond Fedora, and why:
   of its own (`nixos_sysctl_user_t`) that a login may write. Every other sysctl stays as on
   Fedora.
 - Her own systemd user units may sandbox themselves (`PrivateTmp=`, `ProtectSystem=`,
-  `InaccessiblePaths=`, as NixOS' `systembus-notify` does). Fedora's policy refuses three
-  steps of that to a confined login, and the module allows them to `staff_t`. For `user_t`
+  `InaccessiblePaths=`, as NixOS' `systembus-notify` does). Fedora's policy refuses some
+  steps of that to a confined login, and the module allows them to `staff_t`. For units with
+  `PrivateDevices=` there is [a recipe](recipes.md#a-user-unit-with-privatedevices). For `user_t`
   it stays as on Fedora, so a `user_u` login's own sandboxed units do not start
   ([research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md) §66).
 - A login may mount on nearly everything in her home that she may write, and on the

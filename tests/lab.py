@@ -2149,6 +2149,7 @@ def checks_core():
             for p in (
                 "PrivateTmp=yes",
                 "ProtectSystem=strict",
+                "SetCredential=selinux-lab:x",
                 "InaccessiblePaths=/home",
                 "ReadOnlyPaths=/run/user",
             )

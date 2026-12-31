@@ -1288,6 +1288,15 @@ let
       ')
       allow staff_t init_var_run_t:dir mounton;
       allow staff_t tmp_t:dir { relabelto rmdir };
+      # Credentials in such a unit (ImportCredential=, SetCredential=): systemd
+      # hides those of other units under a tmpfs of the sandbox and makes a
+      # directory in it, onto which it binds the unit's own. The path is below
+      # /run/systemd/mount-rootfs then, so the directory gets that type. The
+      # login can't add files to a directory of this type.
+      allow staff_t init_var_run_t:dir create;
+      # Not PrivateDevices= and ProtectKernelTunables= (docs/recipes.md): the
+      # first needs a tmpfs with the label of /dev, the second a mount on
+      # /proc/kcore, for which Fedora's policy has a neverallow rule.
 
       ########################################
       # Programs that run0 starts. PID 1 starts them directly in the login's

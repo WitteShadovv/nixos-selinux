@@ -15,6 +15,7 @@ Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Container volumes](#container-volumes) · [Backups with rsync](#backups-with-rsync) ·
 [SSH keys in another place](#ssh-keys-in-another-place) ·
 [A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
+[A user unit with PrivateDevices=](#a-user-unit-with-privatedevices) ·
 [pathAliases creates directories](#pathaliases-creates-directories) ·
 [Nobody can log in](#nobody-can-log-in) ·
 [Does it work with my setup?](#does-it-work-with-my-setup)
@@ -382,6 +383,28 @@ other store programs itself. The same program works from a unit's `script =`.
   software (see [What differs from Fedora](how-it-works.md#what-differs-from-fedora)).
 
 **Check:** `systemctl status <unit>` is running.
+
+## A user unit with PrivateDevices=
+
+**What you see:** you log in as `staff_u`, and a unit of your own service manager fails with
+`status=226/NAMESPACE`. The keyring `oo7-daemon` does. `sudo selinux-why` shows denials
+with `device_t`.
+
+**Why:** for `PrivateDevices=yes` systemd makes a small `/dev` for the unit and labels it like the
+real one. For `ProtectKernelTunables=yes` it mounts something over `/proc/kcore`. Only the
+system's service manager may do either. `ProtectKernelLogs=yes`, `ProtectHome=tmpfs` and
+`TemporaryFileSystem=` fail in the same way.
+
+**Fix:** turn the settings off that the unit has of these. The rest of its sandbox stays:
+
+```nix
+systemd.user.services.oo7-daemon.serviceConfig = {
+  PrivateDevices = false;
+  ProtectKernelTunables = false;
+};
+```
+
+**Check:** `systemctl --user status oo7-daemon` is running.
 
 ## A unit that builds with Nix as root
 
