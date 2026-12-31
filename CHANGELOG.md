@@ -36,6 +36,7 @@ More services whose files and sockets NixOS has in other places than Fedora.
   Before, the order of the store paths decided.
 - A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
   `checks.ignoreUnits`.
+- Relabelling before a service starts keeps to the service's own paths with libselinux 3.12 too.
 
 ## 0.2.1
 
