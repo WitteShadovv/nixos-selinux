@@ -1482,6 +1482,12 @@
                   if may $d $no; then exit 1; fi
                 done
               done
+              # run0 from a staff_u login, and no more of the system than that
+              may staff_t init_t system start
+              for no in halt reboot enable disable stop; do
+                if may staff_t init_t system $no; then exit 1; fi
+              done
+              if may user_t init_t system start; then exit 1; fi
               # credentials in user units with a sandbox
               may staff_t init_var_run_t dir create
               if may staff_t init_var_run_t dir add_name; then exit 1; fi

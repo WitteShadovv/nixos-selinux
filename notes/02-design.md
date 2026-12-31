@@ -523,6 +523,8 @@ Also in the base module, not shown rule by rule:
   `selinuxuser_execmod` (what a login installs is in the store, not its home);
 - `staff_t` may `mounton` and `create` a directory of `init_var_run_t` and `relabelto`/`rmdir`
   `tmp_t` (a confined login's own sandboxed user units);
+- `staff_t` may `start` on `init_t:system`, which PID 1 checks for a unit without a file
+  before polkit asks for a password (`run0`, `systemd-run`);
 - logins may `watch` the store's types (Fedora lets them watch `/usr` and `/etc`);
 - the logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which
   systemd starts for a socket (polkit 127 and later); Fedora lets them execute it;

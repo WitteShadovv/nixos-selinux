@@ -1056,6 +1056,19 @@ if check.poll() is None:
 print("authorized" if check.wait() == 0 else "refused")
 """
 )
+# A command on a terminal, with polkit's prompt answered there: run0 brings an
+# agent of its own. Exits as the command does.
+ON_TERMINAL = (
+    ANSWER_PROMPT
+    + r"""
+child, terminal = pty.fork()
+if child == 0:
+    os.execvp("timeout", ["timeout", "--foreground", "50", *command])
+print(answer(terminal, lambda: True))
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+"""
+)
+
 # The accessibility bus as a program finds it: from the session bus, which
 # starts its launcher. Then the registry, which the accessibility bus starts.
 A11Y_BUS = r"""set -u
@@ -4553,6 +4566,88 @@ def nixos_init_checks():
     etc_overlay_immutable_checks()
 
 
+def run0_checks(staff, password, user):
+    """run0 from the login of a staff_u administrator: with the password the
+    command runs as root in root's own login context. Refused with a wrong
+    password, when nobody may be asked, and to a user_u login at all."""
+    python = vm_python()
+
+    def run0(who, word, command):
+        status, out = machine.execute(
+            f"{SSH} {who}@localhost"
+            f" '{python}/bin/python3 -I ~/on-terminal.py {staff} {word} run0 {command} 2>&1'"
+        )
+        print(f"{who}, run0 {command} -> {status}: {out}")
+        return status, out
+
+    for who in (staff, user):
+        user_file(who, f"/home/{who}/on-terminal.py", ON_TERMINAL)
+    w = audit_window()
+    status, out = run0(staff, password, "id -Z")
+    assert status == 0 and "unconfined_u:unconfined_r:unconfined_t:" in out, out
+    # (a program with a label of its own)
+    status, out = run0(staff, password, "journalctl -n 1")
+    assert status == 0 and "AUTHENTICATION COMPLETE" in out, out
+    status, out = run0(staff, "wrong", "id -Z")
+    assert status != 0 and "AUTHENTICATION FAILED" in out, out
+    status, out = run0(staff, password, "--no-ask-password id -Z")
+    assert status != 0 and "requires interactive authentication" in out, out
+    w.clean()
+    w = audit_window()
+    status, out = run0(user, password, "id -Z")
+    assert status != 0 and "AUTHENTICATING" not in out, out
+    w.expect(expect("user_t", "init_t", "system", "start"))
+
+
+# After a password for systemctl in a terminal window: who may start a command as
+# root without one? (polkit keeps it for programs with the same parent on the
+# same pseudoterminal, in a local session that is active. It compares whole
+# seconds, so the terminal must be a little older than the first program.)
+# This records what polkit does. It is no boundary between programs of one login:
+# a program can ask before it forks, a script can exec run0, and CLONE_PARENT
+# makes a sibling.
+KEPT_PASSWORD = r"""
+sleep 3
+root="run0 --no-ask-password id -Z"
+try() { echo "== $1"; shift; "$@"; printf '\nexit %s\n' "$?"; }
+try password systemctl start systemd-tmpfiles-clean.service
+try shell $root
+try program bash -c "exec $root"
+try child bash -c "$root; exit \$?"
+try terminal script -qec "$root" /dev/null
+"""
+
+
+def run0_password_checks(staff, password):
+    """What a password typed in a terminal window of a staff_u administrator
+    counts for (docs/configuration.md)."""
+    user_file(staff, f"/home/{staff}/on-terminal.py", ON_TERMINAL)
+    user_file(staff, f"/home/{staff}/kept.sh", KEPT_PASSWORD)
+    window = f"{vm_python()}/bin/python3 -I on-terminal.py {staff} {password} bash kept.sh"
+    user_file(staff, f"/home/{staff}/window.sh", f"{window} > kept.out 2>&1\ntouch kept.done\n")
+    before = machine.succeed("fgconsole").strip()
+    machine.succeed("chvt 5")
+    machine.wait_until_tty_matches("5", "login: ")
+    machine.send_chars(f"{staff}\n")
+    machine.wait_until_tty_matches("5", "Password: ")
+    machine.send_chars(f"{password}\n")
+    machine.wait_until_succeeds(f"pgrep -t tty5 -u {staff} -x bash", timeout=60)
+    w = audit_window()
+    machine.send_chars("bash window.sh\n")
+    machine.wait_until_succeeds(f"test -e /home/{staff}/kept.done", timeout=120)
+    out = machine.succeed(f"cat /home/{staff}/kept.out").replace("\r", "")
+    login = machine.execute(f"{SSH} {staff}@localhost run0 --no-ask-password id -Z 2>&1")
+    print(f"{out}\nfrom another login: {login}")
+    machine.send_chars("exit\n")
+    machine.wait_until_fails(f"pgrep -t tty5 -u {staff} -x bash", timeout=60)
+    machine.succeed(f"chvt {before}")
+    exits = dict(re.findall(r"(?m)^== (\w+)\n(?:(?!== ).*\n)*?exit (\d+)$", out))
+    ran = {who for who, status in exits.items() if status == "0"}
+    assert ran == {"password", "shell", "program"}, (ran, out)
+    assert set(exits) - ran == {"child", "terminal"} and login[0] != 0, (login, out)
+    w.clean()
+
+
 def desktop_checks():
     """A desktop with autologin of alice: GNOME on Wayland with GDM (Fedora
     Workstation), Plasma 6 on Wayland with SDDM (Fedora KDE) or Xfce on X11
@@ -4660,6 +4755,13 @@ def desktop_checks():
                 in_session("echo alice | sudo -S -p x -r unconfined_r -t unconfined_t id -Z")
             )
             assert "staff_u:unconfined_r:unconfined_t:" in out, out
+
+        with subtest("run0 from a staff_u login takes the admin password, user_u gets none"):
+            machine.succeed(
+                "cp -a /home/alice/.ssh /home/bob/ && chown -R bob:users /home/bob/.ssh"
+                " && restorecon -R /home/bob/.ssh"
+            )
+            run0_checks("alice", "alice", "bob")
 
     with subtest("run0's PAM service opens root's login context, as systemd's has it"):
         # What run0 runs, as it starts it (PAMName=systemd-run0). Not run0
@@ -4813,6 +4915,10 @@ def desktop_checks():
 
     with subtest("what timers start runs, and is denied nothing"):
         exercise_timers()
+
+    if session == "staff_t":
+        with subtest("programs that a password in a terminal window counts for"):
+            run0_password_checks("alice", "alice")
 
     with subtest("no denials, also after a reboot"):
         unexpected = denials(**KNOWN)

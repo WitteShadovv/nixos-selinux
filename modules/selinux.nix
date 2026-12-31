@@ -1313,6 +1313,14 @@ let
       ')
       allow login_userdomain { exec_type -nfs_t -cifs_t -httpd_sys_content_t }:file entrypoint;
       allow init_t { exec_type -nfs_t -cifs_t -httpd_sys_content_t }:file { getattr open read execute map };
+      # run0 and systemd-run from a staff_u login ask PID 1 for a unit without a
+      # file, for which it checks "start" on the system itself, before polkit
+      # asks for an administrator's password. That administrator may do the same
+      # after sudo. user_t may not: Fedora gives user_u no way to root.
+      gen_require(`
+      	type staff_t;
+      ')
+      allow staff_t init_t:system start;
 
       ########################################
       # Mounts on a login's own configuration, cache and state directories

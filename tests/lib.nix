@@ -1485,10 +1485,16 @@ rec {
   # confined users: staff_u, her session in staff_t, sudo to sysadm_t.
   mkDesktopStaff = mkLab "fedora-desktop-staff" {
     imports = [ (gnomeDesktop "enforcing") ];
-    security.selinux.logins.alice = "staff_u";
-    # her ~/.nix-profile and Home Manager's activation (tests/lab.py) need the
-    # Nix daemon, which refuses confined logins by default
-    security.selinux.nixForConfinedLogins = true;
+    security.selinux = {
+      logins = {
+        alice = "staff_u";
+        # a user without a way to root (tests/lab.py: run0_checks)
+        bob = "user_u";
+      };
+      # her ~/.nix-profile and Home Manager's activation (tests/lab.py) need the
+      # Nix daemon, which refuses confined logins by default
+      nixForConfinedLogins = true;
+    };
     # a mapped login's per-user file contexts need a static uid
     users.users.alice.uid = 1000;
   };

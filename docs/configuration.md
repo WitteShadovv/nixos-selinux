@@ -55,6 +55,18 @@ What changes for her:
   sudo rule names. A service account that only has a shell (`postgres`) gets none. The
   module can't read rules by uid, rules for `ALL` and sudo's `extraConfig`. Map such an
   account by name in `security.selinux.logins`.
+- `run0` works with an administrator's password. The command runs as root without SELinux's
+  limits, as after `sudo run0`. polkit's prompt names the unit and not the command, so type the
+  password only if you started `run0` yourself. In a terminal window it also counts for five
+  minutes for other programs that you start from the same shell, as with sudo. That includes a
+  password typed for `systemctl`. A graphical program that asked keeps the permission for
+  itself, without a terminal. With `security.run0.persistentAuth.enable` and `enableRemote`
+  the password counts in a shell over ssh too.
+- With `security.run0.wheelNeedsPassword = false` every program of an administrator's login can
+  become root through `run0`, so keep the password. The same goes for a polkit rule of your
+  own that answers `org.freedesktop.systemd1.manage-units` with `YES`. A rule for a name
+  pattern gives root too, because a unit made at runtime may take any free name that matches.
+  A rule for the exact name of a unit that has a file does not.
 - Mapping root or a system user to `staff_u` by name gives a warning. Sudo then fails when a
   service runs it as that user, for root also `sudo -u <user>`.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step with
