@@ -340,7 +340,8 @@ let
   isBind = options: lib.any (o: o == "bind" || o == "rbind") (mountOptions options);
 
   # File systems that keep labels across a reboot, of the kinds the one-off
-  # relabel walks (the same list as LABELLED in tools/relabel.py).
+  # relabel walks (tests/labelled-fs.py compares this list with the one in
+  # tools/relabel.py and the one in tests/lab.py).
   labelledFsTypes = [
     "ext2"
     "ext3"

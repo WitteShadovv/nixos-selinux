@@ -416,7 +416,8 @@ def selinux_audit():
 # file_t (none at all).
 UNLABELED_SCAN = r"""
 import os, sys
-LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "zfs", "overlay"}
+LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "bcachefs", "zfs", "jfs",
+    "tmpfs", "overlay"}
 PRUNE = ("/nix", "/proc", "/sys", "/dev", "/run")
 fstype = {}
 with open("/proc/self/mountinfo") as f:
