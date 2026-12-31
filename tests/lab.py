@@ -5357,6 +5357,9 @@ def service_checks():
         assert not out.strip(), out
 
 
+ISCSI_DISK = "iqn.2026-12.test:disk"
+
+
 def service_path_checks():
     """Services that need a file, a socket or a port where NixOS has it and
     Fedora has not (tests/lib.nix, mkServicePaths): each doing its work, before
@@ -5380,7 +5383,45 @@ def service_path_checks():
         "munin-node": "munin_t",
         "kea-dhcp4-server": None,
         "librespeed": None,
+        "kdc": "krb5kdc_t",
+        "kadmind": "kadmind_t",
+        "postgrey": "postgrey_t",
+        "svnserve": None,  # its script waits for it: checked with the commit
+        "openntpd": "ntpd_t",
+        "nagios": "nagios_t",
+        "babeld": "zebra_t",
+        "ovsdb": "openvswitch_t",
+        "ovs-vswitchd": "openvswitch_t",
     }
+    # An administrator's part: the databases of Kerberos and of Subversion
+    with subtest("a Kerberos realm and a Subversion repository"):
+        machine.fail("systemctl start kdc.service")  # it makes the directory
+        machine.succeed(
+            "systemctl reset-failed",
+            "kdb5_util create -s -r LAB.TEST -P master",
+            "systemctl start kerberos-server.target",
+            "kadmin.local add_principal -pw pw alice",
+            "kadmin.local add_principal -pw pw root/admin",
+            "kadmin.local add_policy -maxfailure 2 two",
+            "kadmin.local add_principal -policy two +requires_preauth -pw pw bob",
+            "svnadmin create /repos/lab",
+            "echo '[general]\nanon-access = write' > /repos/lab/conf/svnserve.conf",
+        )
+    with subtest("a disk for open-iscsi, from the kernel's own target"):
+        config = "/sys/kernel/config/target"
+        disk = f"{config}/core/fileio_0/disk"
+        group = f"{config}/iscsi/{ISCSI_DISK}/tpgt_1"
+        machine.succeed(
+            "truncate -s 64M /var/tmp/disk",
+            f"mkdir -p {disk}",
+            f"echo fd_dev_name=/var/tmp/disk,fd_dev_size=67108864 > {disk}/control",
+            f"echo 1 > {disk}/enable",
+            f"mkdir -p {group}/np/127.0.0.1:3260 {group}/lun/lun_0",
+            f"ln -s {disk} {group}/lun/lun_0/disk",
+            f"echo 0 > {group}/attrib/authentication",
+            f"echo 1 > {group}/attrib/generate_node_acls",
+            f"echo 1 > {group}/enable",
+        )
 
     def answers(command, want, timeout=60):
         """waits: a service may listen a moment after its unit is active"""
@@ -5431,6 +5472,101 @@ def service_path_checks():
             # a plugin that runs as root keeps its state
             machine.succeed('test -n "$(ls /run/munin/root)"')
 
+        with subtest(f"round {n}: Kerberos gives a ticket out and changes a password"):
+            for password in ("new", "pw"):
+                machine.succeed(f"kadmin -p root/admin -w pw cpw -pw {password} alice")
+                machine.succeed(f"echo {password} | kinit alice", "klist | grep krbtgt/LAB.TEST")
+
+        with subtest(f"round {n}: Kerberos locks an account after two wrong passwords"):
+            # (a failure in the second of the unlocking does not count)
+            unlock = "kadmin.local modify_principal -unlock bob"
+            machine.succeed(unlock, "sleep 2", "echo pw | kinit bob")
+            for _ in range(2):
+                machine.fail("echo wrong | kinit bob")
+            out = machine.fail("echo pw | kinit bob 2>&1")
+            assert "revoked" in out, out
+
+        with subtest(f"round {n}: Postgrey answers Postfix"):
+            request = {
+                "request": "smtpd_access_policy",
+                "protocol_state": "RCPT",
+                "client_address": f"192.0.2.{n}",
+                "client_name": "x.test",
+                "sender": "a@x.test",
+                "recipient": "b@y.test",
+            }
+            lines = "".join(f"{k}={v}\\n" for k, v in request.items())
+            answers(
+                f"printf '{lines}\\n' | socat -t 9 - UNIX-CONNECT:/run/postgrey.sock", "Greylisted"
+            )
+
+        with subtest(f"round {n}: a commit over Subversion's server"):
+            out = machine.succeed("ps -C svnserve -o label=")
+            assert ":svnserve_t:" in out, out
+            machine.succeed(f"svn mkdir -m lab svn://localhost/lab/round-{n}")
+            answers("svn ls svn://localhost/lab", f"round-{n}/")
+
+        with subtest(f"round {n}: OpenNTPD's control socket"):
+            answers("ntpctl -s status", "clock")
+
+        with subtest(f"round {n}: ddclient tells its provider the address and remembers it"):
+            machine.succeed("systemctl start ddclient.service")
+            answers("cat /var/lib/ddclient/ddclient.cache", "192.0.2.5")
+
+        with subtest(f"round {n}: munin-cron writes pages, and a web server may show them"):
+            machine.succeed("systemctl start munin-cron.service")
+            answers("curl -sSf http://munin.test/index.html", "lab")
+
+        with subtest(f"round {n}: Nagios runs check_ping and answers on its socket"):
+            answers("cat /var/lib/nagios/status.dat", "PING OK", 120)
+            query = (
+                "printf '#core loadctl\\0' | socat -t 9 - UNIX-CONNECT:/var/lib/nagios/nagios.qh"
+            )
+            answers(query, "jobs_")
+
+        with subtest(f"round {n}: Open vSwitch makes a bridge"):
+            machine.succeed("ovs-vsctl --may-exist add-br lab0", "ip link show lab0")
+
+        with subtest(f"round {n}: open-iscsi finds a disk and logs in"):
+            machine.succeed("systemctl restart iscsi.service", "ls /etc/iscsi/nodes | grep iqn")
+            path = f"/dev/disk/by-path/ip-127.0.0.1:3260-iscsi-{ISCSI_DISK}-lun-0"
+            machine.wait_until_succeeds(f"test -e {path}", timeout=60)
+
+        with subtest(f"round {n}: hddtemp opens its list of drives"):
+            # (or it does not start. QEMU's disk has no temperature.)
+            machine.succeed("systemctl restart hddtemp.service")
+
+        with subtest(f"round {n}: a WireGuard tunnel from a file, which is saved as it stops"):
+            machine.succeed("systemctl restart wg-quick-wg0.service", "wg show wg0 private-key")
+            out = machine.succeed("stat -c %C /run/wg-quick-wg0 /run/wg-quick-wg0/wg0.conf")
+            assert out.count(":nixos_wireguard_conf_t:") == 2, out
+
+        with subtest(f"round {n}: WireGuard tunnels with a DNS server, from a file and declared"):
+            # (openresolv writes a list of servers for dnsmasq too, and a part of its
+            # configuration if the tunnel has a search domain, as wg1)
+            files = ("/etc/resolv.conf", "/etc/dnsmasq-resolv.conf")
+            conf = "/etc/dnsmasq-conf.conf"
+            # the server that dnsmasq has read last
+            asks = (
+                "journalctl -o cat _SYSTEMD_INVOCATION_ID=$(systemctl show -P InvocationID dnsmasq)"
+                " | grep 'using nameserver' | tail -1 | grep -F ' {}#53'"
+            )
+            for tunnel, server in (("wg1", "192.0.2.53"), ("wg2", "192.0.2.54")):
+                machine.succeed(
+                    f"systemctl start wg-quick-{tunnel}.service",
+                    *(f"grep -x 'nameserver {server}' {file}" for file in files),
+                )
+                machine.wait_until_succeeds(asks.format(server), timeout=30)
+                if tunnel == "wg1":
+                    machine.succeed(f"grep -x 'server=/tunnel.test/{server}' {conf}")
+                machine.succeed(f"systemctl stop wg-quick-{tunnel}.service")
+                for file in files:
+                    machine.succeed(f"grep nameserver {file}")
+                machine.fail(f"grep {server} {' '.join(files)} {conf}")
+                machine.wait_until_fails(asks.format(server), timeout=30)
+            out = machine.succeed(f"stat -c %C {files[1]} {conf}")
+            assert [c.split(":")[2] for c in out.split()] == ["net_conf_t", "dnsmasq_etc_t"], out
+
         with subtest(f"round {n}: a socket of systemd's in /var/lib/incus"):
             answers("socat -u UNIX-CONNECT:/var/lib/incus/lab.socket -", "hello")
 
@@ -5447,6 +5583,38 @@ def service_path_checks():
         assert ":bin_t:" in labels, labels  # those Fedora does not name
         out = machine.succeed(f"stat -c %C {plugins}/apc_nis")
         assert ":services_munin_plugin_exec_t:" in out, out
+
+    with subtest("a tunnel waits for who has openresolv's lock, and takes a dead one's away"):
+        # (a process like dhcpcd's hook, which itself would ask about this one)
+        lock = "/run/resolvconf/lock"
+        machine.succeed(
+            "systemctl stop dhcpcd.service",
+            "systemd-run --collect --expand-environment=no -u lab-holder"
+            " -p User=dhcpcd -p SupplementaryGroups=resolvconf"
+            " -p Environment=PATH=/run/current-system/sw/bin"
+            f" sh -c 'mkdir {lock} && echo $$ > {lock}/pid && exec sleep 600'",
+        )
+        holder = machine.succeed("systemctl show -P MainPID lab-holder.service")
+        machine.wait_until_succeeds(f"grep -x {holder.strip()} {lock}/pid", timeout=30)
+        machine.succeed("systemctl start --no-block wg-quick-wg1.service")
+        machine.wait_until_succeeds("ip link show wg1", timeout=30)
+        time.sleep(3)
+        out = machine.succeed(f"cat {lock}/pid")
+        assert out == holder, f"{out} has the lock, not {holder}"
+        machine.succeed("systemctl kill -s KILL lab-holder.service")
+        machine.wait_for_unit("wg-quick-wg1.service", timeout=60)
+        machine.succeed("systemctl stop wg-quick-wg1.service", "systemctl start dhcpcd.service")
+
+    with subtest("a tunnel that was up before its file had a label of its own goes down"):
+        machine.succeed(
+            "chcon -t var_run_t /run/wg-quick-wg0",
+            "chcon -t initrc_var_run_t /run/wg-quick-wg0/wg0.conf",
+            # (what a switch does)
+            "systemctl restart systemd-tmpfiles-resetup.service",
+            "systemctl stop wg-quick-wg0.service",
+        )
+        machine.fail("ip link show wg0")
+        machine.succeed("systemctl start wg-quick-wg0.service")
 
     with subtest("systemd-localed may not replace NixOS' keyboard file, and logs nothing"):
         for layout in ("''", "de"):  # empty: localed deletes the file
@@ -5469,7 +5637,10 @@ def service_path_checks():
     at_work(2)
 
     with subtest("a relabel changes nothing, systemd's links to /var/lib/private included"):
-        out = machine.succeed("restorecon -n -v -R /var/lib /var/log /var/cache")
+        out = machine.succeed(
+            "restorecon -n -v -R /var/lib /var/log /var/cache /var/db /var/www /var/postgrey"
+            " /repos /etc/iscsi /run/ntpd.sock"
+        )
         assert not out.strip(), out
 
     with subtest("a directory of pathAliases with an owner and a mode of the user's"):

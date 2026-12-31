@@ -4,6 +4,39 @@ Each release has a section here. The git history has the details.
 
 ## Unreleased
 
+More services whose files and sockets NixOS has in other places than Fedora.
+
+### Fixed
+
+- MIT's Kerberos server, syslog-ng, Postgrey and Nagios start.
+- Nagios can ping. Its plugins run in the domains Fedora has for them.
+- Open vSwitch saves bridges and ports.
+- svnserve serves the repositories in its default directory `/repos`. If you have set
+  `services.svnserve.svnBaseDir` to a directory with only repositories in it, give it the label
+  with `security.selinux.pathAliases."/your/directory" = "/var/svn"`.
+- ddclient reads its configuration and remembers the address it has sent.
+- open-iscsi saves the disks it finds, which it needs to log in to them.
+- munin-cron writes its pages to `/var/www/munin`, and a web server may show them.
+- `ntpctl` reaches OpenNTPD, which saves the drift of the clock now.
+- babeld saves its state, and hddtemp reads its list of drives.
+- WireGuard tunnels with `networking.wg-quick.interfaces.<name>.configFile` start. The copy of the
+  file, with the private key in it, has a type of its own that only WireGuard and the tools for the
+  whole system may read.
+- WireGuard tunnels with DNS servers start with openresolv, NixOS' default for `resolv.conf`. The
+  servers may come from `dns` or from a `DNS =` line in the file.
+- dnsmasq gets the DNS servers of NetworkManager and of WireGuard tunnels, if it answers the queries
+  of the machine itself (`services.dnsmasq.resolveLocalQueries`, the default). Before, it kept those
+  from the boot.
+- A line of yours in `policy.extraFileContexts` counts for the directories of services that the
+  module labels itself, such as `/var/lib/postfix/queue`. Before, the module's label won. A line for
+  a path in such a directory turns the module's labels off for the whole directory. Its service may
+  then no longer be able to write there, so the build warns about it. To label only that path, use
+  `fileAliases` instead.
+- The domain report gives a unit whose script starts several programs the domain of the last one.
+  Before, the order of the store paths decided.
+- A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
+  `checks.ignoreUnits`.
+
 ## 0.2.1
 
 Update if you use Lix or have Nix turned off on an installed system. 0.2.0 does not build there.

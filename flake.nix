@@ -90,14 +90,13 @@
       ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
+      moduleFunction = import ./modules/selinux.nix {
+        fedoraPolicySrc = fedora-selinux-policy;
+        containerSelinuxSrc = container-selinux;
+        packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
+      };
       # with its file name, for the error messages and for bareCommands
-      module = lib.setDefaultModuleLocation ./modules/selinux.nix (
-        import ./modules/selinux.nix {
-          fedoraPolicySrc = fedora-selinux-policy;
-          containerSelinuxSrc = container-selinux;
-          packageModuleSrcs = import ./pkgs/selinux-policy/package-modules.nix inputs;
-        }
-      );
+      module = lib.setDefaultModuleLocation ./modules/selinux.nix moduleFunction;
 
       # The module of the previous release, with that release's own policy
       # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
@@ -300,6 +299,19 @@
               module
               prevModule
               ;
+          };
+          # Many service modules in one system (tests/service-matrix.nix), for
+          # the checks service-matrix and service-access.
+          serviceMatrix = lib.nixosSystem {
+            modules = [
+              module
+              ./tests/test-system.nix
+              ./tests/service-matrix.nix
+              {
+                nixpkgs.hostPlatform = system;
+                security.selinux.enable = true;
+              }
+            ];
           };
           # A script that links a system's policy again with neverallow
           # checking on (its build does not check them: expand-check = 0, as on
@@ -788,22 +800,27 @@
               grep -Pq '^libvirt-guests.service\tunconfined_service_t\t' ${warned}/selinux/domains/unconfined
               touch $out
             '';
-          # The service matrix (roadmap C1, tests/service-matrix.nix): ~75
+          # The service matrix (roadmap C1, tests/service-matrix.nix): many
           # service modules at once, never booted. The domain check over all of
           # them fails the build when a service would run outside the domain
           # upstream has for it.
-          service-matrix =
-            (lib.nixosSystem {
-              modules = [
-                module
-                ./tests/test-system.nix
-                ./tests/service-matrix.nix
-                {
-                  nixpkgs.hostPlatform = system;
-                  security.selinux.enable = true;
-                }
-              ];
-            }).config.security.selinux.domainReport;
+          service-matrix = serviceMatrix.config.security.selinux.domainReport;
+          # May those services use the directories and files that they have on
+          # NixOS (tests/service-access.py)?
+          service-access =
+            let
+              inherit (serviceMatrix) config;
+            in
+            pkgs.runCommand "selinux-service-access" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+              policy=${config.security.selinux.policy.package}/etc/selinux/targeted
+              TOOLS=${./tools} PYTHONPATH=${pkgs.setools}/${pkgs.python3.sitePackages} \
+              python3 ${./tests/service-access.py} \
+                ${config.security.selinux.domainReport}/report.json \
+                ${config.system.build.etc}/etc $(echo $policy/policy/policy.*) \
+                $policy/contexts/files/file_contexts ${pkgs.libselinux.out}/lib/libselinux.so.1 \
+                ${./tests/service-access-known.txt} > found || { cat found >&2; exit 1; }
+              touch $out
+            '';
           # The notices at login and in interactive shells: the hook parses in
           # every shell's generated files (bash, zsh, and fish through
           # babelfish, which once turned `read` and `{ }` into something
@@ -1559,7 +1576,19 @@
                     security.selinux.policy.extraFileContexts = ''
                       /run/secrets\.d/[0-9]+/web-key	gen_context(system_u:object_r:httpd_config_t,s0)
                       /var/lib/acme/own\.example(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
+                      /var/log/private/own	gen_context(system_u:object_r:httpd_config_t,s0)
+                      /var/lib/redis-x/own(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
+                      /run/redis-xy(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
                     '';
+                    # (its directories are aliases of Redis')
+                    services.redis.servers.x.enable = true;
+                    security.selinux.fileAliases."/run/redis-x/own" = "/var/www";
+                  }
+                  { networking.wg-quick.interfaces.wg0.configFile = "/etc/wg0.conf"; }
+                  # a dnsmasq that answers this machine's queries
+                  {
+                    networking.networkmanager.enable = true;
+                    services.dnsmasq.enable = true;
                   }
                 ];
               };
@@ -1676,6 +1705,27 @@
                 fileAliases."/run/agenix.d" = "/etc/ssh";
                 pathAliases."/var/lib/secrets" = "/etc/pki/tls/private";
               };
+            # a line for something in a directory of the module's aliases gets a
+            # warning, one for the directory too does not
+            assert
+              let
+                type = "gen_context(system_u:object_r:httpd_config_t,s0)";
+                warned =
+                  lines:
+                  lib.filter (lib.hasInfix "a line for something in ")
+                    ((minimal system).extendModules {
+                      modules = [
+                        {
+                          services.redis.servers.x.enable = true;
+                          security.selinux.policy.extraFileContexts = lines;
+                        }
+                      ];
+                    }).config.warnings;
+              in
+              lib.all (lib.hasInfix " in /var/lib/redis-x. ") (warned "/var/lib/redis-x/own ${type}")
+              && lib.length (warned "/var/lib/redis-x/own ${type}") == 1
+              && warned "/var/lib/redis-x(/.*)? ${type}\n/var/lib/redis-x/own ${type}" == [ ]
+              && warned "/var/lib/redis-xy/own ${type}" == [ ];
             # a list of the user's own replaces who may read them
             assert lib.hasInfix "allow { init_t postgresql_t } nixos_secret_t:file "
               (selinux [
@@ -1720,6 +1770,19 @@
               done
               is $fc /run/secrets.d/1/web-key httpd_config_t
               is $fc /run/secrets-for-users.d/1/hash var_run_t
+              for f in wg0 wg0/wg0.conf my-cron/my-cron.conf; do
+                is $fc /run/wg-quick-$f nixos_wireguard_conf_t
+              done
+              # openresolv writes a list of servers and a configuration file for dnsmasq
+              is $fc /etc/dnsmasq-resolv.conf net_conf_t
+              is $fc /etc/dnsmasq-conf.conf dnsmasq_etc_t
+              # an alias of the module's hides no line of the user's
+              is $fc /var/log/private/own httpd_config_t
+              is $fc /var/lib/redis-x/own/file httpd_config_t
+              is $fc /run/redis-xy/file httpd_config_t
+              is $fc /run/redis-x/file redis_var_run_t
+              is $fc /run/redis-x/own/file httpd_sys_content_t
+              is $fc /var/lib/private/redis/file redis_var_lib_t
               # none of it without ACME and secrets
               fc=${files (minimal system).config.security.selinux}
               is $fc /var/lib/acme/example.org/key.pem var_lib_t
@@ -1756,6 +1819,25 @@
               who nix_db_t file open read > readers
               cat readers
               if grep -E '^(user|staff|guest|xguest)_t' readers; then exit 1; fi
+              # A tunnel's configuration, with its private key: WireGuard's, and open
+              # to no other domain than Nix's database is
+              who nixos_wireguard_conf_t file open read > tunnel
+              { cat readers; echo wireguard_t; } | sort | diff - tunnel
+              for a in "file open write" "file open append" "file rename"; do
+                who nixos_wireguard_conf_t $a > writers
+                printf '%s\n' kernel_t 'rsync_t rsync_full_access' systemd_tmpfiles_t wireguard_t | diff - writers
+              done
+              # dnsmasq's configuration: written by those who run openresolv, besides
+              # the domains that may write all of /etc and Fedora's rule for Cobbler
+              for a in write append create rename unlink setattr; do
+                who etc_t file $a > etc
+                who dnsmasq_etc_t file $a | LC_ALL=C comm -23 - etc > $a-only
+              done
+              printf '%s\n' NetworkManager_t cobblerd_t wireguard_t | diff - write-only
+              echo cobblerd_t | diff - append-only
+              if grep -E '^(NetworkManager|wireguard)_t' {create,rename,unlink,setattr}-only; then exit 1; fi
+              who dnsmasq_etc_t file open read > readers-dnsmasq
+              for d in dnsmasq_t NetworkManager_t wireguard_t; do grep -qx $d readers-dnsmasq; done
               # unless they may use Nix: then they read it, and nobody writes more
               (
                 p=$(echo ${
@@ -1841,50 +1923,101 @@
           # The policy's neverallow rules (checkNeverallow): on the minimal
           # system; on one with every rule a NixOS option adds (the services'
           # extraRules, nnpTransitions = "all", store.trust = "everything",
-          # nixForConfinedLogins = true); and
-          # (x86_64) on the GNOME desktop. A policy build, no VM. And the check
-          # itself: a rule in an extra module that lets logins write shadow_t
-          # fails it.
+          # nixForConfinedLogins = true); and (x86_64) on the GNOME desktop. A
+          # policy build, no VM. A rule that the second system lacks stops the
+          # evaluation. And the check itself: a rule in an extra module that lets
+          # logins write shadow_t fails it.
           neverallow =
             let
-              allRules =
-                ((minimal system).extendModules {
-                  modules = [
-                    {
-                      security = {
-                        acme = {
-                          acceptTerms = true;
-                          defaults.email = "hostmaster@example.org";
-                          certs."example.org".webroot = "/var/lib/acme/acme-challenge";
-                        };
-                        auditd.enable = true;
-                        selinux = {
-                          policy.nnpTransitions = "all";
-                          store.trust = "everything";
-                          nixForConfinedLogins = true;
-                        };
+              allRules = (minimal system).extendModules {
+                modules = [
+                  {
+                    security = {
+                      acme = {
+                        acceptTerms = true;
+                        defaults.email = "hostmaster@example.org";
+                        certs."example.org".webroot = "/var/lib/acme/acme-challenge";
                       };
-                      networking = {
-                        networkmanager.enable = true;
-                        resolvconf.enable = true;
+                      auditd.enable = true;
+                      selinux = {
+                        policy.nnpTransitions = "all";
+                        store.trust = "everything";
+                        nixForConfinedLogins = true;
                       };
-                      power.ups.enable = true;
-                      services = {
-                        avahi.enable = true;
-                        colord.enable = true;
-                        caddy.enable = true;
-                        openldap.enable = true;
-                        postfix.enable = true;
-                        prosody.enable = true;
-                        samba.enable = true;
-                        zabbixAgent = {
-                          enable = true;
-                          server = "127.0.0.1";
-                        };
+                    };
+                    hardware.sensor.hddtemp = {
+                      enable = true;
+                      drives = [ "/dev/sda" ];
+                    };
+                    networking = {
+                      networkmanager.enable = true;
+                      resolvconf.enable = true;
+                      wg-quick.interfaces.wg0.configFile = "/etc/wg0.conf";
+                    };
+                    power.ups.enable = true;
+                    services = {
+                      avahi.enable = true;
+                      colord.enable = true;
+                      caddy.enable = true;
+                      dnsmasq.enable = true;
+                      openldap.enable = true;
+                      openntpd.enable = true;
+                      postfix.enable = true;
+                      prosody.enable = true;
+                      samba.enable = true;
+                      zabbixAgent = {
+                        enable = true;
+                        server = "127.0.0.1";
                       };
-                    }
-                  ];
-                }).config;
+                    };
+                  }
+                ];
+              };
+              # The rules that the module leaves out of `sys`, each block on one
+              # line: those in policy.extraRules and in its own policy module that
+              # depend on an option. It reads the module without the module
+              # system, which drops them.
+              leftOut =
+                sys:
+                let
+                  raw = moduleFunction {
+                    inherit (sys) config options pkgs;
+                    inherit (sys._module.args) utils;
+                    modulesPath = "${nixpkgs}/nixos/modules";
+                    lib = lib // {
+                      optionalString = on: rules: if on then rules else off rules;
+                    };
+                  };
+                  off = rules: "\n(off) ${oneLine rules}\n";
+                  # what `v`, a value for the module system, says about option `path`
+                  at =
+                    path: on: v:
+                    if v._type or "" == "if" then
+                      at path (on && v.condition) v.content
+                    else if v._type or "" == "merge" then
+                      lib.concatMapStrings (at path on) v.contents
+                    else if path != [ ] then
+                      lib.optionalString (v ? ${lib.head path}) (at (lib.tail path) on v.${lib.head path})
+                    else if on then
+                      v
+                    else
+                      off v;
+                in
+                lib.filter (lib.hasPrefix "(off) ") (
+                  lib.splitString "\n" (
+                    at [ "security" "selinux" "policy" "extraRules" ] true raw.config
+                    + ruleText raw.options.security.selinux.policy.package.default
+                  )
+                );
+              oneLine = lib.replaceStrings [ "\n" ] [ " " ];
+              ruleText = package: package.extraModules.nixos.te.text;
+              # (some rules are for store.trust = "system" only, the default)
+              unchecked = lib.filter (
+                rules:
+                !lib.hasInfix (lib.removePrefix "(off) " rules) (
+                  oneLine (ruleText (minimal system).config.security.selinux.policy.package)
+                )
+              ) (leftOut allRules);
               bad = pkgs.writeTextDir "site_local.cil" ''
                 (allow login_userdomain shadow_t (file (read write)))
               '';
@@ -1893,13 +2026,17 @@
                   modules = [ { security.selinux.policy.extraModules = [ "${bad}/site_local.cil" ]; } ];
                 }).config;
             in
+            assert lib.any (lib.hasInfix "hddtemp_t") (leftOut (minimal system));
+            assert lib.assertMsg (unchecked == [ ]) (
+              "checks.neverallow: turn on in allRules what these rules depend on:\n" + lib.concatLines unchecked
+            );
             pkgs.runCommand "selinux-neverallow" { nativeBuildInputs = [ pkgs.setools ]; } ''
               # (CI builds this check: it stands for state-labels as well)
               test -e ${inputs.self.checks.${system}.state-labels}
               ${checkNeverallow (minimal system).config}
-              ${checkNeverallow allRules}
+              ${checkNeverallow allRules.config}
               # (`prosodyctl shell` of an administrator)
-              sesearch ${allRules.security.selinux.policy.package}/etc/selinux/targeted/policy/policy.* \
+              sesearch ${allRules.config.security.selinux.policy.package}/etc/selinux/targeted/policy/policy.* \
                 -A -s sysadm_t -t prosody_t -c unix_stream_socket -p connectto | grep .
               ${lib.optionalString (system == "x86_64-linux")
                 "${checkNeverallow (tests.mkDesktop "enforcing").nodes.machine}"
