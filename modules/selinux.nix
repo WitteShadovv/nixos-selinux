@@ -4663,13 +4663,13 @@ in
               dontaudit wireguard_t avahi_var_run_t:file read_file_perms;
             '')
             # openresolv rewrites its part of dnsmasq's configuration in place
-            # (dnsmasqFiles).
+            # (dnsmasqFiles). The shell asks whether it is a terminal (ioctl).
             (lib.mkIf (config.networking.resolvconf.enable && dnsmasqFiles != { }) (
               lib.optionalString (config.networking.wg-quick.interfaces != { }) ''
                 gen_require(`
                 	type wireguard_t, dnsmasq_etc_t, dnsmasq_var_run_t;
                 ')
-                allow wireguard_t dnsmasq_etc_t:file { getattr open read write };
+                allow wireguard_t dnsmasq_etc_t:file { getattr ioctl open read write };
                 # It also looks for dnsmasq's pid file, which it needs only if it can
                 # use D-Bus. nixpkgs' openresolv has no program for that.
                 dontaudit wireguard_t dnsmasq_var_run_t:file getattr;
@@ -4678,7 +4678,7 @@ in
                 gen_require(`
                 	type NetworkManager_t, dnsmasq_etc_t;
                 ')
-                allow NetworkManager_t dnsmasq_etc_t:file { getattr open read write };
+                allow NetworkManager_t dnsmasq_etc_t:file { getattr ioctl open read write };
               ''
             ))
             (lib.mkIf config.services.samba.enable ''
