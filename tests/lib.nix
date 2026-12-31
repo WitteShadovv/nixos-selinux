@@ -1178,12 +1178,16 @@ rec {
                     builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
                     PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin:''${builtins.storePath "${config.systemd.package}"}/bin";
                     inherit nonce;
+                    # Nix kills the builder once nothing has its output open. cp
+                    # closes its own just before it ends, so bash must not hand
+                    # over to it as the last command: hence the exit.
                     args = [
                       "-c"
                       '''
                         mkdir -p etc/udev/hwdb.d
                         printf 'lab:*\n LAB=1\n' > etc/udev/hwdb.d/1.hwdb
                         systemd-hwdb --root=$PWD update && cp etc/udev/hwdb.bin $out
+                        exit
                       '''
                     ];
                   }
