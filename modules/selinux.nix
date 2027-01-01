@@ -193,8 +193,8 @@ let
   # A path as file_contexts.subs needs it: libselinux matches one that ends
   # in "/" nothing below it.
   noSlash = p: if p == "/" then p else lib.removeSuffix "/" p;
-  # The module's own aliases for directories that NixOS gives another name than
-  # Fedora. Not in fileAliases: a line of the user's for the same path counts,
+  # The module's own aliases, most for directories that NixOS gives another name
+  # than Fedora. Not in fileAliases: a line of the user's for the same path counts,
   # and the warning about container volumes looks at the user's lines only.
   serviceAliases =
     let
@@ -276,7 +276,17 @@ let
         "/var/lib/redis-${name}" = "/var/lib/redis";
         "/run/redis-${name}" = "/run/redis";
       }
-    ) services.redis.servers;
+    ) services.redis.servers
+    # The accessibility bus is a session service like any other. Fedora's
+    # session bus, dbus-broker, has the login's service manager start it, in the
+    # login's domain. A dbus-daemon starts it itself, and for the programs' own
+    # type it would enter gnome_atspi_t: a domain that no login's role has and
+    # that has no rules for a session. As plain programs they run in the
+    # login's domain there too.
+    // {
+      "/usr/libexec/at-spi-bus-launcher" = "/usr/libexec/session-service";
+      "/usr/libexec/at-spi2-registryd" = "/usr/libexec/session-service";
+    };
   # What openresolv writes for a dnsmasq that answers this machine's queries: a
   # part of its configuration (servers for single domains) and a list of servers
   # like resolv.conf.
@@ -404,7 +414,8 @@ let
   isBind = options: lib.any (o: o == "bind" || o == "rbind") (mountOptions options);
 
   # File systems that keep labels across a reboot, of the kinds the one-off
-  # relabel walks (the same list as LABELLED in tools/relabel.py).
+  # relabel walks (tests/labelled-fs.py compares this list with the one in
+  # tools/relabel.py and the one in tests/lab.py).
   labelledFsTypes = [
     "ext2"
     "ext3"
@@ -607,6 +618,9 @@ let
       # there is as what they write in their build directories.
       ${lib.escapeRegex nixBuildCache}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
     ''}
+
+    # Wine's NT synchronisation (nixos_ntsync_device_t in the policy text)
+    /dev/ntsync	-c	gen_context(system_u:object_r:nixos_ntsync_device_t,s0)
 
     # Symlinks into the store that everything resolves.
     /run/current-system	-l	gen_context(system_u:object_r:${storeType},s0)
@@ -918,6 +932,15 @@ let
       ')
       allow staff_t init_var_run_t:dir mounton;
       allow staff_t tmp_t:dir { relabelto rmdir };
+      # Credentials in such a unit (ImportCredential=, SetCredential=): systemd
+      # hides those of other units under a tmpfs of the sandbox and makes a
+      # directory in it, onto which it binds the unit's own. The path is below
+      # /run/systemd/mount-rootfs then, so the directory gets that type. The
+      # login can't add files to a directory of this type.
+      allow staff_t init_var_run_t:dir create;
+      # Not PrivateDevices= and ProtectKernelTunables= (docs/recipes.md): the
+      # first needs a tmpfs with the label of /dev, the second a mount on
+      # /proc/kcore, for which Fedora's policy has a neverallow rule.
 
       ########################################
       # Programs that run0 starts. PID 1 starts them directly in the login's
@@ -934,6 +957,14 @@ let
       ')
       allow login_userdomain { exec_type -nfs_t -cifs_t -httpd_sys_content_t }:file entrypoint;
       allow init_t { exec_type -nfs_t -cifs_t -httpd_sys_content_t }:file { getattr open read execute map };
+      # run0 and systemd-run from a staff_u login ask PID 1 for a unit without a
+      # file, for which it checks "start" on the system itself, before polkit
+      # asks for an administrator's password. That administrator may do the same
+      # after sudo. user_t may not: Fedora gives user_u no way to root.
+      gen_require(`
+      	type staff_t;
+      ')
+      allow staff_t init_t:system start;
 
       ########################################
       # Mounts on a login's own configuration, cache and state directories
@@ -951,14 +982,28 @@ let
       ')
       allow login_userdomain { config_home_t cache_home_t gconf_home_t }:dir mounton;
       # The same for everything in the home that user_t and staff_t may write
-      # (user_home_type), files too: a sandbox such as flatnix puts a file of its
-      # own over ~/.config/user-dirs.dirs and hides ~/.local/share/flatpak or
-      # ~/.gnupg.
+      # (user_home_type), files and sockets too: a sandbox such as flatnix puts a
+      # file of its own over ~/.config/user-dirs.dirs, hides ~/.local/share/flatpak
+      # or ~/.gnupg and shares an agent's socket.
       gen_require(`
       	attribute user_home_type;
       	type user_t, staff_t;
       ')
-      allow { user_t staff_t } user_home_type:{ dir file } mounton;
+      allow { user_t staff_t } user_home_type:{ dir file sock_file } mounton;
+      # flatnix puts /dev/null where a file or a socket goes (X11's, PipeWire's)
+      # and mounts it on top, so that it can tell its own mounts from others. A
+      # mount takes a mount namespace of the login's own, and there Fedora lets it
+      # cover all of /dev.
+      gen_require(`
+      	type null_device_t;
+      ')
+      allow { user_t staff_t } null_device_t:chr_file mounton;
+      # Programs with a file system of their own as on other distributions
+      # (nixpkgs' buildFHSEnv, flatnix) cover glibc's etc in the store. Fedora
+      # lets a login mount on /usr, so on installed paths here. This is for the
+      # store paths that a login has from elsewhere, such as its own profile, and
+      # includes the directory /nix/store itself.
+      allow { user_t staff_t } nix_store_t:dir mounton;
 
       ########################################
       # A confined login's transient and generated user units
@@ -989,6 +1034,56 @@ let
       	attribute pidfile;
       ')
       allow login_userdomain pidfile:{ dir file } watch;
+
+      ########################################
+      # Admin prompts. polkit's helper checks the password for the agent that
+      # shows the prompt. It used to be setuid and entered policykit_auth_t
+      # from the login. Now systemd starts it for a connection to
+      # /run/polkit/agent-helper.socket, also in policykit_auth_t (the socket
+      # has that type too), and the agent has to reach that socket. For the
+      # domains that Fedora lets start the helper: user_t and staff_t
+      # (policykit_run_auth), sysadm_t and the greeter's.
+      optional_policy(`
+      	gen_require(`
+      		type user_t, staff_t, sysadm_t, xdm_t;
+      		type policykit_auth_t, policykit_var_run_t;
+      	')
+      	stream_connect_pattern({ user_t staff_t sysadm_t xdm_t }, policykit_var_run_t, policykit_var_run_t, policykit_auth_t)
+      ')
+
+      ########################################
+      # What games and video of a confined login use.
+      gen_require(`
+      	type user_t, staff_t;
+      ')
+      # Wine's NT synchronisation. The device hands out objects that only its
+      # opener has, through ioctls. Wine opens it for reading. Fedora has no
+      # type for it (device_t).
+      type nixos_ntsync_device_t;
+      dev_node(nixos_ntsync_device_t)
+      allow { user_t staff_t } nixos_ntsync_device_t:chr_file read_chr_file_perms;
+      # Joysticks, which have the type of mice. The event devices of both, and
+      # of keyboards, Fedora allows. Who may open one the file's mode says.
+      dev_rw_mouse({ user_t staff_t })
+      # Buffers shared with the GPU and the camera (/dev/udmabuf,
+      # /dev/dma_heap).
+      dev_rw_dma_dev({ user_t staff_t })
+      # userfaultfd: without privileges the kernel gives one for faults in
+      # user mode only (vm.unprivileged_userfaultfd = 0).
+      kernel_userfaultfd_use({ user_t staff_t })
+
+      ########################################
+      # systemd-coredumpd (systemd 261, with Linux 6.19 and later): the kernel
+      # hands a crash to its socket instead of starting systemd-coredump. The
+      # socket is in the directory Fedora's policy has for it, for its
+      # sock_file only. It also reads the size limit for core files of the
+      # process that crashed.
+      gen_require(`
+      	type systemd_coredump_t, systemd_coredump_var_run_t;
+      	attribute domain;
+      ')
+      manage_sock_files_pattern(systemd_coredump_t, systemd_coredump_var_run_t, systemd_coredump_var_run_t)
+      allow systemd_coredump_t domain:process getrlimit;
 
       ########################################
       # journalctl may log, as a log client: systemd-run --wait --output=cat
@@ -1247,7 +1342,22 @@ let
       fs_mounton_tmpfs(nix_build_t)
       kernel_mount_proc(nix_build_t)
       kernel_unmount_proc(nix_build_t)
+      kernel_mounton_proc(nix_build_t)
       allow nix_build_t ${newPathType}:dir mounton;
+      # Such a sandbox binds device nodes over files on its tmpfs and a
+      # directory read-only (a remount of the bind mount), has a devpts of its
+      # own, unmounts the old root, opens its own namespaces (/proc/self/ns)
+      # and reads their network's state. The kernel lets a build change only
+      # mounts of a mount namespace of its own.
+      allow nix_build_t tmpfs_t:file mounton;
+      term_mount_pty_fs(nix_build_t)
+      fs_remount_xattr_fs(nix_build_t)
+      fs_unmount_xattr_fs(nix_build_t)
+      fs_read_nsfs_files(nix_build_t)
+      kernel_read_network_state(nix_build_t)
+      # Opening /proc/self/fd/<n> with O_CREAT asks to add a file to that
+      # directory. The kernel opens the one that is there all the same.
+      dontaudit nix_build_t self:dir { add_name write };
     ''
     + ''
 
@@ -1607,13 +1717,15 @@ let
   # resolves symlinks in a path's parents, so a service could point the walk
   # at any tree by replacing a directory of its own with a link (that tree
   # keeps the policy's labels, but loses hand-set ones, and a big one holds
-  # up the start). setfiles opens each component without following links and
-  # refuses such a path. Symlinks that root owns, in a directory only root
+  # up the start). This setfiles (../pkgs/setfiles) opens each component without
+  # following links and refuses such a path, also when the link appears after
+  # resolve() has looked. Symlinks that root owns, in a directory only root
   # can change (/var/run, /etc/static), are resolved first, as restorecon
   # would; from the first other link on, the path is passed as it is (a
   # service could move a root-owned link around in its own directories).
   # Unlike restorecon -R, setfiles does not cross into other mounts below a
-  # path.
+  # path. One thread (-T 1): since 3.12 the default is one per CPU, started
+  # anew for each path.
   relabelPaths = pkgs.writeShellScript "selinux-relabel-paths" ''
     # owned by root; a directory also writable by nobody else (or sticky, /tmp)
     safe() {
@@ -1657,7 +1769,7 @@ let
       setfiles_escape "$(resolve "$p")"
       paths+=("$escaped")
     done
-    exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"
+    exec ${setfiles} -A -q -T 1 ${fileContexts} "''${paths[@]}"
   '';
 
   # For each path: relabelled with everything below it if its own context is
@@ -1909,7 +2021,8 @@ let
   # the switch do not warn about these (collisions.tsv still lists them). They
   # are known programs that do what the type is for: PAM's and tcb's password
   # checkers, the login of shadow and util-linux, the SELinux management tools
-  # of libsemanage, policycoreutils and selinux-python, and su from shadow and
+  # of libsemanage, policycoreutils and selinux-python, this module's own
+  # setfiles next to policycoreutils' (../pkgs/setfiles), and su from shadow and
   # Kerberos (ksu). "*" is any package: Fedora gives mount_exec_t to every
   # program whose name starts with mount or umount (mount.fc: /usr/bin/mount.*,
   # an unescaped dot), whichever package ships it, so the helpers of NFS, ZFS,
@@ -1930,6 +2043,10 @@ let
       "libsemanage"
       "policycoreutils"
       "selinux-python"
+    ];
+    setfiles_exec_t = [
+      "policycoreutils"
+      "setfiles"
     ];
     su_exec_t = [
       "krb5"
@@ -2350,7 +2467,8 @@ let
     ++ lib.mapAttrsToList (_: u: u.home) (lib.filterAttrs (_: u: u.createHome) config.users.users)
   );
 
-  setfiles = "${pkgs.policycoreutils}/bin/setfiles";
+  # follows no link above a path, with every version of policycoreutils
+  setfiles = "${pkgs.callPackage ../pkgs/setfiles { }}/bin/setfiles";
   # setfiles and restorecon glob every path they are given (tools/selinux_lib.py
   # setfiles_path): the shell function setfiles_escape, and the same in Nix
   setfilesEscape = builtins.readFile ../tools/setfiles-escape.sh;
@@ -2859,7 +2977,21 @@ in
       extraRules = mkOption {
         type = types.lines;
         default = "";
-        description = "Policy source (refpolicy macro language) appended to the NixOS add-on module.";
+        example = ''
+          gen_require(`
+            type staff_t, var_run_t, unconfined_service_t;
+          ')
+          allow staff_t var_run_t:sock_file write;
+          allow staff_t unconfined_service_t:unix_stream_socket connectto;
+        '';
+        description = ''
+          Rules of your own, in the language of Fedora's policy source. Besides `allow`
+          lines these can be calls of its macros and interfaces. `gen_require` names the
+          types they use. `audit2allow -r` prints rules in this form.
+
+          A rule is for all programs of its domain. `docs/recipes.md`, "A rule of your own",
+          goes from a denial to a rule.
+        '';
       };
       extraFileContexts = mkOption {
         type = types.lines;
@@ -2878,7 +3010,11 @@ in
       extraModules = mkOption {
         type = types.listOf types.path;
         default = [ ];
-        description = "Additional compiled policy modules (.cil or .pp) to link into the policy.";
+        example = lib.literalExpression "[ ./local.cil ]";
+        description = ''
+          Policy modules of your own to link into the policy, compiled (`.pp`) or in CIL
+          (`.cil`). For a few rules {option}`security.selinux.policy.extraRules` is easier.
+        '';
       };
       packageModules = mkOption {
         type = types.attrsOf (types.nullOr types.path);

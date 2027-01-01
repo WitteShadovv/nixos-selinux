@@ -6,6 +6,19 @@ Each release has a section here. The git history has the details.
 
 More services whose files and sockets NixOS has in other places than Fedora.
 
+### Changed
+
+- `selinux-why` prints one entry for all denials of one kind. It names up to three of the files
+  and one `restorecon` for each directory. Of files that are gone it says only that. A busy
+  desktop used to get pages for the same fix. `--json` still has every denial and every file.
+- `selinux-why` says when files in a home are labelled `default_t`, with the one command that
+  fixes the whole home.
+- The docs show how to write [a rule of your own](docs/recipes.md#a-rule-of-your-own) with
+  `policy.extraRules`, for a program that a confined login is refused. The example is built in CI.
+  [#189](https://github.com/WitteShadovv/nixos-selinux/issues/189), asked for by d0s1s.
+- CI runs the enforcing test on the newest kernel in nixpkgs too. It fails if any unit fails or
+  an unexpected access is refused there.
+
 ### Fixed
 
 - MIT's Kerberos server, syslog-ng, Postgrey and Nagios start.
@@ -36,6 +49,43 @@ More services whose files and sockets NixOS has in other places than Fedora.
   Before, the order of the store paths decided.
 - A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
   `checks.ignoreUnits`.
+- Relabelling before a service starts keeps to the service's own paths with libselinux 3.12 too.
+- Admin prompts work for `staff_u` and `user_u` logins. polkit starts the helper that checks
+  the password through a socket now, and the policy refused the prompt that connection.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153). Thanks to d0s1s, who reported this and
+  the next points from a COSMIC desktop with Steam.
+- `systemd-coredumpd.service` starts on kernels from 6.19, and crashes are recorded there.
+- Sandboxed builds may run a sandbox of their own such as bubblewrap. Test suites do that.
+- The accessibility bus starts when a login's session bus is a `dbus-daemon`, for example with
+  `dbus-run-session`. It runs in the login's domain.
+- `staff_u` and `user_u` logins can use `/dev/ntsync` (Wine), joysticks, `/dev/dma_heap`,
+  `/dev/udmabuf` and `userfaultfd`. The file's mode still decides who may open a device.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
+- `run0` and `systemd-run` work from a `staff_u` login, with an administrator's password. The
+  command runs as root without SELinux's limits, as after `sudo run0`. In a terminal window the
+  password counts for five minutes for other programs from the same shell. With
+  `security.run0.wheelNeedsPassword = false`, or a polkit rule that allows `manage-units`
+  without a password, these logins now become root without one. Until now SELinux refused that.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), thanks to d0s1s.
+- User units of a `staff_u` login start when they have credentials and a sandbox. For a unit with
+  `PrivateDevices=` or `ProtectKernelTunables=`, such as oo7's keyring, there is a
+  [recipe](docs/recipes.md#a-user-unit-with-privatedevices).
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
+- Apps from flatnix 0.4.1 and later start in enforcing `staff_u` and `user_u` logins. The policy
+  refused how their sandbox mounts files and the sockets of X11 and PipeWire. Programs from
+  nixpkgs' `buildFHSEnv`, such as `steam-run`, may hide glibc's `etc` there even if they come
+  from a login's own profile.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
+- `selinux-why` recognises a secret of sops-nix or agenix by its label, also with your own
+  `age.secretsMountPoint`. If a service may not read it, you get the line for
+  `security.selinux.secretReaders`. Before, it suggested an alias from an old recipe or only said
+  that the policy denies this.
+- `selinux-why` names `security.selinux.secretReaders` for a denial on a key of `security.acme`
+  too. That list decides who may read these keys. Before, it said that the policy denies this on
+  purpose.
+- `selinux-why` goes by the label a file has now if that changed after the denial. If the policy
+  allows the access with it, there is nothing left to do and it says so. Before, it said that the
+  policy denies this on purpose.
 
 ## 0.2.1
 

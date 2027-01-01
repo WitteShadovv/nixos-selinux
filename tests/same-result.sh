@@ -17,10 +17,10 @@ release=github:NixOS/nixpkgs/nixos-26.11
 # systems, and the main VM test with the tests' own code
 quick='[ "bare-commands" "enforcing" "minimal-system" "policy-options" "policy-variants" "state-labels" ]'
 
-mode=full names=builtins.attrNames shares=${FLAKE_CHECK_SHARES:-8}
+mode=full chosen='all: all' shares=${FLAKE_CHECK_SHARES:-16}
 [[ $shares =~ ^[1-9][0-9]*$ ]] || { echo "$0: FLAKE_CHECK_SHARES must be a positive number" >&2; exit 2; }
 if [ "${1:-}" = --quick ]; then
-    mode=quick names="_: $quick" shares=2
+    mode=quick chosen="all: builtins.listToAttrs (map (name: { inherit name; value = all.\${name}; }) $quick)" shares=4
     shift
 fi
 before=$(git rev-parse --verify "${1:-HEAD^}^{commit}")
@@ -28,7 +28,7 @@ after=$(git rev-parse HEAD)
 git diff --quiet HEAD || after=working-tree
 [ "$before" != "$after" ] || { echo "$0: the working tree is that commit, nothing to compare" >&2; exit 2; }
 
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/nixos-selinux/same-result/$(git hash-object tests/same-result.sh)
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/nixos-selinux/same-result/$(cat tests/same-result.sh tests/split-checks.nix | git hash-object --stdin)
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -44,10 +44,11 @@ part() {
     if [ "$1" = working-tree ] || [ ! -e "$file" ]; then
         mkdir -p "$dir"
         nix eval --raw "$flake#$3.$system" "${args[@]}" --apply "
-          outputs:
+          all:
           let
-            inherit (builtins) concatStringsSep elemAt genList length;
-            names = ($names) outputs;
+            inherit (builtins) attrNames concatStringsSep elemAt genList length;
+            outputs = ($(cat tests/split-checks.nix)) (($chosen) all);
+            names = attrNames outputs;
             line = name: \"$3.\${name} \${outputs.\${name}.drvPath}\n\";
           in
           concatStringsSep \"\" (

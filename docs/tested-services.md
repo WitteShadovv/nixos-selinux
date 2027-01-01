@@ -69,6 +69,7 @@ VM tests:
 - `etc-overlay-immutable`: an immutable `/etc` overlay with userborn, systemd-networkd and systemd-resolved
 - `image-store`: an image built by `image.repart`, the store an erofs partition
 - `image-store-verity`: the same, the store a dm-verity `/usr`
+- `latest-kernel`: the daemons and logins of `enforcing` on the newest kernel in nixpkgs
 - `nixos-enter`: work in another installation, and an upgrade from the previous release
 - `nixos-init`: nixos-init in place of the activation script, on that overlay
 - `package-modules`: services confined by Fedora's per-package policy modules

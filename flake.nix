@@ -102,7 +102,7 @@
       # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
       # and rolls back to. Moved to main's new head after each release.
       prevModule =
-        (builtins.getFlake "github:WitteShadovv/nixos-selinux/189e7233dbb8a0ae417e4cedf9ea795a3b110d4f?narHash=sha256-RxYbmNFybUQDhM7PkSSrQYgo8d8nx3oPtoycx/cYj5U%3D")
+        (builtins.getFlake "github:WitteShadovv/nixos-selinux/a09481243e3b6a272d2dd0940f6c08bff1db581f?narHash=sha256-C845KQ6yAY%2BEGQQwxSdQQhM%2BoENbFWHRPva1H7abAO0%3D")
         .nixosModules.default;
 
       # A minimal system with SELinux, to build the policy and to check that the
@@ -600,9 +600,19 @@
                 done
                 touch $out
               '';
+          # The example in docs/recipes.md, "A rule of your own", as it stands there.
+          ownRule =
+            let
+              after = mark: text: lib.concatStringsSep mark (lib.tail (lib.splitString mark text));
+              section = after "\n## A rule of your own\n" (builtins.readFile ./docs/recipes.md);
+              example = lib.head (lib.splitString "```" (after "```nix\n" section));
+            in
+            assert lib.hasInfix "policy.extraRules" example;
+            import (builtins.toFile "own-rule.nix" "{ ${example} }");
           # The minimal system with each option away from its default, one at a
           # time.
           optionVariants = {
+            own-rule = [ ownRule ];
             mode-permissive = [ { security.selinux.mode = "permissive"; } ];
             no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
             nnp-init = [ { security.selinux.policy.nnpTransitions = "init"; } ];
@@ -1277,6 +1287,8 @@
                     }
                   ];
                 }).config.security.selinux.policy.package;
+              ownRulePolicy =
+                ((minimal system).extendModules { modules = [ ownRule ]; }).config.security.selinux.policy.package;
               # A misspelled boolean, permissive domain, port type or SELinux
               # user fails the build right after the first link, one line per
               # name naming the option, with the closest name the policy has.
@@ -1462,6 +1474,60 @@
               done
               ${lib.getBin pkgs.libselinux}/bin/matchpathcon -n -m lnk_file -f $fc/file_contexts \
                 /var/lib/systemd/journal-upload | grep -F :init_var_lib_t:
+              # What confined logins may do on a desktop: ask for an admin's
+              # password (the greeter too, a guest may not), use games' devices ...
+              # (sesearch prints that it does not know a type where the rules go)
+              may() {
+                rules=$(sesearch "$p" -A -s "$1" -t "$2" -c "$3" -p "$4") || { echo "$rules" >&2; exit 1; }
+                test -n "$rules" || { echo "$1 may not $4 $2:$3" >&2; return 1; }
+              }
+              for d in user_t staff_t sysadm_t xdm_t; do
+                may $d policykit_auth_t unix_stream_socket connectto
+              done
+              if may xguest_t policykit_auth_t unix_stream_socket connectto; then exit 1; fi
+              for d in user_t staff_t; do
+                # (sandboxes of flatnix and buildFHSEnv)
+                may $d null_device_t chr_file mounton
+                may $d nix_store_t dir mounton
+                may $d config_home_t sock_file mounton
+                for t in nixos_ntsync_device_t mouse_device_t dma_device_t; do
+                  may $d $t chr_file ioctl
+                done
+                may $d userfaultfd_t anon_inode create
+                # ... and what they may not
+                for no in 'nixos_ntsync_device_t chr_file write' \
+                  'sysctl_kernel_t file write' 'sysfs_t file write' \
+                  'proc_kcore_t file read' "$d capability net_admin" \
+                  'device_t dir relabelto' 'device_t file create' \
+                  'var_run_t sock_file write' 'nix_store_t file mounton' \
+                  'shadow_t file mounton' 'zero_device_t chr_file mounton' \
+                  'unconfined_service_t unix_stream_socket connectto'; do
+                  if may $d $no; then exit 1; fi
+                done
+              done
+              # ... unless the user has a rule for it (docs/recipes.md)
+              own=$(echo ${ownRulePolicy}/etc/selinux/targeted/policy/policy.*)
+              for rule in 'var_run_t -c sock_file -p write' \
+                'unconfined_service_t -c unix_stream_socket -p connectto'; do
+                sesearch "$own" -A -s staff_t -t $rule | grep .
+                test -z "$(sesearch "$own" -A -s user_t -t $rule)"
+              done
+              # run0 from a staff_u login, and no more of the system than that
+              may staff_t init_t system start
+              for no in halt reboot enable disable stop; do
+                if may staff_t init_t system $no; then exit 1; fi
+              done
+              if may user_t init_t system start; then exit 1; fi
+              # credentials in user units with a sandbox
+              may staff_t init_var_run_t dir create
+              if may staff_t init_var_run_t dir add_name; then exit 1; fi
+              # systemd-coredumpd makes its socket and reads a crash's limits
+              may systemd_coredump_t systemd_coredump_var_run_t dir add_name
+              may systemd_coredump_t user_t process getrlimit
+              # a sandbox inside a build's
+              may nix_build_t proc_t dir mounton
+              may nix_build_t tmpfs_t file mounton
+              may nix_build_t devpts_t filesystem mount
               log=${failed}/testBuildFailure.log
               grep -F 'security.selinux.' $log
               grep -qF 'security.selinux.booleans.httpd_can_network_conect: the policy has no boolean httpd_can_network_conect (did you mean httpd_can_network_connect' $log
@@ -1511,6 +1577,11 @@
               ${lib.getBin pkgs.libselinux}/bin/matchpathcon -f $fc/file_contexts \
                 {/home/oscar,/export/home/oscar,/var/ftp}/.ssh/id > keys
               [ "$(grep -c :ssh_home_t: keys)" = 3 ]
+              # the accessibility bus is a plain program, so that a session bus
+              # starts it in the login's domain
+              ${lib.getBin pkgs.libselinux}/bin/matchpathcon -f $fc/file_contexts \
+                /usr/libexec/{at-spi-bus-launcher,at-spi2-registryd} > a11y
+              [ "$(grep -c :bin_t: a11y)" = 2 ]
               # the version that the oldest kernels in nixpkgs load (6.12 and
               # 6.6 know none newer)
               [ "''${p##*.}" = 33 ]
@@ -3186,6 +3257,12 @@
           enforcing-boots = tests.mkEnforcingPart "boots" "enforcing-boots" { };
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
+          # The core part of it on the newest kernel. Units that start only
+          # there, and what a newer kernel asks the policy: any failed unit or
+          # unknown denial fails it.
+          latest-kernel = tests.mkEnforcingPart "core" "latest-kernel" {
+            boot.kernelPackages = pkgs.linuxPackages_latest;
+          };
           # the looser settings: one tier of store trust, and Nix for logins
           # mapped to confined SELinux users
           enforcing-trust-everything = tests.mkEnforcing "enforcing-trust-everything" {
@@ -3259,7 +3336,9 @@
             ruff
             python3
             attr # getfattr, for just test-applier
-            policycoreutils # the real setfiles, for tests/relabel-glob.py and setfiles-contract.py
+            # the module's setfiles, for tests/relabel-glob.py, setfiles-contract.py
+            # and relabel-setup.sh
+            (callPackage ./pkgs/setfiles { })
             shellcheck
             actionlint
             zizmor

@@ -1,7 +1,8 @@
 """The fake setfiles of tests/relabel-run.py against the real one: what it
 prints and the exit status it gives, for each case that test relies on.
 python3 -I tests/setfiles-contract.py tools/relabel.py tests/relabel-run.py
-(just test-applier; setfiles from PATH, the dev shell's policycoreutils)
+(just test-applier; setfiles from PATH: the dev shell's is the module's own,
+pkgs/setfiles, whose build looks at a link on the way with any nixpkgs)
 
 For each case the real setfiles runs the way tools/relabel.py runs it (-C -q
 -A -T, and -n -v for a dry run) on a scratch tree, and the fake's message
@@ -19,12 +20,16 @@ and the like, are tests/relabel-glob.py's.)
 - a directory below it cannot be opened: `Could not open <dir>: <why>.`,
   status 1, gone through, the directory named
 - the walked directory is gone: `open(<dir>) failed: <why>`, status 255,
-  gone through; a link on the way: the same with another reason, not
+  gone through
+- a link anywhere on the way: status 255, not gone through, and nothing
+  behind it is looked at (`open(<dir>) failed: <why>`, since libselinux 3.12
+  `<dir>: an intermediate path component is a symbolic link (not followed)`)
 - a symbolic link given itself is labelled itself, wherever it leads
 - no file contexts: status 255, not gone through
 - without -C a file it could not label is status 255 (the fake refuses to
   run without -C)
-- a directory cycle (a bind mount in a user namespace): status 255
+- a directory cycle (a bind mount in a user namespace): status 255, since
+  libselinux 3.12 a message, and the walk goes on without it
 - an exclusion that does not exist: a warning relabel.py leaves out
 - labelling for real (only without SELinux, so not on a machine that runs
   it: there the kernel would check and keep labels): a file it may not
@@ -160,12 +165,19 @@ with tempfile.TemporaryDirectory() as tmp:
     r = setfiles(fc, gone)
     same("gone", r, 255, r"open(%s) failed: %s\\n", gone, ENOENT, walked=gone, went=True)
     os.symlink(top, os.path.join(tmp, "lnk"))
-    via = os.path.join(tmp, "lnk", "a")
-    r = setfiles(fc, via)
-    assert r.returncode == 255 and relabel.named(first(r.stderr))[0] == "open", r
-    assert relabel.named(first(r.stderr))[2] != ENOENT, r.stderr
-    assert not relabel.through(255, r.stderr, via), r.stderr
-    print(f"ok   a link on the way (the fake's eloop): status 255, {first(r.stderr)!r}")
+    os.symlink("../a", os.path.join(top, "u", "rel"))
+    for via in (os.path.join(tmp, "lnk", "a"), os.path.join(top, "u", "rel", "b", "f")):
+        r = setfiles(fc, via)
+        assert (r.returncode, r.stdout) == (255, ""), f"setfiles followed a link: {r}"
+        msg = first(r.stderr)
+        why = relabel.named(msg)
+        assert (
+            msg == f"{via}: an intermediate path component is a symbolic link (not followed)"
+            or (why and why[:2] == ("open", via) and why[2] != ENOENT)
+        ), r.stderr
+        assert not relabel.through(255, r.stderr, via), r.stderr
+        print(f"ok   a link on the way (the fake's eloop): status 255, {msg!r}")
+    os.unlink(os.path.join(top, "u", "rel"))
 
     # a symbolic link given itself: labelled itself, not what it leads to
     os.symlink("private/none", os.path.join(tmp, "dangling"))
@@ -240,11 +252,17 @@ with tempfile.TemporaryDirectory() as tmp:
             capture_output=True,
             text=True,
         )
-        assert r.returncode == 255, r
         msgs = [re.sub(relabel.PREFIX, "", x) for x in r.stderr.split("\n")]
         assert f"Directory cycle on {loop}." in msgs, r
-        assert not relabel.through(255, r.stderr, top)
-        print("ok   a directory cycle: status 255, not gone through")
+        if r.returncode == 255:
+            assert not relabel.through(255, r.stderr, top)
+            print("ok   a directory cycle: status 255, not gone through")
+        else:
+            assert r.returncode == 0 and relabel.through(0, r.stderr, top), r
+            seen = {m.group(1) for m in map(form.match, r.stdout.split("\n")) if m}
+            assert f"{top}/a/b/f" in seen and f"{top}/u/x/f" in seen, r
+            assert not any(x.startswith(loop + "/") for x in seen), r
+            print("ok   a directory cycle: status 0, left out, the walk went on")
         os.rmdir(loop)
 
     # labelling for real: never where SELinux runs (the kernel's policy would

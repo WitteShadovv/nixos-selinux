@@ -4,6 +4,7 @@ and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-ap
 import argparse
 import collections
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -19,6 +20,35 @@ import tracemalloc
 spec = importlib.util.spec_from_file_location("why", sys.argv[1])
 why = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(why)
+
+# the module's own files, for what the tool has to know of them
+MODULE = ""
+for top, _, names in os.walk(os.path.join(os.path.dirname(__file__), "..", "modules")):
+    for name in names:
+        with open(os.path.join(top, name)) as f:
+            MODULE += f.read()
+
+# every option the tool's texts name is one of the module (a renamed one would
+# be advice that does not evaluate)
+OPTIONS = set()
+group = ""
+declared = re.search(r"^  options\.security\.selinux = \{\n(.*?)^  \};", MODULE, re.M | re.S)
+for line in declared[1].split("\n"):
+    m = re.match(r"( {4}| {6})(\w+) = (?:(mkOption|mkEnableOption)\b|\{$)", line)
+    if m and len(m[1]) == 4:
+        group = "" if m[3] else m[2] + "."
+    if m and m[3]:
+        OPTIONS.add((group if len(m[1]) == 6 else "") + m[2])
+assert {"enable", "ports", "policy.extraRules", "store.trust"} <= OPTIONS, OPTIONS
+tools = os.path.dirname(os.path.abspath(sys.argv[1]))
+named = set()
+for name in ("selinux-why.py", "selinux_lib.py", "known-denials.txt"):
+    with open(os.path.join(tools, name)) as f:
+        named |= set(re.findall(r"security\.selinux\.([A-Za-z]+(?:\.[A-Za-z]+)*)", f.read()))
+# (booleans.<name>, secretReaders.default: below an option)
+wrong = {n for n in named if not any((n + ".").startswith(o + ".") for o in OPTIONS)}
+assert len(named) > 5 and not wrong, f"no options of the module: {sorted(wrong)}"
+print(f"ok   the {len(named)} options the texts name are the module's")
 
 
 def ctx(t, user="system_u", role="object_r"):
@@ -210,7 +240,7 @@ results = check(
         "denied 2x: user_t -> etc_t file { append } (by bash)",
         f"file: {PROBE}",
         "label: system_u:object_r:etc_t:s0, what the file contexts give it",
-        "booleans: none would allow this",
+        "!booleans: none",
         "=> no label or boolean allows this. The policy denies it on purpose",
         'stopgap: security.selinux.permissiveDomains = [ "user_t" ];',
     ],
@@ -299,7 +329,7 @@ check(
     [["policy"]],
 )
 
-check(
+results = check(
     "the inode under another name, or under the name on two file systems: not taken",
     [
         avc(214, "read", "user_t", "tmpfs_t", "file", 'name="gone" dev="tmpfs" ino=9'),
@@ -310,12 +340,16 @@ check(
     ),
     FakePolicy([]),
     [
-        "no file with inode 9 named gone on dev=tmpfs (/run/a has that inode, under another"
-        " name): it is gone, or was renamed",
+        "  gone now, renamed or replaced: gone\n"
+        "  => no boolean allows this, and its label cannot be checked any more\n\n",
         "inode 8 named lock is on several file systems: /run/lock, /dev/shm/lock",
     ],
     [["no-boolean"], ["no-boolean"]],
 )
+assert results[0]["path_note"] == (
+    "no file with inode 9 named gone on dev=tmpfs (/run/a has that inode, under another name):"
+    " it is gone, or was renamed"
+), results
 
 check(
     "a relabel that does not help: the policy denies the new type too",
@@ -349,6 +383,127 @@ check(
 )
 
 http = ctx("httpd_t", "system_u", "system_r")
+# the label changed since the denial: the answer goes by the one the file has
+LATE = [avc(241, "read", "", "tmpfs_t", "file", 'path="/run/late/x" ino=8', http)]
+HTTP_READS = [("httpd_t", "httpd_var_run_t", "file", "read", None)]
+SINCE = "this label came after the denial"
+check(
+    "the label changed since the denial, and the policy allows the access now",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "httpd_var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    [SINCE, "=> nothing left to do", "1 allowed now"]
+    + ["!on purpose", "!permissiveDomains", "!missing allow rule"],
+    [["relabelled-since"]],
+)
+check(
+    "... but a relabel is still to run: the answer goes by the label from that",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "httpd_var_run_t", "var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["run restorecon", "the policy denies this access to var_run_t too", "!" + SINCE]
+    + ["!nothing left"],
+    [["relabel"]],
+)
+check(
+    "... and with that one the policy allows the access",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["run restorecon", "with that label the policy allows this access", "!" + SINCE],
+    [["relabel"]],
+)
+check(
+    "the label changed since the denial, and the policy refuses this one too",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "nfs_t", "nfs_t")}),
+    FakePolicy(
+        [("httpd_t", t, "file", "read", (["use_" + t], lambda b: b)) for t in ("nfs_t", "tmpfs_t")],
+        {"use_nfs_t": False, "use_tmpfs_t": False},
+    ),
+    ["was system_u:object_r:tmpfs_t:s0", "booleans.use_nfs_t = true", "!use_tmpfs_t", "!" + SINCE],
+    [["boolean"]],
+)
+results = check(
+    "... and it is a generic one: an alias for the directory, by the label it has",
+    [avc(242, "read", "", "tmp_t", "file", 'path="/data/site/x" ino=8', http)],
+    FakeFiles(
+        {"/data/site/x": (8, "default_t", "default_t")},
+        contexts=[("/var/www(/.*)?", None, "httpd_sys_content_t")],
+    ),
+    FakePolicy([("httpd_t", "httpd_sys_content_t", "file", "read", None)]),
+    ["httpd_t -> tmp_t file", 'pathAliases."/data/site" = "/var/www";'],
+    [["alias"]],
+)
+check(
+    "a file that is gone: only what the log says",
+    LATE,
+    FakeFiles(),
+    FakePolicy(HTTP_READS),
+    ["cannot resolve the path", "the record says /run/late/x", "!label:", "!" + SINCE],
+    [["no-boolean"]],
+)
+
+
+class Unreadable(FakeFiles):
+    """Files whose label cannot be read, for this reason"""
+
+    error = errno.EACCES
+
+    def current(self, path):
+        raise OSError(self.error, os.strerror(self.error))
+
+
+check(
+    "a label that cannot be read: only what the log says",
+    LATE,
+    Unreadable({"/run/late/x": (8, "httpd_var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["file: /run/late/x", "its label cannot be read: Permission denied", "label was not checked"]
+    + ["!  label:", "!restorecon", "!" + SINCE],
+    [["no-boolean"]],
+)
+gone_by_now = Unreadable({"/run/late/x": (8, "httpd_var_run_t", "httpd_var_run_t")})
+gone_by_now.error = errno.ENOENT
+check(
+    "a file that goes while this runs: gone, as one that was gone before",
+    LATE,
+    gone_by_now,
+    FakePolicy(HTTP_READS),
+    ["  gone now, renamed or replaced: /run/late/x\n", "!  label:", "!" + SINCE],
+    [["no-boolean"]],
+)
+check(
+    "a file that another one with the right label has replaced: not taken for it",
+    LATE,
+    FakeFiles({"/run/late/x": (9, "httpd_var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["  replaced by another file since: /run/late/x\n", "The file's label was not checked"]
+    + ["stopgap: ", "!  label:", "!" + SINCE],
+    [["no-boolean"]],
+)
+check(
+    "changed labels in a directory of many services, a relabel still to run: file by file",
+    [
+        avc(244, "read", "", "tmpfs_t", "file", f'path="/var/lib/{n}" ino={n}', http)
+        for n in range(10, 12)
+    ],
+    FakeFiles({f"/var/lib/{n}": (n, "var_t", "httpd_var_run_t") for n in range(10, 12)}),
+    FakePolicy(HTTP_READS),
+    ["restorecon -v /var/lib/10\n", "restorecon -v /var/lib/11\n", "!restorecon -R", "!" + SINCE],
+    [["relabel"]] * 2,
+)
+check(
+    "many files whose label came after the denial: one entry",
+    [
+        avc(243, "read", "", "tmpfs_t", "file", f'path="/run/late/{n}" ino={n}', http)
+        for n in range(10, 15)
+    ],
+    FakeFiles({f"/run/late/{n}": (n, "httpd_var_run_t", "httpd_var_run_t") for n in range(10, 15)}),
+    FakePolicy(HTTP_READS),
+    ["denied 5x: ", "/run/late/12 and 2 more", SINCE, "1 kind of denial: 1 allowed now"],
+    [["relabelled-since"]] * 5,
+)
 check(
     "booleans that would allow it, with their values now",
     [avc(300, "name_connect", "httpd_t", "postgresql_port_t", "tcp_socket", "dest=5432", http)],
@@ -423,9 +578,8 @@ check(
     FakeFiles(),
     FakePolicy([]),
     [
-        "file: cannot resolve the path; no file with inode 1234 named gone on dev=vda:"
-        " it is gone, or was renamed",
-        "=> no boolean allows this. The file's label was not checked",
+        "  gone now, renamed or replaced: gone\n",
+        "=> no boolean allows this, and its label cannot be checked any more",
     ],
     [["no-boolean"]],
 )
@@ -435,7 +589,12 @@ check(
     [avc(510, "read", "user_t", "etc_t", "file", 'path="/etc/x" ino=10')],
     FakeFiles({"/etc/x": (11, "etc_t", "etc_t")}),
     FakePolicy([]),
-    ["/etc/x exists now, but as another file than inode 10"],
+    [
+        "  replaced by another file since: /etc/x\n",
+        "!label: ",
+        "=> no boolean allows this. The file's label was not checked",
+        'stopgap: security.selinux.permissiveDomains = [ "user_t" ];',
+    ],
     [["no-boolean"]],
 )
 
@@ -617,7 +776,7 @@ check(
     ],
     FakeFiles({"/etc": (3, "etc_t", "etc_t")}),
     FakePolicy([], permissive={"dhcpc_hook_t"}),
-    ["logged, not refused (permissive=1)", "dhcpc_hook_t is a permissive domain"],
+    ["logged, never refused: dhcpc_hook_t is a permissive domain", "!(permissive=1)"],
     [["policy"]],
 )
 
@@ -792,26 +951,78 @@ check(
     [["socket"], ["socket"]],
 )
 
-# a secret below /run: the line for all generations, where the domain may read
-# keys; never one for the directory of this generation
-for path, reads, want in (
-    ("/run/secrets.d/7/key", True, 'fileAliases."/run/secrets.d" = "/etc/pki/tls/private";'),
-    ("/run/agenix.d/7/key", True, '"Z /run/agenix.d - - - -"'),
-    ("/run/secrets.d/7/key", False, "!fileAliases"),
-    ("/run/credentials/x.service/key", True, "!fileAliases"),
+# a secret by its label, wherever it is: who may read those is an option
+# (secretReaders). (a custom age.secretsMountPoint, sops-nix' directory, one the
+# configuration labels itself; one that has its label only after a relabel;
+# one of an old generation, gone since)
+setkey = ctx("setkey_t", "system_u", "system_r")
+READERS = "security.selinux.secretReaders = options.security.selinux.secretReaders.default ++"
+READ_SECRET = [("httpd_t", "nixos_secret_t", "file", p, None) for p in ("read", "open")]
+for path, now, want in (
+    ("/run/other.d/7/key", "nixos_secret_t", [["secret"]]),
+    ("/run/secrets.d/7/key", "nixos_secret_t", [["secret"]]),
+    ("/var/lib/secrets/key", "nixos_secret_t", [["secret"]]),
+    ("/run/other.d/7/key", "tmpfs_t", [["relabel", "secret"]]),
+    (None, "nixos_secret_t", [["secret"]]),
 ):
     check(
-        f"a secret: {path}, {'may' if reads else 'may not'} read cert_t",
+        f"a secret by its label: {path}, {now}",
+        [avc(1411, "read open", "", now, "file", f'path="{path or "/x"}" ino=52', setkey)],
+        FakeFiles({path: (52, now, "nixos_secret_t")} if path else {}),
+        FakePolicy(READ_SECRET + [("setkey_t", "cert_t", "file", "read", None)]),
+        [f'{READERS} [ "setkey_t" ];', "EnvironmentFile", "!fileAliases", "!on purpose"],
+        want,
+    )
+# every type the policy opens to secretReaders (its rules in the module), each
+# with that option as the answer
+rules = re.findall(r"allow \{ \$\{toString secretReaders\} \} (\w+):", MODULE)
+assert len(rules) == MODULE.count("${toString secretReaders}") > 0, "a rule this does not read"
+for t in sorted(set(rules)):
+    check(
+        f"a type that secretReaders decides on: {t}",
+        [avc(1414, "read", "", t, "file", 'path="/var/lib/x/key" ino=52', setkey)],
+        FakeFiles({"/var/lib/x/key": (52, t, t)}),
+        FakePolicy([("httpd_t", t, "file", "read", None)]),
+        [f'{READERS} [ "setkey_t" ];', "!on purpose"],
+        [["secret"]],
+    )
+assert set(rules) == why.SECRET_TYPES, (set(rules), why.SECRET_TYPES)
+check(
+    "a secret that another file has replaced: by the label in the record",
+    [avc(1415, "read", "", "nixos_secret_t", "file", 'path="/run/other.d/7/key" ino=52', setkey)],
+    FakeFiles({"/run/other.d/7/key": (53, "nixos_secret_t", "nixos_secret_t")}),
+    FakePolicy(READ_SECRET),
+    ["  replaced by another file since: /run/other.d/7/key\n", f'{READERS} [ "setkey_t" ];']
+    + ["stopgap: ", "!on purpose"],
+    [["secret"]],
+)
+check(
+    "a secret without its label yet, a domain that may read it: the relabel is all",
+    [avc(1412, "read", "", "tmpfs_t", "file", 'path="/run/other.d/7/key" ino=52', http)],
+    FakeFiles({"/run/other.d/7/key": (52, "tmpfs_t", "nixos_secret_t")}),
+    FakePolicy(READ_SECRET),
+    ["with that label the policy allows this access", "!secretReaders", "!EnvironmentFile"],
+    [["relabel"]],
+)
+check(
+    "writing a secret: on purpose, secretReaders is for reading",
+    [avc(1413, "write", "", "nixos_secret_t", "file", 'path="/run/secrets.d/7/key" ino=52', http)],
+    FakeFiles({"/run/secrets.d/7/key": (52, "nixos_secret_t", "nixos_secret_t")}),
+    FakePolicy(READ_SECRET),
+    ["denies it on purpose", "!secretReaders", "!EnvironmentFile"],
+    [["policy"]],
+)
+# one below /run without that label (labelSecrets = false, systemd's credentials)
+for path in ("/run/secrets.d/7/key", "/run/agenix.d/7/key", "/run/credentials/x.service/key"):
+    check(
+        f"a secret without a label of its own: {path}",
         [avc(1410, "read", "", "tmpfs_t", "file", f'path="{path}" ino=51', http)],
         FakeFiles(
             {path: (51, "tmpfs_t", "tmpfs_t")},
             contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
         ),
-        FakePolicy(
-            [("httpd_t", "httpd_var_run_t", "file", "read", None)]
-            + ([("httpd_t", "cert_t", "file", "read", None)] if reads else [])
-        ),
-        ["EnvironmentFile", "!pathAliases", want],
+        FakePolicy([("httpd_t", t, "file", "read", None) for t in ("httpd_var_run_t", "cert_t")]),
+        ["EnvironmentFile", "docs/recipes.md", "!pathAliases", "!fileAliases", "!secretReaders"],
         [["secret"]],
     )
 
@@ -820,12 +1031,33 @@ gone = [
     avc(3000 + n, "write", "user_t", "var_lib_t", "file", f'name="tmp.{n}" dev="vda" ino={n}')
     for n in range(500, 700)
 ]
-check(
+results = check(
     "many files that are gone are one finding",
     gone + [avc(3900, "read", "user_t", "var_lib_t", "file", 'name="other" dev="vda" ino=9')],
     FakeFiles(),
     FakePolicy([]),
-    ["denied 200x: ", "200 files, such as tmp.500, tmp.501, tmp.502", "named other on dev"],
+    ["denied 201x: ", "gone now, renamed or replaced: tmp.500, tmp.501, tmp.502 and 198 more"],
+    [["no-boolean"], ["no-boolean"]],
+)
+assert results[0]["path_note"].startswith("200 files, such as tmp.500, tmp.501, tmp.502"), results
+# those that another file has replaced stay apart: the program writes them again,
+# and is refused again
+state = {f"/var/lib/x/{n}": (900 + n, "var_lib_t", "var_lib_t") for n in range(5)}
+check(
+    "files that are replaced at each write keep the stopgap",
+    [
+        avc(3910 + n, "write", "user_t", "var_lib_t", "file", f'path="{p}" dev="vda" ino={n}')
+        for n, p in enumerate([*state, *(f"/var/lib/x/gone{n}" for n in range(5))])
+    ],
+    FakeFiles(state),
+    FakePolicy([]),
+    [
+        "  replaced by another file since: /var/lib/x/0, /var/lib/x/1, /var/lib/x/2 and 2 more\n"
+        "  => no boolean allows this. The file's label was not checked\n"
+        "  => stopgap: ",
+        "  gone now, renamed or replaced: /var/lib/x/gone0, /var/lib/x/gone1, /var/lib/x/gone2 and"
+        " 2 more\n  => no boolean allows this, and its label cannot be checked any more\n\n",
+    ],
     [["no-boolean"], ["no-boolean"]],
 )
 
@@ -2061,6 +2293,7 @@ with tempfile.TemporaryDirectory() as root:
 
     spied = [
         named(1710, "nginx", tax, 9),
+        named(1721, "bash", "/nix/store/b-bash/lib/y", 18),
         named(1711, "Tax-backup.sh", zeus, 10),
         named(1712, "bash", dots, 11),
         # (a command named after a user; a path that leaves the store; packages
@@ -2070,7 +2303,6 @@ with tempfile.TemporaryDirectory() as root:
         named(1718, "bash", "/nix/store/b-berta/x", 15),
         named(1719, "bash", "/nix/store/b-mac-tools/x", 16),
         named(1720, "bash", "/nix/store/k-Kuendigung-2026.pdf", 17),
-        named(1721, "bash", "/nix/store/b-bash/lib/y", 18),
         "type=SELINUX_ERR msg=audit(1765530000.100:1722): op=security_compute_sid"
         ' invalid_context="staff_u:sysadm_r:sysadm_t:s0" tclass=process',
         "type=USER_AVC msg=audit(1765530000.100:1713): pid=1 uid=0 msg='avc:  denied  { start }"
@@ -2115,11 +2347,10 @@ with tempfile.TemporaryDirectory() as root:
         "systemd does not start programs from here",
         "a secret: most confined",
         "(by nginx)",
-        "(by <program>)",
+        "(by <program>, bash)",
         "(by bash)",
-        "(by postgres)",
-        "/nix/store/b-bash/lib/y",
-        "/nix/store/<path>",
+        "(by <program>, bash, postgres)",
+        "files: /nix/store/b-bash/lib/y, /nix/store/<path> and 3 more",
         'invalid_context="staff_u:sysadm_r:sysadm_t:s0"',
         "run restorecon -v <path>",
         "avc:  denied  { start }",
@@ -2212,7 +2443,7 @@ for bad in (
     )
 nul = avc(921, "read", "user_t", "etc_t", "file", "path=2F61006200 ino=3")
 status, out, err = main("-", stdin=f"{good}\n{nul}\n".encode())
-assert (status, err) == (0, "") and "says /a\\x00b\\x00" in out, (status, out, err)
+assert (status, err) == (0, "") and "/etc/x, /a\\x00b\\x00\n" in out, (status, out, err)
 status, out, err = main("/nonexistent/log")
 assert (status, out) == (1, "") and err.count("\n") == 1, (status, out, err)
 assert err.startswith("selinux-why: cannot read /nonexistent/log: No such file"), err
@@ -2387,22 +2618,131 @@ for n in (30, 300):
     res = run([*lines, other], files, policy, out=out)
     asked.append(policy.asked)
     text, rest = out.getvalue(), n - why.SHOW_ALIKE
-    assert len(res) == 5 * n + 1 and text.count("\n\n") < 120, (n, len(res))
-    assert text.count("denied 1x: postgresql_t") == why.SHOW_ALIKE, text
+    assert len(res) == 5 * n + 1 and text.count("\n\n") < 50, (n, len(res))
     for w in (
-        f"and {rest} more: postgresql_t -> default_t file {{ write }}, {rest} fixable by alias",
-        f"and {rest} more: httpd_t -> unreserved_port_t tcp_socket",
-        f"and {rest} more: httpd_t -> init_t unix_stream_socket",
+        f"denied {n}x: postgresql_t -> default_t file {{ write }}",
+        f"  files: /data/app/1000, /data/app/1001, /data/app/1002 and {n - 3} more\n",
+        f"and {rest} more: httpd_t -> unreserved_port_t tcp_socket, {rest} fixable by port",
+        f"denied {n}x: httpd_t -> init_t unix_stream_socket",
+        f"  at: /run/1000, /run/1001, /run/1002 and {n - 3} more\n",
         f"and {rest} more records cut off (AVC)",
         f"and {rest} more SELinux errors (SELINUX_ERR)",
         "httpd_t -> shadow_t file { read }",
         "--json has them all",
+        f"\n{2 * n + 3} kinds of denial: ",
     ):
         assert w in text, f"{w} not in\n{text[-3000:]}"
     text = why.report(res, ["SELinux: enforcing"], root="/nonexistent")
-    assert text.count("denied 1x: postgresql_t") == why.SHOW_ALIKE, text
+    assert text.count("tcp_socket { name_bind }") == why.SHOW_ALIKE, text
 assert asked[0] == asked[1], asked
 print("ok   many names: the policy is asked once, the text shows the first and counts the rest")
+
+# a busy desktop: one entry for the denials of one kind, whatever the file, the
+# program and the permission, with one restorecon line for each directory
+home = {
+    f"/home/ann/{d}/{i}": (5000 + 100 * n + i, "default_t", "user_home_t")
+    for n, d in enumerate(("mail", "mail/old", "src"))
+    for i in range(20)
+}
+srv = {
+    "/srv/www/a": (5900, "var_t", "httpd_sys_content_t"),
+    "/srv/www/b": (5901, "var_t", "httpd_sys_content_t"),
+    "/srv/www/sub/c": (5902, "var_t", "httpd_sys_content_t"),
+    "/srv/one": (5903, "var_t", "httpd_sys_content_t"),
+    "/a": (5904, "var_t", "etc_t"),
+    "/b": (5905, "var_t", "etc_t"),
+}
+lines = [
+    avc(i, perm, "", old, "file", f'path="{path}" ino={ino}', sctx).replace(
+        '"bash"', f'"x{ino % 9}"'
+    )
+    for sctx, those in ((ctx("staff_t"), home), (http, srv))
+    for i, (path, (ino, old, _new)) in enumerate(those.items(), 6000)
+    for perm in ("open", "read", "getattr")
+]
+lines += [
+    avc(7000 + i, "write", "staff_t", "tmp_t", "file", f'name="t{i}" dev="vda" ino={7000 + i}')
+    for i in range(9)
+]
+files, homes = FakeFiles(home | srv), ["/home/bo", "/home/ann"]
+res = run(lines, files, FakePolicy([]), out=(out := io.StringIO()), homes=homes)
+text = out.getvalue()
+assert len(res) == 3 * len(home | srv) + 1, len(res)
+*parts, end = text.rstrip().split("\n\n")
+hint, last = end.split("\n")
+assert last == "4 kinds of denial: 3 fixable by relabel, 1 unresolved", text
+assert len(parts) == 4 and text.count("\n") < 45, (len(parts), text)
+assert parts[0].startswith(
+    "denied 180x: staff_t -> default_t file { open read getattr } (by x5, x6, x7 and 6 more)\n"
+    "  files: /home/ann/mail/0, /home/ann/mail/1, /home/ann/mail/2 and 57 more\n"
+), parts[0]
+assert text.count("stopgap: ") == 2 and text.count("only that domain is then") == 1, text
+assert parts[0].count("restorecon") == 1 and "run restorecon -Rv /home/ann\n" in parts[0], parts[0]
+# below a directory that has a line: none of its own. / would be the store too
+www, top = parts[1:3]
+assert "\n     restorecon -Rv /srv/www\n     restorecon -v /srv/one\n" in www, www
+assert (
+    www.count("restorecon") == 2
+    and "  files: /srv/www/a, /srv/www/b, /srv/www/sub/c and 1 more\n" in www
+), www
+assert "\n     restorecon -v /a\n     restorecon -v /b\n" in top, top
+assert "  files: /a, /b\n" in top, top
+# nor for a directory that many services share
+shared = {
+    f"{d}/{n}": (9000 + 10 * i + n, "var_t", "etc_t")
+    for i, d in enumerate(("/var/lib", "/etc", "/home", "/var/lib/one"))
+    for n in range(2)
+}
+for d in ("/var/lib", "/etc", "/home", "/var/lib/one"):
+    those = {p: v for p, v in shared.items() if os.path.dirname(p) == d}
+    lines_ = [
+        avc(9000 + v[0], "read", "", "var_t", "file", f'path="{p}" ino={v[0]}', http)
+        for p, v in those.items()
+    ]
+    run(lines_, FakeFiles(those), FakePolicy([]), out=(out := io.StringIO()))
+    want = [f"restorecon -v {p}" for p in those] if d != "/var/lib/one" else [f"restorecon -Rv {d}"]
+    assert re.findall(r"restorecon -.*", out.getvalue()) == want, out.getvalue()
+# gone: what and how many, not how each was looked for, and nothing to relabel
+assert "\n  gone now, renamed or replaced: t0, t1, t2 and 6 more\n" in parts[3], parts[3]
+assert parts[3].count("\n") <= 3 and "stopgap" not in parts[3], parts[3]
+assert hint == (
+    "files in /home/ann are labelled default_t, which confined programs may not use."
+    " To fix them all: sudo restorecon -Rv /home/ann"
+), text
+# all of it is in --json: each file, and how it was looked for
+assert {r["path"] for r in res} >= set(home | srv), res
+assert res[-1]["gone"] == 9 and "no file with inode 7000" in res[-1]["path_note"], res[-1]
+# a report has the same entries, and names no file, directory or home
+text = why.report(res, ["x"], root="/nonexistent", homes=homes)
+assert not re.search(r"/home|/srv|mail|\bt0\b", text), text
+assert "files: <path> and 59 more\n" in text and text.count("restorecon") == 5, text
+assert "sudo restorecon -Rv <home>" in text, text
+# another answer is another entry: the label is right, or a boolean allows it
+other = [
+    avc(8000, "read", "", "var_t", "file", 'path="/srv/www/a" ino=5900', http),
+    avc(8001, "read", "", "var_t", "file", 'path="/var/ok" ino=8001', http),
+    avc(8002, "write", "", "var_t", "file", 'path="/var/ok" ino=8001', http),
+]
+files = FakeFiles(srv | {"/var/ok": (8001, "var_t", "var_t")})
+policy = FakePolicy([("httpd_t", "var_t", "file", "write", (["b"], bool))], {"b": False})
+out = io.StringIO()
+run(other, files, policy, out=out)
+assert out.getvalue().count("denied 1x: ") == 3, out.getvalue()
+# whose homes: people's. A service has none, and a home that more than one
+# person's files are in is none to relabel in one go
+with tempfile.TemporaryDirectory() as root:
+    os.mkdir(os.path.join(root, "etc"))
+    with open(os.path.join(root, "etc/passwd"), "w") as f:
+        f.write(
+            "root:x:0:0::/root:/bin/bash\n"
+            "ann:x:1000:100::/home/ann:/bin/bash\n"
+            "bo:x:1001:100::/data/bo:/bin/bash\n"
+            "all:x:1002:100::/home:/bin/bash\n"
+            "none:x:1003:100::/:/bin/bash\n"
+            "nginx:x:60:60::/var/cache/nginx:/bin/nologin\n"
+        )
+    assert why.homes(root) == ["/home/ann", "/data/bo"], why.homes(root)
+print("ok   a busy desktop: one entry for each kind, one restorecon line for each directory")
 
 # restorecon cannot set a label where the mount gives it (vfat, NFS, context=)
 for path, t, dev, want, verdict in (
@@ -2431,8 +2771,8 @@ check(
     [["selinux-error"]] * 5,
 )
 
-# denials on different sockets or paths are different findings: none stands for
-# another; the number of a nameless one says nothing
+# denials on different sockets or paths are different findings, which one entry
+# names; the number of a nameless one says nothing
 sockets = [
     avc(960 + i, "connectto", "", "init_t", "unix_stream_socket", f"path={p}", http)
     for i, p in enumerate(
@@ -2445,12 +2785,12 @@ files_ = [
     for i, p in enumerate(["/a/one", "/a/two"])
 ]
 results = check(
-    "the path of a socket is shown, and each has its own finding",
+    "the paths of sockets are shown, and each has its own finding",
     sockets + files_,
     FakeFiles(),
     FakePolicy([]),
-    ["denied 1x: httpd_t -> init_t", "at: /run/harmless.sock", "at: /run/docker.sock"]
-    + ["at: socket:[1]", "/a/one", "/a/two"],
+    ["denied 5x: httpd_t -> init_t", "at: /run/harmless.sock, /run/docker.sock, socket:[1]\n"]
+    + ["/a/one, /a/two\n"],
     [["policy"]] * 3 + [["no-boolean"]] * 2,
 )
 assert [r["count"] for r in results] == [1, 2, 2, 1, 1], results

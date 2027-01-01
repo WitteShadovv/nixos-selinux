@@ -355,6 +355,27 @@ def vm_python():
     ).strip()
 
 
+# Runs selinux-relabel-paths (argv[1]) on dir/cache in the directory argv[2],
+# and puts the symbolic link `link` in the place of dir once the script has
+# looked at the path: it is stopped when it has just become setfiles, which
+# reads the file contexts (some ms) before it opens the path.
+SWAPPED = """
+import os, signal, subprocess, sys
+script, own = sys.argv[1:]
+p = subprocess.Popen([script, own + "/dir/cache"], stderr=subprocess.PIPE, text=True)
+while open(f"/proc/{p.pid}/comm").read().strip() != "setfiles":
+    assert p.poll() is None, p.communicate()
+os.kill(p.pid, signal.SIGSTOP)
+stopped = os.waitid(os.P_PID, p.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+assert stopped.si_code == os.CLD_STOPPED, stopped
+os.rename(own + "/dir", own + "/was")
+os.rename(own + "/link", own + "/dir")
+os.kill(p.pid, signal.SIGCONT)
+err = p.communicate()[1]
+print("status", p.returncode, err)
+"""
+
+
 MISMATCHED = """
 import os, sys
 bad = []
@@ -416,7 +437,8 @@ def selinux_audit():
 # file_t (none at all).
 UNLABELED_SCAN = r"""
 import os, sys
-LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "zfs", "overlay"}
+LABELLED = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "bcachefs", "zfs", "jfs",
+    "tmpfs", "overlay"}
 PRUNE = ("/nix", "/proc", "/sys", "/dev", "/run")
 fstype = {}
 with open("/proc/self/mountinfo") as f:
@@ -888,6 +910,14 @@ for name, make in (
     except OSError as e:
         r.append(f"shm-{name}:" + errno.errorcode[e.errno])
 shutil.rmtree(shm)
+# what a shell does for `> /dev/stderr`: open, with O_CREAT, a link in /proc
+fd = os.open(prog, os.O_WRONLY)
+try:
+    os.close(os.open(f"/proc/self/fd/{fd}", os.O_WRONLY | os.O_CREAT))
+    r.append("procfd:ok")
+except OSError as e:
+    r.append("procfd:" + errno.errorcode[e.errno])
+os.close(fd)  # (a program open for writing cannot run)
 
 
 def nested():
@@ -905,6 +935,20 @@ def nested():
     os.mkdir(bind)
     ok = libc.mount(os.environ["sh"].encode(), bind.encode(), None, 4096 | 16384, None) == 0
     res.append("bind:" + ("ok" if ok else err()))
+    # the bind mount made read-only (MS_REMOUNT | MS_BIND | MS_RDONLY), with the
+    # flags it has (nosuid, nodev, noexec), which the kernel locks here
+    flags = 32 | 4096 | 1 | (os.statvfs(bind).f_flag & 14)
+    ok = libc.mount(None, bind.encode(), None, flags, None) == 0
+    res.append("remount:" + ("ok" if ok else err()))
+    # the network namespace as a file, and its connections
+    for name, path in (("netns", "/proc/self/ns/net"), ("procnet", "/proc/net/tcp")):
+        try:
+            fd = os.open(path, os.O_RDONLY)
+            os.fstat(fd)
+            os.close(fd)
+            res.append(name + ":ok")
+        except OSError as e:
+            res.append(name + ":" + errno.errorcode[e.errno])
     try:
         socket.socket().bind(("0.0.0.0", 80))
         res.append("port80:ok")
@@ -915,7 +959,9 @@ def nested():
     os.mkdir(proc)
     pid = os.fork()
     if pid == 0:
+        # on a directory of its own, and over /proc (unshare --mount-proc)
         ok = libc.mount(b"proc", proc.encode(), b"proc", 0, None) == 0
+        ok = ok and libc.mount(b"proc", b"/proc", b"proc", 0, None) == 0
         os._exit(0 if ok else ctypes.get_errno())
     status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     res.append("proc:" + ("ok" if status == 0 else errno.errorcode.get(status, str(status))))
@@ -934,12 +980,20 @@ if pid == 0:
 os.waitpid(pid, 0)
 with open(os.path.join(work, "nested")) as f:
     r.append(f.read())
+# a sandbox as a test suite starts one (bubblewrap), inside Nix's: in a build
+# without that one it would change the mounts of the machine's own root
+box = [os.environ["bwrap"] + "/bin/bwrap", "--unshare-all", "--die-with-parent"]
+box += ["--ro-bind", "/nix/store", "/nix/store", "--proc", "/proc", "--dev", "/dev"]
+box += ["--tmpfs", "/tmp", "--bind", work, "/work", "--chdir", "/work", "/work/prog"]
+if not os.path.exists("/run/current-system"):
+    ran = subprocess.run(box, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+    r.append("bwrap:" + ("ok" if ran == b"ran\n" else repr(ran)))
 with open(os.environ["out"], "w") as f:
     f.write(" ".join(r) + "\n")
 """.replace("@SYSCALL_NUMBERS@", repr(SYSCALL_NUMBERS))
 BUILD_PROBES_EXPECTED = (
     "builddir:ok io_uring:ok userfaultfd:ok key:ok execmod:ok shm-link:ok shm-fifo:ok shm-socket:ok"
-    " mount:ok bind:ok port80:ok proc:ok"
+    " procfd:ok mount:ok bind:ok remount:ok netns:ok procnet:ok port80:ok proc:ok"
 )
 # A builder that compiles and runs a C program with make and gcc in the
 # build directory.
@@ -971,6 +1025,110 @@ with open(os.path.join(d, "entry")) as f:
     text = f.read().strip()
 with open(os.environ["out"], "w") as f:
     f.write(text + " " + " ".join(os.listdir(d)) + "\n")
+"""
+
+# Answers polkit's prompt on a terminal: who authenticates, then the password.
+# Prints the context of polkit's helper, which checks it.
+ANSWER_PROMPT = r"""
+import os, pty, re, select, subprocess, sys, time
+
+admin, password, *command = sys.argv[1:]
+
+
+def answer(terminal, busy):
+    shown, answered = "", set()
+    end = time.monotonic() + 60
+    while busy() and time.monotonic() < end:
+        if select.select([terminal], [], [], 0.2)[0]:
+            try:
+                shown += os.read(terminal, 4096).decode(errors="replace")
+            except OSError:  # nobody has its other end any more
+                break
+        choice = re.search(r"(\d+)\.\s+[^\n]*" + admin, shown)
+        if "Choose identity" in shown and "choice" not in answered:
+            answered.add("choice")
+            os.write(terminal, choice.group(1).encode() + b"\n")
+        if "Password:" in shown and "password" not in answered:
+            answered.add("password")
+            subprocess.run("ps -eo label=,comm= | grep polkit-agent-he", shell=True)
+            os.write(terminal, password.encode() + b"\n")
+    return shown
+
+
+"""
+# A login asks polkit for what only an administrator may do, as a desktop's
+# prompt or pkexec does, with pkttyagent as the agent, on a terminal of its
+# own. Prints polkit's answer.
+POLKIT_PROMPT = (
+    ANSWER_PROMPT
+    + r"""
+subject = ["--process", str(os.getpid())]
+registered, notify = os.pipe()
+agent, terminal = pty.fork()
+if agent == 0:
+    os.set_inheritable(notify, True)
+    os.execlp("pkttyagent", "pkttyagent", *subject, "--notify-fd", str(notify))
+os.close(notify)
+os.read(registered, 1)  # until pkttyagent closes it
+action = ["--action-id", "org.freedesktop.systemd1.manage-units"]
+check = subprocess.Popen(["pkcheck", *action, *subject, "--allow-user-interaction"])
+print(answer(terminal, lambda: check.poll() is None))
+if check.poll() is None:
+    check.kill()
+print("authorized" if check.wait() == 0 else "refused")
+"""
+)
+# A command on a terminal, with polkit's prompt answered there: run0 brings an
+# agent of its own. Exits as the command does.
+ON_TERMINAL = (
+    ANSWER_PROMPT
+    + r"""
+child, terminal = pty.fork()
+if child == 0:
+    os.execvp("timeout", ["timeout", "--foreground", "50", *command])
+print(answer(terminal, lambda: True))
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]))
+"""
+)
+
+# The accessibility bus as a program finds it: from the session bus, which
+# starts its launcher. Then the registry, which the accessibility bus starts.
+A11Y_BUS = r"""set -u
+address=$(busctl --user call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress | cut -d'"' -f2)
+echo "address: $address"
+ps -U "$(id -u)" -o label=,comm= | grep at-spi | sort -u
+busctl --address="$address" call org.a11y.atspi.Registry /org/a11y/atspi/registry \
+  org.freedesktop.DBus.Peer Ping && echo "registry: ok"
+"""
+
+# What games of a login use: device nodes and a userfaultfd. The kernel gives
+# every user the kind for faults in user mode (UFFD_USER_MODE_ONLY) and only
+# root the other.
+LOGIN_PROBES = r"""
+import ctypes, errno, os, sys
+
+libc = ctypes.CDLL(None, use_errno=True)
+number = {"x86_64": 323, "aarch64": 282}[os.uname().machine]
+
+
+def probe(what, call):
+    try:
+        print(what, call() or "ok")
+    except OSError as e:
+        print(what, errno.errorcode[e.errno])
+
+
+def userfaultfd(flags):
+    if libc.syscall(ctypes.c_long(number), ctypes.c_long(os.O_CLOEXEC | flags)) < 0:
+        raise OSError(ctypes.get_errno(), "")
+
+
+for path in sys.argv[1:]:
+    # (Wine opens /dev/ntsync for reading)
+    mode = os.O_RDONLY if path == "/dev/ntsync" else os.O_RDWR
+    probe(path, lambda: os.close(os.open(path, mode | os.O_NONBLOCK)))
+probe("userfaultfd", lambda: userfaultfd(1))
+probe("userfaultfd-kernel", lambda: userfaultfd(0))
 """
 
 # dhcpc_hook_t: permissive in Fedora's own policy, so never enforced; each of
@@ -1010,11 +1168,6 @@ KNOWN = dict(
         # named mysqld when started through that link.
         expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mariadbd"),
         expect("mysqld_t", "io_uring_t", "anon_inode", "create", comm="mysqld"),
-        # The programs of a GNOME session (GTK applications, GNOME Shell,
-        # libcamera's camera manager) open /dev/udmabuf, which the seat's user
-        # may open, and work without it. Fedora's policy does not let a
-        # confined login (staff_t) use it and logs the refusal.
-        expect("staff_t", "dma_device_t", "chr_file", "read write", name="udmabuf"),
         # After the reboot, ibus in a confined session probes (signal 0) the
         # process ID it recorded for its daemon before, by then another
         # process's (sshd's in the run that found it), and starts a daemon of
@@ -1569,6 +1722,23 @@ def checks_core():
         finally:
             machine.succeed("rm -rf /var/lib/pt-probe /var/lib/pt-alias /srv/pt-target")
 
+    with subtest("relabelling before a service starts follows no symlink put there meanwhile"):
+        machine.succeed(
+            "mkdir -p /var/lib/pt-probe/own/dir/cache /srv/pt-target/cache",
+            "ln -s /srv/pt-target /var/lib/pt-probe/own/link",
+            "chown -Rh nobody /var/lib/pt-probe/own",
+            "chcon -t user_home_t /srv/pt-target/cache",
+        )
+        try:
+            out = machine.succeed(
+                f"{vm_python()}/bin/python3 -I -c '{SWAPPED}' {paths} /var/lib/pt-probe/own"
+            )
+            print(out)
+            assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
+            assert out.startswith("status 255 ") and "/var/lib/pt-probe/own/dir/cache" in out, out
+        finally:
+            machine.succeed("rm -rf /var/lib/pt-probe /srv/pt-target")
+
     with subtest("a restorecon of the user's own before a service starts (docs/recipes.md)"):
         machine.succeed(
             "mkdir -p /var/lib/rc-probe/x",
@@ -2031,6 +2201,7 @@ def checks_core():
             for p in (
                 "PrivateTmp=yes",
                 "ProtectSystem=strict",
+                "SetCredential=selinux-lab:x",
                 "InaccessiblePaths=/home",
                 "ReadOnlyPaths=/run/user",
             )
@@ -2242,6 +2413,111 @@ def checks_core():
             assert "No space left on device" in out, (user, out)
         assert not unexpected, explain(unexpected)
 
+    with subtest("an admin prompt: a login's agent reaches polkit's helper"):
+        # polkit 127 and later: the helper that checks the password is a service
+        # behind /run/polkit/agent-helper.socket, no setuid program any more.
+        # In enforcing mode every prompt of a confined login failed.
+        machine.succeed("systemctl is-active polkit-agent-helper.socket")
+        python = vm_python()
+        run = f"{python}/bin/python3 -I ~/polkit.py carol carol 2>&1"
+        for user in ("alice", "bob", "carol"):
+            user_file(user, f"/home/{user}/polkit.py", POLKIT_PROMPT)
+        # (sudo gives carol sysadm_t, here with her own user ID)
+        logins = {
+            "alice": f"{SSH} alice@localhost '{run}'",
+            "bob": f"{SSH} bob@localhost '{run}'",
+            "carol": f"{SSH} carol@localhost '{run}'",
+            "carol, sysadm_t": f"{SSH} carol@localhost"
+            f" 'echo carol | sudo -S -u carol {run.replace('~', '/home/carol')}'",
+        }
+        w = audit_window()
+        seen = {who: machine.execute(command)[1] for who, command in logins.items()}
+        for who, out in seen.items():
+            print(f"{who}: {out}")
+        for who, out in seen.items():
+            assert out.strip().splitlines()[-1] == "authorized", (who, out)
+        # (a confined login does not see the helper's process)
+        assert "system_u:system_r:policykit_auth_t:s0 polkit-agent-he" in seen["alice"], seen
+        w.clean()
+
+    with subtest("a login's session bus starts the accessibility bus"):
+        # A dbus-daemon starts it in the login's own domain, as a login's service
+        # manager does (modules/selinux.nix: serviceAliases). In Fedora's type for
+        # it, gnome_atspi_t, a login has no valid context and the start fails.
+        dbus = machine.succeed("cat /etc/selinux-lab-dbus").strip()
+        logins = {"alice": "unconfined", "bob": "user", "carol": "staff"}
+        w = audit_window()
+        seen = {}
+        for user in logins:
+            user_file(user, f"/home/{user}/a11y.sh", A11Y_BUS)
+            seen[user] = machine.execute(
+                f"{SSH} {user}@localhost 'timeout 60 {dbus}/bin/dbus-run-session"
+                f" --dbus-daemon={dbus}/bin/dbus-daemon -- bash ~/a11y.sh 2>&1'"
+            )[1]
+            print(f"{user}: {seen[user]}")
+        for user, out in seen.items():
+            name = logins[user]
+            assert re.search(rf"(?m)^{name}_u:{name}_r:{name}_t:s0\S* +\S*at-spi", out), (user, out)
+            assert "registry: ok" in out, (user, out)
+        w.clean()
+
+    with subtest("a login's games: devices and userfaultfd"):
+        # A device's file mode, which udev sets for who sits at the machine,
+        # says who may open it. A node with the numbers of /dev/null stands in
+        # for a joystick and a DMA heap.
+        machine.succeed(
+            "modprobe ntsync && udevadm settle && mkdir -p /dev/dma_heap"
+            " && for d in input/js-lab dma_heap/lab; do rm -f /dev/$d; mknod /dev/$d c 1 3; done"
+            " && restorecon -R /dev/input /dev/dma_heap"
+            " && chmod 666 /dev/ntsync /dev/input/js-lab /dev/dma_heap/lab"
+        )
+        devices = {
+            "/dev/ntsync": "nixos_ntsync_device_t",
+            "/dev/input/js-lab": "mouse_device_t",
+            "/dev/dma_heap/lab": "dma_device_t",
+        }
+        found = {path: label(path).split(":")[2] for path in devices}
+        assert found == devices, found
+        python = vm_python()
+        w = audit_window()
+        seen = {}
+        for user in ("alice", "bob", "carol"):
+            user_file(user, f"/home/{user}/login-probes.py", LOGIN_PROBES)
+            out = machine.succeed(
+                f"{SSH} {user}@localhost"
+                f" '{python}/bin/python3 -I ~/login-probes.py {' '.join(devices)}'"
+            )
+            seen[user] = dict(line.split() for line in out.splitlines())
+        print(seen)
+        works = {path: "ok" for path in devices}
+        works |= {"userfaultfd": "ok", "userfaultfd-kernel": "EPERM"}
+        assert all(got == works for got in seen.values()), seen
+        w.clean()
+
+    with subtest("a crash is recorded (systemd-coredump)"):
+        # On kernels from 6.19 the kernel hands crashes to systemd-coredumpd
+        # over a socket, before that to a program it starts for each.
+        coredumpd = "systemd-coredumpd.service"
+        release = machine.succeed("uname -r").strip()
+        exists = machine.succeed(f"systemctl show -P LoadState {coredumpd}").strip() == "loaded"
+        kernel = tuple(int(n) for n in release.split(".")[:2])
+        pattern = machine.succeed("cat /proc/sys/kernel/core_pattern").strip()
+        print(f"Linux {release}, {coredumpd}: {exists}; core_pattern: {pattern}")
+        listens = exists and kernel >= (6, 19)
+        assert pattern.startswith("@") == listens, (release, exists, pattern)
+        if listens:
+            wait_unit_context(coredumpd, "systemd_coredump_t")
+        script = "/home/bob/crash.sh"
+        # (a system unit has no sh on its PATH)
+        user_file("bob", script, "/run/current-system/sw/bin/sh -c 'kill -SEGV $$'\ntrue\n")
+        w = audit_window()
+        machine.succeed(f"systemd-run --wait --quiet /run/current-system/sw/bin/sh {script}")
+        machine.succeed(f"{SSH} bob@localhost sh {script}")
+        for uid in (0, 1001):
+            info = f"coredumpctl info --no-pager COREDUMP_UID={uid} COREDUMP_COMM=sh"
+            machine.wait_until_succeeds(f"{info} | grep -E 'Storage: .*[(]present[)]'", timeout=60)
+        w.clean()
+
     with subtest("a confined login manages its own user units (Home Manager's, transient)"):
         # tools/compute-labels.py: a unit alone at the top of its store path,
         # as Home Manager builds them, is a unit file (systemd_unit_file_t, as
@@ -2297,6 +2573,7 @@ def checks_core():
             ".config/selinux-lab/file": "config_home_t",
             ".cache/selinux-lab/file": "cache_home_t",
             ".local/share/flatpak": "flatpak_home_t",
+            ".local/share/flatpak/file": "flatpak_home_t",
             ".gnupg": "gpg_secret_t",
         }
         for user in ("bob", "carol"):
@@ -2519,6 +2796,7 @@ def checks_core():
         tools = dict(
             line.split("=", 1) for line in machine.succeed("cat /etc/selinux-lab-cc").split()
         )
+        bwrap = machine.succeed("cat /etc/selinux-lab-bwrap").strip()
         reached = hashlib.sha256(b"reached\n").hexdigest()
         machine.succeed(
             f"cat > /tmp/probes.py <<'EOS'\n{BUILD_PROBES}EOS\n"
@@ -2566,6 +2844,7 @@ def checks_core():
             '      (if mode == "probes" then ./probes.py\n'
             '       else if mode == "cache" then ./cache.py else ./confined.py)) ];\n'
             f'  sh = "${{builtins.storePath "{bash}"}}";\n'
+            f'  bwrap = "${{builtins.storePath "{bwrap}"}}";\n'
             "  inherit mode paths;\n"
             '  cache = "/var/cache/ccache";\n'
             '  entry = "build${tag}";\n'
@@ -2633,13 +2912,13 @@ def checks_core():
         # work in the build directory (a directory, a program run from it),
         # the kernel interfaces test suites use (BUILD_PROBES), and a C
         # program compiled with make and gcc in the build directory.
-        for user, extra in (
-            ("alice", ""),
-            ("root", "--option sandbox false --argstr tag -nosandbox"),
+        for user, extra, bwrap_ran in (
+            ("alice", "", " bwrap:ok"),
+            ("root", "--option sandbox false --argstr tag -nosandbox", ""),
         ):
             out = build(f"--argstr mode probes {extra}", user=user)
             print(f"{user}, probes: {result(out)}")
-            assert result(out) == BUILD_PROBES_EXPECTED, out
+            assert result(out) == BUILD_PROBES_EXPECTED + bwrap_ran, out
             out = build(f"--argstr builder cc --argstr mode cc {extra}", user=user)
             assert result(out) == "compiled", out
             # the compiler cache (programs.ccache), a sandbox path
@@ -4326,6 +4605,127 @@ def nixos_init_checks():
     etc_overlay_immutable_checks()
 
 
+def run0_checks(staff, password, user):
+    """run0 from the login of a staff_u administrator: with the password the
+    command runs as root in root's own login context. Refused with a wrong
+    password, when nobody may be asked, and to a user_u login at all."""
+    python = vm_python()
+
+    def run0(who, word, command):
+        status, out = machine.execute(
+            f"{SSH} {who}@localhost"
+            f" '{python}/bin/python3 -I ~/on-terminal.py {staff} {word} run0 {command} 2>&1'"
+        )
+        print(f"{who}, run0 {command} -> {status}: {out}")
+        return status, out
+
+    for who in (staff, user):
+        user_file(who, f"/home/{who}/on-terminal.py", ON_TERMINAL)
+    w = audit_window()
+    status, out = run0(staff, password, "id -Z")
+    assert status == 0 and "unconfined_u:unconfined_r:unconfined_t:" in out, out
+    # (a program with a label of its own)
+    status, out = run0(staff, password, "journalctl -n 1")
+    assert status == 0 and "AUTHENTICATION COMPLETE" in out, out
+    status, out = run0(staff, "wrong", "id -Z")
+    assert status != 0 and "AUTHENTICATION FAILED" in out, out
+    status, out = run0(staff, password, "--no-ask-password id -Z")
+    assert status != 0 and "requires interactive authentication" in out, out
+    w.clean()
+    w = audit_window()
+    status, out = run0(user, password, "id -Z")
+    assert status != 0 and "AUTHENTICATING" not in out, out
+    w.expect(expect("user_t", "init_t", "system", "start"))
+
+
+# After a password for systemctl in a terminal window: who may start a command as
+# root without one? (polkit keeps it for programs with the same parent on the
+# same pseudoterminal, in a local session that is active. It compares whole
+# seconds, so the terminal must be a little older than the first program.)
+# This records what polkit does. It is no boundary between programs of one login:
+# a program can ask before it forks, a script can exec run0, and CLONE_PARENT
+# makes a sibling.
+KEPT_PASSWORD = r"""
+sleep 3
+root="run0 --no-ask-password id -Z"
+try() { echo "== $1"; shift; "$@"; printf '\nexit %s\n' "$?"; }
+try password systemctl start systemd-tmpfiles-clean.service
+try shell $root
+try program bash -c "exec $root"
+try child bash -c "$root; exit \$?"
+try terminal script -qec "$root" /dev/null
+"""
+
+
+def run0_password_checks(staff, password):
+    """What a password typed in a terminal window of a staff_u administrator
+    counts for (docs/configuration.md)."""
+    user_file(staff, f"/home/{staff}/on-terminal.py", ON_TERMINAL)
+    user_file(staff, f"/home/{staff}/kept.sh", KEPT_PASSWORD)
+    window = f"{vm_python()}/bin/python3 -I on-terminal.py {staff} {password} bash kept.sh"
+    user_file(staff, f"/home/{staff}/window.sh", f"{window} > kept.out 2>&1\ntouch kept.done\n")
+    before = machine.succeed("fgconsole").strip()
+    machine.succeed("chvt 5")
+    machine.wait_until_tty_matches("5", "login: ")
+    machine.send_chars(f"{staff}\n")
+    machine.wait_until_tty_matches("5", "Password: ")
+    machine.send_chars(f"{password}\n")
+    machine.wait_until_succeeds(f"pgrep -t tty5 -u {staff} -x bash", timeout=60)
+    w = audit_window()
+    machine.send_chars("bash window.sh\n")
+    machine.wait_until_succeeds(f"test -e /home/{staff}/kept.done", timeout=120)
+    out = machine.succeed(f"cat /home/{staff}/kept.out").replace("\r", "")
+    login = machine.execute(f"{SSH} {staff}@localhost run0 --no-ask-password id -Z 2>&1")
+    print(f"{out}\nfrom another login: {login}")
+    machine.send_chars("exit\n")
+    machine.wait_until_fails(f"pgrep -t tty5 -u {staff} -x bash", timeout=60)
+    machine.succeed(f"chvt {before}")
+    exits = dict(re.findall(r"(?m)^== (\w+)\n(?:(?!== ).*\n)*?exit (\d+)$", out))
+    ran = {who for who, status in exits.items() if status == "0"}
+    assert ran == {"password", "shell", "program"}, (ran, out)
+    assert set(exits) - ran == {"child", "terminal"} and login[0] != 0, (login, out)
+    w.clean()
+
+
+# The mounts of a sandbox that lie on something of the host. flatnix 0.4.1 and
+# later mounts something empty first, /dev/null for a file or a socket.
+# $1 is a store path: nixpkgs' buildFHSEnv and flatnix hide glibc's etc.
+SANDBOX = r"""
+app=~/.var/app/org.example.Lab agent=~/.config/lab/agent user_dirs=config/user-dirs.dirs
+exec bwrap --unshare-user --unshare-pid --proc /proc --dev /dev --ro-bind /nix/store /nix/store \
+  --tmpfs "$1/etc" --symlink /etc/ld.so.conf "$1/etc/ld.so.conf" --remount-ro "$1/etc" \
+  --bind ~/.config ~/.config --ro-bind /dev/null $agent --ro-bind $agent $agent \
+  --bind $app $app --tmpfs $app/cache --bind $app/cache $app/cache \
+  --ro-bind /dev/null $app/$user_dirs --ro-bind-data 9 $app/$user_dirs \
+  --argv0 cat "$(readlink -f "$(command -v cat)")" $app/$user_dirs 9<<< "of the sandbox"
+"""
+
+
+def sandbox_checks(*users):
+    """A sandbox of a confined login starts, with mounts on /dev/null, on a
+    socket in the home and on a store path that is not installed."""
+    store = machine.succeed("mkdir -p /tmp/lab-root/etc && nix-store --add /tmp/lab-root").strip()
+    assert label(f"{store}/etc") == "system_u:object_r:nix_store_t:s0", label(f"{store}/etc")
+    make = "import socket; socket.socket(socket.AF_UNIX).bind('.config/lab/agent')"
+    app = ".var/app/org.example.Lab"
+    for user in users:
+        home = f"/home/{user}"
+        user_file(user, f"{home}/sandbox.sh", SANDBOX)
+        user_file(user, f"{home}/agent.py", make + "\n")
+        machine.succeed(
+            f"{SSH} {user}@localhost 'mkdir -p .config/lab {app}/config {app}/cache"
+            f" && echo of the host > {app}/config/user-dirs.dirs"
+            f" && {vm_python()}/bin/python3 -I agent.py'"
+            f" && restorecon -R {home}/.config/lab {home}/.var"
+        )
+        assert label(f"{home}/.config/lab/agent").split(":")[2] == "config_home_t"
+    w = audit_window()
+    seen = {u: machine.execute(f"{SSH} {u}@localhost bash sandbox.sh {store} 2>&1") for u in users}
+    print(seen)
+    w.clean()
+    assert seen == {u: (0, "of the sandbox\n") for u in users}, seen
+
+
 def desktop_checks():
     """A desktop with autologin of alice: GNOME on Wayland with GDM (Fedora
     Workstation), Plasma 6 on Wayland with SDDM (Fedora KDE) or Xfce on X11
@@ -4433,6 +4833,16 @@ def desktop_checks():
                 in_session("echo alice | sudo -S -p x -r unconfined_r -t unconfined_t id -Z")
             )
             assert "staff_u:unconfined_r:unconfined_t:" in out, out
+
+        with subtest("run0 from a staff_u login takes the admin password, user_u gets none"):
+            machine.succeed(
+                "cp -a /home/alice/.ssh /home/bob/ && chown -R bob:users /home/bob/.ssh"
+                " && restorecon -R /home/bob/.ssh"
+            )
+            run0_checks("alice", "alice", "bob")
+
+        with subtest("a sandbox such as flatnix' starts from a staff_u and a user_u login"):
+            sandbox_checks("alice", "bob")
 
     with subtest("run0's PAM service opens root's login context, as systemd's has it"):
         # What run0 runs, as it starts it (PAMName=systemd-run0). Not run0
@@ -4566,8 +4976,7 @@ def desktop_checks():
         # and reads ~/.nix-profile, which takes two rules of the module's own
         # (modules/selinux.nix: a login's session buses)
         assert "dconf load: ok" in out and "jaq: ok" in out, out
-        # the known ones (KNOWN) aside: GNOME's programs open /dev/udmabuf
-        # whenever they like, also during this step
+        # the known ones (KNOWN) aside: a desktop's programs go on meanwhile
         found = denials(**KNOWN, since=since)
         assert not found, explain(found)
 
@@ -4587,6 +4996,10 @@ def desktop_checks():
 
     with subtest("what timers start runs, and is denied nothing"):
         exercise_timers()
+
+    if session == "staff_t":
+        with subtest("programs that a password in a terminal window counts for"):
+            run0_password_checks("alice", "alice")
 
     with subtest("no denials, also after a reboot"):
         unexpected = denials(**KNOWN)
