@@ -2,8 +2,7 @@
 {
   lib,
   pkgs,
-  system,
-  minimal,
+  evaluate,
 }:
 # an oci-containers volume of a host directory without :z or :Z
 # is named, also one the module has an alias for (Redis' socket);
@@ -14,31 +13,27 @@ assert
     ociWarnings =
       extra:
       let
-        with' = (minimal system).extendModules {
-          modules = [
-            {
-              security.selinux.pathAliases."/srv/app" = "/srv/containers";
-              services.redis.servers.app.enable = true;
-              virtualisation.oci-containers.containers = {
-                app = {
-                  image = "app";
-                  volumes = [
-                    "/var/lib/app:/data"
-                    "/run/redis-app:/run/redis-app"
-                    "/var/lib/ok:/ok:ro,Z"
-                    "/srv/app/x:/x"
-                    "/etc/localtime:/etc/localtime:ro"
-                    "${pkgs.hello}:/hello:ro"
-                    "named:/named"
-                  ];
-                };
-              }
-              // extra;
-            }
-          ];
+        system = evaluate {
+          security.selinux.pathAliases."/srv/app" = "/srv/containers";
+          services.redis.servers.app.enable = true;
+          virtualisation.oci-containers.containers = {
+            app = {
+              image = "app";
+              volumes = [
+                "/var/lib/app:/data"
+                "/run/redis-app:/run/redis-app"
+                "/var/lib/ok:/ok:ro,Z"
+                "/srv/app/x:/x"
+                "/etc/localtime:/etc/localtime:ro"
+                "${pkgs.hello}:/hello:ro"
+                "named:/named"
+              ];
+            };
+          }
+          // extra;
         };
       in
-      lib.filter (lib.hasInfix "oci-containers volumes") with'.config.warnings;
+      lib.filter (lib.hasInfix "oci-containers volumes") system.config.warnings;
     one = ociWarnings { };
   in
   lib.length one == 1

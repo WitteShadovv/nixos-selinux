@@ -1,8 +1,7 @@
 # Options of this module: values it refuses, those that are gone, ports and aliases.
 {
   lib,
-  system,
-  minimal,
+  evaluate,
   fails,
   trips,
 }:
@@ -15,18 +14,16 @@ assert
     gone =
       option: hint: value:
       let
-        extra.security.selinux = lib.setAttrByPath (lib.splitString "." option) value;
+        system = evaluate {
+          security.selinux = lib.setAttrByPath (lib.splitString "." option) value;
+        };
         says =
           a:
           !a.assertion
           && lib.hasInfix "`security.selinux.${option}'" a.message
           && lib.hasInfix hint a.message;
       in
-      lib.assertMsg
-        (
-          lib.any says ((minimal system).extendModules { modules = [ extra ]; }).config.assertions
-          && fails extra
-        )
+      lib.assertMsg (lib.any says system.config.assertions && fails system)
         "security.selinux.${option} = ${lib.generators.toPretty { multiline = false; } value}: no message";
   in
   lib.all (gone "policy.flavor" "always Fedora's") [
@@ -106,7 +103,7 @@ assert
     subs =
       aliases: line:
       lib.hasInfix "${line}\n"
-        ((minimal system).extendModules { modules = [ { security.selinux.pathAliases = aliases; } ]; })
+        (evaluate { security.selinux.pathAliases = aliases; })
         .config.security.selinux.policy.package.buildCommand;
   in
   aliasesFail "pathAliases"
@@ -125,24 +122,20 @@ assert
   let
     state = name: "/var/lib/redis-${name}";
     subs =
-      ((minimal system).extendModules {
-        modules = [
-          {
-            services.redis.servers = lib.genAttrs [ "own" "p1" "p2" "f1" "f2" ] (_: {
-              enable = true;
-            });
-            security.selinux = {
-              pathAliases = {
-                ${state "p1"} = "/srv/db";
-                "${state "p2"}/" = "/srv/db";
-              };
-              fileAliases = {
-                ${state "f1"} = "/srv/db";
-                "${state "f2"}/" = "/srv/db";
-              };
-            };
-          }
-        ];
+      (evaluate {
+        services.redis.servers = lib.genAttrs [ "own" "p1" "p2" "f1" "f2" ] (_: {
+          enable = true;
+        });
+        security.selinux = {
+          pathAliases = {
+            ${state "p1"} = "/srv/db";
+            "${state "p2"}/" = "/srv/db";
+          };
+          fileAliases = {
+            ${state "f1"} = "/srv/db";
+            "${state "f2"}/" = "/srv/db";
+          };
+        };
       }).config.security.selinux.policy.package.buildCommand;
     has = name: to: lib.hasInfix "${state name} ${to}\n" subs;
   in

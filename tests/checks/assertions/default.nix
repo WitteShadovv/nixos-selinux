@@ -32,26 +32,26 @@ let
       welcomeText
       ;
   };
-  fails =
-    extra:
-    !(builtins.tryEval
-      ((minimal system).extendModules { modules = [ extra ]; }).config.system.build.toplevel.drvPath
-    ).success;
+  # The minimal system with the module `extra`. Evaluating one takes a second
+  # or more. To ask it several questions, give it a name. It stays in memory
+  # as long as the name, so that belongs in the let of the assertion.
+  evaluate = extra: (minimal system).extendModules { modules = [ extra ]; };
+  # The questions. `about` is a module, for one question about it, or a
+  # system that evaluate made.
+  configOf = about: (if lib.isType "configuration" about then about else evaluate about).config;
+  # it does not build
+  fails = about: !(builtins.tryEval (configOf about).system.build.toplevel.drvPath).success;
   # the assertion whose message has `infix` fails
   trips =
-    infix: extra:
-    lib.any (a: !a.assertion && lib.hasInfix infix a.message)
-      ((minimal system).extendModules { modules = [ extra ]; }).config.assertions;
+    infix: about: lib.any (a: !a.assertion && lib.hasInfix infix a.message) (configOf about).assertions;
   # a warning whose text has `infix`
-  warns =
-    infix: extra:
-    lib.any (lib.hasInfix infix)
-      ((minimal system).extendModules { modules = [ extra ]; }).config.warnings;
+  warns = infix: about: lib.any (lib.hasInfix infix) (configOf about).warnings;
 in
 assert import ./fall-open.nix {
   inherit
     lib
     pkgs
+    evaluate
     trips
     warns
     ;
@@ -60,8 +60,7 @@ assert import ./administrators.nix {
   inherit
     lib
     pkgs
-    system
-    minimal
+    evaluate
     trips
     warns
     ;
@@ -69,8 +68,7 @@ assert import ./administrators.nix {
 assert import ./logins.nix {
   inherit
     lib
-    system
-    minimal
+    evaluate
     trips
     warns
     ;
@@ -80,28 +78,20 @@ assert import ./nix.nix {
     lib
     pkgs
     system
-    minimal
+    evaluate
     trips
     ;
 };
 assert import ./options.nix {
   inherit
     lib
-    system
-    minimal
+    evaluate
     fails
     trips
     ;
 };
-assert import ./units.nix { inherit lib system minimal; };
-assert import ./containers.nix {
-  inherit
-    lib
-    pkgs
-    system
-    minimal
-    ;
-};
+assert import ./units.nix { inherit lib evaluate; };
+assert import ./containers.nix { inherit lib pkgs evaluate; };
 pkgs.runCommand "selinux-assertions" { inherit optionMatrix examples; } ''
   echo "$optionMatrix"
   echo "$examples"

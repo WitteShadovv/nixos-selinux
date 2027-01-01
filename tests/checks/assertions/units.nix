@@ -1,40 +1,50 @@
 # The units this module adds or adds to.
-{
-  lib,
-  system,
-  minimal,
-}:
+{ lib, evaluate }:
+let
+  plain = evaluate { };
+in
 # What the module adds to a unit of nixpkgs is not there without that
 # unit: alone it would be a unit without ExecStart=, which systemd
 # refuses.
 assert
   let
     unit =
-      name: extra:
-      ((minimal system).extendModules { modules = [ extra ]; })
-      .config.systemd.units."${name}.service".text or null;
+      name: system:
+      let
+        inherit (system.config.systemd) units;
+      in
+      units."${name}.service".text or null;
     has = infix: text: text != null && lib.hasInfix infix text;
-    optimise = unit "nix-optimise" { };
+    optimise = unit "nix-optimise" plain;
+    # these units are not there with the module `extra`
+    absent =
+      extra: names:
+      let
+        system = evaluate extra;
+      in
+      lib.all (name: unit name system == null) names;
   in
   has "\nExecStart=" optimise
   && has "/bin/selinux-relabel-store /run/current-system" optimise
-  && unit "nix-optimise" { nix.enable = false; } == null
-  && has "SELinuxContext=system_u:system_r:nix_daemon_t:s0" (unit "nix-daemon" { })
-  && unit "nix-daemon" { nix.enable = false; } == null
-  && unit "nix-daemon" { nix.daemon.enable = false; } == null
-  && has "suid-sgid-wrappers-pre-start" (unit "suid-sgid-wrappers" { })
-  && unit "suid-sgid-wrappers" { security.enableWrappers = false; } == null;
+  && has "SELinuxContext=system_u:system_r:nix_daemon_t:s0" (unit "nix-daemon" plain)
+  && absent { nix.enable = false; } [
+    "nix-optimise"
+    "nix-daemon"
+  ]
+  && absent { nix.daemon.enable = false; } [ "nix-daemon" ]
+  && has "suid-sgid-wrappers-pre-start" (unit "suid-sgid-wrappers" plain)
+  && absent { security.enableWrappers = false; } [ "suid-sgid-wrappers" ];
 # The late relabel labels a /home made anew before systemd-tmpfiles
 # gives /home itself its label (Q /home), which would make it look
 # labelled.
 assert lib.elem "systemd-tmpfiles-setup.service"
-  (minimal system).config.systemd.services.selinux-relabel-mounts.before;
+  plain.config.systemd.services.selinux-relabel-mounts.before;
 # The initrd names what systemd must relabel (a tmpfs root, /run's
 # mounts) before it starts what can fail or run out of memory, and
 # a setfiles killed for its memory fails its own walk, not the unit.
 assert
   let
-    inherit ((minimal system).config) boot systemd;
+    inherit (plain.config) boot systemd;
     unit = boot.initrd.systemd.services.selinux-relabel;
     parts = lib.splitString "relabel-extra.d/nixos.relabel" unit.script;
   in
@@ -47,7 +57,7 @@ assert
 # touch of /.autorelabel fails where / is read-only, before it.
 assert
   let
-    unit = (minimal system).config.systemd.services.selinux-autorelabel-mark;
+    unit = plain.config.systemd.services.selinux-autorelabel-mark;
   in
   !(lib.hasInfix "/.autorelabel" unit.script)
   && unit.unitConfig.ConditionPathExists == "/var/lib/selinux/.relabelled";
@@ -56,7 +66,7 @@ assert
 # look like one without SELinux.
 assert
   let
-    unit = (minimal system).config.systemd.services.selinux-record-boot;
+    unit = plain.config.systemd.services.selinux-record-boot;
   in
   lib.elem "systemd-journal-flush.service" unit.before
   && !(lib.elem "local-fs.target" unit.after)
