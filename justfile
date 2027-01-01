@@ -100,6 +100,7 @@ test-applier:
     unshare -Urm bash tests/in-use.sh tools/in-use.sh tools/apply-labels.py
     unshare -Ur bash tests/state-lock.sh tools/state-lock.sh
     bash tests/system-argument.sh tools/system-argument.sh
+    bash tests/ci-build.sh .github/build.sh
     python3 -I tests/bind-subs.py pkgs/selinux-policy/bind-subs.py
     python3 -I tests/labelled-fs.py modules/selinux.nix tools/relabel.py tests/lab.py
     python3 -I tests/relabel-plan.py tools/relabel.py
