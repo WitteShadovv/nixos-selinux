@@ -43,6 +43,9 @@ CI runs lint, the builds for x86_64 and aarch64, and the x86_64 VM tests. All of
 pass (the check is called `ci-result`). The aarch64 VM test takes hours, so it only runs
 weekly, before a release and on demand. It does not block a merge.
 
+Two long VM tests, `enforcing-trust-everything` and `etc-overlay`, run on nixos-unstable for
+every change. On nixos-26.11 they run after the merge, every night and before a release.
+
 ## What the tests show
 
 - Fedora's policy builds unmodified in the Nix sandbox and loads on the stock x86_64 kernel.
