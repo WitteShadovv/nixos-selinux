@@ -2416,7 +2416,8 @@ def checks_core():
     with subtest("an admin prompt: a login's agent reaches polkit's helper"):
         # polkit 127 and later: the helper that checks the password is a service
         # behind /run/polkit/agent-helper.socket, no setuid program any more.
-        # In enforcing mode every prompt of a confined login failed.
+        # In enforcing mode every prompt of a confined login failed. bob's
+        # (user_u) still do, on purpose: modules/selinux.nix, "Admin prompts".
         machine.succeed("systemctl is-active polkit-agent-helper.socket")
         python = vm_python()
         run = f"{python}/bin/python3 -I ~/polkit.py carol carol 2>&1"
@@ -2435,10 +2436,11 @@ def checks_core():
         for who, out in seen.items():
             print(f"{who}: {out}")
         for who, out in seen.items():
-            assert out.strip().splitlines()[-1] == "authorized", (who, out)
+            answer = "refused" if who == "bob" else "authorized"
+            assert out.strip().splitlines()[-1] == answer, (who, out)
         # (a confined login does not see the helper's process)
         assert "system_u:system_r:policykit_auth_t:s0 polkit-agent-he" in seen["alice"], seen
-        w.clean()
+        w.expect(expect("user_t", "policykit_var_run_t", "sock_file", "write"))
 
     with subtest("a login's session bus starts the accessibility bus"):
         # A dbus-daemon starts it in the login's own domain, as a login's service
@@ -4609,7 +4611,8 @@ def run0_checks(staff, password, user):
     """run0 from the login of a staff_u administrator: with the password the
     command runs as root in root's own login context. Refused with a wrong
     password, when nobody may be asked, and to a user_u login at all. The same
-    for the shell that systemd-machined starts on the machine itself."""
+    for the shell that systemd-machined starts on the machine itself. A user_u
+    login gets nothing that takes an administrator's password."""
     python = vm_python()
 
     def on_terminal(who, word, command):
@@ -4643,10 +4646,21 @@ def run0_checks(staff, password, user):
     shell = "machinectl shell root@.host /run/current-system/sw/bin/id -Z"
     _, out = on_terminal(staff, password, shell)
     assert ":unconfined_t:" in out, out
-    w = audit_window()
-    status, out = on_terminal(user, password, shell)
-    assert status != 0 and "AUTHENTICATING" not in out and "_t:" not in out, out
-    w.expect(expect("user_t", "systemd_machined_t", "dbus", "send_msg"))
+    for command in (
+        shell,
+        "systemctl restart systemd-tmpfiles-clean.service",
+        # (into a service with a mount namespace, or systemd refuses without polkit)
+        "systemctl bind --mkdir systemd-logind.service /var/tmp /run/lab-bind",
+        "pkexec /run/current-system/sw/bin/id -Z",
+    ):
+        w = audit_window()
+        status, out = on_terminal(user, password, command)
+        assert status != 0 and "COMPLETE" not in out and "_t:" not in out, out
+        refused = [expect("user_t", "policykit_var_run_t", "sock_file", "write")]
+        if command.startswith("pkexec"):  # uid 0, and still bound by file modes
+            dac = "dac_override dac_read_search"
+            refused.append(expect("user_t", "user_t", "capability", dac, comm="pkexec"))
+        w.expect(*refused)
 
 
 # After a password for systemctl in a terminal window: who may start a command as

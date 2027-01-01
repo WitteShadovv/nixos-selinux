@@ -1,8 +1,7 @@
 # Changelog
 
-Each release has a section here. The git history has the details.
-
-## Unreleased
+Each release has a section here. The git history has the details. [changelog.d](changelog.d) has
+the entries for the next release.
 
 ## 0.3.0
 
@@ -13,8 +12,8 @@ was removed or renamed. Before the update, look at the two points that follow. R
 
 - **`run0` now takes a `staff_u` login to root.** SELinux refused that until now. polkit asks for an
   administrator's password, and the command then runs as root without SELinux's limits. `sudo` still
-  leads to `sysadm_t`. `user_u` logins can't use `run0`, as before, and no `machinectl` either.
-  It needs polkit, which desktops have on.
+  leads to `sysadm_t`. `user_u` logins can't use `run0`, as before. It needs polkit, which desktops
+  have on.
   - Look for `security.run0.wheelNeedsPassword = false` and for polkit rules of your own that
     allow `org.freedesktop.systemd1.manage-units`. With either one, every program in such a login
     can now become root without a password. Remove them if the login should stay confined. The
@@ -35,8 +34,9 @@ was removed or renamed. Before the update, look at the two points that follow. R
 [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153) has the reports behind this part.
 Thanks to d0s1s, who sent them from a COSMIC desktop with Steam.
 
-- Admin prompts work for `staff_u` and `user_u`. The policy refused the connection to the helper
-  that checks the password.
+- Admin prompts work for `staff_u`. The policy refused the connection to the helper that checks the
+  password. In a `user_u` login they still fail. That is on purpose, because the programs they start
+  run as root outside its confinement.
 - Apps from flatnix 0.4.1 and later start in enforcing `staff_u` and `user_u` logins. So do programs
   from nixpkgs' `buildFHSEnv`, such as `steam-run`, if they come from a login's own profile.
 - Both logins can use `/dev/ntsync` (Wine), joysticks, `/dev/dma_heap`, `/dev/udmabuf` and

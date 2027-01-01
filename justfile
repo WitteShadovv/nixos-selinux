@@ -28,6 +28,7 @@ py-lint:
     python3 -I tests/lint-silent.py
     # the list of tested services and the numbers taken from it
     python3 -I docs/gen-tested-services.py --check
+    python3 -I docs/changelog.py check
     # it finds neither systemd's and D-Bus' denials nor a refused login
     ! git grep -nE 'ausearch -m avc( |$)' -- 'tools/' 'docs/*.md'
 
@@ -76,6 +77,11 @@ flake-check:
 same-result *args:
     tests/same-result.sh {{ args }}
 
+# `just changelog check`, `join VERSION` at a release and `notes VERSION` for its
+# GitHub release (CONTRIBUTING.md): the changelog's entries in changelog.d/.
+changelog *args:
+    @python3 -I docs/changelog.py {{ args }}
+
 # Build the policy and a whole system with SELinux (no VM).
 build:
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).minimal-system .#packages.$(nix eval --impure --raw --expr builtins.currentSystem).policy
@@ -96,7 +102,8 @@ test name="enforcing":
 # of the /etc overlay's image on a fake dump, of the file contexts a store
 # image is built with, of the label manifest with hostile file names, of the
 # tools' shared helpers (the file contexts lookup with the dev shell's
-# libselinux), of the store labelling decision and of the domain prediction.
+# libselinux), of the store labelling decision, of the domain prediction and
+# of the changelog's entries.
 test-applier:
     unshare -Urm bash tests/applier-tiers.sh tools/apply-labels.py
     unshare -Urm bash tests/in-use.sh tools/in-use.sh tools/apply-labels.py
@@ -123,3 +130,4 @@ test-applier:
     python3 -I tests/compute-labels.py tools/compute-labels.py
     python3 -I tests/predict-domains.py tools/predict-domains.py
     python3 -I tests/parser-props.py tools
+    python3 -I tests/changelog.py docs/changelog.py

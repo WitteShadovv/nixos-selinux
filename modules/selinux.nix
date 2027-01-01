@@ -988,8 +988,7 @@ let
       # run0 and systemd-run from a staff_u login ask PID 1 for a unit without a
       # file, for which it checks "start" on the system itself, before polkit
       # asks for an administrator's password. That administrator may do the same
-      # after sudo. user_t may not, and it can't ask systemd-machined for a shell
-      # as root either (nixos_user_no_machines.cil).
+      # after sudo. user_t may not.
       gen_require(`
       	type staff_t;
       ')
@@ -1070,14 +1069,16 @@ let
       # from the login. Now systemd starts it for a connection to
       # /run/polkit/agent-helper.socket, also in policykit_auth_t (the socket
       # has that type too), and the agent has to reach that socket. For the
-      # domains that Fedora lets start the helper: user_t and staff_t
-      # (policykit_run_auth), sysadm_t and the greeter's.
+      # domains that Fedora lets start the helper (policykit_run_auth), but not
+      # for user_t: what polkit allows after an administrator's password
+      # (systemctl, machinectl, pkexec, new accounts) runs as root outside the
+      # confinement of user_u.
       optional_policy(`
       	gen_require(`
-      		type user_t, staff_t, sysadm_t, xdm_t;
+      		type staff_t, sysadm_t, xdm_t;
       		type policykit_auth_t, policykit_var_run_t;
       	')
-      	stream_connect_pattern({ user_t staff_t sysadm_t xdm_t }, policykit_var_run_t, policykit_var_run_t, policykit_auth_t)
+      	stream_connect_pattern({ staff_t sysadm_t xdm_t }, policykit_var_run_t, policykit_var_run_t, policykit_auth_t)
       ')
 
       ########################################
@@ -1542,7 +1543,6 @@ let
       ++ [
         (cilModule "nixos_sysctl_user")
         (cilModule "nixos_sleep_hooks")
-        (cilModule "nixos_user_no_machines")
         "${storeFiles}/nixos_store_files.cil"
       ]
       ++ lib.optional (config.services.dbus.implementation == "broker") (cilModule "nixos_system_bus");

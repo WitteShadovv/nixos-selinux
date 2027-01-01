@@ -10,6 +10,8 @@
 # What runs when: every pull request (into development or main) and every push
 # to main or development runs lint, the builds for x86_64 and aarch64 and the
 # x86_64 VM tests; ci-result, the check branch rules require, waits for these.
+# Two VM tests skip nixos-26.11 on pull requests into development (`exclude`
+# in vm-tests-x86_64).
 # Other branches are tested by their pull request, not by a push as well. The
 # aarch64 VM tests run under emulation for hours and are no merge gate: they run
 # only on the weekly schedule, on a manual start (workflow_dispatch, also how
@@ -179,6 +181,14 @@ jobs:
                desktop-plasma, desktop-xfce, containers, package-modules, services, service-paths, etc-overlay, etc-overlay-immutable,
                nixos-init, image-store, image-store-verity, latest-kernel]
         runner: [ubuntu-24.04]
+        # Pull requests into development skip these two, which take long and repeat
+        # the subtests of `enforcing`. The push after the merge, the nightly run and
+        # the pull request of a release run them, so no release goes without them.
+        exclude:
+          - test: enforcing-trust-everything
+            nixpkgs: ${{ github.base_ref == 'development' && '26.11' || 'none' }}
+          - test: etc-overlay
+            nixpkgs: ${{ github.base_ref == 'development' && '26.11' || 'none' }}
     runs-on: ${{ matrix.runner }}
     env:
       NIXPKGS_BRANCH: ${{ matrix.nixpkgs }}
@@ -252,7 +262,8 @@ jobs:
 
   # The one check that branch rules require: green only if every job above
   # succeeded (a skipped or cancelled job counts as a failure), so the rules
-  # need not name each matrix entry.
+  # need not name each matrix entry. A combination that a matrix excludes is no
+  # job and does not count.
   ci-result:
     name: ci-result
     if: always()

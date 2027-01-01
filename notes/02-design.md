@@ -532,8 +532,9 @@ Also in the base module, not shown rule by rule:
   `nix_store_t:dir`, because `buildFHSEnv` and flatnix cover glibc's `etc` (Fedora allows
   `/usr`);
 - logins may `watch` the store's types (Fedora lets them watch `/usr` and `/etc`);
-- the logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which
-  systemd starts for a socket (polkit 127 and later); Fedora lets them execute it;
+- `staff_t`, `sysadm_t` and the greeter may connect to polkit's helper (`policykit_auth_t`),
+  which systemd starts for a socket (polkit 127 and later); Fedora lets them execute it, and
+  `user_t` too, but here `user_u` logins get no admin prompts;
 - `user_t` and `staff_t` may use `/dev/ntsync` (`nixos_ntsync_device_t`), joysticks
   (`mouse_device_t`), `/dev/dma_heap` and `/dev/udmabuf` (`dma_device_t`) and userfaultfd;
 - `systemd_coredump_t` may make its socket in its runtime directory (Linux 6.19 and later);

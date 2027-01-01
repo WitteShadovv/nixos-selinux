@@ -1,8 +1,0 @@
-; user_u and systemd-machined. Fedora lets every login talk to it, and it
-; starts a shell as root on the machine itself (machinectl shell) once polkit
-; has an administrator's password. That shell leaves the confinement of user_u,
-; so these logins don't reach machined over D-Bus. Its socket Fedora refuses
-; them already. A staff_u login may become root with that password (run0).
-; A CIL module: `deny` takes away what the policy allows, whichever module
-; the rule is in, so Fedora's policy stays as it is.
-(deny user_usertype systemd_machined_t (dbus (send_msg)))

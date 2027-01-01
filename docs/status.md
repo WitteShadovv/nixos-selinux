@@ -43,6 +43,9 @@ CI runs lint, the builds for x86_64 and aarch64, and the x86_64 VM tests. All of
 pass (the check is called `ci-result`). The aarch64 VM test takes hours, so it only runs
 weekly, before a release and on demand. It does not block a merge.
 
+Two long VM tests, `enforcing-trust-everything` and `etc-overlay`, run on nixos-unstable for
+every change. On nixos-26.11 they run after the merge, every night and before a release.
+
 ## What the tests show
 
 - Fedora's policy builds unmodified in the Nix sandbox and loads on the stock x86_64 kernel.
@@ -120,7 +123,7 @@ does with the default options (`store.trust = "system"` among them):
 | `staff_t` may ask the service manager to start a unit that has no file. polkit then asks for an administrator's password. In a terminal window it counts for five minutes for programs from the same shell | `run0` and `systemd-run` from a `staff_u` login. The command runs as root without SELinux's limits, as after `sudo run0` | none |
 | Logins may mount on their `~/.config`, `~/.cache` and `~/.local` directories (`config_home_t`, `cache_home_t`, `gconf_home_t`). Fedora allows `~` and `~/.local/share` | a bubblewrap sandbox binding `~/.config/dconf`. Also `CacheDirectory=`, `StateDirectory=` and `LogsDirectory=` with `ProtectHome=read-only` in user units | none |
 | `user_t` and `staff_t` may mount on `/dev/null`, on sockets in their home and on directories of store paths that aren't installed. They can only do it in a mount namespace of their own. Fedora lets them mount on `/dev` and `/usr` there | flatnix, which puts `/dev/null` below the files and sockets that it mounts. Programs from nixpkgs' `buildFHSEnv` in a login's own profile, which hide glibc's `etc` | none |
-| Confined logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which systemd starts for a socket now | the password in an admin prompt. Fedora lets the same logins start the helper itself | none |
+| `staff_t`, `sysadm_t` and the greeter may connect to polkit's helper (`policykit_auth_t`), which systemd starts for a socket now | the password in an admin prompt. Fedora lets the same logins start the helper itself | none |
 | Confined logins may use `/dev/ntsync`, joysticks, `/dev/dma_heap`, `/dev/udmabuf` and `userfaultfd`, if the file's mode and the kernel let them | games and video. Fedora has no type for `/dev/ntsync` | none |
 | systemd-coredumpd may make its socket in `/run/systemd/coredumpd` and read the resource limits of the program that crashed | it starts that way on Linux 6.19 and later | none |
 | The two programs of the accessibility bus have the label of an ordinary program | a `dbus-daemon` as session bus starts them in the login's domain. Fedora's own type for them leads to a domain that no login's role has | none |
