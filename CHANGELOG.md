@@ -49,6 +49,7 @@ More services whose files and sockets NixOS has in other places than Fedora.
   Before, the order of the store paths decided.
 - A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
   `checks.ignoreUnits`.
+- Relabelling before a service starts keeps to the service's own paths with libselinux 3.12 too.
 - Admin prompts work for `staff_u` and `user_u` logins. polkit starts the helper that checks
   the password through a socket now, and the policy refused the prompt that connection.
   [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153). Thanks to d0s1s, who reported this and
