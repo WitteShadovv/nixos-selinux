@@ -4608,16 +4608,20 @@ def nixos_init_checks():
 def run0_checks(staff, password, user):
     """run0 from the login of a staff_u administrator: with the password the
     command runs as root in root's own login context. Refused with a wrong
-    password, when nobody may be asked, and to a user_u login at all."""
+    password, when nobody may be asked, and to a user_u login at all. The same
+    for the shell that systemd-machined starts on the machine itself."""
     python = vm_python()
 
-    def run0(who, word, command):
+    def on_terminal(who, word, command):
         status, out = machine.execute(
             f"{SSH} {who}@localhost"
-            f" '{python}/bin/python3 -I ~/on-terminal.py {staff} {word} run0 {command} 2>&1'"
+            f" '{python}/bin/python3 -I ~/on-terminal.py {staff} {word} {command} 2>&1'"
         )
-        print(f"{who}, run0 {command} -> {status}: {out}")
+        print(f"{who}, {command} -> {status}: {out}")
         return status, out
+
+    def run0(who, word, command):
+        return on_terminal(who, word, f"run0 {command}")
 
     for who in (staff, user):
         user_file(who, f"/home/{who}/on-terminal.py", ON_TERMINAL)
@@ -4636,6 +4640,13 @@ def run0_checks(staff, password, user):
     status, out = run0(user, password, "id -Z")
     assert status != 0 and "AUTHENTICATING" not in out, out
     w.expect(expect("user_t", "init_t", "system", "start"))
+    shell = "machinectl shell root@.host /run/current-system/sw/bin/id -Z"
+    _, out = on_terminal(staff, password, shell)
+    assert ":unconfined_t:" in out, out
+    w = audit_window()
+    status, out = on_terminal(user, password, shell)
+    assert status != 0 and "AUTHENTICATING" not in out and "_t:" not in out, out
+    w.expect(expect("user_t", "systemd_machined_t", "dbus", "send_msg"))
 
 
 # After a password for systemctl in a terminal window: who may start a command as
@@ -4834,7 +4845,7 @@ def desktop_checks():
             )
             assert "staff_u:unconfined_r:unconfined_t:" in out, out
 
-        with subtest("run0 from a staff_u login takes the admin password, user_u gets none"):
+        with subtest("run0 and machinectl give root to a staff_u login, not to user_u"):
             machine.succeed(
                 "cp -a /home/alice/.ssh /home/bob/ && chown -R bob:users /home/bob/.ssh"
                 " && restorecon -R /home/bob/.ssh"

@@ -67,7 +67,9 @@ What changes for her:
   become root through `run0`, so keep the password. The same goes for a polkit rule of your
   own that answers `org.freedesktop.systemd1.manage-units` with `YES`. A rule for a name
   pattern gives root too, because a unit made at runtime may take any free name that matches.
-  A rule for the exact name of a unit that has a file does not.
+  A rule for the exact name of a unit that has a file is safe if it also checks that
+  `action.lookup("verb")` is `start`, `stop` or `restart`. systemd asks the same question before
+  it mounts a directory of the caller into the running service.
 - Mapping root or a system user to `staff_u` by name gives a warning. Sudo then fails when a
   service runs it as that user, for root also `sudo -u <user>`.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step with

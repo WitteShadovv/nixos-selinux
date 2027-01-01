@@ -961,7 +961,8 @@ let
       # run0 and systemd-run from a staff_u login ask PID 1 for a unit without a
       # file, for which it checks "start" on the system itself, before polkit
       # asks for an administrator's password. That administrator may do the same
-      # after sudo. user_t may not: Fedora gives user_u no way to root.
+      # after sudo. user_t may not, and it can't ask systemd-machined for a shell
+      # as root either (nixos_user_no_machines.cil).
       gen_require(`
       	type staff_t;
       ')
@@ -1053,25 +1054,27 @@ let
       ')
 
       ########################################
-      # What games and video of a confined login use.
+      # What games and video of a confined login use. Wine from nixpkgs runs in
+      # a domain of its own (user_wine_t, staff_wine_t), which the login's
+      # attribute includes.
       gen_require(`
-      	type user_t, staff_t;
+      	attribute user_usertype, staff_usertype;
       ')
       # Wine's NT synchronisation. The device hands out objects that only its
       # opener has, through ioctls. Wine opens it for reading. Fedora has no
       # type for it (device_t).
       type nixos_ntsync_device_t;
       dev_node(nixos_ntsync_device_t)
-      allow { user_t staff_t } nixos_ntsync_device_t:chr_file read_chr_file_perms;
+      allow { user_usertype staff_usertype } nixos_ntsync_device_t:chr_file read_chr_file_perms;
       # Joysticks, which have the type of mice. The event devices of both, and
       # of keyboards, Fedora allows. Who may open one the file's mode says.
-      dev_rw_mouse({ user_t staff_t })
+      dev_rw_mouse({ user_usertype staff_usertype })
       # Buffers shared with the GPU and the camera (/dev/udmabuf,
       # /dev/dma_heap).
-      dev_rw_dma_dev({ user_t staff_t })
+      dev_rw_dma_dev({ user_usertype staff_usertype })
       # userfaultfd: without privileges the kernel gives one for faults in
       # user mode only (vm.unprivileged_userfaultfd = 0).
-      kernel_userfaultfd_use({ user_t staff_t })
+      kernel_userfaultfd_use({ user_usertype staff_usertype })
 
       ########################################
       # systemd-coredumpd (systemd 261, with Linux 6.19 and later): the kernel
@@ -1512,6 +1515,7 @@ let
       ++ [
         (cilModule "nixos_sysctl_user")
         (cilModule "nixos_sleep_hooks")
+        (cilModule "nixos_user_no_machines")
         "${storeFiles}/nixos_store_files.cil"
       ]
       ++ lib.optional (config.services.dbus.implementation == "broker") (cilModule "nixos_system_bus");
