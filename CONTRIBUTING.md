@@ -29,8 +29,9 @@ again, then the builds and the VM tests. `just flake-check` runs only here.
 
 `just flake-check` checks the same outputs as `nix flake check --no-build`. That command needs
 more than 7 GB in one process. `tests/flake-check.sh` therefore runs one process after another,
-each for a share of the outputs. The share with the `policy-variants` check needs up to 7 GB, the
-others at most about 4 GB. `FLAKE_CHECK_SHARES` sets the number of shares (8 by default).
+each for a share of the outputs, and prints how much memory each one needed. A share with more
+than 5 GB fails. Then split its largest check in `tests/split-checks.nix`, as it is done for
+`policy-variants`. `FLAKE_CHECK_SHARES` sets the number of shares (16 by default).
 
 ## Showing that a change has no effect
 

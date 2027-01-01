@@ -61,8 +61,7 @@ checked:
             store; a program of no activated system; the socket of a service
             that runs unconfined; a secret, by its label or below /run.
   verdict   when none of these changes anything: the policy denies this on
-            purpose, or it needs a policy change, which this module does not
-            make.
+            purpose, or it lacks a rule (docs/recipes.md, "A rule of your own").
   stopgap   last, unless the access is allowed now or the domain is already
             permissive: security.selinux.permissiveDomains for this domain
             alone, in place of the whole system permissive. Not for PID 1;
@@ -207,7 +206,7 @@ SHOW_FEW = 3
 
 VERDICT_POLICY = (
     "no label or boolean allows this. The policy denies it on purpose"
-    " (or needs a policy change, which this module does not make)"
+    ' (or lacks a rule: docs/recipes.md, "A rule of your own")'
 )
 
 # A denial this module's own option decides, by (source, target, class,

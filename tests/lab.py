@@ -4687,6 +4687,45 @@ def run0_password_checks(staff, password):
     w.clean()
 
 
+# The mounts of a sandbox that lie on something of the host. flatnix 0.4.1 and
+# later mounts something empty first, /dev/null for a file or a socket.
+# $1 is a store path: nixpkgs' buildFHSEnv and flatnix hide glibc's etc.
+SANDBOX = r"""
+app=~/.var/app/org.example.Lab agent=~/.config/lab/agent user_dirs=config/user-dirs.dirs
+exec bwrap --unshare-user --unshare-pid --proc /proc --dev /dev --ro-bind /nix/store /nix/store \
+  --tmpfs "$1/etc" --symlink /etc/ld.so.conf "$1/etc/ld.so.conf" --remount-ro "$1/etc" \
+  --bind ~/.config ~/.config --ro-bind /dev/null $agent --ro-bind $agent $agent \
+  --bind $app $app --tmpfs $app/cache --bind $app/cache $app/cache \
+  --ro-bind /dev/null $app/$user_dirs --ro-bind-data 9 $app/$user_dirs \
+  --argv0 cat "$(readlink -f "$(command -v cat)")" $app/$user_dirs 9<<< "of the sandbox"
+"""
+
+
+def sandbox_checks(*users):
+    """A sandbox of a confined login starts, with mounts on /dev/null, on a
+    socket in the home and on a store path that is not installed."""
+    store = machine.succeed("mkdir -p /tmp/lab-root/etc && nix-store --add /tmp/lab-root").strip()
+    assert label(f"{store}/etc") == "system_u:object_r:nix_store_t:s0", label(f"{store}/etc")
+    make = "import socket; socket.socket(socket.AF_UNIX).bind('.config/lab/agent')"
+    app = ".var/app/org.example.Lab"
+    for user in users:
+        home = f"/home/{user}"
+        user_file(user, f"{home}/sandbox.sh", SANDBOX)
+        user_file(user, f"{home}/agent.py", make + "\n")
+        machine.succeed(
+            f"{SSH} {user}@localhost 'mkdir -p .config/lab {app}/config {app}/cache"
+            f" && echo of the host > {app}/config/user-dirs.dirs"
+            f" && {vm_python()}/bin/python3 -I agent.py'"
+            f" && restorecon -R {home}/.config/lab {home}/.var"
+        )
+        assert label(f"{home}/.config/lab/agent").split(":")[2] == "config_home_t"
+    w = audit_window()
+    seen = {u: machine.execute(f"{SSH} {u}@localhost bash sandbox.sh {store} 2>&1") for u in users}
+    print(seen)
+    w.clean()
+    assert seen == {u: (0, "of the sandbox\n") for u in users}, seen
+
+
 def desktop_checks():
     """A desktop with autologin of alice: GNOME on Wayland with GDM (Fedora
     Workstation), Plasma 6 on Wayland with SDDM (Fedora KDE) or Xfce on X11
@@ -4801,6 +4840,9 @@ def desktop_checks():
                 " && restorecon -R /home/bob/.ssh"
             )
             run0_checks("alice", "alice", "bob")
+
+        with subtest("a sandbox such as flatnix' starts from a staff_u and a user_u login"):
+            sandbox_checks("alice", "bob")
 
     with subtest("run0's PAM service opens root's login context, as systemd's has it"):
         # What run0 runs, as it starts it (PAMName=systemd-run0). Not run0

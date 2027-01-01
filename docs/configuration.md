@@ -13,6 +13,7 @@ option is under `security.selinux`. The full list with descriptions is in
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
+| `policy.extraRules` | `""` | rules of your own, for example for a program that a confined login is refused ([recipe](recipes.md#a-rule-of-your-own)). `policy.extraModules` takes compiled modules |
 | `nixForConfinedLogins` | `false` | let confined logins use the Nix daemon. Through it they could run anything unconfined, so it refuses them by default |
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`. They may use the store, their output and build directory, the sandbox's devices and the network. They can't reach home directories, other files, other processes or labels (`notes/02-design.md` §6). A sandbox path outside the store gets a warning. `programs.ccache` and `boot.binfmt.emulatedSystems` work |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
@@ -116,7 +117,10 @@ What the module allows a confined login beyond Fedora, and why:
   directory of the Nix daemon's socket, in her own mount namespace. Fedora allows `~` and
   `~/.local/share` only. A bubblewrap sandbox such as flatnix needs it to bind
   `~/.config/dconf` or to hide `~/.gnupg`. So do `CacheDirectory=`, `StateDirectory=` and
-  `LogsDirectory=` with `ProtectHome=read-only` in user units.
+  `LogsDirectory=` with `ProtectHome=read-only` in user units. `user_t` and `staff_t` may also
+  mount on `/dev/null`, which flatnix puts below the files and sockets that it mounts. The same
+  goes for directories of store paths that aren't installed. Programs from nixpkgs'
+  `buildFHSEnv` such as `steam-run` hide glibc's `etc` there.
 - `user_t` and `staff_t` may start, stop, reload and ask the status of units in
   `/run/user/<uid>/systemd` (`systemd-run --user`, a desktop's `app-*.scope`). Fedora allows
   this for unit files only.
@@ -126,7 +130,7 @@ What the module allows a confined login beyond Fedora, and why:
   the file's mode still decide who may open them. `userfaultfd` works as the kernel allows it
   without privileges, for faults in user mode only.
 
-What stays closed:
+What stays closed, unless you [allow it yourself](recipes.md#a-rule-of-your-own):
 
 - The Nix daemon refuses her (`nixForConfinedLogins = false`). Its builds run in
   `nix_build_t`, which may read the whole store and use the network, and the daemon itself

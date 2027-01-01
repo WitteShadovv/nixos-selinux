@@ -13,6 +13,9 @@ More services whose files and sockets NixOS has in other places than Fedora.
   desktop used to get pages for the same fix. `--json` still has every denial and every file.
 - `selinux-why` says when files in a home are labelled `default_t`, with the one command that
   fixes the whole home.
+- The docs show how to write [a rule of your own](docs/recipes.md#a-rule-of-your-own) with
+  `policy.extraRules`, for a program that a confined login is refused. The example is built in CI.
+  [#189](https://github.com/WitteShadovv/nixos-selinux/issues/189), asked for by d0s1s.
 - CI runs the enforcing test on the newest kernel in nixpkgs too. It fails if any unit fails or
   an unexpected access is refused there.
 
@@ -67,6 +70,11 @@ More services whose files and sockets NixOS has in other places than Fedora.
 - User units of a `staff_u` login start when they have credentials and a sandbox. For a unit with
   `PrivateDevices=` or `ProtectKernelTunables=`, such as oo7's keyring, there is a
   [recipe](docs/recipes.md#a-user-unit-with-privatedevices).
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
+- Apps from flatnix 0.4.1 and later start in enforcing `staff_u` and `user_u` logins. The policy
+  refused how their sandbox mounts files and the sockets of X11 and PipeWire. Programs from
+  nixpkgs' `buildFHSEnv`, such as `steam-run`, may hide glibc's `etc` there even if they come
+  from a login's own profile.
   [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
 - `selinux-why` recognises a secret of sops-nix or agenix by its label, also with your own
   `age.secretsMountPoint`. If a service may not read it, you get the line for
