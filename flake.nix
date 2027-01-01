@@ -102,7 +102,7 @@
       # inputs (its flake.lock): what checks.upgrade-rollback upgrades from
       # and rolls back to. Moved to main's new head after each release.
       prevModule =
-        (builtins.getFlake "github:WitteShadovv/nixos-selinux/a09481243e3b6a272d2dd0940f6c08bff1db581f?narHash=sha256-C845KQ6yAY%2BEGQQwxSdQQhM%2BoENbFWHRPva1H7abAO0%3D")
+        (builtins.getFlake "github:WitteShadovv/nixos-selinux/4dac8eeeb598eb1ad32e517ce5562f32c9ac12b5?narHash=sha256-qQtKdCCkh62JjEd43hlPFXAREjV9cqqzBToi52jw%2BN8%3D")
         .nixosModules.default;
 
       # A minimal system with SELinux, to build the policy and to check that the
