@@ -64,12 +64,12 @@ What changes for her:
   itself, without a terminal. With `security.run0.persistentAuth.enable` and `enableRemote`
   the password counts in a shell over ssh too.
 - With `security.run0.wheelNeedsPassword = false` every program of an administrator's login can
-  become root through `run0`, so keep the password. The same goes for a polkit rule of your
-  own that answers `org.freedesktop.systemd1.manage-units` with `YES`. A rule for a name
-  pattern gives root too, because a unit made at runtime may take any free name that matches.
-  A rule for the exact name of a unit that has a file is safe if it also checks that
-  `action.lookup("verb")` is `start`, `stop` or `restart`. systemd asks the same question before
-  it mounts a directory of the caller into the running service.
+  become root through `run0`, so keep the password. The same goes for a polkit rule of your own
+  that answers `org.freedesktop.systemd1.manage-units` with `YES`, for a `user_u` login as well.
+  A rule for a name pattern gives root too, because a unit made at runtime may take any free
+  name that matches. A rule for the exact name of a unit that has a file is safe if it also
+  checks that `action.lookup("verb")` is `start`, `stop` or `restart`. systemd asks the same
+  question before it mounts a directory of the caller into the running service.
 - Mapping root or a system user to `staff_u` by name gives a warning. Sudo then fails when a
   service runs it as that user, for root also `sudo -u <user>`.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step with
@@ -77,13 +77,13 @@ What changes for her:
   the first two the way they run as root.
 - What only works unconfined: `sudo -r unconfined_r -t unconfined_t <command>`. So `staff_u`
   confines the account, not root. Whoever can use her `sudo` can become unconfined.
-- `user_u` (`user_t`) is the same without `sudo`. An administrator (in `wheel`, or named by
-  a sudo or doas rule) who gets `user_u`, `guest_u` or `xguest_u`, by name, a `%group` or
-  `__default__`, loses `sudo nixos-rebuild` once enforcing. So does one with `staff_u` whom
-  only doas lets run any command, because doas changes no role. The evaluation warns and
-  names them: map them to `unconfined_u`, or to `staff_u` if they use sudo. In enforcing
-  mode, with `users.mutableUsers = false` and no password or SSH key for root, it fails
-  instead when no other administrator keeps a role: nobody could change the configuration
+- `user_u` (`user_t`) is the same without `sudo`, `run0` and admin prompts. An administrator (in
+  `wheel`, or named by a sudo or doas rule) who gets `user_u`, `guest_u` or `xguest_u`, by name,
+  a `%group` or `__default__`, loses `sudo nixos-rebuild` once enforcing. So does one with
+  `staff_u` whom only doas lets run any command, because doas changes no role. The evaluation
+  warns and names them: map them to `unconfined_u`, or to `staff_u` if they use sudo. In
+  enforcing mode, with `users.mutableUsers = false` and no password or SSH key for root, it
+  fails instead when no other administrator keeps a role: nobody could change the configuration
   back. Rules in `security.sudo.extraConfig` are text that the check doesn't read. With one
   there, it stays quiet about `staff_u`. For this, an administrator is one with a password or
   SSH key whom a rule lets run any command, or `nixos-rebuild`, as root.

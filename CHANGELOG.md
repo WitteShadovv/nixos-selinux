@@ -36,8 +36,8 @@ was removed or renamed. Before the update, look at the two points that follow. R
 Thanks to d0s1s, who sent them from a COSMIC desktop with Steam.
 
 - Admin prompts work for `staff_u`. The policy refused the connection to the helper that checks the
-  password. In a `user_u` login they still fail, whatever password you type. That is on purpose,
-  because the programs they start run as root outside its confinement.
+  password. In a `user_u` login they still fail. That is on purpose, because the programs they start
+  run as root outside its confinement.
 - Apps from flatnix 0.4.1 and later start in enforcing `staff_u` and `user_u` logins. So do programs
   from nixpkgs' `buildFHSEnv`, such as `steam-run`, if they come from a login's own profile.
 - Both logins can use `/dev/ntsync` (Wine), joysticks, `/dev/dma_heap`, `/dev/udmabuf` and
