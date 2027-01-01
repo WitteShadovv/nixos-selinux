@@ -72,6 +72,10 @@ let
           /var/log/private/own	gen_context(system_u:object_r:httpd_config_t,s0)
           /var/lib/redis-x/own(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
           /run/redis-xy(/.*)?	gen_context(system_u:object_r:httpd_config_t,s0)
+          # paths that the module has a line for itself
+          /dev/ntsync  -c gen_context(system_u:object_r:dri_device_t,s0)
+          /run/booted-system gen_context(system_u:object_r:usr_t,s0)
+          /run/current-system -d gen_context(system_u:object_r:usr_t,s0)
         '';
         # (its directories are aliases of Redis')
         services.redis.servers.x.enable = true;
@@ -276,6 +280,13 @@ pkgs.runCommand "selinux-state-labels" { nativeBuildInputs = [ pkgs.libselinux.b
   is $fc /run/redis-x/file redis_var_run_t
   is $fc /run/redis-x/own/file httpd_sys_content_t
   is $fc /var/lib/private/redis/file redis_var_lib_t
+  # a line of the user's for the same files replaces the module's. (Two would
+  # end the policy's build with a message that names neither)
+  line() { grep "^$1[[:space:]]" $fc | tr -s '[:blank:]' ' '; }
+  test "$(line /dev/ntsync)" = "/dev/ntsync -c system_u:object_r:dri_device_t:s0"
+  test "$(line /run/booted-system)" = "/run/booted-system system_u:object_r:usr_t:s0"
+  # (one for directories and one for links are for different files)
+  test "$(line /run/current-system | wc -l)" = 2
   # none of it without ACME and secrets
   fc=${files (minimal system).config.security.selinux}
   is $fc /var/lib/acme/example.org/key.pem var_lib_t

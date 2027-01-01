@@ -56,7 +56,8 @@ def ctx(t, user="system_u", role="object_r"):
 
 
 class FakeFiles(why.Files):
-    """files: {path: (inode, current type, file contexts' type)}; manifest:
+    """files: {path: (inode, current type (":level" after it if it is not s0),
+    file contexts' type)}; manifest:
     {store path: type}; fs: {dev: [[(path, inode)] of one file system, ...]},
     what search() walks (default: every file of `files` on one file system
     "vda"); customizable: the customizable types"""
@@ -100,7 +101,8 @@ class FakeFiles(why.Files):
         return self.files[path][0] if path in self.files else None
 
     def current(self, path):
-        return ctx(self.files[path][1])
+        t, _, level = self.files[path][1].partition(":")
+        return ctx(t).removesuffix("s0") + (level or "s0")
 
     def expected(self, path):
         t = self.files[path][2]
@@ -697,6 +699,23 @@ check(
     [["policy"]],
 )
 
+# a volume that another container got with :Z after the denial
+for level, verdict in (("s0:c300,c400", "categories"), ("s0:c100,c200", "relabelled-since")):
+    check(
+        f"a container's volume that was relabelled since to {level}",
+        [
+            avc(745, "read", "container_t", "var_lib_t", "file", 'path="/data/x" ino=9').replace(
+                "container_t:s0", "container_t:s0:c100,c200"
+            )
+        ],
+        FakeFiles({"/data/x": (9, f"container_file_t:{level}", "container_file_t")}),
+        FakePolicy([("container_t", "container_file_t", "file", "read", None)]),
+        ["another container's", "!nothing left to do"]
+        if verdict == "categories"
+        else ["nothing left to do", "!another container's"],
+        [[verdict]],
+    )
+
 # a container reaches the host's files through volumes
 for t in ("var_lib_t", "user_home_t"):
     check(
@@ -972,6 +991,21 @@ for path, now, want in (
         FakePolicy(READ_SECRET + [("setkey_t", "cert_t", "file", "read", None)]),
         [f'{READERS} [ "setkey_t" ];', "EnvironmentFile", "!fileAliases", "!on purpose"],
         want,
+    )
+# logins, virtual machines and builds run programs of every kind, so the option
+# would open all secrets to those: a label for the one file instead
+MANY = {"userdomain": {"user_t", "staff_wine_t"}, "virt_domain": {"svirt_t"}}
+for who in ("user_t", "staff_wine_t", "svirt_t", "nix_build_t"):
+    check(
+        f"a secret that {who} reads: a label for this one, never the option",
+        [
+            avc(1416, "read", "", "nixos_secret_t", "file", 'path="/run/secrets.d/7/key" ino=52', c)
+            for c in (ctx(who, "system_u", "system_r"),)
+        ],
+        FakeFiles({"/run/secrets.d/7/key": (52, "nixos_secret_t", "nixos_secret_t")}),
+        FakePolicy(READ_SECRET, attrs=MANY),
+        ["label this one secret", "docs/recipes.md", "!secretReaders", "!EnvironmentFile"],
+        [["secret"]],
     )
 # every type the policy opens to secretReaders (its rules in the module), each
 # with that option as the answer

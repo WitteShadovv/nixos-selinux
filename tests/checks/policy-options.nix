@@ -374,13 +374,16 @@ pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ];
     may $d null_device_t chr_file mounton
     may $d nix_store_t dir mounton
     may $d config_home_t sock_file mounton
-    for t in nixos_ntsync_device_t mouse_device_t dma_device_t; do
-      may $d $t chr_file ioctl
+    # (Wine from nixpkgs has a domain of its own)
+    for g in $d ''${d%_t}_wine_t; do
+      for t in nixos_ntsync_device_t mouse_device_t dma_device_t; do
+        may $g $t chr_file ioctl
+      done
+      may $g userfaultfd_t anon_inode create
+      if may $g nixos_ntsync_device_t chr_file write; then exit 1; fi
     done
-    may $d userfaultfd_t anon_inode create
     # ... and what they may not
-    for no in 'nixos_ntsync_device_t chr_file write' \
-      'sysctl_kernel_t file write' 'sysfs_t file write' \
+    for no in 'sysctl_kernel_t file write' 'sysfs_t file write' \
       'proc_kcore_t file read' "$d capability net_admin" \
       'device_t dir relabelto' 'device_t file create' \
       'var_run_t sock_file write' 'nix_store_t file mounton' \
@@ -402,6 +405,11 @@ pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ];
     if may staff_t init_t system $no; then exit 1; fi
   done
   if may user_t init_t system start; then exit 1; fi
+  # nor a shell as root from systemd-machined
+  may staff_t systemd_machined_t dbus send_msg
+  for d in user_t user_wine_t; do
+    if may $d systemd_machined_t dbus send_msg; then exit 1; fi
+  done
   # credentials in user units with a sandbox
   may staff_t init_var_run_t dir create
   if may staff_t init_var_run_t dir add_name; then exit 1; fi

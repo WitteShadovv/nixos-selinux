@@ -44,7 +44,8 @@ More services whose files and sockets NixOS has in other places than Fedora.
   module labels itself, such as `/var/lib/postfix/queue`. Before, the module's label won. A line for
   a path in such a directory turns the module's labels off for the whole directory. Its service may
   then no longer be able to write there, so the build warns about it. To label only that path, use
-  `fileAliases` instead.
+  `fileAliases` instead. A line for a path that the module has its own line for, such as
+  `/dev/ntsync`, replaces that one.
 - The domain report gives a unit whose script starts several programs the domain of the last one.
   Before, the order of the store paths decided.
 - A configuration with `services.brltty` or `services.xl2tpd` builds without an entry in
@@ -60,12 +61,14 @@ More services whose files and sockets NixOS has in other places than Fedora.
   `dbus-run-session`. It runs in the login's domain.
 - `staff_u` and `user_u` logins can use `/dev/ntsync` (Wine), joysticks, `/dev/dma_heap`,
   `/dev/udmabuf` and `userfaultfd`. The file's mode still decides who may open a device.
+  Restart after the update, so that `/dev/ntsync` gets its label.
   [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
 - `run0` and `systemd-run` work from a `staff_u` login, with an administrator's password. The
   command runs as root without SELinux's limits, as after `sudo run0`. In a terminal window the
   password counts for five minutes for other programs from the same shell. With
   `security.run0.wheelNeedsPassword = false`, or a polkit rule that allows `manage-units`
   without a password, these logins now become root without one. Until now SELinux refused that.
+  A `user_u` login can't use `run0` or `machinectl`.
   [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), thanks to d0s1s.
 - User units of a `staff_u` login start when they have credentials and a sandbox. For a unit with
   `PrivateDevices=` or `ProtectKernelTunables=`, such as oo7's keyring, there is a

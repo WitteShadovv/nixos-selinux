@@ -552,145 +552,172 @@ let
     fullAdmins
     lockout
     lockoutMessage
+    freeRun0
     admits
     nixConfWords
     nixConfBool
     ;
 
-  nixosFc = pkgs.writeText "nixos.fc" ''
-    # NixOS specific file contexts: upstream's types, and those of the policy
-    # text below (the store's, Nix's own).
+  # What a line of file contexts is for: [ path _ type ], the type of file ("-c")
+  # null for all. Null for a comment or an empty line.
+  contextKey = builtins.match "[[:space:]]*([^[:space:]#][^[:space:]]*)[[:space:]]+((-[-a-z])[[:space:]])?.*";
+  ownContextKeys = lib.filter (key: key != null) (
+    map contextKey (lib.splitString "\n" cfg.policy.extraFileContexts)
+  );
+  # `text` without the lines that the configuration has one of its own for. With
+  # both the policy's build would end, with a message that names no path.
+  replacedByOwn =
+    text:
+    let
+      same =
+        a: b:
+        lib.head a == lib.head b && (lib.last a == null || lib.last b == null || lib.last a == lib.last b);
+      keep =
+        line:
+        let
+          key = contextKey line;
+        in
+        key == null || !lib.any (same key) ownContextKeys;
+    in
+    lib.concatStringsSep "\n" (lib.filter keep (lib.splitString "\n" text));
+  nixosFc = pkgs.writeText "nixos.fc" (
+    replacedByOwn ''
+      # NixOS specific file contexts: upstream's types, and those of the policy
+      # text below (the store's, Nix's own).
 
-    /nix			-d	gen_context(system_u:object_r:${storeType},s0)
-    /nix/store		-d	gen_context(system_u:object_r:${newPathType},s0)
-    # The contents of the store are labelled by the NixOS labeller from a manifest
-    # computed at build time, so restorecon and systemd must leave them alone.
-    /nix/store/.+			<<none>>
+      /nix			-d	gen_context(system_u:object_r:${storeType},s0)
+      /nix/store		-d	gen_context(system_u:object_r:${newPathType},s0)
+      # The contents of the store are labelled by the NixOS labeller from a manifest
+      # computed at build time, so restorecon and systemd must leave them alone.
+      /nix/store/.+			<<none>>
 
-    # Nix state. Profiles and GC roots are symlinks into the store that every
-    # program follows, so they get the store type; the daemon socket is created by
-    # systemd like any socket under /run.
-    /nix/var(/.*)?			gen_context(system_u:object_r:var_lib_t,s0)
-    /nix/var/nix/profiles(/.*)?	gen_context(system_u:object_r:${storeType},s0)
-    /nix/var/nix/gcroots(/.*)?	gen_context(system_u:object_r:${storeType},s0)
-    # The store labeller's records (tools/apply-labels.py). Root acts on what
-    # they name, so they get Fedora's type for /var/lib/selinux, which only
-    # root's admin and policy tools write. Many daemons may write var_lib_t.
-    /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
-    # Nix's database says which store paths are valid and what refers to them
-    # (see nix_db_t in the policy text).
-    /nix/var/nix/db(/.*)?		gen_context(system_u:object_r:nix_db_t,s0)
-    /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
-      if nixDomain then "nix_var_run_t" else "var_run_t"
-    },s0)
-    ${lib.optionalString nixDomain ''
-      # nix-daemon is the multi-call program nix. The module states that
-      # equivalence (fhsEquivalents); this is the name it is looked up under.
-      /usr/bin/nix-daemon	--	gen_context(system_u:object_r:nix_daemon_exec_t,s0)
-    ''}
-    /nix/var/log(/.*)?		gen_context(system_u:object_r:var_log_t,s0)
-    ${lib.optionalString acmeLabels ''
-      # NixOS' ACME module: the type Fedora gives /etc/letsencrypt/live and
-      # /var/lib/letsencrypt. What only the client uses gets the type of
-      # certmonger's state, which few domains may read: the account keys and
-      # the client's own copies of the certificates' keys (.lego), and the key
-      # of the authority for the first, self-signed certificates (.minica).
-      # The certificates' own keys have a type of their own (nixos_acme_key_t
-      # in the policy text).
-      ${acmeDir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)
-      ${acmeDir}/[^/]+/(key|full)\.pem	--	gen_context(system_u:object_r:nixos_acme_key_t,s0)
-      ${acmeDir}/\.lego(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
-      ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
-    ''}
-    ${lib.optionalString (labelledSecretDirs != [ ]) ''
-      # The secrets of sops-nix and agenix (labelSecrets). File contexts and not
-      # an alias, so that a line of the user's own for a file in it holds.
-      ${lib.concatMapStringsSep "\n" (
-        dir: "${lib.escapeRegex dir}(/.*)?	gen_context(system_u:object_r:nixos_secret_t,s0)"
-      ) labelledSecretDirs}
-    ''}
-    ${lib.optionalString nixBuildDomain ''
-      # Builds' directories (build-dir): what the build makes, like the
-      # sandbox's chroot in the store, is born with a new store path's type.
-      ${lib.escapeRegex nixBuildDir}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
-    ''}
-    ${lib.optionalString (nixBuildCache != null) ''
-      # The compiler cache builds share (programs.ccache): what they write
-      # there is as what they write in their build directories.
-      ${lib.escapeRegex nixBuildCache}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
-    ''}
+      # Nix state. Profiles and GC roots are symlinks into the store that every
+      # program follows, so they get the store type; the daemon socket is created by
+      # systemd like any socket under /run.
+      /nix/var(/.*)?			gen_context(system_u:object_r:var_lib_t,s0)
+      /nix/var/nix/profiles(/.*)?	gen_context(system_u:object_r:${storeType},s0)
+      /nix/var/nix/gcroots(/.*)?	gen_context(system_u:object_r:${storeType},s0)
+      # The store labeller's records (tools/apply-labels.py). Root acts on what
+      # they name, so they get Fedora's type for /var/lib/selinux, which only
+      # root's admin and policy tools write. Many daemons may write var_lib_t.
+      /nix/var/nix/selinux(/.*)?	gen_context(system_u:object_r:semanage_store_t,s0)
+      # Nix's database says which store paths are valid and what refers to them
+      # (see nix_db_t in the policy text).
+      /nix/var/nix/db(/.*)?		gen_context(system_u:object_r:nix_db_t,s0)
+      /nix/var/nix/daemon-socket(/.*)?	gen_context(system_u:object_r:${
+        if nixDomain then "nix_var_run_t" else "var_run_t"
+      },s0)
+      ${lib.optionalString nixDomain ''
+        # nix-daemon is the multi-call program nix. The module states that
+        # equivalence (fhsEquivalents); this is the name it is looked up under.
+        /usr/bin/nix-daemon	--	gen_context(system_u:object_r:nix_daemon_exec_t,s0)
+      ''}
+      /nix/var/log(/.*)?		gen_context(system_u:object_r:var_log_t,s0)
+      ${lib.optionalString acmeLabels ''
+        # NixOS' ACME module: the type Fedora gives /etc/letsencrypt/live and
+        # /var/lib/letsencrypt. What only the client uses gets the type of
+        # certmonger's state, which few domains may read: the account keys and
+        # the client's own copies of the certificates' keys (.lego), and the key
+        # of the authority for the first, self-signed certificates (.minica).
+        # The certificates' own keys have a type of their own (nixos_acme_key_t
+        # in the policy text).
+        ${acmeDir}(/.*)?	gen_context(system_u:object_r:cert_t,s0)
+        ${acmeDir}/[^/]+/(key|full)\.pem	--	gen_context(system_u:object_r:nixos_acme_key_t,s0)
+        ${acmeDir}/\.lego(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+        ${acmeDir}/\.minica(/.*)?	gen_context(system_u:object_r:certmonger_var_lib_t,s0)
+      ''}
+      ${lib.optionalString (labelledSecretDirs != [ ]) ''
+        # The secrets of sops-nix and agenix (labelSecrets). File contexts and not
+        # an alias, so that a line of the user's own for a file in it holds.
+        ${lib.concatMapStringsSep "\n" (
+          dir: "${lib.escapeRegex dir}(/.*)?	gen_context(system_u:object_r:nixos_secret_t,s0)"
+        ) labelledSecretDirs}
+      ''}
+      ${lib.optionalString nixBuildDomain ''
+        # Builds' directories (build-dir): what the build makes, like the
+        # sandbox's chroot in the store, is born with a new store path's type.
+        ${lib.escapeRegex nixBuildDir}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
+      ''}
+      ${lib.optionalString (nixBuildCache != null) ''
+        # The compiler cache builds share (programs.ccache): what they write
+        # there is as what they write in their build directories.
+        ${lib.escapeRegex nixBuildCache}(/.*)?	gen_context(system_u:object_r:${newPathType},s0)
+      ''}
 
-    # Wine's NT synchronisation (nixos_ntsync_device_t in the policy text)
-    /dev/ntsync	-c	gen_context(system_u:object_r:nixos_ntsync_device_t,s0)
+      # Wine's NT synchronisation (nixos_ntsync_device_t in the policy text)
+      /dev/ntsync	-c	gen_context(system_u:object_r:nixos_ntsync_device_t,s0)
 
-    # Symlinks into the store that everything resolves.
-    /run/current-system	-l	gen_context(system_u:object_r:${storeType},s0)
-    /run/booted-system	-l	gen_context(system_u:object_r:${storeType},s0)
+      # Symlinks into the store that everything resolves.
+      /run/current-system	-l	gen_context(system_u:object_r:${storeType},s0)
+      /run/booted-system	-l	gen_context(system_u:object_r:${storeType},s0)
 
-    # Fedora has this for /var/lib/private/systemd/journal-upload only, which is
-    # looked up under this name here (privateDirs)
-    /var/lib/systemd/journal-upload(/.*)?	gen_context(system_u:object_r:systemd_journal_upload_var_lib_t,s0)
+      # Fedora has this for /var/lib/private/systemd/journal-upload only, which is
+      # looked up under this name here (privateDirs)
+      /var/lib/systemd/journal-upload(/.*)?	gen_context(system_u:object_r:systemd_journal_upload_var_lib_t,s0)
 
-    # openresolv state (NixOS default resolver configuration tool)
-    /run/resolvconf(/.*)?		gen_context(system_u:object_r:net_conf_t,s0)
-    # State of NixOS scripted networking. Without an entry (and the tmpfiles
-    # line that goes with it) the directory gets dnsmasq_var_run_t: upstream has
-    # a named type transition for a directory called network created in /run.
-    /run/nixos/network(/.*)?	gen_context(system_u:object_r:net_conf_t,s0)
+      # openresolv state (NixOS default resolver configuration tool)
+      /run/resolvconf(/.*)?		gen_context(system_u:object_r:net_conf_t,s0)
+      # State of NixOS scripted networking. Without an entry (and the tmpfiles
+      # line that goes with it) the directory gets dnsmasq_var_run_t: upstream has
+      # a named type transition for a directory called network created in /run.
+      /run/nixos/network(/.*)?	gen_context(system_u:object_r:net_conf_t,s0)
 
-    # nftables' state (networking.nftables: RuntimeDirectory=nftables). The
-    # unit's scripts write the deletions file there and nft (iptables_t) reads
-    # it when the unit stops. Without an entry the directory is var_run_t and
-    # the file initrc_var_run_t, which iptables_t may not read.
-    /run/nftables(/.*)?		gen_context(system_u:object_r:iptables_var_run_t,s0)
-    # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
-    # links of /etc but not of its own run directory.
-    /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
-    ${lib.optionalString config.services.samba.enable ''
-      # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run
-      /run/samba/samba-(dcerpcd|bgqd)\.pid	--	gen_context(system_u:object_r:samba_dcerpcd_var_run_t,s0)
-    ''}
-    ${lib.optionalString config.power.ups.enable ''
-      # NixOS has NUT's sockets and pid files in /var/lib/nut. Only the
-      # configuration with the passwords is in /run/nut, where a script of the
-      # units writes it: NUT's daemons may read it, as in /etc/ups, but neither
-      # change it nor put another directory in its place.
-      /var/lib/nut(/.*)?	gen_context(system_u:object_r:nut_var_run_t,s0)
-      /run/nut	-d	gen_context(system_u:object_r:nut_conf_t,s0)
-      /run/nut/.*	gen_context(system_u:object_r:nut_conf_t,s0)
-    ''}
+      # nftables' state (networking.nftables: RuntimeDirectory=nftables). The
+      # unit's scripts write the deletions file there and nft (iptables_t) reads
+      # it when the unit stops. Without an entry the directory is var_run_t and
+      # the file initrc_var_run_t, which iptables_t may not read.
+      /run/nftables(/.*)?		gen_context(system_u:object_r:iptables_var_run_t,s0)
+      # boot.plymouth links these to /etc (tmpfiles L+); plymouthd_t may read
+      # links of /etc but not of its own run directory.
+      /run/plymouth/(themes|plugins|plymouthd\.defaults)	-l	gen_context(system_u:object_r:etc_t,s0)
+      ${lib.optionalString config.services.samba.enable ''
+        # nixpkgs' Samba has its pid files in /run/samba, Fedora's in /run
+        /run/samba/samba-(dcerpcd|bgqd)\.pid	--	gen_context(system_u:object_r:samba_dcerpcd_var_run_t,s0)
+      ''}
+      ${lib.optionalString config.power.ups.enable ''
+        # NixOS has NUT's sockets and pid files in /var/lib/nut. Only the
+        # configuration with the passwords is in /run/nut, where a script of the
+        # units writes it: NUT's daemons may read it, as in /etc/ups, but neither
+        # change it nor put another directory in its place.
+        /var/lib/nut(/.*)?	gen_context(system_u:object_r:nut_var_run_t,s0)
+        /run/nut	-d	gen_context(system_u:object_r:nut_conf_t,s0)
+        /run/nut/.*	gen_context(system_u:object_r:nut_conf_t,s0)
+      ''}
 
-    ${lib.optionalString config.services.ddclient.enable ''
-      # Its configuration with the password, which a script writes before each run
-      /run/ddclient(/.*)?	gen_context(system_u:object_r:ddclient_var_run_t,s0)
-    ''}
-    ${lib.optionalString config.hardware.sensor.hddtemp.enable ''
-      # The list of drives that hddtemp's start script writes for it
-      /var/lib/hddtemp(/.*)?	gen_context(system_u:object_r:hddtemp_etc_t,s0)
-    ''}
-    ${lib.optionalString (config.networking.wg-quick.interfaces != { }) ''
-      # The tunnel's configuration (configFile), which the unit's script copies
-      # there for wg-quick. The private key is in it.
-      /run/wg-quick-[^/]+(/.*)?	gen_context(system_u:object_r:nixos_wireguard_conf_t,s0)
-    ''}
-    ${lib.optionalString config.services.nagios.enable ''
-      # Fedora's own line for it comes before the one for all plugins and does not
-      # count. In nagios_t it may not run ping.
-      /usr/lib/nagios/plugins/check_ping	--	gen_context(system_u:object_r:nagios_services_plugin_exec_t,s0)
-    ''}
-    ${lib.optionalString config.services.openntpd.enable ''
-      # OpenNTPD's control socket
-      /run/ntpd\.sock	-s	gen_context(system_u:object_r:ntpd_var_run_t,s0)
-    ''}
+      ${lib.optionalString config.services.ddclient.enable ''
+        # Its configuration with the password, which a script writes before each run
+        /run/ddclient(/.*)?	gen_context(system_u:object_r:ddclient_var_run_t,s0)
+      ''}
+      ${lib.optionalString config.hardware.sensor.hddtemp.enable ''
+        # The list of drives that hddtemp's start script writes for it
+        /var/lib/hddtemp(/.*)?	gen_context(system_u:object_r:hddtemp_etc_t,s0)
+      ''}
+      ${lib.optionalString (config.networking.wg-quick.interfaces != { }) ''
+        # The tunnel's configuration (configFile), which the unit's script copies
+        # there for wg-quick. The private key is in it.
+        /run/wg-quick-[^/]+(/.*)?	gen_context(system_u:object_r:nixos_wireguard_conf_t,s0)
+      ''}
+      ${lib.optionalString config.services.nagios.enable ''
+        # Fedora's own line for it comes before the one for all plugins and does not
+        # count. In nagios_t it may not run ping.
+        /usr/lib/nagios/plugins/check_ping	--	gen_context(system_u:object_r:nagios_services_plugin_exec_t,s0)
+      ''}
+      ${lib.optionalString config.services.openntpd.enable ''
+        # OpenNTPD's control socket
+        /run/ntpd\.sock	-s	gen_context(system_u:object_r:ntpd_var_run_t,s0)
+      ''}
 
-    # setuid wrappers: transparent launchers. The real program in the store carries
-    # the entrypoint type, so the domain transition happens there.
-    /run/wrappers(/.*)?		gen_context(system_u:object_r:bin_t,s0)
-    # systemd-sleep's hooks (nixos_sleep_hook_exec_t in the policy text)
-    /etc/systemd/system-sleep/.+	--	gen_context(system_u:object_r:nixos_sleep_hook_exec_t,s0)
+      # setuid wrappers: transparent launchers. The real program in the store carries
+      # the entrypoint type, so the domain transition happens there.
+      /run/wrappers(/.*)?		gen_context(system_u:object_r:bin_t,s0)
+      # systemd-sleep's hooks (nixos_sleep_hook_exec_t in the policy text)
+      /etc/systemd/system-sleep/.+	--	gen_context(system_u:object_r:nixos_sleep_hook_exec_t,s0)
+    ''
+    + ''
 
-    ${cfg.policy.extraFileContexts}
-  '';
+      ${cfg.policy.extraFileContexts}
+    ''
+  );
 
   nixosTe = pkgs.writeText "nixos.te" (
     ''
@@ -961,7 +988,8 @@ let
       # run0 and systemd-run from a staff_u login ask PID 1 for a unit without a
       # file, for which it checks "start" on the system itself, before polkit
       # asks for an administrator's password. That administrator may do the same
-      # after sudo. user_t may not: Fedora gives user_u no way to root.
+      # after sudo. user_t may not, and it can't ask systemd-machined for a shell
+      # as root either (nixos_user_no_machines.cil).
       gen_require(`
       	type staff_t;
       ')
@@ -1053,25 +1081,27 @@ let
       ')
 
       ########################################
-      # What games and video of a confined login use.
+      # What games and video of a confined login use. Wine from nixpkgs runs in
+      # a domain of its own (user_wine_t, staff_wine_t), which the login's
+      # attribute includes.
       gen_require(`
-      	type user_t, staff_t;
+      	attribute user_usertype, staff_usertype;
       ')
       # Wine's NT synchronisation. The device hands out objects that only its
       # opener has, through ioctls. Wine opens it for reading. Fedora has no
       # type for it (device_t).
       type nixos_ntsync_device_t;
       dev_node(nixos_ntsync_device_t)
-      allow { user_t staff_t } nixos_ntsync_device_t:chr_file read_chr_file_perms;
+      allow { user_usertype staff_usertype } nixos_ntsync_device_t:chr_file read_chr_file_perms;
       # Joysticks, which have the type of mice. The event devices of both, and
       # of keyboards, Fedora allows. Who may open one the file's mode says.
-      dev_rw_mouse({ user_t staff_t })
+      dev_rw_mouse({ user_usertype staff_usertype })
       # Buffers shared with the GPU and the camera (/dev/udmabuf,
       # /dev/dma_heap).
-      dev_rw_dma_dev({ user_t staff_t })
+      dev_rw_dma_dev({ user_usertype staff_usertype })
       # userfaultfd: without privileges the kernel gives one for faults in
       # user mode only (vm.unprivileged_userfaultfd = 0).
-      kernel_userfaultfd_use({ user_t staff_t })
+      kernel_userfaultfd_use({ user_usertype staff_usertype })
 
       ########################################
       # systemd-coredumpd (systemd 261, with Linux 6.19 and later): the kernel
@@ -1512,6 +1542,7 @@ let
       ++ [
         (cilModule "nixos_sysctl_user")
         (cilModule "nixos_sleep_hooks")
+        (cilModule "nixos_user_no_machines")
         "${storeFiles}/nixos_store_files.cil"
       ]
       ++ lib.optional (config.services.dbus.implementation == "broker") (cilModule "nixos_system_bus");
@@ -3603,6 +3634,9 @@ in
                     )
                   )
                 )
+            ++
+              lib.optional (freeRun0 != [ ])
+                "security.run0.wheelNeedsPassword = false: every program of ${lib.concatStringsSep ", " freeRun0} (staff_u in security.selinux.logins) can become root without SELinux's limits and without a password. Set it to true to keep such a login confined."
             ++ lib.optionals (!lockout) (map lockoutMessage lockedOutAdmins);
 
           security.lsm = [ "selinux" ];
@@ -4741,7 +4775,12 @@ in
             ) (lib.optionals nixBuildDomain nixUnlabelledSandboxPaths)
             ++ map (
               path:
-              "security.selinux.policy.extraFileContexts has a line for something in ${path}. That turns off the module's labels for the whole directory, and its service may no longer be able to write there. To label only that path, remove the line and use security.selinux.fileAliases, which gives it the label of another path."
+              "security.selinux.policy.extraFileContexts has a line for something in ${path}. That turns off the module's labels for the whole directory, and its service may no longer be able to write there. ${
+                if lib.hasSuffix "/private" path then
+                  "The labels in ${path} are those of ${dirOf path}. So write the line for ${dirOf path}/<name> instead."
+                else
+                  "To label only that path, remove the line and use security.selinux.fileAliases, which gives it the label of another path."
+              }"
             ) partlyLabelled
             ++
               map
