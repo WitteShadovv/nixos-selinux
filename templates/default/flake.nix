@@ -14,7 +14,7 @@
     # matches an unstable system). CI does not cover other releases.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     # A release. To update, change the version (CHANGELOG.md says what is new).
-    nixos-selinux.url = "github:WitteShadovv/nixos-selinux/v0.2.1";
+    nixos-selinux.url = "github:WitteShadovv/nixos-selinux/v0.3.0";
     # build the module against your nixpkgs, not a second copy
     nixos-selinux.inputs.nixpkgs.follows = "nixpkgs";
   };
