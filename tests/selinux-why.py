@@ -4,6 +4,7 @@ and policy: python3 -I tests/selinux-why.py tools/selinux-why.py   (just test-ap
 import argparse
 import collections
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -19,6 +20,35 @@ import tracemalloc
 spec = importlib.util.spec_from_file_location("why", sys.argv[1])
 why = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(why)
+
+# the module's own files, for what the tool has to know of them
+MODULE = ""
+for top, _, names in os.walk(os.path.join(os.path.dirname(__file__), "..", "modules")):
+    for name in names:
+        with open(os.path.join(top, name)) as f:
+            MODULE += f.read()
+
+# every option the tool's texts name is one of the module (a renamed one would
+# be advice that does not evaluate)
+OPTIONS = set()
+group = ""
+declared = re.search(r"^  options\.security\.selinux = \{\n(.*?)^  \};", MODULE, re.M | re.S)
+for line in declared[1].split("\n"):
+    m = re.match(r"( {4}| {6})(\w+) = (?:(mkOption|mkEnableOption)\b|\{$)", line)
+    if m and len(m[1]) == 4:
+        group = "" if m[3] else m[2] + "."
+    if m and m[3]:
+        OPTIONS.add((group if len(m[1]) == 6 else "") + m[2])
+assert {"enable", "ports", "policy.extraRules", "store.trust"} <= OPTIONS, OPTIONS
+tools = os.path.dirname(os.path.abspath(sys.argv[1]))
+named = set()
+for name in ("selinux-why.py", "selinux_lib.py", "known-denials.txt"):
+    with open(os.path.join(tools, name)) as f:
+        named |= set(re.findall(r"security\.selinux\.([A-Za-z]+(?:\.[A-Za-z]+)*)", f.read()))
+# (booleans.<name>, secretReaders.default: below an option)
+wrong = {n for n in named if not any((n + ".").startswith(o + ".") for o in OPTIONS)}
+assert len(named) > 5 and not wrong, f"no options of the module: {sorted(wrong)}"
+print(f"ok   the {len(named)} options the texts name are the module's")
 
 
 def ctx(t, user="system_u", role="object_r"):
@@ -353,6 +383,127 @@ check(
 )
 
 http = ctx("httpd_t", "system_u", "system_r")
+# the label changed since the denial: the answer goes by the one the file has
+LATE = [avc(241, "read", "", "tmpfs_t", "file", 'path="/run/late/x" ino=8', http)]
+HTTP_READS = [("httpd_t", "httpd_var_run_t", "file", "read", None)]
+SINCE = "this label came after the denial"
+check(
+    "the label changed since the denial, and the policy allows the access now",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "httpd_var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    [SINCE, "=> nothing left to do", "1 allowed now"]
+    + ["!on purpose", "!permissiveDomains", "!missing allow rule"],
+    [["relabelled-since"]],
+)
+check(
+    "... but a relabel is still to run: the answer goes by the label from that",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "httpd_var_run_t", "var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["run restorecon", "the policy denies this access to var_run_t too", "!" + SINCE]
+    + ["!nothing left"],
+    [["relabel"]],
+)
+check(
+    "... and with that one the policy allows the access",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["run restorecon", "with that label the policy allows this access", "!" + SINCE],
+    [["relabel"]],
+)
+check(
+    "the label changed since the denial, and the policy refuses this one too",
+    LATE,
+    FakeFiles({"/run/late/x": (8, "nfs_t", "nfs_t")}),
+    FakePolicy(
+        [("httpd_t", t, "file", "read", (["use_" + t], lambda b: b)) for t in ("nfs_t", "tmpfs_t")],
+        {"use_nfs_t": False, "use_tmpfs_t": False},
+    ),
+    ["was system_u:object_r:tmpfs_t:s0", "booleans.use_nfs_t = true", "!use_tmpfs_t", "!" + SINCE],
+    [["boolean"]],
+)
+results = check(
+    "... and it is a generic one: an alias for the directory, by the label it has",
+    [avc(242, "read", "", "tmp_t", "file", 'path="/data/site/x" ino=8', http)],
+    FakeFiles(
+        {"/data/site/x": (8, "default_t", "default_t")},
+        contexts=[("/var/www(/.*)?", None, "httpd_sys_content_t")],
+    ),
+    FakePolicy([("httpd_t", "httpd_sys_content_t", "file", "read", None)]),
+    ["httpd_t -> tmp_t file", 'pathAliases."/data/site" = "/var/www";'],
+    [["alias"]],
+)
+check(
+    "a file that is gone: only what the log says",
+    LATE,
+    FakeFiles(),
+    FakePolicy(HTTP_READS),
+    ["cannot resolve the path", "the record says /run/late/x", "!label:", "!" + SINCE],
+    [["no-boolean"]],
+)
+
+
+class Unreadable(FakeFiles):
+    """Files whose label cannot be read, for this reason"""
+
+    error = errno.EACCES
+
+    def current(self, path):
+        raise OSError(self.error, os.strerror(self.error))
+
+
+check(
+    "a label that cannot be read: only what the log says",
+    LATE,
+    Unreadable({"/run/late/x": (8, "httpd_var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["file: /run/late/x", "its label cannot be read: Permission denied", "label was not checked"]
+    + ["!  label:", "!restorecon", "!" + SINCE],
+    [["no-boolean"]],
+)
+gone_by_now = Unreadable({"/run/late/x": (8, "httpd_var_run_t", "httpd_var_run_t")})
+gone_by_now.error = errno.ENOENT
+check(
+    "a file that goes while this runs: gone, as one that was gone before",
+    LATE,
+    gone_by_now,
+    FakePolicy(HTTP_READS),
+    ["  gone now, renamed or replaced: /run/late/x\n", "!  label:", "!" + SINCE],
+    [["no-boolean"]],
+)
+check(
+    "a file that another one with the right label has replaced: not taken for it",
+    LATE,
+    FakeFiles({"/run/late/x": (9, "httpd_var_run_t", "httpd_var_run_t")}),
+    FakePolicy(HTTP_READS),
+    ["  replaced by another file since: /run/late/x\n", "The file's label was not checked"]
+    + ["stopgap: ", "!  label:", "!" + SINCE],
+    [["no-boolean"]],
+)
+check(
+    "changed labels in a directory of many services, a relabel still to run: file by file",
+    [
+        avc(244, "read", "", "tmpfs_t", "file", f'path="/var/lib/{n}" ino={n}', http)
+        for n in range(10, 12)
+    ],
+    FakeFiles({f"/var/lib/{n}": (n, "var_t", "httpd_var_run_t") for n in range(10, 12)}),
+    FakePolicy(HTTP_READS),
+    ["restorecon -v /var/lib/10\n", "restorecon -v /var/lib/11\n", "!restorecon -R", "!" + SINCE],
+    [["relabel"]] * 2,
+)
+check(
+    "many files whose label came after the denial: one entry",
+    [
+        avc(243, "read", "", "tmpfs_t", "file", f'path="/run/late/{n}" ino={n}', http)
+        for n in range(10, 15)
+    ],
+    FakeFiles({f"/run/late/{n}": (n, "httpd_var_run_t", "httpd_var_run_t") for n in range(10, 15)}),
+    FakePolicy(HTTP_READS),
+    ["denied 5x: ", "/run/late/12 and 2 more", SINCE, "1 kind of denial: 1 allowed now"],
+    [["relabelled-since"]] * 5,
+)
 check(
     "booleans that would allow it, with their values now",
     [avc(300, "name_connect", "httpd_t", "postgresql_port_t", "tcp_socket", "dest=5432", http)],
@@ -800,26 +951,78 @@ check(
     [["socket"], ["socket"]],
 )
 
-# a secret below /run: the line for all generations, where the domain may read
-# keys; never one for the directory of this generation
-for path, reads, want in (
-    ("/run/secrets.d/7/key", True, 'fileAliases."/run/secrets.d" = "/etc/pki/tls/private";'),
-    ("/run/agenix.d/7/key", True, '"Z /run/agenix.d - - - -"'),
-    ("/run/secrets.d/7/key", False, "!fileAliases"),
-    ("/run/credentials/x.service/key", True, "!fileAliases"),
+# a secret by its label, wherever it is: who may read those is an option
+# (secretReaders). (a custom age.secretsMountPoint, sops-nix' directory, one the
+# configuration labels itself; one that has its label only after a relabel;
+# one of an old generation, gone since)
+setkey = ctx("setkey_t", "system_u", "system_r")
+READERS = "security.selinux.secretReaders = options.security.selinux.secretReaders.default ++"
+READ_SECRET = [("httpd_t", "nixos_secret_t", "file", p, None) for p in ("read", "open")]
+for path, now, want in (
+    ("/run/other.d/7/key", "nixos_secret_t", [["secret"]]),
+    ("/run/secrets.d/7/key", "nixos_secret_t", [["secret"]]),
+    ("/var/lib/secrets/key", "nixos_secret_t", [["secret"]]),
+    ("/run/other.d/7/key", "tmpfs_t", [["relabel", "secret"]]),
+    (None, "nixos_secret_t", [["secret"]]),
 ):
     check(
-        f"a secret: {path}, {'may' if reads else 'may not'} read cert_t",
+        f"a secret by its label: {path}, {now}",
+        [avc(1411, "read open", "", now, "file", f'path="{path or "/x"}" ino=52', setkey)],
+        FakeFiles({path: (52, now, "nixos_secret_t")} if path else {}),
+        FakePolicy(READ_SECRET + [("setkey_t", "cert_t", "file", "read", None)]),
+        [f'{READERS} [ "setkey_t" ];', "EnvironmentFile", "!fileAliases", "!on purpose"],
+        want,
+    )
+# every type the policy opens to secretReaders (its rules in the module), each
+# with that option as the answer
+rules = re.findall(r"allow \{ \$\{toString secretReaders\} \} (\w+):", MODULE)
+assert len(rules) == MODULE.count("${toString secretReaders}") > 0, "a rule this does not read"
+for t in sorted(set(rules)):
+    check(
+        f"a type that secretReaders decides on: {t}",
+        [avc(1414, "read", "", t, "file", 'path="/var/lib/x/key" ino=52', setkey)],
+        FakeFiles({"/var/lib/x/key": (52, t, t)}),
+        FakePolicy([("httpd_t", t, "file", "read", None)]),
+        [f'{READERS} [ "setkey_t" ];', "!on purpose"],
+        [["secret"]],
+    )
+assert set(rules) == why.SECRET_TYPES, (set(rules), why.SECRET_TYPES)
+check(
+    "a secret that another file has replaced: by the label in the record",
+    [avc(1415, "read", "", "nixos_secret_t", "file", 'path="/run/other.d/7/key" ino=52', setkey)],
+    FakeFiles({"/run/other.d/7/key": (53, "nixos_secret_t", "nixos_secret_t")}),
+    FakePolicy(READ_SECRET),
+    ["  replaced by another file since: /run/other.d/7/key\n", f'{READERS} [ "setkey_t" ];']
+    + ["stopgap: ", "!on purpose"],
+    [["secret"]],
+)
+check(
+    "a secret without its label yet, a domain that may read it: the relabel is all",
+    [avc(1412, "read", "", "tmpfs_t", "file", 'path="/run/other.d/7/key" ino=52', http)],
+    FakeFiles({"/run/other.d/7/key": (52, "tmpfs_t", "nixos_secret_t")}),
+    FakePolicy(READ_SECRET),
+    ["with that label the policy allows this access", "!secretReaders", "!EnvironmentFile"],
+    [["relabel"]],
+)
+check(
+    "writing a secret: on purpose, secretReaders is for reading",
+    [avc(1413, "write", "", "nixos_secret_t", "file", 'path="/run/secrets.d/7/key" ino=52', http)],
+    FakeFiles({"/run/secrets.d/7/key": (52, "nixos_secret_t", "nixos_secret_t")}),
+    FakePolicy(READ_SECRET),
+    ["denies it on purpose", "!secretReaders", "!EnvironmentFile"],
+    [["policy"]],
+)
+# one below /run without that label (labelSecrets = false, systemd's credentials)
+for path in ("/run/secrets.d/7/key", "/run/agenix.d/7/key", "/run/credentials/x.service/key"):
+    check(
+        f"a secret without a label of its own: {path}",
         [avc(1410, "read", "", "tmpfs_t", "file", f'path="{path}" ino=51', http)],
         FakeFiles(
             {path: (51, "tmpfs_t", "tmpfs_t")},
             contexts=[("/run/php-fpm(/.*)?", None, "httpd_var_run_t")],
         ),
-        FakePolicy(
-            [("httpd_t", "httpd_var_run_t", "file", "read", None)]
-            + ([("httpd_t", "cert_t", "file", "read", None)] if reads else [])
-        ),
-        ["EnvironmentFile", "!pathAliases", want],
+        FakePolicy([("httpd_t", t, "file", "read", None) for t in ("httpd_var_run_t", "cert_t")]),
+        ["EnvironmentFile", "docs/recipes.md", "!pathAliases", "!fileAliases", "!secretReaders"],
         [["secret"]],
     )
 

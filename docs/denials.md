@@ -22,8 +22,8 @@ class and the same fix. An entry names up to three files and says how many more 
 `--json` has every file. It only prints what it checked:
 
 - Whether the file has the label it should have. If not, you get the `restorecon` that fixes
-  it, or one for each directory if there are several files. Of a file that is gone it says only
-  that.
+  it, or one for each directory if there are several files. If the label changed after the denial,
+  the answer is for the label the file has now. Of a file that is gone it says only that.
 - For data you moved, up to 3 `pathAliases` lines that label its directory like a path whose
   type the domain may use. An example is
   `security.selinux.pathAliases."/data/pg" = "/var/lib/pgsql";`. This applies to files with a
