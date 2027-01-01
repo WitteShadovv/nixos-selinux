@@ -43,6 +43,27 @@ let
   afterAll = trips "use the Nix daemon after all";
   lets = extra: afterAll (confined extra);
 in
+# run0 without a password takes a staff_u login in wheel out of its confinement
+assert
+  let
+    free = warns "security.run0.wheelNeedsPassword = false: every program of alice (staff_u";
+    alice = seuser: needs: groups: {
+      users.users.alice = {
+        isNormalUser = true;
+        uid = 1000;
+        extraGroups = groups;
+      };
+      security.run0 = {
+        enable = true;
+        wheelNeedsPassword = needs;
+      };
+      security.selinux.logins.alice = seuser;
+    };
+  in
+  free (alice "staff_u" false [ "wheel" ])
+  && !(free (alice "staff_u" true [ "wheel" ]))
+  && !(free (alice "staff_u" false [ ]))
+  && !(free (alice "unconfined_u" false [ "wheel" ]));
 # A login in two mapped groups: with a uid the policy build refuses
 # it, so it needs a mapping of its own; without one the first group
 # wins, with a warning when they differ. A normal user's group is

@@ -1487,6 +1487,12 @@ def situation(g, policy, label, fixes, values):
         if not READ_SECRET.issuperset(g["perms"]):
             return None, {}
         if not policy.allows(s, now, c, g["perms"], values):
+            # (an entry for a login, a virtual machine or a build would be one
+            # for every program in it)
+            if s == "nix_build_t" or any(
+                s in (policy.members(a) or ()) for a in ("userdomain", "virt_domain")
+            ):
+                return "secret", {"secrets": None, "one_secret": True}
             line = f'options.security.selinux.secretReaders.default ++ [ "{s}" ];'
             return "secret", {"secrets": f"security.selinux.secretReaders = {line}"}
     if c in FILE_CLASSES and path.startswith(SECRET_PATHS) and t != "cert_t":
@@ -1559,9 +1565,6 @@ def explain(g, files, policy, values, memo):
     if once(memo, ("permissive", s), lambda: policy.permissive(s)):
         r["permissive_domain"] = True
     if once(memo, ("now", s, t, c, *perms), lambda: policy.allows(s, t, c, perms, values)):
-        if since:
-            r["verdict"] = r["verdict"] or ["relabelled-since"]
-            return r
         # (each container has two categories of its own, and what `:Z` gave it
         # has the same)
         if (
@@ -1570,6 +1573,9 @@ def explain(g, files, policy, values, memo):
             and not categories(g["tcontext"]) <= categories(g["scontext"])
         ):
             r["verdict"].append("categories")
+            return r
+        if since:
+            r["verdict"] = r["verdict"] or ["relabelled-since"]
             return r
         r["allowed_now"] = True
         r["verdict"].append("allowed-now")
@@ -1796,6 +1802,12 @@ def render(r, told=None):
                 " Without a list of your own:",
                 f"     {r['secrets']}",
             ]
+        elif r.get("one_secret"):
+            lines.append(
+                f"  => a secret, and {r['source']} may read none of them. If it needs this one,"
+                " label this one secret with a line in security.selinux.policy.extraFileContexts"
+                " (docs/recipes.md, Secrets)"
+            )
         else:
             lines.append(
                 "  => a secret: most confined services may not read one below /run without a label"

@@ -329,6 +329,15 @@ let
       root = config.users.users.root;
     in
     !(lib.elem (sudoSeuserOf "root" root) noAdminRole) && hasLogin root;
+  # staff_u logins that become root without a password, outside SELinux's limits
+  freeRun0 = lib.optionals (!(config.security.run0.wheelNeedsPassword or true)) (
+    lib.attrNames (
+      lib.filterAttrs (
+        n: u: (u.enable or true) && seuserOf n u == "staff_u" && inGroups [ "wheel" ] n u
+      ) config.users.users
+    )
+  );
+
   lockoutMessage =
     n:
     let
@@ -409,6 +418,7 @@ in
     fullAdmins
     lockout
     lockoutMessage
+    freeRun0
     admits
     nixConfWords
     nixConfBool
