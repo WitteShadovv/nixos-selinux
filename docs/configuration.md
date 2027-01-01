@@ -13,6 +13,7 @@ option is under `security.selinux`. The full list with descriptions is in
 | `logins` | `{ }` | map users to confined SELinux users, e.g. `{ bob = "user_u"; }` |
 | `ports` | `[ ]` | port labels, e.g. `[ { port = 2222; type = "ssh_port_t"; } ]` for sshd on 2222 |
 | `permissiveDomains` | `[ ]` | domains that log instead of refusing while the rest enforces, e.g. `[ "httpd_t" ]` |
+| `policy.extraRules` | `""` | rules of your own, for example for a program that a confined login is refused ([recipe](recipes.md#a-rule-of-your-own)). `policy.extraModules` takes compiled modules |
 | `nixForConfinedLogins` | `false` | let confined logins use the Nix daemon. Through it they could run anything unconfined, so it refuses them by default |
 | `nixBuildDomain` | `true` with Nix, `false` with Lix | builds run in a confined domain, `nix_build_t`. They may use the store, their output and build directory, the sandbox's devices and the network. They can't reach home directories, other files, other processes or labels (`notes/02-design.md` §6). A sandbox path outside the store gets a warning. `programs.ccache` and `boot.binfmt.emulatedSystems` work |
 | `pathAliases` | `{ }` | label a directory like another path, e.g. state you persist elsewhere |
@@ -55,6 +56,20 @@ What changes for her:
   sudo rule names. A service account that only has a shell (`postgres`) gets none. The
   module can't read rules by uid, rules for `ALL` and sudo's `extraConfig`. Map such an
   account by name in `security.selinux.logins`.
+- `run0` works with an administrator's password. The command runs as root without SELinux's
+  limits, as after `sudo run0`. polkit's prompt names the unit and not the command, so type the
+  password only if you started `run0` yourself. In a terminal window it also counts for five
+  minutes for other programs that you start from the same shell, as with sudo. That includes a
+  password typed for `systemctl`. A graphical program that asked keeps the permission for
+  itself, without a terminal. With `security.run0.persistentAuth.enable` and `enableRemote`
+  the password counts in a shell over ssh too.
+- With `security.run0.wheelNeedsPassword = false` every program of an administrator's login can
+  become root through `run0`, so keep the password. The same goes for a polkit rule of your own
+  that answers `org.freedesktop.systemd1.manage-units` with `YES`, for a `user_u` login as well.
+  A rule for a name pattern gives root too, because a unit made at runtime may take any free
+  name that matches. A rule for the exact name of a unit that has a file is safe if it also
+  checks that `action.lookup("verb")` is `start`, `stop` or `restart`. systemd asks the same
+  question before it mounts a directory of the caller into the running service.
 - Mapping root or a system user to `staff_u` by name gives a warning. Sudo then fails when a
   service runs it as that user, for root also `sudo -u <user>`.
 - She upgrades with `sudo nixos-rebuild switch`, `nh os switch` (which runs each step with
@@ -62,13 +77,13 @@ What changes for her:
   the first two the way they run as root.
 - What only works unconfined: `sudo -r unconfined_r -t unconfined_t <command>`. So `staff_u`
   confines the account, not root. Whoever can use her `sudo` can become unconfined.
-- `user_u` (`user_t`) is the same without `sudo`. An administrator (in `wheel`, or named by
-  a sudo or doas rule) who gets `user_u`, `guest_u` or `xguest_u`, by name, a `%group` or
-  `__default__`, loses `sudo nixos-rebuild` once enforcing. So does one with `staff_u` whom
-  only doas lets run any command, because doas changes no role. The evaluation warns and
-  names them: map them to `unconfined_u`, or to `staff_u` if they use sudo. In enforcing
-  mode, with `users.mutableUsers = false` and no password or SSH key for root, it fails
-  instead when no other administrator keeps a role: nobody could change the configuration
+- `user_u` (`user_t`) is the same without `sudo`, `run0` and admin prompts. An administrator (in
+  `wheel`, or named by a sudo or doas rule) who gets `user_u`, `guest_u` or `xguest_u`, by name,
+  a `%group` or `__default__`, loses `sudo nixos-rebuild` once enforcing. So does one with
+  `staff_u` whom only doas lets run any command, because doas changes no role. The evaluation
+  warns and names them: map them to `unconfined_u`, or to `staff_u` if they use sudo. In
+  enforcing mode, with `users.mutableUsers = false` and no password or SSH key for root, it
+  fails instead when no other administrator keeps a role: nobody could change the configuration
   back. Rules in `security.sudo.extraConfig` are text that the check doesn't read. With one
   there, it stays quiet about `staff_u`. For this, an administrator is one with a password or
   SSH key whom a rule lets run any command, or `nixos-rebuild`, as root.
@@ -95,20 +110,30 @@ What the module allows a confined login beyond Fedora, and why:
   of its own (`nixos_sysctl_user_t`) that a login may write. Every other sysctl stays as on
   Fedora.
 - Her own systemd user units may sandbox themselves (`PrivateTmp=`, `ProtectSystem=`,
-  `InaccessiblePaths=`, as NixOS' `systembus-notify` does). Fedora's policy refuses three
-  steps of that to a confined login, and the module allows them to `staff_t`. For `user_t`
+  `InaccessiblePaths=`, as NixOS' `systembus-notify` does). Fedora's policy refuses some
+  steps of that to a confined login, and the module allows them to `staff_t`. For units with
+  `PrivateDevices=` there is [a recipe](recipes.md#a-user-unit-with-privatedevices). For `user_t`
   it stays as on Fedora, so a `user_u` login's own sandboxed units do not start
   ([research log](https://github.com/WitteShadovv/nixos-selinux/blob/v0.1.0/notes/00-research-log.md) §66).
 - A login may mount on nearly everything in her home that she may write, and on the
   directory of the Nix daemon's socket, in her own mount namespace. Fedora allows `~` and
   `~/.local/share` only. A bubblewrap sandbox such as flatnix needs it to bind
   `~/.config/dconf` or to hide `~/.gnupg`. So do `CacheDirectory=`, `StateDirectory=` and
-  `LogsDirectory=` with `ProtectHome=read-only` in user units.
+  `LogsDirectory=` with `ProtectHome=read-only` in user units. `user_t` and `staff_t` may also
+  mount on `/dev/null`, which flatnix puts below the files and sockets that it mounts. The same
+  goes for directories of store paths that aren't installed. Programs from nixpkgs'
+  `buildFHSEnv` such as `steam-run` hide glibc's `etc` there.
 - `user_t` and `staff_t` may start, stop, reload and ask the status of units in
   `/run/user/<uid>/systemd` (`systemd-run --user`, a desktop's `app-*.scope`). Fedora allows
   this for unit files only.
+- Admin prompts work for `staff_u` as on Fedora. The program that shows the prompt may connect to
+  polkit's helper, which systemd starts and which checks the password in `policykit_auth_t`. In a
+  `user_u` login every prompt fails, unlike on Fedora. Use an administrator's login instead.
+- Games and video get `/dev/ntsync`, joysticks, `/dev/dma_heap` and `/dev/udmabuf`. NixOS and
+  the file's mode still decide who may open them. `userfaultfd` works as the kernel allows it
+  without privileges, for faults in user mode only.
 
-What stays closed:
+What stays closed, unless you [allow it yourself](recipes.md#a-rule-of-your-own):
 
 - The Nix daemon refuses her (`nixForConfinedLogins = false`). Its builds run in
   `nix_build_t`, which may read the whole store and use the network, and the daemon itself

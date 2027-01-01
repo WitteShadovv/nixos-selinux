@@ -4,7 +4,7 @@
 
 Report it privately through GitHub. On the repository page, open **Security** and then
 **Report a vulnerability**. Please don't open a public issue or pull request for it. The fix
-is made in the private advisory, which is published once the fix is on `main`.
+is made there in private, and the changelog names it with the release.
 
 Only the newest version and `main` get security fixes. Older versions are not patched, so
 update to the newest one.

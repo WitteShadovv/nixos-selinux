@@ -173,7 +173,7 @@ jobs:
           echo "Type enforcement rules: $(grep -c '^+' "$RUNNER_TEMP/rules" || true) added," \
             "$(grep -c '^-' "$RUNNER_TEMP/rules" || true) removed (as written)" >> "$RUNNER_TEMP/stats"
           # Which lines of tests/neverallow-upstream.txt the update changes
-          # (the neverallow check, flake.nix: its diff, + to add, - to remove);
+          # (tests/checks/neverallow.nix: its diff, + to add, - to remove);
           # a policy build, no VM. On a change, CI's build fails the same way.
           if nix build --accept-flake-config --no-link -L \
               "git+file://$PWD?rev=$SHA#checks.x86_64-linux.neverallow" > "$RUNNER_TEMP/neverallow.log" 2>&1; then

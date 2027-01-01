@@ -26,6 +26,8 @@ py-lint:
     git ls-files '*.py' | xargs ruff format --check
     git ls-files '*.py' | xargs ruff check
     python3 -I tests/lint-silent.py
+    # the list of tested services and the numbers taken from it
+    python3 -I docs/gen-tested-services.py --check
     # it finds neither systemd's and D-Bus' denials nor a refused login
     ! git grep -nE 'ausearch -m avc( |$)' -- 'tools/' 'docs/*.md'
 
@@ -69,6 +71,11 @@ flake-check:
         tests/flake-check.sh
     fi
 
+# `just same-result [--quick] [COMMIT]`: every check and package has the same
+# derivation as in COMMIT, so a refactoring changed nothing (CONTRIBUTING.md). Builds nothing.
+same-result *args:
+    tests/same-result.sh {{ args }}
+
 # Build the policy and a whole system with SELinux (no VM).
 build:
     nix build -L .#checks.$(nix eval --impure --raw --expr builtins.currentSystem).minimal-system .#packages.$(nix eval --impure --raw --expr builtins.currentSystem).policy
@@ -80,7 +87,7 @@ test name="enforcing":
 
 # Logic tests of the store labeller (no root, no SELinux: a user namespace's
 # tmpfs takes security.* xattrs), of whose labels it keeps, of its lock and
-# arguments, of the one-off
+# arguments, of the lists of file systems that keep labels, of the one-off
 # relabel's plan, of its walks on hostile names with the real setfiles (-n: nothing written), of the
 # tests' fake setfiles against the real one (dry runs only where SELinux
 # runs), of what is relabelled after a service's setup script, and of
@@ -95,7 +102,9 @@ test-applier:
     unshare -Urm bash tests/in-use.sh tools/in-use.sh tools/apply-labels.py
     unshare -Ur bash tests/state-lock.sh tools/state-lock.sh
     bash tests/system-argument.sh tools/system-argument.sh
+    bash tests/ci-build.sh .github/build.sh
     python3 -I tests/bind-subs.py pkgs/selinux-policy/bind-subs.py
+    python3 -I tests/labelled-fs.py modules/selinux.nix tools/relabel.py tests/lab.py
     python3 -I tests/relabel-plan.py tools/relabel.py
     python3 -I tests/relabel-split-props.py tools/relabel.py
     python3 -I tests/relabel-run.py tools/relabel.py

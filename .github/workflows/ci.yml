@@ -95,21 +95,10 @@ jobs:
           skipPush: ${{ env.CACHE_PUSH != 'true' && (vars.CACHIX_CI_NAME == '' || secrets.CACHIX_CI_AUTH_TOKEN == '') }}
       - name: Build a system with SELinux (policy, labels, systemd/PAM/OpenSSH with SELinux)
         run: |
-          NIXPKGS=""
-          # The scheduled runs take today's unstable, all others the lock file's.
-          if [ "$NIXPKGS_BRANCH" != unstable ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
-          fi
-          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
-          set -o pipefail
-          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} \
-            ".#checks.$SYSTEM.minimal-system" ".#packages.$SYSTEM.policy" \
-            ".#checks.$SYSTEM.domain-check" ".#checks.$SYSTEM.domain-templates" \
-            ".#checks.$SYSTEM.collisions" ".#checks.$SYSTEM.assertions" \
-            ".#checks.$SYSTEM.perlless" ".#checks.$SYSTEM.policy-options" \
-            ".#checks.$SYSTEM.policy-variants" \
-            ".#checks.$SYSTEM.neverallow" ".#checks.$SYSTEM.syscall-numbers" \
-            ".#checks.$SYSTEM.service-matrix" ".#checks.$SYSTEM.login-notice" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          .github/build.sh checks.minimal-system packages.policy checks.domain-check \
+            checks.domain-templates checks.collisions checks.assertions checks.perlless \
+            checks.policy-options checks.policy-variants checks.neverallow checks.syscall-numbers \
+            checks.service-matrix checks.service-access checks.login-notice
       - name: What failed
         if: failure()
         run: .github/what-failed.sh
@@ -169,15 +158,7 @@ jobs:
         if: vars.CACHIX_NAME != ''
         with: *cachix # which cache: build-x86_64
       - name: Boot enforcing under TCG and run the checks of tests/lab.py
-        run: |
-          NIXPKGS=""
-          # The scheduled runs take today's unstable, all others the lock file's.
-          if [ "$NIXPKGS_BRANCH" != unstable ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
-          fi
-          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
-          set -o pipefail
-          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST" 2>&1 | tee "$RUNNER_TEMP/build.log"
+        run: .github/build.sh "checks.$TEST"
       - name: What failed
         if: failure()
         run: .github/what-failed.sh
@@ -196,7 +177,7 @@ jobs:
         nixpkgs: [unstable, "26.11"]
         test: [enforcing, enforcing-trust-everything, impermanence, relabel-mounts, first-switch, first-boot, nixos-enter, desktop, desktop-staff,
                desktop-plasma, desktop-xfce, containers, package-modules, services, service-paths, etc-overlay, etc-overlay-immutable,
-               nixos-init, image-store, image-store-verity]
+               nixos-init, image-store, image-store-verity, latest-kernel]
         runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     env:
@@ -235,15 +216,7 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Boot enforcing and run the checks of tests/lab.py
         if: env.HAVE_KVM == '1'
-        run: |
-          NIXPKGS=""
-          # The scheduled runs take today's unstable, all others the lock file's.
-          if [ "$NIXPKGS_BRANCH" != unstable ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            NIXPKGS="github:NixOS/nixpkgs/nixos-$NIXPKGS_BRANCH"
-          fi
-          SYSTEM=$(nix eval --impure --raw --expr builtins.currentSystem)
-          set -o pipefail
-          nix build -L ${NIXPKGS:+--override-input nixpkgs "$NIXPKGS"} ".#checks.$SYSTEM.$TEST" 2>&1 | tee "$RUNNER_TEMP/build.log"
+        run: .github/build.sh "checks.$TEST"
       - name: What failed
         if: failure()
         run: .github/what-failed.sh

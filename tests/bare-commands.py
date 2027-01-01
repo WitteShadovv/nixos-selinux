@@ -1,6 +1,6 @@
 """Commands the module's shell code calls where the PATH is short.
 
-Each context (flake.nix: bareCommands) gives a PATH, scripts to parse and text
+Each context (tests/checks/bare-commands.nix) gives a PATH, scripts to parse and text
 that names scripts by store path. A command must be a shell builtin or keyword,
 a function of the same script, an existing store path, or on that PATH. A
 script named by store path (a writeShellScript, or a writeShellScriptBin's

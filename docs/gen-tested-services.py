@@ -8,7 +8,7 @@ Inputs:
   * .github/workflows/ci.yml: the VM tests CI runs, and for which nixpkgs;
   * the service matrix's domain report (report.json of
     `nix build .#checks.x86_64-linux.service-matrix`): the domain the build
-    predicts for every unit of about 75 service modules, none of them booted;
+    predicts for every unit of about 200 service modules, none of them booted;
   * what the built policy says of its domains: the members of the attribute
     unconfined_domain_type (`seinfo -a unconfined_domain_type -x`) and the
     permissive domains (`seinfo --permissive`);
@@ -26,6 +26,11 @@ Usage, from the repository's root:
 
 The page names the commit it was made from. Rerun it after a change to any
 of the inputs.
+
+  python3 -I docs/gen-tested-services.py --check
+
+builds nothing. It fails if the page lacks a service that a VM test checks, or
+if another page repeats its numbers wrongly (`just lint` runs it).
 """
 
 import ast
@@ -43,7 +48,7 @@ ENFORCING = ["enforcing", "enforcing-trust-everything", "etc-overlay"]
 SUITE_TESTS = {
     "<module>": ENFORCING,  # DAEMONS, wherever it is used
     "exercise_again": ENFORCING,
-    "checks_core": ENFORCING,
+    "checks_core": [*ENFORCING, "latest-kernel"],
     "checks_switches": ENFORCING,
     "checks_boots": ENFORCING,
     # nixos_init_checks runs etc_overlay_immutable_checks
@@ -67,6 +72,7 @@ TEST_LEGEND = {
     "enforcing-trust-everything": 'the same with `store.trust = "everything"` and Nix'
     " for confined logins",
     "etc-overlay": "the same on NixOS' mutable `/etc` overlay",
+    "latest-kernel": "the daemons and logins of `enforcing` on the newest kernel in nixpkgs",
     "etc-overlay-immutable": "an immutable `/etc` overlay with userborn, systemd-networkd"
     " and systemd-resolved",
     "nixos-init": "nixos-init in place of the activation script, on that overlay",
@@ -243,7 +249,58 @@ def domains_in(path):
     return set(re.findall(r"^\s+(\w+_t)$", open(path).read(), re.M))
 
 
+# The pages that repeat numbers of this one: each pattern finds some of TOTALS
+TOTALS = (
+    r"(?P<checked>\d+) services are checked in VM tests, (?P<confined>\d+) of them in a confining"
+    r" domain\. The build predicts the domain of about (?P<units>\d+) units of about"
+    r" (?P<modules>\d+) service modules\. About (?P<predicted>\d+) of them land"
+)
+REPEATED = {
+    "README.md": [
+        r"\[(?P<checked>\d+) services\]\(docs/tested-services\.md\) in VMs, and"
+        r" (?P<confined>\d+) of them"
+    ],
+    "docs/status.md": [
+        r"(?P<checked>\d+) services are checked in VMs, (?P<confined>\d+) of them",
+        r"a domain for about (?P<units>\d+) units, and about (?P<predicted>\d+) of them",
+    ],
+    "docs/why-selinux-on-nixos.md": [
+        r"about (?P<predicted>\d+) units predicted confined\. (?P<checked>\d+) services checked"
+        r" in VMs, (?P<confined>\d+) of them"
+    ],
+    "docs/research.md": [r"covers about (?P<modules>\d+) service modules"],
+}
+
+
+def check():
+    """The messages about a page that is older than the tests, and about other
+    numbers elsewhere (REPEATED)."""
+
+    page = open(os.path.join(ROOT, "docs/tested-services.md")).read()
+    rows = page.split("\n## Checked in a VM test\n")[1].split("\n## ")[0]
+    listed = dict(re.findall(r"^\| `([^`]+)` \| `(\w+_t)` \|", rows, re.M))
+    tested = {unit: next(iter(doms)) for unit, doms in lab_domains()[0].items()}
+    wrong = sorted({unit for unit, _ in listed.items() ^ tested.items()})
+    if wrong:
+        yield (
+            "docs/tested-services.md is older than tests/lab.py, make it again (see"
+            f" docs/gen-tested-services.py): {', '.join(wrong)}"
+        )
+    # (a sentence may go over several lines)
+    totals = re.search(TOTALS, " ".join(page.split())).groupdict()
+    for path, patterns in REPEATED.items():
+        text = " ".join(open(os.path.join(ROOT, path)).read().split())
+        for pattern in patterns:
+            found = re.search(pattern, text)
+            if not found:
+                yield f"{path}: the sentence with its numbers has changed, adapt REPEATED"
+            elif not found.groupdict().items() <= totals.items():
+                yield f"{path} has {found.groupdict()}, docs/tested-services.md has {totals}"
+
+
 def main():
+    if sys.argv[1:] == ["--check"]:
+        sys.exit("\n".join(check()) or None)
     report = json.load(open(sys.argv[1]))
     # Domains that do not confine: the service runs much as without SELinux.
     attr = domains_in(sys.argv[2])
@@ -310,7 +367,7 @@ def main():
         "and how we know.\n\n"
         f"{len(vm)} services are checked in VM tests, {n_vm_conf} of them in a\n"
         f"confining domain. The build predicts the domain of about {round(len(report), -1)}\n"
-        f"units of about 75 service modules. About {round(n_conf, -1)} of them land in a\n"
+        f"units of about 200 service modules. About {round(n_conf, -1)} of them land in a\n"
         "confining domain.\n\n"
         "## Your own system\n\n"
         "Every system built with the module carries this prediction for its own units:\n"
@@ -330,7 +387,7 @@ def main():
         "- **Predicted**: the build follows each unit's `ExecStart=` through the policy's\n"
         "  rules and the computed labels, and names the domain it would start in. Nothing\n"
         "  is booted. This covers the service matrix (`tests/service-matrix.nix`, built in\n"
-        "  CI as check `service-matrix`): about 75 service modules\n"
+        "  CI as check `service-matrix`): about 200 service modules\n"
         "  with their defaults, which start more units than that. A prediction says where\n"
         "  the service starts, not that it works there: the policy may still refuse\n"
         "  something it needs.\n"

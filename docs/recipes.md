@@ -15,6 +15,8 @@ Contents: [Web server and reverse proxy](#web-server-and-reverse-proxy) ·
 [Container volumes](#container-volumes) · [Backups with rsync](#backups-with-rsync) ·
 [SSH keys in another place](#ssh-keys-in-another-place) ·
 [A program you built, run from a unit](#a-program-you-built-run-from-a-unit) ·
+[A user unit with PrivateDevices=](#a-user-unit-with-privatedevices) ·
+[A rule of your own](#a-rule-of-your-own) ·
 [pathAliases creates directories](#pathaliases-creates-directories) ·
 [Nobody can log in](#nobody-can-log-in) ·
 [Does it work with my setup?](#does-it-work-with-my-setup)
@@ -382,6 +384,71 @@ other store programs itself. The same program works from a unit's `script =`.
   software (see [What differs from Fedora](how-it-works.md#what-differs-from-fedora)).
 
 **Check:** `systemctl status <unit>` is running.
+
+## A user unit with PrivateDevices=
+
+**What you see:** you log in as `staff_u`, and a unit of your own service manager fails with
+`status=226/NAMESPACE`. The keyring `oo7-daemon` does. `sudo selinux-why` shows denials
+with `device_t`.
+
+**Why:** for `PrivateDevices=yes` systemd makes a small `/dev` for the unit and labels it like the
+real one. For `ProtectKernelTunables=yes` it mounts something over `/proc/kcore`. Only the
+system's service manager may do either. `ProtectKernelLogs=yes`, `ProtectHome=tmpfs` and
+`TemporaryFileSystem=` fail in the same way.
+
+**Fix:** turn the settings off that the unit has of these. The rest of its sandbox stays:
+
+```nix
+systemd.user.services.oo7-daemon.serviceConfig = {
+  PrivateDevices = false;
+  ProtectKernelTunables = false;
+};
+```
+
+**Check:** `systemctl --user status oo7-daemon` is running.
+
+## A rule of your own
+
+**What you see:** a program is refused something, and `sudo selinux-why` finds no label and no
+boolean for it. This happens in a `staff_u` login with the window of LACT, which sets the clocks
+of the graphics card:
+
+```text
+denied 1x: staff_t -> var_run_t sock_file { write } (by .lact-wrapped)
+denied 1x: staff_t -> unconfined_service_t unix_stream_socket { connectto } (by .lact-wrapped)
+```
+
+**Why:** the window asks LACT's daemon to change the card, and the daemon runs as root. By
+default a confined login may not talk to such a service.
+
+**Fix:** allow it with a rule. Each line above becomes one `allow` line with the domain, the
+type, the class and the permission. `gen_require` names the types:
+
+```nix
+security.selinux.policy.extraRules = ''
+  gen_require(`
+    type staff_t, var_run_t, unconfined_service_t;
+  ')
+  allow staff_t var_run_t:sock_file write;
+  allow staff_t unconfined_service_t:unix_stream_socket connectto;
+'';
+```
+
+A rule is for a domain and a type, not for one program. With this one every program of a
+`staff_u` login may talk to LACT's daemon. The same goes for all other services that have no
+domain of their own. File permissions still apply. gamemode is a similar case. A rule for
+`sysctl_kernel_t` lets all that runs as root in `staff_t` change the kernel's settings. Only allow
+what every program of the login may do.
+
+You may need more than one round, because a program often stops at the first refusal. To see
+everything at once, set `permissiveDomains = [ "staff_t" ];`, use the program and run
+`sudo selinux-why`. Take the line out again afterwards. Until then nothing in the login is
+refused.
+
+`sudo audit2allow -a -r` writes such rules from the log. If you have a compiled module or one in
+CIL, use `policy.extraModules = [ ./local.cil ];` instead.
+
+**Check:** the program works, and `sudo selinux-why` has no new denial for it.
 
 ## A unit that builds with Nix as root
 

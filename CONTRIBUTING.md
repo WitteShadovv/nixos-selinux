@@ -25,12 +25,43 @@ On first entry the shell installs the git hooks (`pre-commit`,
 Do not bypass the hooks with `--no-verify`. CI runs the linters and the labeller's tests
 again, then the builds and the VM tests. `just flake-check` runs only here.
 
+## Where the checks are
+
+`flake.nix` lists all checks. Those that need no VM are files in `tests/checks/`, with a comment
+on top that says what they check. Each file is a function of what it uses. `assertions` is a
+folder with one file per topic. A check of a line or two stands in `flake.nix` itself. The VM
+tests come from `tests/lib.nix` and `tests/lab.py`.
+
 ## Memory of the flake check
 
 `just flake-check` checks the same outputs as `nix flake check --no-build`. That command needs
 more than 7 GB in one process. `tests/flake-check.sh` therefore runs one process after another,
-each for a share of the outputs. The share with the `assertions` check needs about 4 GB, the
-others at most about 3 GB. `FLAKE_CHECK_SHARES` sets the number of shares (8 by default).
+each for a share of the outputs, and prints how much memory each one needed. A share with more
+than 5 GB fails. Then split its largest check in `tests/split-checks.nix`, as it is done for
+`policy-variants`. `FLAKE_CHECK_SHARES` sets the number of shares (16 by default).
+
+## Showing that a change has no effect
+
+A refactoring should leave the result alone. If Nix computes the same derivation for a check
+before and after, both build the same thing. `just same-result` compares the derivations of all
+checks and packages in your working tree with those of the commit before `HEAD`. It does so on
+the locked nixpkgs and on the newest release. The derivations cover the policy, the labels, the
+examples and every VM test. The command builds nothing. It prints what differs and fails if
+anything does.
+
+```sh
+just same-result --quick              # while you work: six checks on the locked nixpkgs
+just same-result                      # the last commit
+just same-result origin/development   # a whole branch, once it has the newest development
+```
+
+- On a laptop one commit takes about 25 minutes, with `--quick` about 2 minutes. Its derivations
+  are kept in `~/.cache/nixos-selinux/same-result`, so each commit is evaluated only once. You
+  can delete that folder at any time.
+- A comment in Nix code changes no derivation. A comment inside a policy rule or a script does,
+  because it is part of the text.
+- The texts of warnings and assertions are in no derivation. Compare those by reading.
+- To see why two derivations differ, run `nix run nixpkgs#nix-diff -- BEFORE AFTER`.
 
 ## Evaluating on another machine
 

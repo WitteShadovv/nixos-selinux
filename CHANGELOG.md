@@ -4,6 +4,98 @@ Each release has a section here. The git history has the details.
 
 ## Unreleased
 
+## 0.3.0
+
+Update if you have `staff_u` or `user_u` logins, or if one of the services below is yours. No option
+was removed or renamed. Before the update, look at the two points that follow. Reboot once after it.
+
+### Before you update
+
+- **`run0` now takes a `staff_u` login to root.** SELinux refused that until now. polkit asks for an
+  administrator's password, and the command then runs as root without SELinux's limits. `sudo` still
+  leads to `sysadm_t`. `user_u` logins can't use `run0`, as before. It needs polkit, which desktops
+  have on.
+  - Look for `security.run0.wheelNeedsPassword = false` and for polkit rules of your own that
+    allow `org.freedesktop.systemd1.manage-units`. With either one, every program in such a login
+    can now become root without a password. Remove them if the login should stay confined. The
+    build warns about the option, not about rules of your own.
+  - In a terminal window the password counts for five minutes, also for other programs from the same
+    shell. [More about run0](docs/configuration.md#confining-your-own-login).
+    [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), thanks to d0s1s.
+- **Your lines in `policy.extraFileContexts` now count for the directories of services too.** The
+  module labels some of these itself, such as `/var/lib/postfix/queue`. Until now its label won
+  there and your line did nothing. Now a line for a path in such a directory turns the module's labels off for
+  the whole directory. The service may then no longer be able to write there, so the build warns
+  about it. Use `fileAliases` to label only that path. For something below `/var/lib/private` write
+  the line for `/var/lib/<name>`. A line for a path that the module has its own line for, such as
+  `/dev/ntsync`, replaces that one.
+
+### Confined logins
+
+[#153](https://github.com/WitteShadovv/nixos-selinux/issues/153) has the reports behind this part.
+Thanks to d0s1s, who sent them from a COSMIC desktop with Steam.
+
+- Admin prompts work for `staff_u`. The policy refused the connection to the helper that checks the
+  password. In a `user_u` login they still fail. That is on purpose, because the programs they start
+  run as root outside its confinement.
+- Apps from flatnix 0.4.1 and later start in enforcing `staff_u` and `user_u` logins. So do programs
+  from nixpkgs' `buildFHSEnv`, such as `steam-run`, if they come from a login's own profile.
+- Both logins can use `/dev/ntsync` (Wine), joysticks, `/dev/dma_heap`, `/dev/udmabuf` and
+  `userfaultfd`. The file's mode still decides who may open a device. `/dev/ntsync` gets its label
+  at the next boot.
+- User units of a `staff_u` login start when they have credentials and a sandbox. For a unit with
+  `PrivateDevices=` or `ProtectKernelTunables=`, such as oo7's keyring, there is a
+  [recipe](docs/recipes.md#a-user-unit-with-privatedevices).
+- The accessibility bus starts when the session bus is a `dbus-daemon`, for example with
+  `dbus-run-session`. It runs in the login's domain.
+- A new recipe shows how to write [a rule of your own](docs/recipes.md#a-rule-of-your-own). It is
+  for a program that a confined login is refused.
+  [#189](https://github.com/WitteShadovv/nixos-selinux/issues/189), asked for by d0s1s.
+
+### Services
+
+- MIT's Kerberos server, syslog-ng, Postgrey and Nagios start. Nagios' plugins run in the domains
+  Fedora has for them, and it can ping.
+- WireGuard tunnels with `networking.wg-quick.interfaces.<name>.configFile` start. The copy of the
+  file has the private key in it. Only WireGuard and the tools for the whole system may read it.
+- WireGuard tunnels with DNS servers start with openresolv, NixOS' default for `resolv.conf`.
+- dnsmasq learns the DNS servers of NetworkManager and of WireGuard tunnels if it answers the
+  machine's own queries. That is the default. Before, it kept the servers from the boot.
+- Open vSwitch saves bridges and ports.
+- open-iscsi saves the disks it finds, which it needs to log in to them.
+- svnserve serves the repositories in its default directory `/repos`. If you set
+  `services.svnserve.svnBaseDir` to a directory with only repositories in it, add
+  `security.selinux.pathAliases."/your/directory" = "/var/svn"`.
+- ddclient reads its configuration and remembers the address it has sent.
+- munin-cron writes its pages to `/var/www/munin`, and a web server may show them.
+- `ntpctl` reaches OpenNTPD, which now saves the drift of the clock.
+- babeld saves its state, and hddtemp reads its list of drives.
+- `services.brltty` and `services.xl2tpd` build without an entry in `checks.ignoreUnits`. You can
+  delete yours.
+
+### System and builds
+
+- `systemd-coredumpd.service` starts on kernels from 6.19, and crashes are recorded there.
+- Sandboxed builds may run a sandbox of their own such as bubblewrap. Test suites do that.
+- The domain report follows a script in the order it starts its programs. Before, the order of the
+  store paths decided. If a build now stops for a unit of yours, the message says what to do.
+
+### selinux-why
+
+- Denials of one kind are one entry. It names up to three of the files and one `restorecon` for each
+  directory. A busy desktop used to get pages for the same fix. `--json` still has every denial and
+  every file.
+- It says when files in a home are labelled `default_t`, with the one command that fixes the home.
+- It recognises a secret of sops-nix or agenix and a key of `security.acme` by the label. If a service
+  may not read it, you get the line for `security.selinux.secretReaders`.
+- It goes by the label a file has now. If the policy allows the access with that label, it says
+  that there is nothing left to do.
+
+### Tests
+
+- CI runs the enforcing test on the newest kernel in nixpkgs too. Any failed unit and any unexpected
+  denial there fails it.
+
 ## 0.2.2
 
 Update if you use nixos-26.11, which has libselinux 3.12 now.
