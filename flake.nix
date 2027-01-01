@@ -392,12 +392,17 @@
                 else
                   [ v ];
               strings = v: lib.concatMap (x: map toString (lib.toList x)) (values v);
-              # this module's definitions of an option
+              # this module's definitions of an option, from every file in modules/.
+              # (None at all means that they moved and this check reads nothing.)
               ours =
                 opt:
-                lib.concatMap (d: values d.value) (
-                  lib.filter (d: d.file == toString ./modules/selinux.nix) opt.definitionsWithLocations
-                );
+                let
+                  defs = lib.filter (d: lib.hasPrefix "${toString ./modules}/" d.file) opt.definitionsWithLocations;
+                in
+                assert lib.assertMsg (
+                  defs != [ ]
+                ) "bare-commands: no file in modules/ sets ${lib.showOption opt.loc}";
+                lib.concatMap (d: values d.value) defs;
               contexts =
                 sys:
                 let
