@@ -126,8 +126,9 @@ What the module allows a confined login beyond Fedora, and why:
 - `user_t` and `staff_t` may start, stop, reload and ask the status of units in
   `/run/user/<uid>/systemd` (`systemd-run --user`, a desktop's `app-*.scope`). Fedora allows
   this for unit files only.
-- Admin prompts work as on Fedora. The program that shows the prompt may connect to polkit's
-  helper, which systemd starts and which checks the password in `policykit_auth_t`.
+- Admin prompts work for `staff_u` as on Fedora. The program that shows the prompt may connect to
+  polkit's helper, which systemd starts and which checks the password in `policykit_auth_t`. In a
+  `user_u` login every prompt fails, unlike on Fedora. Use an administrator's login instead.
 - Games and video get `/dev/ntsync`, joysticks, `/dev/dma_heap` and `/dev/udmabuf`. NixOS and
   the file's mode still decide who may open them. `userfaultfd` works as the kernel allows it
   without privileges, for faults in user mode only.

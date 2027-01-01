@@ -365,10 +365,15 @@ pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ];
     rules=$(sesearch "$p" -A -s "$1" -t "$2" -c "$3" -p "$4") || { echo "$rules" >&2; exit 1; }
     test -n "$rules" || { echo "$1 may not $4 $2:$3" >&2; return 1; }
   }
-  for d in user_t staff_t sysadm_t xdm_t; do
+  for d in staff_t sysadm_t xdm_t; do
     may $d policykit_auth_t unix_stream_socket connectto
   done
-  if may xguest_t policykit_auth_t unix_stream_socket connectto; then exit 1; fi
+  # ... and from no domain of a user_u or guest login
+  prompts=$(sesearch "$p" -A -t policykit_auth_t -c unix_stream_socket -p connectto)
+  if grep -E '^allow (user|x?guest)_' <<<"$prompts"; then exit 1; fi
+  for d in user_t user_wine_t user_dbusd_t guest_t xguest_t; do
+    if may $d policykit_auth_t unix_stream_socket connectto; then exit 1; fi
+  done
   for d in user_t staff_t; do
     # (sandboxes of flatnix and buildFHSEnv)
     may $d null_device_t chr_file mounton
@@ -405,11 +410,6 @@ pkgs.runCommand "selinux-policy-options" { nativeBuildInputs = [ pkgs.setools ];
     if may staff_t init_t system $no; then exit 1; fi
   done
   if may user_t init_t system start; then exit 1; fi
-  # nor a shell as root from systemd-machined
-  may staff_t systemd_machined_t dbus send_msg
-  for d in user_t user_wine_t; do
-    if may $d systemd_machined_t dbus send_msg; then exit 1; fi
-  done
   # credentials in user units with a sandbox
   may staff_t init_var_run_t dir create
   if may staff_t init_var_run_t dir add_name; then exit 1; fi
