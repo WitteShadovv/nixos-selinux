@@ -204,7 +204,7 @@ SHOW_FEW = 3
 
 VERDICT_POLICY = (
     "no label or boolean allows this. The policy denies it on purpose"
-    " (or needs a policy change, which this module does not make)"
+    ' (or lacks a rule: docs/recipes.md, "A rule of your own")'
 )
 
 # A denial this module's own option decides, by (source, target, class,

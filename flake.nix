@@ -595,9 +595,19 @@
                 done
                 touch $out
               '';
+          # The example in docs/recipes.md, "A rule of your own", as it stands there.
+          ownRule =
+            let
+              after = mark: text: lib.concatStringsSep mark (lib.tail (lib.splitString mark text));
+              section = after "\n## A rule of your own\n" (builtins.readFile ./docs/recipes.md);
+              example = lib.head (lib.splitString "```" (after "```nix\n" section));
+            in
+            assert lib.hasInfix "policy.extraRules" example;
+            import (builtins.toFile "own-rule.nix" "{ ${example} }");
           # The minimal system with each option away from its default, one at a
           # time.
           optionVariants = {
+            own-rule = [ ownRule ];
             mode-permissive = [ { security.selinux.mode = "permissive"; } ];
             no-selinux-coreutils = [ { security.selinux.selinuxCoreutils = false; } ];
             nnp-init = [ { security.selinux.policy.nnpTransitions = "init"; } ];
@@ -1272,6 +1282,8 @@
                     }
                   ];
                 }).config.security.selinux.policy.package;
+              ownRulePolicy =
+                ((minimal system).extendModules { modules = [ ownRule ]; }).config.security.selinux.policy.package;
               # A misspelled boolean, permissive domain, port type or SELinux
               # user fails the build right after the first link, one line per
               # name naming the option, with the closest name the policy has.
@@ -1487,6 +1499,13 @@
                   'unconfined_service_t unix_stream_socket connectto'; do
                   if may $d $no; then exit 1; fi
                 done
+              done
+              # ... unless the user has a rule for it (docs/recipes.md)
+              own=$(echo ${ownRulePolicy}/etc/selinux/targeted/policy/policy.*)
+              for rule in 'var_run_t -c sock_file -p write' \
+                'unconfined_service_t -c unix_stream_socket -p connectto'; do
+                sesearch "$own" -A -s staff_t -t $rule | grep .
+                test -z "$(sesearch "$own" -A -s user_t -t $rule)"
               done
               # run0 from a staff_u login, and no more of the system than that
               may staff_t init_t system start

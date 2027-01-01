@@ -13,6 +13,9 @@ More services whose files and sockets NixOS has in other places than Fedora.
   desktop used to get pages for the same fix. `--json` still has every denial and every file.
 - `selinux-why` says when files in a home are labelled `default_t`, with the one command that
   fixes the whole home.
+- The docs show how to write [a rule of your own](docs/recipes.md#a-rule-of-your-own) with
+  `policy.extraRules`, for a program that a confined login is refused. The example is built in CI.
+  [#189](https://github.com/WitteShadovv/nixos-selinux/issues/189), asked for by d0s1s.
 - CI runs the enforcing test on the newest kernel in nixpkgs too. It fails if any unit fails or
   an unexpected access is refused there.
 

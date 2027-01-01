@@ -3325,7 +3325,21 @@ in
       extraRules = mkOption {
         type = types.lines;
         default = "";
-        description = "Policy source (refpolicy macro language) appended to the NixOS add-on module.";
+        example = ''
+          gen_require(`
+            type staff_t, var_run_t, unconfined_service_t;
+          ')
+          allow staff_t var_run_t:sock_file write;
+          allow staff_t unconfined_service_t:unix_stream_socket connectto;
+        '';
+        description = ''
+          Rules of your own, in the language of Fedora's policy source. Besides `allow`
+          lines these can be calls of its macros and interfaces. `gen_require` names the
+          types they use. `audit2allow -r` prints rules in this form.
+
+          A rule is for all programs of its domain. `docs/recipes.md`, "A rule of your own",
+          goes from a denial to a rule.
+        '';
       };
       extraFileContexts = mkOption {
         type = types.lines;
@@ -3344,7 +3358,11 @@ in
       extraModules = mkOption {
         type = types.listOf types.path;
         default = [ ];
-        description = "Additional compiled policy modules (.cil or .pp) to link into the policy.";
+        example = lib.literalExpression "[ ./local.cil ]";
+        description = ''
+          Policy modules of your own to link into the policy, compiled (`.pp`) or in CIL
+          (`.cil`). For a few rules {option}`security.selinux.policy.extraRules` is easier.
+        '';
       };
       packageModules = mkOption {
         type = types.attrsOf (types.nullOr types.path);
