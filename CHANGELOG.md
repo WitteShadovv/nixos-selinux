@@ -4,6 +4,10 @@ Each release has a section here. The git history has the details.
 
 ## Unreleased
 
+## 0.2.2
+
+Update if you use nixos-26.11, which has libselinux 3.12 now.
+
 ### Fixed
 
 - Relabelling before a service starts keeps to the service's own paths with libselinux 3.12 too.
