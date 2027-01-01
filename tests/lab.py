@@ -4656,7 +4656,11 @@ def run0_checks(staff, password, user):
         w = audit_window()
         status, out = on_terminal(user, password, command)
         assert status != 0 and "COMPLETE" not in out and "_t:" not in out, out
-        w.expect(expect("user_t", "policykit_var_run_t", "sock_file", "write"))
+        refused = [expect("user_t", "policykit_var_run_t", "sock_file", "write")]
+        if command.startswith("pkexec"):  # uid 0, and still bound by file modes
+            dac = "dac_override dac_read_search"
+            refused.append(expect("user_t", "user_t", "capability", dac, comm="pkexec"))
+        w.expect(*refused)
 
 
 # After a password for systemctl in a terminal window: who may start a command as
