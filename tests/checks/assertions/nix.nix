@@ -3,7 +3,7 @@
   lib,
   pkgs,
   system,
-  minimal,
+  evaluate,
   trips,
 }:
 let
@@ -12,7 +12,11 @@ let
 in
 # Builds keep no_new_privs and the seccomp filter, set through
 # nix.settings or nix.extraOptions (its lines come later and win).
-assert !(noNewPrivs { }) && !(seccomp { });
+assert
+  let
+    plain = evaluate { };
+  in
+  !(noNewPrivs plain) && !(seccomp plain);
 assert noNewPrivs { nix.settings.allow-new-privileges = true; };
 assert noNewPrivs { nix.extraOptions = "allow-new-privileges = true"; };
 assert
@@ -33,8 +37,7 @@ assert !(seccomp { nix.extraOptions = "# filter-syscalls = false"; });
 # a build-dir of its own is created and labelled by tmpfiles.
 assert
   let
-    with' = extra: ((minimal system).extendModules { modules = [ extra ]; }).config;
-    hookWarnings = extra: lib.filter (lib.hasInfix "nixBuildDomain") (with' extra).warnings;
+    hookWarnings = extra: lib.filter (lib.hasInfix "nixBuildDomain") (evaluate extra).config.warnings;
     etcHook = "/etc/nix/hook.sh";
   in
   map (lib.hasInfix etcHook) (hookWarnings {
@@ -48,13 +51,13 @@ assert
     } == [ ]
   &&
     lib.elem "z /var/tmp/nix-builds - - - -"
-      (with' { nix.settings.build-dir = "/var/tmp/nix-builds"; }).systemd.tmpfiles.rules;
+      (evaluate { nix.settings.build-dir = "/var/tmp/nix-builds"; }).config.systemd.tmpfiles.rules;
 # The builds of system.autoUpgrade go through the Nix daemon (in the
 # unit's own domain some programs may not write their output), unless
 # the configuration says otherwise. Without autoUpgrade no unit appears.
 assert
   let
-    services = extra: ((minimal system).extendModules { modules = [ extra ]; }).config.systemd.services;
+    services = extra: (evaluate extra).config.systemd.services;
     remote = extra: (services extra).nixos-upgrade.environment.NIX_REMOTE;
     autoUpgrade.enable = true;
   in
@@ -78,9 +81,8 @@ assert
 # labels itself.
 assert
   let
-    with' = extra: ((minimal system).extendModules { modules = [ extra ]; }).config;
     sandboxWarnings =
-      extra: lib.filter (lib.hasInfix "a sandbox path in nix.settings") (with' extra).warnings;
+      extra: lib.filter (lib.hasInfix "a sandbox path in nix.settings") (evaluate extra).config.warnings;
     sccache = "/var/cache/sccache";
   in
   map (lib.hasInfix sccache) (sandboxWarnings {
@@ -109,10 +111,10 @@ assert
     } == [ ]
   &&
     lib.elem "z /var/cache/ccache - - - -"
-      (with' {
+      (evaluate {
         programs.ccache.enable = true;
         nix.settings.extra-sandbox-paths = [ "/var/cache/ccache" ];
-      }).systemd.tmpfiles.rules
+      }).config.systemd.tmpfiles.rules
   # an entry for another path does not count, and "target=source"
   # splits at the first "=" (the source here is outside the store)
   &&

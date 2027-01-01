@@ -2,6 +2,7 @@
 {
   lib,
   pkgs,
+  evaluate,
   trips,
   warns,
 }:
@@ -24,7 +25,11 @@ let
     services.openssh.enable = true;
   };
 in
-assert lib.all (check: !(check { })) (lib.attrValues fallOpen);
+assert
+  let
+    plain = evaluate { };
+  in
+  lib.all (check: !(check plain)) (lib.attrValues fallOpen);
 assert !(fallOpen.openssh sshd);
 assert fallOpen.pam { security.pam.package = pkgs.linux-pam; };
 assert fallOpen.systemd { systemd.package = pkgs.systemd; };

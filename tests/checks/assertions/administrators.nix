@@ -2,13 +2,14 @@
 {
   lib,
   pkgs,
-  system,
-  minimal,
+  evaluate,
   trips,
   warns,
 }:
 let
   sudoRs = trips "needs sudo, not sudo-rs";
+  # all questions about a system made of each of these modules
+  each = questions: lib.all (extra: questions (evaluate extra));
 in
 # root mapped to staff_u by name: a root service's sudo fails
 assert warns "sudo run by a service as root fails" { security.selinux.logins.root = "staff_u"; };
@@ -92,8 +93,7 @@ assert
       security.selinux.mode = "enforcing";
     };
   in
-  lockout "erin" (erin { })
-  && !(lockout "frank" (erin { }))
+  each (system: lockout "erin" system && !(lockout "frank" system) && !(fatal system)) [ (erin { }) ]
   && !(lockout "erin" (erin {
     security.selinux.logins.erin = "staff_u";
   }))
@@ -117,7 +117,6 @@ assert
   && !(lockout "erin" (erin {
     security.sudo.enable = false;
   }))
-  && !(fatal (erin { }))
   && fatal (erin noWayBack)
   && !(fatal (erin {
     imports = [ noWayBack ];
@@ -140,9 +139,9 @@ assert
     security.selinux.logins.erin = "staff_u";
   }))
   # another administrator keeps a role: warnings only
-  && !(fatal (deploy "staff_u"))
-  && lockout "deploy" (deploy "staff_u")
-  && !(lockout "alice" (deploy "staff_u"))
+  && each (system: !(fatal system) && lockout "deploy" system && !(lockout "alice" system)) [
+    (deploy "staff_u")
+  ]
   && !(fatal (deploy "unconfined_u"))
   && !(fatal (erin {
     imports = [
@@ -255,13 +254,12 @@ assert
     fatal = trips "and root has no way in";
     staffAdvice = warns "logins.alice = \"staff_u\";";
     otherAdvice = warns "logins.alice = \"unconfined_u\";";
+    advised = system: otherAdvice system && !(staffAdvice system);
   in
   # users.mutableUsers = true: root can get a password, so a warning
-  warned (alice "staff_u" doas)
-  && !(fatal (alice "staff_u" doas))
-  && fatal (alice "staff_u" (both doas immutable))
-  && !(warned (alice "staff_u" (both doas immutable)))
-  && warned (alice "staff_u" doasRule)
+  each (system: warned system && !(fatal system) && advised system) [ (alice "staff_u" doas) ]
+  && each (system: fatal system && !(warned system)) [ (alice "staff_u" (both doas immutable)) ]
+  && each (system: warned system && advised system) [ (alice "staff_u" doasRule) ]
   && fatal (alice "staff_u" (both doasRule immutable))
   # a group's mapping and __default__ count too
   && fatal (
@@ -271,12 +269,14 @@ assert
     }
   )
   # root has a way in, or nothing is refused: a warning
-  && lib.all (extra: warned (alice "staff_u" extra) && !(fatal (alice "staff_u" extra))) [
-    (both (both doas immutable) { users.users.root.hashedPassword = "$y$j9T$abc$def"; })
-    (both (both doas immutable) { security.selinux.mode = "permissive"; })
+  && each (system: warned system && !(fatal system)) [
+    (alice "staff_u" (
+      both (both doas immutable) { users.users.root.hashedPassword = "$y$j9T$abc$def"; }
+    ))
+    (alice "staff_u" (both (both doas immutable) { security.selinux.mode = "permissive"; }))
   ]
   # what gives alice a role: sudo beside doas, or no confinement
-  && lib.all (config: !(warned config) && !(fatal config)) [
+  && each (system: !(warned system) && !(fatal system)) [
     (alice "staff_u" immutable)
     (alice "staff_u" (both immutable { security.doas.enable = true; }))
     (alice "unconfined_u" (both doas immutable))
@@ -322,15 +322,15 @@ assert
     )
   )
   && staffAdvice (alice "user_u" { })
-  && lib.all (config: otherAdvice config && !(staffAdvice config)) [
-    (alice "staff_u" doas)
-    (alice "staff_u" doasRule)
+  && each advised [
     (alice "user_u" doas)
     (alice "user_u" doasRule)
     (alice "user_u" sudo-rs)
   ]
-  && trips "logins.alice = \"unconfined_u\";" (alice "user_u" (both doas immutable))
-  && !(trips "logins.alice = \"staff_u\";" (alice "user_u" (both doas immutable)));
+  && each (
+    system:
+    trips "logins.alice = \"unconfined_u\";" system && !(trips "logins.alice = \"staff_u\";" system)
+  ) [ (alice "user_u" (both doas immutable)) ];
 # fatal while a login is a confined administrator (staff_u): their
 # sudo would stay staff_t and could not run nixos-rebuild
 assert
@@ -355,24 +355,20 @@ assert
   let
     sudoers =
       logins:
-      ((minimal system).extendModules {
-        modules = [
-          {
-            users.users = {
-              alice = {
-                isNormalUser = true;
-                uid = 1000;
-                extraGroups = [ "wheel" ];
-              };
-              carol = {
-                isNormalUser = true;
-                uid = 1002;
-                extraGroups = [ "wheel" ];
-              };
-            };
-            security.selinux.logins = logins;
-          }
-        ];
+      (evaluate {
+        users.users = {
+          alice = {
+            isNormalUser = true;
+            uid = 1000;
+            extraGroups = [ "wheel" ];
+          };
+          carol = {
+            isNormalUser = true;
+            uid = 1002;
+            extraGroups = [ "wheel" ];
+          };
+        };
+        security.selinux.logins = logins;
       }).config.security.sudo.extraConfig;
     lines = logins: lib.filter (l: l != "") (lib.splitString "\n" (sudoers logins));
     role = "role=sysadm_r, type=sysadm_t";
@@ -421,51 +417,47 @@ assert
     let
       shelled = lib.filter (l: l != "") (
         lib.splitString "\n"
-          ((minimal system).extendModules {
-            modules = [
+          (evaluate {
+            users.groups = {
+              deploy = { };
+              ci = { };
+              ops = { };
+            };
+            users.users = {
+              deploy = {
+                isSystemUser = true;
+                group = "deploy";
+                useDefaultShell = true;
+                extraGroups = [ "wheel" ];
+              };
+              ci = {
+                isSystemUser = true;
+                group = "ci";
+                useDefaultShell = true;
+              };
+              # in a group a sudo rule names
+              ops = {
+                isSystemUser = true;
+                group = "ops";
+                useDefaultShell = true;
+              };
+              alice = {
+                isNormalUser = true;
+                uid = 1000;
+              };
+            };
+            security.sudo.extraRules = [
               {
-                users.groups = {
-                  deploy = { };
-                  ci = { };
-                  ops = { };
-                };
-                users.users = {
-                  deploy = {
-                    isSystemUser = true;
-                    group = "deploy";
-                    useDefaultShell = true;
-                    extraGroups = [ "wheel" ];
-                  };
-                  ci = {
-                    isSystemUser = true;
-                    group = "ci";
-                    useDefaultShell = true;
-                  };
-                  # in a group a sudo rule names
-                  ops = {
-                    isSystemUser = true;
-                    group = "ops";
-                    useDefaultShell = true;
-                  };
-                  alice = {
-                    isNormalUser = true;
-                    uid = 1000;
-                  };
-                };
-                security.sudo.extraRules = [
-                  {
-                    users = [ "ci" ];
-                    commands = [ "ALL" ];
-                  }
-                  {
-                    groups = [ "ops" ];
-                    commands = [ "ALL" ];
-                  }
-                ];
-                services.postgresql.enable = true;
-                security.selinux.logins.__default__ = "staff_u";
+                users = [ "ci" ];
+                commands = [ "ALL" ];
+              }
+              {
+                groups = [ "ops" ];
+                commands = [ "ALL" ];
               }
             ];
+            services.postgresql.enable = true;
+            security.selinux.logins.__default__ = "staff_u";
           }).config.security.sudo.extraConfig
       );
     in
@@ -489,16 +481,12 @@ assert
   && lib.elem "Defaults:\\ADMIN ${role}" (
     lib.filter (l: l != "") (
       lib.splitString "\n"
-        ((minimal system).extendModules {
-          modules = [
-            {
-              users.users.ADMIN = {
-                isNormalUser = true;
-                uid = 1003;
-              };
-              security.selinux.logins.ADMIN = "staff_u";
-            }
-          ];
+        (evaluate {
+          users.users.ADMIN = {
+            isNormalUser = true;
+            uid = 1003;
+          };
+          security.selinux.logins.ADMIN = "staff_u";
         }).config.security.sudo.extraConfig
     )
   );
