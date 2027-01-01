@@ -76,6 +76,16 @@ More services whose files and sockets NixOS has in other places than Fedora.
   nixpkgs' `buildFHSEnv`, such as `steam-run`, may hide glibc's `etc` there even if they come
   from a login's own profile.
   [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
+- `selinux-why` recognises a secret of sops-nix or agenix by its label, also with your own
+  `age.secretsMountPoint`. If a service may not read it, you get the line for
+  `security.selinux.secretReaders`. Before, it suggested an alias from an old recipe or only said
+  that the policy denies this.
+- `selinux-why` names `security.selinux.secretReaders` for a denial on a key of `security.acme`
+  too. That list decides who may read these keys. Before, it said that the policy denies this on
+  purpose.
+- `selinux-why` goes by the label a file has now if that changed after the denial. If the policy
+  allows the access with it, there is nothing left to do and it says so. Before, it said that the
+  policy denies this on purpose.
 
 ## 0.2.1
 

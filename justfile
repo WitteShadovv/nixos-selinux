@@ -85,7 +85,7 @@ test name="enforcing":
 
 # Logic tests of the store labeller (no root, no SELinux: a user namespace's
 # tmpfs takes security.* xattrs), of whose labels it keeps, of its lock and
-# arguments, of the one-off
+# arguments, of the lists of file systems that keep labels, of the one-off
 # relabel's plan, of its walks on hostile names with the real setfiles (-n: nothing written), of the
 # tests' fake setfiles against the real one (dry runs only where SELinux
 # runs), of what is relabelled after a service's setup script, and of
@@ -101,6 +101,7 @@ test-applier:
     unshare -Ur bash tests/state-lock.sh tools/state-lock.sh
     bash tests/system-argument.sh tools/system-argument.sh
     python3 -I tests/bind-subs.py pkgs/selinux-policy/bind-subs.py
+    python3 -I tests/labelled-fs.py modules/selinux.nix tools/relabel.py tests/lab.py
     python3 -I tests/relabel-plan.py tools/relabel.py
     python3 -I tests/relabel-split-props.py tools/relabel.py
     python3 -I tests/relabel-run.py tools/relabel.py
