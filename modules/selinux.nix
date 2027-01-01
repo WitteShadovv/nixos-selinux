@@ -454,7 +454,8 @@ let
   # (adminRules in selinux/logins.nix), who use sudo and seldom open a root
   # shell. The trigger they name is the one a tmpfs root keeps (/.autorelabel
   # is lost at shutdown).
-  # checks.login-notice (flake.nix) runs it on a fake tree (the paths below).
+  # checks.login-notice (tests/checks/login-notice.nix) runs it on a fake tree
+  # (the paths below).
   noticeHook = ''
     if [ -t 2 ] && [ -z "''${__SELINUX_NOTICE_DONE:-}" ]; then export __SELINUX_NOTICE_DONE=1; ${loginNotice}; fi
   '';

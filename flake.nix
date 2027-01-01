@@ -288,6 +288,9 @@
         };
       });
 
+      # The list of all checks. Each file in tests/checks says on top what it
+      # checks; the VM tests come from tests/lib.nix. In the let: what several
+      # checks use.
       checks = forAllSystems (
         pkgs:
         let
