@@ -521,9 +521,16 @@ Also in the base module, not shown rule by rule:
 
 - `execmod` on the store's types for `user_t` and `staff_t`, under Fedora's
   `selinuxuser_execmod` (what a login installs is in the store, not its home);
-- `staff_t` may `mounton` `init_var_run_t` and `relabelto`/`rmdir` `tmp_t` (a
-  confined login's own sandboxed user units);
+- `staff_t` may `mounton` and `create` a directory of `init_var_run_t` and `relabelto`/`rmdir`
+  `tmp_t` (a confined login's own sandboxed user units);
+- `staff_t` may `start` on `init_t:system`, which PID 1 checks for a unit without a file
+  before polkit asks for a password (`run0`, `systemd-run`);
 - logins may `watch` the store's types (Fedora lets them watch `/usr` and `/etc`);
+- the logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which
+  systemd starts for a socket (polkit 127 and later); Fedora lets them execute it;
+- `user_t` and `staff_t` may use `/dev/ntsync` (`nixos_ntsync_device_t`), joysticks
+  (`mouse_device_t`), `/dev/dma_heap` and `/dev/udmabuf` (`dma_device_t`) and userfaultfd;
+- `systemd_coredump_t` may make its socket in its runtime directory (Linux 6.19 and later);
 - `journalctl_t` may log as a syslog client and notify the login that ran
   `systemd-run --wait` (nh);
 - `nixos_sysctl_user.cil`: a type for `/proc/sys/user`, which logins may write;
@@ -567,14 +574,18 @@ manage_*_pattern(nix_build_t, <new path type>)               (its output, chroot
 allow nix_build_t <new path type>:file { execute execute_no_trans map execmod }  (execmod: code patched in memory, wrapBuddy)
 dev_rw_null  dev_rw_zero  dev_read_rand  dev_read_urand  dev_rw_kvm  dev_read_sysfs
 term_use_controlling_term  term_use_generic_ptys  term_use_ptmx
-fs_manage_tmpfs_dirs/files  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
+fs_manage_tmpfs_{dirs,files,symlinks,sockets}  fs_map_tmpfs_files  fs_read_cgroup_files  fs_getattr_all_fs
 kernel_read_system_state  kernel_read_all_sysctls
 corenet_tcp_connect_all_ports  corenet_{tcp,udp}_bind_generic_node
 allow nix_build_t port_type:{ tcp_socket udp_socket } name_bind;   (no host net_bind_service)
 sysnet_dns_name_resolve  auth_read_passwd
 kernel_io_uring_use(_inherited)  kernel_userfaultfd_use(_inherited)   (test suites)
-fs_mount_tmpfs  fs_unmount_tmpfs  fs_mounton_tmpfs  kernel_mount_proc  kernel_unmount_proc
+fs_mount_tmpfs  fs_unmount_tmpfs  fs_mounton_tmpfs  kernel_{mount,unmount,mounton}_proc
+fs_{remount,unmount}_xattr_fs  term_mount_pty_fs  fs_read_nsfs_files  kernel_read_network_state
+allow nix_build_t tmpfs_t:file mounton;
 allow nix_build_t <new path type>:dir mounton;               (nested sandboxes)
+manage_fifo_files_pattern(nix_build_t, tmpfs_t, tmpfs_t)
+allow nix_build_t <new path type>:fifo_file watch;
 ```
 
 `nixos_builds.cil` (constraints, 6.): no `relabelto` and no `setfscreate` for the three

@@ -43,7 +43,7 @@ ENFORCING = ["enforcing", "enforcing-trust-everything", "etc-overlay"]
 SUITE_TESTS = {
     "<module>": ENFORCING,  # DAEMONS, wherever it is used
     "exercise_again": ENFORCING,
-    "checks_core": ENFORCING,
+    "checks_core": [*ENFORCING, "latest-kernel"],
     "checks_switches": ENFORCING,
     "checks_boots": ENFORCING,
     # nixos_init_checks runs etc_overlay_immutable_checks
@@ -67,6 +67,7 @@ TEST_LEGEND = {
     "enforcing-trust-everything": 'the same with `store.trust = "everything"` and Nix'
     " for confined logins",
     "etc-overlay": "the same on NixOS' mutable `/etc` overlay",
+    "latest-kernel": "the daemons and logins of `enforcing` on the newest kernel in nixpkgs",
     "etc-overlay-immutable": "an immutable `/etc` overlay with userborn, systemd-networkd"
     " and systemd-resolved",
     "nixos-init": "nixos-init in place of the activation script, on that overlay",

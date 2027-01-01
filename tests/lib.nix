@@ -965,7 +965,12 @@ rec {
           info.enable = false;
           doc.enable = false;
         };
+        # what a desktop's admin prompts ask, with its helper behind a socket
+        # (tests/lab.py: the subtest on polkit)
+        security.polkit.enable = true;
         services = {
+          # the accessibility bus, started by a login's session bus
+          gnome.at-spi2-core.enable = true;
           # sshd on a second port too, labelled ssh_port_t (above)
           openssh.ports = [
             22
@@ -1034,6 +1039,10 @@ rec {
               make=${pkgs.gnumake}
               coreutils=${pkgs.coreutils}
             '';
+            # a sandbox that a build starts in its own (the same subtest)
+            "selinux-lab-bwrap".text = "${pkgs.bubblewrap}\n";
+            # the dbus-daemon that dbus-run-session starts
+            "selinux-lab-dbus".text = "${pkgs.dbus}\n";
             # and a busybox of the emulated system (boot.binfmt, below), for a
             # build of that system
             "selinux-lab-emulated".text =
@@ -1178,12 +1187,16 @@ rec {
                     builder = "''${builtins.storePath "${pkgs.bash}"}/bin/bash";
                     PATH = "''${builtins.storePath "${pkgs.coreutils}"}/bin:''${builtins.storePath "${config.systemd.package}"}/bin";
                     inherit nonce;
+                    # Nix kills the builder once nothing has its output open. cp
+                    # closes its own just before it ends, so bash must not hand
+                    # over to it as the last command: hence the exit.
                     args = [
                       "-c"
                       '''
                         mkdir -p etc/udev/hwdb.d
                         printf 'lab:*\n LAB=1\n' > etc/udev/hwdb.d/1.hwdb
                         systemd-hwdb --root=$PWD update && cp etc/udev/hwdb.bin $out
+                        exit
                       '''
                     ];
                   }
@@ -1472,10 +1485,16 @@ rec {
   # confined users: staff_u, her session in staff_t, sudo to sysadm_t.
   mkDesktopStaff = mkLab "fedora-desktop-staff" {
     imports = [ (gnomeDesktop "enforcing") ];
-    security.selinux.logins.alice = "staff_u";
-    # her ~/.nix-profile and Home Manager's activation (tests/lab.py) need the
-    # Nix daemon, which refuses confined logins by default
-    security.selinux.nixForConfinedLogins = true;
+    security.selinux = {
+      logins = {
+        alice = "staff_u";
+        # a user without a way to root (tests/lab.py: run0_checks)
+        bob = "user_u";
+      };
+      # her ~/.nix-profile and Home Manager's activation (tests/lab.py) need the
+      # Nix daemon, which refuses confined logins by default
+      nixForConfinedLogins = true;
+    };
     # a mapped login's per-user file contexts need a static uid
     users.users.alice.uid = 1000;
   };
