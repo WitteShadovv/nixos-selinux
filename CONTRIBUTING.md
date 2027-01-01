@@ -25,6 +25,13 @@ On first entry the shell installs the git hooks (`pre-commit`,
 Do not bypass the hooks with `--no-verify`. CI runs the linters and the labeller's tests
 again, then the builds and the VM tests. `just flake-check` runs only here.
 
+## Where the checks are
+
+`flake.nix` lists all checks. Those that need no VM are files in `tests/checks/`, with a comment
+on top that says what they check. Each file is a function of what it uses. `assertions` is a
+folder with one file per topic. A check of a line or two stands in `flake.nix` itself. The VM
+tests come from `tests/lib.nix` and `tests/lab.py`.
+
 ## Memory of the flake check
 
 `just flake-check` checks the same outputs as `nix flake check --no-build`. That command needs
