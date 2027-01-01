@@ -1877,13 +1877,15 @@ let
   # resolves symlinks in a path's parents, so a service could point the walk
   # at any tree by replacing a directory of its own with a link (that tree
   # keeps the policy's labels, but loses hand-set ones, and a big one holds
-  # up the start). setfiles opens each component without following links and
-  # refuses such a path. Symlinks that root owns, in a directory only root
+  # up the start). This setfiles (../pkgs/setfiles) opens each component without
+  # following links and refuses such a path, also when the link appears after
+  # resolve() has looked. Symlinks that root owns, in a directory only root
   # can change (/var/run, /etc/static), are resolved first, as restorecon
   # would; from the first other link on, the path is passed as it is (a
   # service could move a root-owned link around in its own directories).
   # Unlike restorecon -R, setfiles does not cross into other mounts below a
-  # path.
+  # path. One thread (-T 1): since 3.12 the default is one per CPU, started
+  # anew for each path.
   relabelPaths = pkgs.writeShellScript "selinux-relabel-paths" ''
     # owned by root; a directory also writable by nobody else (or sticky, /tmp)
     safe() {
@@ -1927,7 +1929,7 @@ let
       setfiles_escape "$(resolve "$p")"
       paths+=("$escaped")
     done
-    exec ${setfiles} -A -q ${fileContexts} "''${paths[@]}"
+    exec ${setfiles} -A -q -T 1 ${fileContexts} "''${paths[@]}"
   '';
 
   # For each path: relabelled with everything below it if its own context is
@@ -2179,7 +2181,8 @@ let
   # the switch do not warn about these (collisions.tsv still lists them). They
   # are known programs that do what the type is for: PAM's and tcb's password
   # checkers, the login of shadow and util-linux, the SELinux management tools
-  # of libsemanage, policycoreutils and selinux-python, and su from shadow and
+  # of libsemanage, policycoreutils and selinux-python, this module's own
+  # setfiles next to policycoreutils' (../pkgs/setfiles), and su from shadow and
   # Kerberos (ksu). "*" is any package: Fedora gives mount_exec_t to every
   # program whose name starts with mount or umount (mount.fc: /usr/bin/mount.*,
   # an unescaped dot), whichever package ships it, so the helpers of NFS, ZFS,
@@ -2200,6 +2203,10 @@ let
       "libsemanage"
       "policycoreutils"
       "selinux-python"
+    ];
+    setfiles_exec_t = [
+      "policycoreutils"
+      "setfiles"
     ];
     su_exec_t = [
       "krb5"
@@ -2620,7 +2627,8 @@ let
     ++ lib.mapAttrsToList (_: u: u.home) (lib.filterAttrs (_: u: u.createHome) config.users.users)
   );
 
-  setfiles = "${pkgs.policycoreutils}/bin/setfiles";
+  # follows no link above a path, with every version of policycoreutils
+  setfiles = "${pkgs.callPackage ../pkgs/setfiles { }}/bin/setfiles";
   # setfiles and restorecon glob every path they are given (tools/selinux_lib.py
   # setfiles_path): the shell function setfiles_escape, and the same in Nix
   setfilesEscape = builtins.readFile ../tools/setfiles-escape.sh;

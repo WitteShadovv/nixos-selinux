@@ -355,6 +355,27 @@ def vm_python():
     ).strip()
 
 
+# Runs selinux-relabel-paths (argv[1]) on dir/cache in the directory argv[2],
+# and puts the symbolic link `link` in the place of dir once the script has
+# looked at the path: it is stopped when it has just become setfiles, which
+# reads the file contexts (some ms) before it opens the path.
+SWAPPED = """
+import os, signal, subprocess, sys
+script, own = sys.argv[1:]
+p = subprocess.Popen([script, own + "/dir/cache"], stderr=subprocess.PIPE, text=True)
+while open(f"/proc/{p.pid}/comm").read().strip() != "setfiles":
+    assert p.poll() is None, p.communicate()
+os.kill(p.pid, signal.SIGSTOP)
+stopped = os.waitid(os.P_PID, p.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+assert stopped.si_code == os.CLD_STOPPED, stopped
+os.rename(own + "/dir", own + "/was")
+os.rename(own + "/link", own + "/dir")
+os.kill(p.pid, signal.SIGCONT)
+err = p.communicate()[1]
+print("status", p.returncode, err)
+"""
+
+
 MISMATCHED = """
 import os, sys
 bad = []
@@ -1568,6 +1589,23 @@ def checks_core():
             assert ":user_home_t:" not in label("/var/lib/pt-probe/x"), label("/var/lib/pt-probe/x")
         finally:
             machine.succeed("rm -rf /var/lib/pt-probe /var/lib/pt-alias /srv/pt-target")
+
+    with subtest("relabelling before a service starts follows no symlink put there meanwhile"):
+        machine.succeed(
+            "mkdir -p /var/lib/pt-probe/own/dir/cache /srv/pt-target/cache",
+            "ln -s /srv/pt-target /var/lib/pt-probe/own/link",
+            "chown -Rh nobody /var/lib/pt-probe/own",
+            "chcon -t user_home_t /srv/pt-target/cache",
+        )
+        try:
+            out = machine.succeed(
+                f"{vm_python()}/bin/python3 -I -c '{SWAPPED}' {paths} /var/lib/pt-probe/own"
+            )
+            print(out)
+            assert ":user_home_t:" in label("/srv/pt-target/cache"), label("/srv/pt-target/cache")
+            assert out.startswith("status 255 ") and "/var/lib/pt-probe/own/dir/cache" in out, out
+        finally:
+            machine.succeed("rm -rf /var/lib/pt-probe /srv/pt-target")
 
     with subtest("a restorecon of the user's own before a service starts (docs/recipes.md)"):
         machine.succeed(

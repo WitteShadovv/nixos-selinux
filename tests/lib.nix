@@ -451,7 +451,7 @@ rec {
         keys = import "${nixpkgs}/nixos/tests/ssh-keys.nix" pkgs;
         # At the start of the script that runs it: PROGRAM (as the initrd sees
         # it) is covered with one that does something else, until that script
-        # ends. The system itself needs the real one (restorecon is setfiles).
+        # ends. The system itself needs the real one.
         # Not in a unit before it: the store is mounted anew in between.
         cover =
           when: program: does:
@@ -467,7 +467,7 @@ rec {
               trap 'umount "$covered"; rm /run/test-break' EXIT
             fi
           '';
-        setfiles = "/sysroot${pkgs.policycoreutils}/bin/setfiles";
+        setfiles = "/sysroot${pkgs.callPackage ../pkgs/setfiles { }}/bin/setfiles";
         full = "echo 'Could not set context for /: No space left on device' >&2; exit 255";
       in
       {
