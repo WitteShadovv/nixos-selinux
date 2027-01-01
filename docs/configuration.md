@@ -116,7 +116,10 @@ What the module allows a confined login beyond Fedora, and why:
   directory of the Nix daemon's socket, in her own mount namespace. Fedora allows `~` and
   `~/.local/share` only. A bubblewrap sandbox such as flatnix needs it to bind
   `~/.config/dconf` or to hide `~/.gnupg`. So do `CacheDirectory=`, `StateDirectory=` and
-  `LogsDirectory=` with `ProtectHome=read-only` in user units.
+  `LogsDirectory=` with `ProtectHome=read-only` in user units. `user_t` and `staff_t` may also
+  mount on `/dev/null`, which flatnix puts below the files and sockets that it mounts. The same
+  goes for directories of store paths that aren't installed. Programs from nixpkgs'
+  `buildFHSEnv` such as `steam-run` hide glibc's `etc` there.
 - `user_t` and `staff_t` may start, stop, reload and ask the status of units in
   `/run/user/<uid>/systemd` (`systemd-run --user`, a desktop's `app-*.scope`). Fedora allows
   this for unit files only.

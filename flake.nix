@@ -1469,6 +1469,10 @@
               done
               if may xguest_t policykit_auth_t unix_stream_socket connectto; then exit 1; fi
               for d in user_t staff_t; do
+                # (sandboxes of flatnix and buildFHSEnv)
+                may $d null_device_t chr_file mounton
+                may $d nix_store_t dir mounton
+                may $d config_home_t sock_file mounton
                 for t in nixos_ntsync_device_t mouse_device_t dma_device_t; do
                   may $d $t chr_file ioctl
                 done
@@ -1478,6 +1482,8 @@
                   'sysctl_kernel_t file write' 'sysfs_t file write' \
                   'proc_kcore_t file read' "$d capability net_admin" \
                   'device_t dir relabelto' 'device_t file create' \
+                  'var_run_t sock_file write' 'nix_store_t file mounton' \
+                  'shadow_t file mounton' 'zero_device_t chr_file mounton' \
                   'unconfined_service_t unix_stream_socket connectto'; do
                   if may $d $no; then exit 1; fi
                 done

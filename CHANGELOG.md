@@ -67,6 +67,11 @@ More services whose files and sockets NixOS has in other places than Fedora.
   `PrivateDevices=` or `ProtectKernelTunables=`, such as oo7's keyring, there is a
   [recipe](docs/recipes.md#a-user-unit-with-privatedevices).
   [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
+- Apps from flatnix 0.4.1 and later start in enforcing `staff_u` and `user_u` logins. The policy
+  refused how their sandbox mounts files and the sockets of X11 and PipeWire. Programs from
+  nixpkgs' `buildFHSEnv`, such as `steam-run`, may hide glibc's `etc` there even if they come
+  from a login's own profile.
+  [#153](https://github.com/WitteShadovv/nixos-selinux/issues/153), reported by d0s1s.
 
 ## 0.2.1
 

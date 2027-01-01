@@ -1338,14 +1338,28 @@ let
       ')
       allow login_userdomain { config_home_t cache_home_t gconf_home_t }:dir mounton;
       # The same for everything in the home that user_t and staff_t may write
-      # (user_home_type), files too: a sandbox such as flatnix puts a file of its
-      # own over ~/.config/user-dirs.dirs and hides ~/.local/share/flatpak or
-      # ~/.gnupg.
+      # (user_home_type), files and sockets too: a sandbox such as flatnix puts a
+      # file of its own over ~/.config/user-dirs.dirs, hides ~/.local/share/flatpak
+      # or ~/.gnupg and shares an agent's socket.
       gen_require(`
       	attribute user_home_type;
       	type user_t, staff_t;
       ')
-      allow { user_t staff_t } user_home_type:{ dir file } mounton;
+      allow { user_t staff_t } user_home_type:{ dir file sock_file } mounton;
+      # flatnix puts /dev/null where a file or a socket goes (X11's, PipeWire's)
+      # and mounts it on top, so that it can tell its own mounts from others. A
+      # mount takes a mount namespace of the login's own, and there Fedora lets it
+      # cover all of /dev.
+      gen_require(`
+      	type null_device_t;
+      ')
+      allow { user_t staff_t } null_device_t:chr_file mounton;
+      # Programs with a file system of their own as on other distributions
+      # (nixpkgs' buildFHSEnv, flatnix) cover glibc's etc in the store. Fedora
+      # lets a login mount on /usr, so on installed paths here. This is for the
+      # store paths that a login has from elsewhere, such as its own profile, and
+      # includes the directory /nix/store itself.
+      allow { user_t staff_t } nix_store_t:dir mounton;
 
       ########################################
       # A confined login's transient and generated user units

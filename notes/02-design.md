@@ -525,6 +525,11 @@ Also in the base module, not shown rule by rule:
   `tmp_t` (a confined login's own sandboxed user units);
 - `staff_t` may `start` on `init_t:system`, which PID 1 checks for a unit without a file
   before polkit asks for a password (`run0`, `systemd-run`);
+- `user_t` and `staff_t` may `mounton` everything in the home (`user_home_type`: `dir`, `file`,
+  `sock_file`). The same for `null_device_t:chr_file`, because flatnix puts `/dev/null` where a
+  file or a socket goes and mounts it on top (Fedora allows `device_t:dir`), and for
+  `nix_store_t:dir`, because `buildFHSEnv` and flatnix cover glibc's `etc` (Fedora allows
+  `/usr`);
 - logins may `watch` the store's types (Fedora lets them watch `/usr` and `/etc`);
 - the logins and the greeter may connect to polkit's helper (`policykit_auth_t`), which
   systemd starts for a socket (polkit 127 and later); Fedora lets them execute it;

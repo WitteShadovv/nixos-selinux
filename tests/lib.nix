@@ -1497,6 +1497,7 @@ rec {
     };
     # a mapped login's per-user file contexts need a static uid
     users.users.alice.uid = 1000;
+    environment.systemPackages = [ pkgs.bubblewrap ];
   };
 
   # KDE Plasma 6 on Wayland with SDDM (Fedora KDE's default), autologin of alice.
