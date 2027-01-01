@@ -4649,7 +4649,8 @@ def run0_checks(staff, password, user):
     for command in (
         shell,
         "systemctl restart systemd-tmpfiles-clean.service",
-        "systemctl bind --mkdir systemd-journald.service /var/tmp /run/lab-bind",
+        # (into a service with a mount namespace, or systemd refuses without polkit)
+        "systemctl bind --mkdir systemd-logind.service /var/tmp /run/lab-bind",
         "pkexec /run/current-system/sw/bin/id -Z",
     ):
         w = audit_window()
