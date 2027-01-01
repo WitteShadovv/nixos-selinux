@@ -36,6 +36,7 @@ expect "$(run built 0)" "0 1" "a build that works"
 expect "$(run 'error: builder failed' 1)" "1 1" "a build that fails"
 expect "$(run "$lost" 0)" "0 1" "a cache is lost, the build works"
 expect "$(run "$lost" 1)" "0 2" "a cache is lost, the build fails"
+expect "$(run "       error: Failed to fetch git repository 'https://src.fedoraproject.org/rpms/frr'" 1)" "0 2" "a source server does not answer"
 expect "$(run "$lost
 vm-test-run-selinux-enforcing> failed subtests: labels" 1)" "1 1" "a cache is lost, a test fails"
 expect "$(cat "$tmp/calls")" "build -L .#checks.x86_64-linux.enforcing .#packages.x86_64-linux.policy" "the outputs"
