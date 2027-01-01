@@ -99,7 +99,7 @@ its files or run as root:
 | the full relabel in the initrd, and of mounts after it | `tools/relabel.py`, `modules/selinux.nix`: `relabel`, `selinux-relabel-mounts` |
 | the switch: labelling before it, the activation step | `modules/selinux.nix`: `preSwitch`, `system.activationScripts.selinux` |
 | the label computation at build time | `tools/compute-labels.py` |
-| the policy added to Fedora's (NixOS-specific rules) | `modules/selinux.nix`, `pkgs/selinux-policy` |
+| the policy added to Fedora's (NixOS-specific rules) | `modules/selinux.nix`, `modules/selinux/policy/`, `pkgs/selinux-policy` |
 
 ## Rules beyond Fedora
 
@@ -150,7 +150,8 @@ does with the default options (`store.trust = "system"` among them):
 | Nix builds (`nix_build_t`) are confined, but may do a lot. They may bind and connect to any port. A fixed-output build uses the host's network, so it reaches local services but cannot bind below 1024. Builds may use `execmem`, `/dev/kvm`, and `execmod` on their own new store paths. They have every capability inside their own user namespaces, may mount a tmpfs and `/proc` there, and may read every program and unit file | fixed-output builds fetch, test suites run servers and sandboxes | `nixBuildDomain` |
 | With `programs.ccache` and its directory in `nix.settings.extra-sandbox-paths`, builds may read and write that directory (`/var/cache/ccache`, labelled as their build directories). Every build shares it. So any user of the daemon can change the objects that later builds take from the cache, and with them what ends up in those builds. That includes root's system builds. Without SELinux the `nixbld` group allows the same. To keep builds from it, leave the directory out of the sandbox paths | the compiler cache, as NixOS' wiki sets it up | `nixBuildDomain`, `extra-sandbox-paths` |
 
-The rules are in `modules/selinux.nix` (search for `nixos.te`) with comments that say why.
+The rules are in `modules/selinux.nix` (search for `nixos.te`) and in the files of
+`modules/selinux/policy/`, with comments that say why.
 `notes/02-design.md` §6 discusses them.
 
 ## Security fixes

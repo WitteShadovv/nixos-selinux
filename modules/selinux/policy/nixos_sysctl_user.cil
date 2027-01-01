@@ -1,0 +1,15 @@
+; /proc/sys/user: the limits of the user namespaces (max_user_namespaces,
+; ...), each a namespace's own, set by a process only in a namespace it
+; owns. bubblewrap's --disable-userns lowers max_user_namespaces to 1 in
+; the sandbox's namespace (flatpak, flatnix). Fedora gives them sysctl_t,
+; the type of what is left of /proc/sys (abi/, debug/, ...), which a login
+; may not write: a type of their own, writable by logins; every domain
+; reads and searches it as it does sysctl_t, and sysctl_type's rules hold.
+; A CIL module: genfscon.
+(type nixos_sysctl_user_t)
+(roletype object_r nixos_sysctl_user_t)
+(typeattributeset sysctl_type (nixos_sysctl_user_t))
+(genfscon proc "/sys/user" (system_u object_r nixos_sysctl_user_t ((s0) (s0))))
+(allow domain nixos_sysctl_user_t (dir (getattr open search)))
+(allow domain nixos_sysctl_user_t (file (getattr open read ioctl lock)))
+(allow login_userdomain nixos_sysctl_user_t (file (write)))

@@ -66,7 +66,7 @@ let
     type = "The policy is always \"targeted\" now. Delete this line.";
   };
 
-  # A domain of its own for the Nix daemon (see the policy text below).
+  # A domain of its own for the Nix daemon (selinux/policy/nix-daemon.te).
   nixDomain = config.nix.enable && cfg.nixDaemonDomain;
   # Builds in a confined domain of their own (nix_build_t).
   nixBuildDomain = nixDomain && cfg.nixBuildDomain;
@@ -1146,57 +1146,21 @@ let
       	userdom_read_user_home_content_symlinks(session_bus_type)
       ')
     ''
-    + lib.optionalString nixDomain ''
-
-      ########################################
-      # The Nix daemon. Unconfined, like every service the upstream policy
-      # does not know, but in a domain of its own, so that there is a name for
-      # "may talk to the Nix daemon": confined login users get that, without
-      # getting access to every other unconfined service's sockets.
-      type nix_daemon_t;
-      type nix_daemon_exec_t;
-      # What init_daemon_domain() declares, but not its transition: the
-      # daemon's program is everybody's `nix` too, and only the daemon's own
-      # unit enters nix_daemon_t (SELinuxContext=). Another service runs nix
-      # as any other program: in unconfined_service_t when PID 1 starts it
-      # (as Fedora does for bin_t), else in the domain that runs it.
-      gen_require(`
-      	attribute daemon, direct_init_entry;
-      	type init_t, unconfined_service_t;
-      ')
-      typeattribute nix_daemon_t daemon;
-      typeattribute nix_daemon_exec_t direct_init_entry;
-      domain_type(nix_daemon_t)
-      domain_entry_file(nix_daemon_t, nix_daemon_exec_t)
-      unconfined_domain(nix_daemon_t)
-      domain_entry_file(unconfined_service_t, nix_daemon_exec_t)
-      type_transition init_t nix_daemon_exec_t:process unconfined_service_t;
-
-      type nix_var_run_t;
-      files_pid_file(nix_var_run_t)
-      # A login's sandbox may hide the socket's directory with a mount in its
-      # own mount namespace, as on every directory of a generic type.
-      allow { user_t staff_t } nix_var_run_t:dir mounton;
-
-      gen_require(`
-      	attribute userdomain, user_usertype, staff_usertype, sysadm_usertype;
-      ')
-      # the daemon's program is also everybody's `nix`
-      can_exec(userdomain, nix_daemon_exec_t)
-      # Not the guest users: the daemon fetches from the network on behalf of
-      # its clients, which those users may not do themselves. The confined
-      # logins (user_t, staff_t) only with nixForConfinedLogins; without it
-      # they may still open the socket (Nix then names the socket in its
-      # error, instead of falling back to a local store it cannot write),
-      # but not connect. sysadm_t is root through sudo, which keeps Nix.
-      stream_connect_pattern(sysadm_usertype, nix_var_run_t, nix_var_run_t, nix_daemon_t)
-      ${
+    + lib.optionalString nixDomain (
+      "\n"
+      + builtins.readFile ./selinux/policy/nix-daemon.te
+      # The confined logins (the reason is at the end of that file)
+      + (
         if cfg.nixForConfinedLogins then
-          "stream_connect_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)"
+          ''
+            stream_connect_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t, nix_daemon_t)
+          ''
         else
-          "write_sock_files_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t)"
-      }
-    ''
+          ''
+            write_sock_files_pattern({ user_usertype staff_usertype }, nix_var_run_t, nix_var_run_t)
+          ''
+      )
+    )
     + lib.optionalString nixBuildDomain ''
 
       ########################################
@@ -1455,29 +1419,6 @@ let
     }
   '';
 
-  # Fedora's rule that systemd-sleep starts any program as an unconfined service
-  # (unconfined_server_domtrans). The hooks have a rule of their own (nixosTe).
-  # A program that is not labelled as a hook does not run: the type_transition
-  # is still there, and the domain it names is refused.
-  # A CIL module: `deny` takes away what the policy allows, whichever module
-  # the rule is in, so Fedora's policy stays as it is.
-  sleepHooks = pkgs.writeTextDir "nixos_sleep_hooks.cil" ''
-    (deny systemd_sleep_t unconfined_service_t (process (transition)))
-  '';
-
-  # The system bus starts no program itself: dbus-broker, NixOS' default, has
-  # systemd start every service, also one whose D-Bus file names no unit.
-  # Fedora's rules are for both buses. They let system_dbusd_t start any
-  # ordinary program as an unconfined service, and many others in a domain of
-  # their own. Here it enters no other domain, whichever rule a later policy
-  # adds. dbus-daemon starts services itself (through its setuid helper), so
-  # with services.dbus.implementation = "dbus" the rules stay.
-  systemBus = pkgs.writeTextDir "nixos_system_bus.cil" ''
-    (typeattribute nixos_bus_other_domain)
-    (typeattributeset nixos_bus_other_domain (and (domain) (not (system_dbusd_t))))
-    (deny system_dbusd_t nixos_bus_other_domain (process (transition dyntransition)))
-  '';
-
   # The store's files, and the domains Fedora lets change every file that holds
   # no secret (non_security_file_type). Some of these rules are meant for files
   # another program hands over open, but every domain may open what is in the
@@ -1547,23 +1488,13 @@ let
       ] "add_name create relabelfrom relabelto remove_name rename reparent rmdir setattr write"}
     '';
 
-  # /proc/sys/user: the limits of the user namespaces (max_user_namespaces,
-  # ...), each a namespace's own, set by a process only in a namespace it
-  # owns. bubblewrap's --disable-userns lowers max_user_namespaces to 1 in
-  # the sandbox's namespace (flatpak, flatnix). Fedora gives them sysctl_t,
-  # the type of what is left of /proc/sys (abi/, debug/, ...), which a login
-  # may not write: a type of their own, writable by logins; every domain
-  # reads and searches it as it does sysctl_t, and sysctl_type's rules hold.
-  # A CIL module: genfscon.
-  sysctlUser = pkgs.writeTextDir "nixos_sysctl_user.cil" ''
-    (type nixos_sysctl_user_t)
-    (roletype object_r nixos_sysctl_user_t)
-    (typeattributeset sysctl_type (nixos_sysctl_user_t))
-    (genfscon proc "/sys/user" (system_u object_r nixos_sysctl_user_t ((s0) (s0))))
-    (allow domain nixos_sysctl_user_t (dir (getattr open search)))
-    (allow domain nixos_sysctl_user_t (file (getattr open read ioctl lock)))
-    (allow login_userdomain nixos_sysctl_user_t (file (write)))
-  '';
+  # A CIL module with a file of its own in selinux/policy, named as the module.
+  # Its reasons are in the file.
+  cilModule =
+    name:
+    "${
+      pkgs.writeTextDir "${name}.cil" (builtins.readFile (./selinux/policy + "/${name}.cil"))
+    }/${name}.cil";
 
   policy = pkgs.callPackage ../pkgs/selinux-policy {
     src = fedoraPolicySrc;
@@ -1578,13 +1509,11 @@ let
       cfg.policy.extraModules
       ++ lib.optional nixDomain "${nixBuilds}/nixos_builds.cil"
       ++ [
-        "${sysctlUser}/nixos_sysctl_user.cil"
-        "${sleepHooks}/nixos_sleep_hooks.cil"
+        (cilModule "nixos_sysctl_user")
+        (cilModule "nixos_sleep_hooks")
         "${storeFiles}/nixos_store_files.cil"
       ]
-      ++ lib.optional (
-        config.services.dbus.implementation == "broker"
-      ) "${systemBus}/nixos_system_bus.cil";
+      ++ lib.optional (config.services.dbus.implementation == "broker") (cilModule "nixos_system_bus");
     inherit (cfg.policy) disableDontaudit;
     inherit (cfg) logins;
     # (two modules may declare the same entry)
