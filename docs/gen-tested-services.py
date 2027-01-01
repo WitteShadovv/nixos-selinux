@@ -26,6 +26,11 @@ Usage, from the repository's root:
 
 The page names the commit it was made from. Rerun it after a change to any
 of the inputs.
+
+  python3 -I docs/gen-tested-services.py --check
+
+builds nothing. It fails if the page lacks a service that a VM test checks, or
+if another page repeats its numbers wrongly (`just lint` runs it).
 """
 
 import ast
@@ -244,7 +249,58 @@ def domains_in(path):
     return set(re.findall(r"^\s+(\w+_t)$", open(path).read(), re.M))
 
 
+# The pages that repeat numbers of this one: each pattern finds some of TOTALS
+TOTALS = (
+    r"(?P<checked>\d+) services are checked in VM tests, (?P<confined>\d+) of them in a confining"
+    r" domain\. The build predicts the domain of about (?P<units>\d+) units of about"
+    r" (?P<modules>\d+) service modules\. About (?P<predicted>\d+) of them land"
+)
+REPEATED = {
+    "README.md": [
+        r"\[(?P<checked>\d+) services\]\(docs/tested-services\.md\) in VMs, and"
+        r" (?P<confined>\d+) of them"
+    ],
+    "docs/status.md": [
+        r"(?P<checked>\d+) services are checked in VMs, (?P<confined>\d+) of them",
+        r"a domain for about (?P<units>\d+) units, and about (?P<predicted>\d+) of them",
+    ],
+    "docs/why-selinux-on-nixos.md": [
+        r"about (?P<predicted>\d+) units predicted confined\. (?P<checked>\d+) services checked"
+        r" in VMs, (?P<confined>\d+) of them"
+    ],
+    "docs/research.md": [r"covers about (?P<modules>\d+) service modules"],
+}
+
+
+def check():
+    """The messages about a page that is older than the tests, and about other
+    numbers elsewhere (REPEATED)."""
+
+    page = open(os.path.join(ROOT, "docs/tested-services.md")).read()
+    rows = page.split("\n## Checked in a VM test\n")[1].split("\n## ")[0]
+    listed = dict(re.findall(r"^\| `([^`]+)` \| `(\w+_t)` \|", rows, re.M))
+    tested = {unit: next(iter(doms)) for unit, doms in lab_domains()[0].items()}
+    wrong = sorted({unit for unit, _ in listed.items() ^ tested.items()})
+    if wrong:
+        yield (
+            "docs/tested-services.md is older than tests/lab.py, make it again (see"
+            f" docs/gen-tested-services.py): {', '.join(wrong)}"
+        )
+    # (a sentence may go over several lines)
+    totals = re.search(TOTALS, " ".join(page.split())).groupdict()
+    for path, patterns in REPEATED.items():
+        text = " ".join(open(os.path.join(ROOT, path)).read().split())
+        for pattern in patterns:
+            found = re.search(pattern, text)
+            if not found:
+                yield f"{path}: the sentence with its numbers has changed, adapt REPEATED"
+            elif not found.groupdict().items() <= totals.items():
+                yield f"{path} has {found.groupdict()}, docs/tested-services.md has {totals}"
+
+
 def main():
+    if sys.argv[1:] == ["--check"]:
+        sys.exit("\n".join(check()) or None)
     report = json.load(open(sys.argv[1]))
     # Domains that do not confine: the service runs much as without SELinux.
     attr = domains_in(sys.argv[2])

@@ -4,7 +4,7 @@ What CI tests, what it doesn't, and the known gaps.
 
 ## What is tested
 
-Every change runs about 35 VM test jobs on x86_64, for nixos-unstable and nixos-26.11:
+Every change runs about 40 VM test jobs on x86_64, for nixos-unstable and nixos-26.11:
 
 - a server system with switches, rollbacks and reboots
 - both settings of `store.trust`
@@ -47,9 +47,9 @@ weekly, before a release and on demand. It does not block a merge.
 
 - Fedora's policy builds unmodified in the Nix sandbox and loads on the stock x86_64 kernel.
 - The first boot labels everything automatically with no failed units. The next one enforces.
-- 45 services are checked in VMs, 40 of them in a confining domain
-  ([the list](tested-services.md)). The build predicted a
-  domain for over 200 units, and about 120 of those domains are confining.
+- 61 services are checked in VMs, 56 of them in a confining domain
+  ([the list](tested-services.md)). The build predicts a domain for about 390 units, and
+  about 240 of them land in a confining one.
 - ssh, sudo, su, passwd, cron, nginx and unprivileged `nix-build` work while enforcing.
 - Switching to another generation and back works, also with the `/etc` overlay and
   nixos-init.

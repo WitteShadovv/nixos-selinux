@@ -26,6 +26,8 @@ py-lint:
     git ls-files '*.py' | xargs ruff format --check
     git ls-files '*.py' | xargs ruff check
     python3 -I tests/lint-silent.py
+    # the list of tested services and the numbers taken from it
+    python3 -I docs/gen-tested-services.py --check
     # it finds neither systemd's and D-Bus' denials nor a refused login
     ! git grep -nE 'ausearch -m avc( |$)' -- 'tools/' 'docs/*.md'
 
