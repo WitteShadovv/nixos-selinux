@@ -82,10 +82,17 @@ The variable may contain arguments, separated by spaces. The linters and the lab
 - The other machine must evaluate for the same system, such as x86_64-linux.
 - Copy only the tracked files. A path flake sees every file it is given.
 
+## What a pull request needs
+
+Open it into `development`. If users will notice the change, add a file to `changelog.d/`.
+[Its README](changelog.d/README.md) shows the format. Leave `CHANGELOG.md` alone, so that two pull
+requests don't conflict there.
+
 ## Releasing
 
-1. In a pull request into `development`, add the version's section to `CHANGELOG.md` and
-   change the version in the flake URL of the README and of `templates/default/flake.nix`.
+1. In a pull request into `development`, run `just changelog join 0.1.0`. It moves the files of
+   `changelog.d/` into a new section of `CHANGELOG.md`. Write above the entries who should update.
+   Then change the version in the flake URL of the README and of `templates/default/flake.nix`.
 2. Create the branch `release/0.1.0` from `development`. Open a pull request from it into `main`
    and merge that with a merge commit once CI is green. Nobody pushes to the release branch after
    that, so `development` can move on while the release waits. If the release needs a fix, merge it
@@ -111,10 +118,12 @@ The variable may contain arguments, separated by spaces. The linters and the lab
 4. If it says the tag is ready, push it and create the GitHub release:
 
    ```sh
-   git push origin "refs/tags/v$v" &&
+   just changelog notes "$v" > notes.md &&
+     git push origin "refs/tags/v$v" &&
      gh release create "v$v" --verify-tag --title "nixos-selinux $v" --notes-file notes.md
    ```
 
 5. Merge `main` back into `development` through a pull request. In the same pull request, point
    `prevModule` in `flake.nix` at the tagged commit and empty `sinceRelease` in `tests/lib.nix`.
-   Then the upgrade test starts from the new release. Delete the release branch afterwards.
+   Then the upgrade test starts from the new release. If `just lint` names files in
+   `changelog.d/` that the release has already, delete them. Delete the release branch afterwards.

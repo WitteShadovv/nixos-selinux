@@ -1,8 +1,7 @@
 # Changelog
 
-Each release has a section here. The git history has the details.
-
-## Unreleased
+Each release has a section here. The git history has the details. [changelog.d](changelog.d) has
+the entries for the next release.
 
 ## 0.3.0
 
